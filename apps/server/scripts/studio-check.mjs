@@ -55,7 +55,7 @@ try{
    assert.equal(await page.locator('html').getAttribute('data-theme'),theme==='亮色'?'light':'dark');
    await auditContrast(page);
    await page.waitForFunction(()=>[...document.querySelectorAll('#main img')].every(i=>i.complete&&i.naturalWidth>0));
-   if(theme==='暗色')assert.equal(await page.locator('.brand-star').evaluate(el=>getComputedStyle(el).color),'rgb(237, 199, 178)');
+   if(theme==='暗色')assert.equal(await page.locator('.brand-star').evaluate(el=>getComputedStyle(el).color),'rgb(255, 193, 143)');
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
    if(process.env.ADS_STUDIO_EVIDENCE)await page.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/workspace-'+(theme==='亮色'?'light':'dark')+'-'+width+'.png'});
   }
@@ -138,6 +138,12 @@ try{
   await page.getByRole('link',{name:'清除筛选'}).click();
   await page.getByRole('link',{name:/场景演练/}).waitFor();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'workspace width '+width);
+  for(const theme of ['light','dark']){
+   await page.locator('[data-theme-choice='+theme+']').click();
+   await auditContrast(page);
+   assert.ok(await page.locator('.ix-rail .ix-icon').evaluateAll(icons=>icons.length>=6&&icons.every(icon=>icon.getBBox().width>0&&getComputedStyle(icon).stroke!=='none')));
+   assert.ok(await page.evaluate(()=>document.querySelector('.ix-records').getBoundingClientRect().bottom<=document.querySelector('.ix-capture').getBoundingClientRect().top),'AI capture must not cover the records');
+  }
   const controls=await page.locator('.atlas-filter :is(input,select,button):visible').evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect().height));
   assert.ok(controls.length>=3&&controls.every(height=>height>=43),'filter hit targets');
   await page.locator('#atlas-note').fill('测试段落一\n测试段落二');
@@ -177,7 +183,7 @@ try{
    await admin.locator('#status').getByText('1 条已删除资产',{exact:true}).waitFor();
    const deleted=admin.locator('.asset-row.is-deleted').filter({hasText:'场景演练'});
    await deleted.getByText('已删除',{exact:true}).waitFor();
-   await deleted.getByRole('button',{name:'查看资产',exact:true}).waitFor();
+   await deleted.getByRole('link',{name:/场景演练/}).waitFor();
    assert.equal(await deleted.getByText('查看并恢复',{exact:true}).count(),0);
    if(process.env.ADS_STUDIO_EVIDENCE)await admin.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/recovery-list-'+width+'.png'});
    await deleted.getByRole('button',{name:'在星图定位'}).click();
