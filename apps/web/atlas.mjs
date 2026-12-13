@@ -1,6 +1,42 @@
-const filter=document.querySelector('.atlas-filter'),select=filter.elements.status,wrap=document.createElement('div'),trigger=document.createElement('button'),menu=document.createElement('div');
-wrap.className='atlas-picker';menu.className='atlas-menu';menu.setAttribute('role','menu');menu.hidden=true;trigger.type='button';trigger.setAttribute('aria-haspopup','menu');trigger.setAttribute('aria-expanded','false');trigger.textContent=select.selectedOptions[0].text+'　⌄';trigger.setAttribute('aria-label','资产状态筛选：'+select.selectedOptions[0].text);select.after(wrap);wrap.append(trigger,menu);select.hidden=true;
-function toggle(open){menu.hidden=!open;trigger.setAttribute('aria-expanded',String(open));}
-for(const opt of select.options){const b=document.createElement('button');b.type='button';b.setAttribute('role','menuitemradio');b.setAttribute('aria-checked',String(opt.selected));if(['public','draft','private'].includes(opt.value)){const i=new Image();i.src='/atlas-media/'+opt.value+'.png';i.alt='';b.append(i)}b.append(opt.text+(opt.selected?'　✓':''));b.onclick=()=>{select.value=opt.value;filter.requestSubmit()};menu.append(b)}
-trigger.onclick=()=>toggle(menu.hidden);wrap.onkeydown=e=>{if(e.key==='Escape'){toggle(false);trigger.focus()}if(['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();toggle(true);const items=[...menu.children],i=items.indexOf(document.activeElement);items[(i<0?(e.key==='ArrowDown'?0:items.length-1):(i+(e.key==='ArrowDown'?1:-1)+items.length)%items.length)].focus()}};document.addEventListener('pointerdown',e=>{if(!wrap.contains(e.target))toggle(false)});wrap.onfocusout=e=>{if(!wrap.contains(e.relatedTarget))toggle(false)};filter.elements.sort.onchange=()=>filter.requestSubmit();
-const note=document.querySelector('#atlas-note'),send=document.querySelector('.atlas-capture button');note.oninput=()=>send.disabled=!note.value.trim();note.oninput();
+import {enhanceSelect} from '/prototype/src/compact-select.mjs';
+import {connectSky} from '/index-rail.mjs';
+
+const filter=document.querySelector('.atlas-filter');
+for (const select of filter.querySelectorAll('select')) {
+  enhanceSelect(select);
+  select.onchange=()=>filter.requestSubmit();
+}
+// Keep status icons in the enhanced menu as well as the rows.
+document.querySelectorAll('#ix-status-options [role="menuitemradio"]').forEach((item,i)=>{
+  const state=filter.elements.status.options[i].value;
+  if (!state) return;
+  const icon=document.querySelector('.ix-rail .ix-icon').cloneNode(true);
+  icon.querySelector('use').setAttribute('href','#ix-'+state);
+  item.prepend(icon);
+});
+const railLink=document.querySelector('.ix-rail [aria-current]');
+if (railLink) railLink.scrollIntoView({block:'nearest',inline:'nearest'});
+const records=document.querySelector('.ix-records');
+records.querySelectorAll('.ix-line').forEach((row,i)=>row.dataset.point=i);
+connectSky(records);
+
+const note=document.querySelector('#atlas-note'),send=document.querySelector('.ix-capture button');
+const update=()=>send.disabled=!note.value.trim();
+note.oninput=update;
+update();
+note.onkeydown=e=>{
+  if((e.metaKey||e.ctrlKey)&&e.key==='Enter'&&!e.isComposing&&!send.disabled){
+    e.preventDefault();
+    note.form.requestSubmit();
+  }
+};
+note.form.onsubmit=()=>{
+  send.disabled=true;
+  note.form.setAttribute('aria-busy','true');
+  send.setAttribute('aria-label','正在整理笔记…');
+};
+window.addEventListener('pageshow',()=>{
+  update();
+  note.form.removeAttribute('aria-busy');
+  send.setAttribute('aria-label','整理笔记');
+});

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {auditContrast} from './contrast-audit.mjs';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -26,6 +27,7 @@ try{for(const width of [1440,390,320]){
  await p.getByRole('group',{name:'外观主题'}).getByRole('button',{name:'亮色',exact:true}).click();
  assert.equal(await p.locator('html').getAttribute('data-theme'),'light');
  assert.equal(await p.locator('#main').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(243, 245, 243)');
+ await auditContrast(p);
  if(process.env.ADS_STUDIO_EVIDENCE)await p.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/light-list-'+width+'.png'});
  await p.reload();await p.locator('#discovery[data-ready=true]').waitFor();
  assert.equal(await p.locator('html').getAttribute('data-theme'),'dark','refresh restores Beijing automatic theme');
@@ -33,6 +35,17 @@ try{for(const width of [1440,390,320]){
  await p.getByRole('group',{name:'外观主题'}).getByRole('button',{name:'暗色',exact:true}).click();
  assert.equal(await p.locator('#main').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(17, 20, 22)','list backdrop uses the shared dark palette');
  assert.equal(await p.locator('.asset-row h2').first().evaluate(el=>getComputedStyle(el).color),'rgb(238, 234, 226)');
+ await auditContrast(p);
+ const title=p.locator('.ix-description a').first();
+ await title.focus();
+ await p.locator('.ix-point.lit').first().waitFor({state:'attached'});
+ assert.equal(await p.locator('.ix-point.lit').count(),1);
+ assert.ok(await p.locator('#ix-discover').evaluate(el=>el.getBoundingClientRect().bottom<=document.querySelector('#search-form').getBoundingClientRect().top));
+ const topic=p.getByRole('button',{name:/筛选主题：/});
+ await topic.press('ArrowDown');
+ await p.locator('#topic-filter-options').waitFor();
+ await p.keyboard.press('Escape');
+ assert.equal(await topic.evaluate(el=>document.activeElement===el),true);
  assert.ok((await p.locator('.asset-row-content').first().boundingBox()).width>=180,'text column must remain readable on mobile');
  assert.equal(await p.locator('.asset-row').first().getByText('业务实践',{exact:true}).count(),1);
  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
@@ -42,6 +55,21 @@ try{for(const width of [1440,390,320]){
  await p.locator('#inspector').getByRole('button',{name:'查看资产',exact:true}).waitFor();
  await p.keyboard.press('Escape');await p.waitForFunction(()=>document.querySelector('#inspector').hidden);
  await p.getByRole('button',{name:'列表',exact:true}).click();assert.equal(await p.locator('.asset-row').count(),36);
+ // A tag change followed by Enter must not send two requests or hide a failure.
+ await p.route('**/discovery-data?*',route=>route.abort(),{times:1});
+ await p.locator('#tag-filter').fill('业务实践');
+ await p.locator('#tag-filter').press('Enter');
+ const retry=p.getByRole('button',{name:'重试加载'});
+ await retry.waitFor({timeout:4000});
+ assert.equal(await p.locator('.asset-row').count(),36);
+ await retry.click();
+ await p.locator('.filter-chip').first().waitFor();
+ await p.locator('#tag-filter').fill('');
+ await p.getByRole('textbox',{name:'搜索公开资产'}).fill('no-match-'.repeat(20));
+ await p.getByRole('search').getByRole('button',{name:'搜索'}).click();
+ await p.locator('#empty-state').waitFor();
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'long query must fit');
+ await auditContrast(p);
  await p.getByRole('textbox',{name:'搜索公开资产'}).fill('场景资产 01');
  await p.getByRole('search').getByRole('button',{name:'搜索'}).click();
  await p.locator('#list-summary').getByText('1 条资产',{exact:false}).waitFor();

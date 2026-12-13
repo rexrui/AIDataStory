@@ -3,7 +3,8 @@ import { buildCatalog } from '/prototype/src/data.mjs';
 import { atlasBounds, atlasTopics, customTopicSlot } from '/prototype/src/atlas.mjs';
 import { initialState } from '/prototype/src/state.mjs';
 import { enhanceSelect } from '/prototype/src/compact-select.mjs';
-import { listHTML, inspectorHTML } from '/prototype/src/views.mjs';
+import {connectSky} from '/index-rail.mjs';
+import {escapeHTML as escape, inspectorHTML} from '/prototype/src/views.mjs';
 import { reveal } from '/prototype/src/motion.mjs';
 
 const $=id=>document.getElementById(id);
@@ -42,11 +43,78 @@ warning.textContent='暂时无法更新资产，当前仍显示上次成功加�
 const retry=document.createElement('button');
 retry.type='button';retry.className='secondary';retry.textContent='重试加载';
 feedback.append(warning,retry);resultsPanel.before(feedback);
-let loading=false,failed=false,retryAppend=false;
+let loading=false,failed=false,retryAppend=false,pendingQuery;
 retry.onclick=()=>{search.focus({preventScroll:true});void load(retryAppend);};
 if(['updated','title'].includes(incoming.get('sort')))sort.value=incoming.get('sort');
 for(const t of themes)topic.add(new Option(t.name,t.name));
 const typeControl=enhanceSelect(typeSelect),sortControl=enhanceSelect(sort),topicControl=enhanceSelect(topic);
+const empty=$('empty-state');
+const clear=empty.querySelector('[data-clear]');
+const defaultHint=empty.querySelector('p').textContent;
+const defaultTitle=empty.querySelector('h2').textContent;
+const emptyIcon=document.querySelector('.input-field .ix-icon').cloneNode(true);
+empty.querySelector('span').replaceChildren(emptyIcon);
+function showEmpty(q){
+ const unfiltered=!q.type&&!q.topic&&!q.text&&!q.tag;
+ const following=unfiltered&&incoming.get('feed')==='following';
+ const deleted=unfiltered&&onlyDeleted;
+ empty.querySelector('h2').textContent=following?'暂无关注动态':deleted?'没有已删除的资产':unfiltered?'这里还没有资产':defaultTitle;
+ empty.querySelector('p').textContent=following?'关注作者后，他们公开的资产会出现在这里。':deleted?'清除筛选，返回可见资产列表。':unfiltered?'有新资产时会显示在这里。':defaultHint;
+ emptyIcon.querySelector('use').setAttribute('href',following?'#ix-star':deleted?'#ix-deleted':'#ix-search');
+ clear.hidden=unfiltered&&!following&&!deleted;
+ clear.textContent=following?'浏览全部资产':'清除筛选';
+ clear.onclick=following?()=>location.assign('/discover?view='+state.view):reset;
+}
+const heading=$('ix-discover'), discovery=$('discovery');
+const toolbar=discovery.querySelector('.searchbar');
+const actions=discovery.querySelector('.context-actions');
+const sortWrap=discovery.querySelector('.list-sort-wrap');
+const tabs=discovery.querySelector('.feed-tabs');
+const viewSwitch=toolbar.querySelector('.view-switch');
+const filters=[topic.closest('label'),tag.closest('label')];
+connectSky($('asset-list'));
+
+// Reuse the actual form and menu triggers so both views share filter state.
+function layoutList(list){
+ if(list===discovery.classList.contains('ix-list'))return;
+ discovery.classList.toggle('ix-list',list);
+ heading.hidden=!list;
+ if(list){
+   viewSwitch.before(...filters,sortWrap);
+   if(tabs){
+     context.before(tabs);
+     for(const a of tabs.querySelectorAll('a')){
+       const url=new URL(a.href);url.searchParams.set('view','list');a.href=url;
+     }
+   }
+ }else{
+   actions.prepend(...filters);
+   $('list-panel').prepend(sortWrap);
+   if(tabs){
+     toolbar.after(tabs);
+     for(const a of tabs.querySelectorAll('a')){
+       const url=new URL(a.href);url.searchParams.delete('view');a.href=url;
+     }
+   }
+ }
+}
+function listRow(a,index){
+ const id=escape(a.id),kind=Object.keys(types).find(key=>types[key]===a.type);
+ const statusLabel=({deleted:'已删除',draft:'草稿',private:'私有',public:'公开',hidden:'已隐藏'})[a.visibility]??'';
+ const tags=a.tags.slice(1,4).map(t=>`<span>${escape(t)}</span>`).join('');
+ const label=escape(a.title);
+ return `<article class="asset-row ix-line ${a.visibility==='deleted'?'is-deleted':''} ${a.id===state.selectedId?'selected':''}" id="row-${id}" data-point="${index}">
+   <span class="ix-glyph"><svg class="ix-icon" aria-hidden="true"><use href="#ix-${kind}"/></svg></span>
+   <div class="asset-row-content ix-description">
+     <h2><a id="row-title-${id}" href="${escape(detail(a.id))}" title="${label}">${label}</a><small>${escape(a.type)}${a.subtype?'<span> · '+escape(a.subtype)+'</span>':''}</small></h2>
+     <p>${escape(a.description)}</p>
+   </div>
+   <div class="ix-topic"><span>${escape(a.topic)}</span><div>${tags}</div></div>
+   <div class="ix-author"><span>${escape(a.author)}</span><time>${escape(a.updated)}</time></div>
+   <span class="ix-state" data-state="${escape(a.visibility)}">${statusLabel}${a.mine&&a.visibility!=='deleted'?' · 我的':''}</span>
+   <button type="button" class="ix-action" data-locate="${id}" title="在星图定位" aria-label="在星图定位" aria-describedby="row-title-${id}"><svg class="ix-icon" aria-hidden="true"><use href="#ix-locate"/></svg></button>
+ </article>`;
+}
 function save(){
  const q=state.query,url=new URL(location.href);
  for(const [key,value] of Object.entries({q:q.text,tag:q.tag,type:q.type+(q.subtype?':'+q.subtype:''),topic:q.topic,view:state.view,sort:sort.value==='relevance'?'':sort.value})){if(value)url.searchParams.set(key,value);else url.searchParams.delete(key);}
@@ -64,12 +132,12 @@ function showStatus(){
  resultsPanel.setAttribute('aria-busy',String(loading));
  feedback.hidden=!failed;
  const summary=$('list-summary');
- if(summary)summary.textContent=loading?'正在查找…':`${total} 条资产${state.query.topic?' · '+state.query.topic:''} · 选择一条开始探索`;
+ if(summary)summary.textContent=loading?'正在查找…':`${total} 条资产${next?'，已载入 '+assets.length+' 条':''}`;
  $('more-points').disabled=loading||failed;$('more-results').disabled=loading||failed;
 }
 function showFilters(){
  const {type,subtype,topic,text,tag}=state.query;
- const all=document.createElement('span');all.className='chip';all.textContent=onlyDeleted?'已删除 · 仅管理员':mixed?'公开 + 我的资产':'全部公开资产';
+ const all=document.createElement('span');all.className='chip';all.textContent=onlyDeleted?'已删除 · 仅管理员':mixed?'公开 + 我的资产':incoming.get('feed')==='following'?'关注作者的公开资产':'全部公开资产';
  const controls=[['类型',subtype||type,{type:'',subtype:''}],['主题',topic,{topic:''}],['关键词',text,{text:''}],['标签',tag,{tag:''}]];
  context.replaceChildren(all,...controls.filter(([,value])=>value).map(([label,value,patch])=>{
   const button=document.createElement('button');
@@ -84,10 +152,12 @@ function render({fit=false}={}){
  const visibleThemes=themes.filter(t=>t.id!=='__unassigned'||results.some(a=>a.topic===t.name)||q.topic===t.name);
  const themesInView=atlasTopics(visibleThemes,results,{browse:!onlyDeleted&&!q.text&&!q.type&&!q.tag,topic:q.topic});
  const map=state.view==='graph'&&(results.length>0||themesInView.length>0);
+ layoutList(state.view==='list');
  $('discovery').classList.toggle('graph-mode',map);
  $('graph-panel').hidden=!map;
  $('list-panel').hidden=state.view!=='list'||!results.length;
- $('empty-state').hidden=map||results.length>0;
+ empty.hidden=map||results.length>0;
+ if(!empty.hidden)showEmpty(q);
  $('graph-view').setAttribute('aria-pressed',String(state.view==='graph'));
  $('list-view').setAttribute('aria-pressed',String(state.view==='list'));
  $('more-points').hidden=!next;
@@ -113,19 +183,17 @@ function render({fit=false}={}){
  if(state.view==='list'){
   if(selected)limit=Math.max(limit,results.indexOf(selected)+1);
   const visible=results.slice(0,limit);
-  $('asset-list').innerHTML=clean(listHTML(visible,state.selectedId));
-  $('asset-list').querySelectorAll('.asset-symbol').forEach((symbol,i)=>{
-   const type=visible[i].type==='AI App'?'App':visible[i].type;
-   if(!['Prompt','Skill','Tool','Agent','App'].includes(type))return;
-   const icon=document.createElement('img');icon.src='/atlas-media/'+type+'.png';icon.alt='';icon.width=30;icon.height=30;symbol.replaceChildren(icon);
-  });
+  $('asset-list').innerHTML=visible.map(listRow).join('');
   $('more-results').hidden=limit>=results.length&&!next;
  }
 }
 async function load(append=false){
- request?.abort();const active=new AbortController();request=active;
  const query=new URLSearchParams(location.search);
  if(append&&next)query.set('cursor',next);
+ // A tag field can emit change and implicit form submission on the same Enter.
+ if(loading&&pendingQuery===query.toString())return;
+ pendingQuery=query.toString();
+ request?.abort();const active=new AbortController();request=active;
  retryAppend=append;loading=true;failed=false;showStatus();
  try{
   const response=await fetch('/discovery-data?'+query,{signal:active.signal});
@@ -173,7 +241,6 @@ typeSelect.onchange=()=>{const [type,subtype='']=typeSelect.value.split(':');cha
 topic.onchange=()=>change({topic:topic.value,text:search.value.trim()});
 sort.onchange=()=>{limit=24;save();void load();};
 $('reset-query').onclick=reset;
-document.querySelector('[data-clear]').onclick=reset;
 $('graph-view').onclick=()=>setView('graph');$('list-view').onclick=()=>setView('list');
 $('more-results').onclick=()=>{limit+=24;if(limit>assets.length&&next)void load(true);else render();};
 $('more-points').onclick=()=>{if(next)void load(true);};
