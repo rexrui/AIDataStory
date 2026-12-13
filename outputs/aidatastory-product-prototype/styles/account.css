@@ -1,0 +1,50 @@
+.asset-author{color:#284d79;text-decoration:underline;text-underline-offset:3px}
+.account-hero{display:grid;grid-template-columns:auto minmax(0,1fr);gap:clamp(13px,3vw,30px);align-items:center;padding:clamp(18px,4vw,42px);border-left:4px solid #334b71}
+.account-hero .wb-lead,.account-profile-card p{white-space:pre-wrap}
+.account-meta{font-size:13px;color:var(--muted);margin:0}
+.account-monogram{display:grid;place-items:center;width:clamp(46px,7vw,84px);aspect-ratio:1;background:#eaf0f8;border:1px solid #cfdbea;color:#283e61;border-radius:12px;font:650 clamp(22px,4vw,40px)/1 "Songti SC",serif}
+.account-owner{margin:16px 0}
+.account-owner a,.account-content>a{display:inline-flex;align-items:center;color:#284d79}
+.account-assets{margin-top:25px}
+.account-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 20px}
+.account-grid article,.account-feature{min-width:0;padding:14px 0;border-top:1px solid var(--wb-rule)}
+.account-feature{padding:16px 20px;background:#f5f8fd}
+.account-assets h3{margin:6px 0;font-size:17px}
+.account-assets article p{color:var(--muted);font-size:14px;margin-bottom:5px}
+.account-assets small{color:var(--muted)}
+.account-more summary{cursor:pointer;color:#284d79;margin:12px 0}
+.account-settings{display:grid;grid-template-columns:minmax(155px,205px) minmax(0,1fr);gap:20px;align-items:start}
+.account-sections{display:grid;gap:4px;padding:8px}
+.account-sections a{min-height:42px;padding:8px 10px;border-radius:6px;color:#425870;font-size:14px}
+.account-sections a[aria-current]{background:#eaf0f8;color:#192d4d;font-weight:650}
+.account-content{padding:clamp(16px,3vw,28px)}
+.account-content>p,.account-content dd{color:var(--muted)}
+.account-form{max-width:560px}
+.account-rules{margin:0 0 20px}
+.account-rules dt{font-weight:650}
+.account-rules dd{margin:0 0 10px}
+.account-check{display:flex;align-items:center;gap:8px;margin:0 0 14px;font-size:14px}
+.account-check input{width:17px;height:17px;accent-color:#283e61}
+.account-created{margin:15px 0 0}
+.account-grant{display:flex;justify-content:space-between;align-items:center;gap:10px;border-top:1px solid var(--wb-rule);padding:12px 0}
+.account-grant button{white-space:nowrap}
+.account-profile-card{display:flex;align-items:center;gap:14px;padding:14px;border:1px solid var(--wb-rule);border-radius:8px;margin-bottom:15px}
+.account-profile-card p{margin:0;color:var(--muted)}
+.account-dialog form button{width:auto;margin:0}
+.social-panel{border-top:1px solid var(--line);padding:22px 0 0;margin-top:24px}
+.social-panel h2{margin:22px 0 9px}
+.social-panel h2 small{color:var(--muted);font-size:14px}
+.social-comment{border-top:1px solid var(--line);padding:12px 0;overflow-wrap:anywhere}
+.social-comment p{white-space:pre-wrap;margin:4px 0 8px}
+.social-comment button{font-size:13px;min-height:36px;padding:4px 10px}
+.social-panel form{max-width:630px;margin-top:18px}
+#social-report{max-height:calc(100svh - 24px);overflow:auto}
+#social-report .wb-actions button{flex:1 1 125px;width:auto;margin:0}
+@media(max-width:760px){.account-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){
+ .account-settings,.account-grid{grid-template-columns:minmax(0,1fr)}
+ .account-settings{gap:12px}
+ .account-sections{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .account-sections a{padding-inline:8px}
+ .account-grant{align-items:flex-start;flex-direction:column}
+}

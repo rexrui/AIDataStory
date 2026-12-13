@@ -1,0 +1,378 @@
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
+import formbody from '@fastify/formbody';
+import multipart from '@fastify/multipart';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { Db } from './db.js';
+import { checkPassword, csrfFor, equalHex, hashPassword, sessionToken, setSessionCookie } from './identity/security.js';
+import { identityStore, topics } from './identity/store.js';
+import { authForm, esc, page, settingsForm } from './identity/views.js';
+import { assetStore } from './assets/store.js';
+import {workspace} from './assets/workspace.js';
+import { contentFrom, field as assetField, isType, uuid, validate, type AssetType } from './assets/model.js';
+import { attachmentFor, locateAttachment, diskAttachments, parseAssetForm, type AttachmentStorage } from './assets/files.js';
+import { assetDetail, assetList, assetPreview, editor } from './assets/views.js';
+import { prototypeDiscovery, discoveryData, registerPrototypeAssets } from './assets/prototype.js';
+import { BadQuery, changeTopic, choices, discover, filters, readTopics } from './discovery/store.js';
+import { topicManager } from './discovery/topic-views.js';
+import { community } from './community/routes.js';
+import { machine, machineError } from './machine/routes.js';
+import {assist,splitTags} from './assets/assist.js';
+import { accountRoutes } from './identity/account.js';
+import {attachmentPreviews,documentCsp} from './assets/preview-routes.js';
+
+type Form=Record<string,string|string[]>;
+const field=(form:Form,key:string)=>typeof form[key]==='string'?form[key]:'';
+const send=(reply:FastifyReply,body:string,code=200)=>reply.code(code).type('text/html; charset=utf-8').send(body);
+const emailPattern=/^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustProxy=false,attachmentDir,attachmentStorage,officePreviewDir}:{origin:string;additionalOrigins?:readonly string[];marketingDir?:string;trustProxy?:string|false;attachmentDir?:string;attachmentStorage?:AttachmentStorage;officePreviewDir?:string}) {
+  const app=Fastify({bodyLimit:8192,logger:false,trustProxy,requestTimeout:15000});
+  const postOrigins=new Set([origin,...additionalOrigins]);
+  // The local preview is reachable through both exact loopback names.
+  // Keep scheme/port exact; never apply this exception to public origins.
+  const previewOrigin=new URL(origin);
+  if(previewOrigin.protocol==='http:'&&['localhost','127.0.0.1'].includes(previewOrigin.hostname)){
+    const alias=new URL(origin);alias.hostname=previewOrigin.hostname==='localhost'?'127.0.0.1':'localhost';
+    postOrigins.add(alias.origin);
+  }
+  const store=identityStore(db),assets=assetStore(db),secure=new URL(origin).protocol==='https:';
+  const files=attachmentStorage??(attachmentDir?diskAttachments(attachmentDir):undefined);
+  const attempts=new Map<string,{count:number;until:number}>();
+  let hashes=0;
+  app.register(formbody);
+  app.register(multipart,{limits:{fileSize:5*1024*1024,files:1}});
+  app.addHook('onRequest',async (req,reply)=>{
+    reply.headers({'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'same-origin','content-security-policy':"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"});
+    if(req.url.startsWith('/workspace'))reply.header('content-security-policy',"default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    if(req.url.startsWith('/api/v1/')&&!['GET','HEAD'].includes(req.method))return machineError(req,reply,'ASSET_NOT_FOUND');
+    if(req.method==='POST' && (!req.headers.origin || !postOrigins.has(req.headers.origin))) return send(reply,page('请求来源不符','<p>请重新打开本站登录页后再提交。</p><a href="/login">返回登录</a>'),403);
+  });
+  app.setNotFoundHandler((req,reply)=>req.url.startsWith('/api/v1/')?machineError(req,reply,'ASSET_NOT_FOUND'):reply.code(404).send());
+  app.setErrorHandler((error,req,reply)=>{
+    const status=(error as {statusCode?:number}).statusCode;
+    if(req.url.startsWith('/api/v1/'))return machineError(req,reply,status&&status<500?'INVALID_ARGUMENT':'INTERNAL_ERROR');
+    if(status && status>=400 && status<500) return send(reply,page('请求无效','<p>请返回后重试。</p>'),status);
+    process.stderr.write('AIDataStory request failed.\n');
+    return send(reply,page('暂时无法处理','<p>请稍后重试。</p>'),500);
+  });
+  const context=async(req:FastifyRequest)=>{
+    const token=sessionToken(req.headers.cookie);
+    return {token,actor:await store.actor(token),csrf:token?csrfFor(token):''};
+  };
+  assist(app,db,context);
+  app.get('/studio-assist.mjs',async(_r,p)=>p.type('text/javascript').send(await readFile(new URL('../../web/studio-assist.mjs',import.meta.url))));
+  const social=community(db,app,context);
+  machine(db,app,context,files);
+  const cleanup=setInterval(()=>{void store.cleanup().catch(()=>process.stderr.write('Session cleanup failed.\n'));},3600_000);
+  cleanup.unref(); app.addHook('onClose',async()=>clearInterval(cleanup));
+  function allowAuth(ip:string) {
+    const now=Date.now();
+    if(hashes>=2) return false;
+    if(attempts.size>=2048) for(const [key,v] of attempts) if(v.until<=now) attempts.delete(key);
+    if(!attempts.has(ip) && attempts.size>=2048) return false;
+    const prior=attempts.get(ip),bucket=prior && prior.until>now?prior:{count:0,until:now+60_000};
+    if(bucket.count>=12) return false;
+    bucket.count++; attempts.set(ip,bucket); return true;
+  }
+  accountRoutes(db,app,context,secure,ip=>{if(!allowAuth(ip))return null;hashes++;return ()=>{hashes--;};});
+  app.get('/healthz',async()=>({status:'ok'}));
+  for(const file of ['atlas.css','atlas.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
+  for(const file of ['document-editor.mjs','attachment-viewer.mjs','document-worker.mjs'])app.get('/'+file,async(_r,p)=>p.type('text/javascript').send(await readFile(new URL('../../web/vendor/'+file,import.meta.url))));
+  for(const name of ['orbit','Agent','App','Prompt','Skill','Tool','draft','private','public'])app.get('/atlas-media/'+name+'.png',async(_r,p)=>p.type('image/png').send(await readFile(new URL('../../web/atlas-media/'+name+'.png',import.meta.url))));
+  app.get('/identity.css',async(_req,reply)=>reply.type('text/css; charset=utf-8').send(await readFile(new URL('../../web/product-shell.css',import.meta.url))));
+  app.get('/asset-copy.mjs',async(_req,reply)=>reply.type('text/javascript').send(await readFile(new URL('../../web/asset-copy.mjs',import.meta.url))));
+  app.get('/',async(_req,reply)=>{
+    if(!marketingDir) return reply.redirect('/discover');
+    reply.header('content-security-policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    return send(reply,await readFile(join(marketingDir,'index.html'),'utf8'));
+  });
+  app.get('/galaxy.js',async(_req,reply)=>marketingDir?reply.type('text/javascript').send(await readFile(join(marketingDir,'galaxy.js'))):reply.code(404).send());
+  registerPrototypeAssets(app);
+  async function discoveryResult(req:FastifyRequest,actor:Awaited<ReturnType<typeof store.actor>>){
+    const raw=req.query as Record<string,string>, all=await readTopics(db);
+    const following=raw.feed==='following',mixed=!!actor&&!following;
+    if(mixed)all.push({id:'__unassigned',name:'未分类',slot:20});
+    const [label,sub='']=(typeof raw.type==='string'?raw.type:'').split(':');
+    const type=({'Prompt':'prompt','Skill':'skill','Tool':'tool','Agent':'agent','AI App':'ai_app'} as Record<string,string>)[label]??'';
+    const subtype=({'MCP Server':'mcp_server',API:'api',CLI:'cli','插件':'plugin','其他':'other'} as Record<string,string>)[sub]??'';
+    const f=filters({q:raw.q,type,subtype,tag:raw.tag,topic_id:all.find(t=>t.name===raw.topic)?.id,sort:raw.sort==='title'?'title':raw.sort==='updated'?'updated':'recommended',cursor:raw.cursor},300,300);
+    if(following&&!actor)throw new BadQuery();
+    const canRecover=mixed&&actor?.role==='admin',onlyDeleted=canRecover&&raw.deleted==='1';
+    const found=await discover(db,f,{viewer:mixed?actor?.id:undefined,following:following?actor?.id:undefined,interests:actor?.interests,deleted:canRecover?(onlyDeleted?'only':'include'):undefined});
+    return {...found,topics:all,mixed,canRecover,onlyDeleted};
+  }
+  app.get('/discovery-data',async(req,reply)=>{
+    try{const found=await discoveryResult(req,(await context(req)).actor);return {...found,items:discoveryData(found.items)};}
+    catch(error){if(error instanceof BadQuery)return reply.code(400).send({error:'INVALID_QUERY'});throw error;}
+  });
+  app.get('/discover',async(req,reply)=>{
+    const {actor,csrf}=await context(req);
+    let found;
+    try{found=await discoveryResult(req,actor);}catch(error){if(error instanceof BadQuery)return send(reply,page('筛选条件无效','<a href="/discover">清除筛选并返回发现</a>',actor,csrf),400);throw error;}
+    reply.header('content-security-policy',"default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    const rows=found.items.map(a=>({...a,version:0,working_status:'draft' as const,working_revision_id:a.revision,published_revision_id:a.revision,hidden_at:null}));
+    const tabs=actor?`<div class="feed-tabs"><a href="/discover" class="secondary"${found.mixed?' aria-current="page"':''}>全部可见资产</a> <a href="/discover?feed=following" class="secondary"${!found.mixed?' aria-current="page"':''}>关注动态</a></div>`:'';
+    const fallback=`<ul class="asset-list">${found.items.map(a=>`<li><a href="${a.mine||a.visibility==='deleted'?'/workspace/':'/assets/'}${a.id}${a.visibility==='deleted'?'?read=1':''}">${esc(a.content.title||'未命名资产')}</a>${a.visibility==='deleted'?' · 已删除':''}</li>`).join('')}</ul>`;
+    const restored=(req.query as {restored?:string}).restored;
+    const notice=found.canRecover&&['draft','private','public'].includes(restored??'')?`<p class="atlas-recovery-notice" role="status">资产已恢复为${restored==='public'?'公开':restored==='private'?'私有':'草稿'}，原所有者不变。</p>`:'';
+    const markup=(await prototypeDiscovery(discoveryData(found.items),found.mixed?fallback:assetList(rows,false),found.topics,found.total,found.next_cursor,found.mixed,found.canRecover,found.onlyDeleted)).replace('<div class="contextbar">',tabs+notice+'<div class="contextbar">');
+    return send(reply,page('发现',markup,actor,csrf,'<script type="module" src="/product-discovery.mjs"></script>','discovery'));
+  });
+  for(const kind of ['register','login'] as const) {
+    const title=kind==='register'?'注册':'登录';
+    app.get(`/${kind}`,async(req,reply)=> (await context(req)).actor?reply.redirect('/settings'):send(reply,page(title,authForm(kind))));
+    app.post<{Body:Form}>(`/${kind}`,async(req,reply)=>{
+      const fail=(message:string,code:number)=>send(reply,page(title,authForm(kind,message)),code);
+      if(!req.headers['content-type']?.startsWith('application/x-www-form-urlencoded')) return fail('请从网页表单提交。',415);
+      const form=req.body??{};
+      const email=field(form,'email').trim().toLowerCase(),password=field(form,'password'),nickname=field(form,'nickname').trim();
+      if(!emailPattern.test(email)||email.length>254||!password) return fail('请填写有效邮箱和密码。',400);
+      if(kind==='register' && (!nickname||nickname.length>40)) return fail('请填写昵称。',400);
+      if(!allowAuth(req.ip)) return fail('请求过于频繁，请稍后重试。',429);
+      hashes++;
+      try {
+        if(kind==='register') {
+          const token=await store.register(email,nickname,await hashPassword(password));
+          if(!token) return fail('无法创建账号。已有账号请登录。',409);
+          return reply.header('set-cookie',setSessionCookie(token,secure)).redirect('/settings',303);
+        }
+        const account=await store.credential(email);
+        if(!await checkPassword(password,account?.password_hash)||!account) return fail('邮箱或密码不正确。',401);
+        const token=await store.issue(account.id,sessionToken(req.headers.cookie));
+        return reply.header('set-cookie',setSessionCookie(token,secure)).redirect('/discover',303);
+      } finally { hashes--; }
+    });
+  }
+  app.get('/settings',async(req,reply)=>{
+    const {actor,csrf}=await context(req);
+    if(!actor) return reply.redirect('/login');
+    return send(reply,page('个人设置','<p><a href="/settings/security">账号安全与恢复</a> · <a href="/settings/tokens">CLI 授权</a></p>'+settingsForm(actor,csrf,(req.query as {saved?:string}).saved==='1','',choices(await readTopics(db))),actor,csrf));
+  });
+  app.post<{Body:Form}>('/settings',async(req,reply)=>{
+    const {actor,csrf}=await context(req);
+    if(!actor) return reply.redirect('/login',303);
+    const form=req.body??{};
+    if(!equalHex(field(form,'csrf'),csrf)) return send(reply,page('请求无效','<p>请重新打开设置页。</p>',actor,csrf),403);
+    const nickname=form.nickname===undefined?actor.nickname:field(form,'nickname').trim(),bio=form.bio===undefined?actor.bio:field(form,'bio').trim();
+    const interests=[...new Set([form.interests??[]].flat())];
+    const available=choices(await readTopics(db));
+    if(!nickname||nickname.length>40||bio.length>300||interests.some(id=>!available.some(([valid])=>id===valid))) return send(reply,page('个人设置',settingsForm(actor,csrf,false,'请检查资料和兴趣。',available),actor,csrf),400);
+    await store.save(actor.id,nickname,bio,interests);
+    return reply.redirect('/settings?saved=1',303);
+  });
+  app.post<{Body:Form}>('/logout',async(req,reply)=>{
+    const {actor,token,csrf}=await context(req);
+    if(actor && !equalHex(field(req.body??{},'csrf'),csrf)) return send(reply,page('请求无效','<p>请重新打开页面。</p>',actor,csrf),403);
+    await store.revoke(token);
+    return reply.header('set-cookie',setSessionCookie('',secure)).redirect('/discover',303);
+  });
+  app.get('/admin/topics',async(req,reply)=>{
+    const {actor,csrf}=await context(req);
+    if(!actor) return send(reply,page('请先登录','<p>此入口仅供系统管理员使用。</p>'),401);
+    if(actor.role!=='admin') return send(reply,page('无访问权限','<p>仅系统管理员可查看主题管理。</p>',actor,csrf),403);
+    const saved=(req.query as {saved?:string}).saved;
+    const notice=saved==='add'?'已新增主题。':saved==='rename'?'已保存主题名称。':saved==='remove'?'已移除主题。':'';
+    return send(reply,page('主题管理',topicManager(await readTopics(db),csrf,notice),actor,csrf));
+  });
+  app.post<{Body:Form}>('/admin/topics',async(req,reply)=>{
+    const {actor,csrf}=await context(req),form=req.body??{};
+    if(!actor||actor.role!=='admin'||!equalHex(field(form,'csrf'),csrf))return reply.code(403).send();
+    const action=field(form,'action'),id=field(form,'id'),name=field(form,'name').trim();
+    const showError=async(message:string,code:number)=>send(reply,page('主题管理',topicManager(await readTopics(db),csrf,'',message),actor,csrf),code);
+    if(!['add','rename','remove'].includes(action)||(action!=='remove'&&(!name||name.length>20)))return showError('请输入 1–20 个字符的主题名称。',400);
+    if(action==='remove'&&(await readTopics(db)).some(t=>t.id===id&&t.slot<5))return showError('前五个固定主题不可移除。',409);
+    try{if(await changeTopic(db,action,id,name))return reply.redirect('/admin/topics?saved='+action,303);}
+    catch(error){
+      const code=(error as {code?:string}).code;
+      if(code==='23505')return showError('主题名称已存在，请换一个名称。',409);
+      if(!['23001','23503'].includes(code??''))throw error;
+    }
+    return showError(action==='add'?'无法新增主题：名称重复或已达到 20 个。':action==='remove'?'无法移除主题：该主题不存在，或仍被资产使用。':'该主题不存在，请刷新后重试。',409);
+  });
+
+  // ---- 资产路由 ----
+  let uploadSlots=0;
+  const notFound=(reply:FastifyReply)=>send(reply,page('未找到','<p>资产或附件不存在，或不可访问。</p>'),404);
+  async function editable(actor:NonNullable<Awaited<ReturnType<typeof store.actor>>>,id:string){
+    if(!uuid.test(id))return;
+    return (await assets.owned(actor.id,id))[0]??(actor.role==='admin'?await assets.deleted(id):undefined);
+  }
+  async function writeAsset(req:FastifyRequest,reply:FastifyReply,id?:string){
+    const {actor,csrf}=await context(req);
+    if(!actor) return reply.redirect('/login',303);
+    const current=id?await editable(actor,id):undefined;
+    if(id&&!current) return notFound(reply);
+    const multipartRequest=req.isMultipart();
+    if(multipartRequest && (!files||uploadSlots>=2)) return reply.code(files?429:415).send();
+    if(multipartRequest) uploadSlots++;
+    try {
+      const {form,upload}=await parseAssetForm(req);
+      if(!equalHex(assetField(form,'csrf'),csrf)) return send(reply,page('请求无效','<p>请重新打开页面。</p>',actor,csrf),403);
+      const type=current?.type??assetField(form,'type');
+      if(!isType(type)) return send(reply,page('请选择资产类型',''),400);
+      const available=choices(await readTopics(db));
+      const action=assetField(form,'action')||(Object.hasOwn(form,'visibility')?'save':'save-draft');
+      const recovery=Boolean(current?.deleted_at);
+      if(action==='restore'&&!recovery)return notFound(reply);
+      if(!(recovery?['restore','preview','resume']:['save','save-draft','preview','resume','publish','withdraw','delete']).includes(action)||(!current&&['withdraw','delete'].includes(action))) return send(reply,page('操作无效',''),400);
+      const expected=Number(assetField(form,'version'));
+      const conflict=()=>send(reply,page('版本冲突','<p>资产已被修改，请回到编辑器重新载入。</p><p><a href="/workspace">返回我的资产</a></p>',actor,csrf),409);
+      if(current&&expected!==current.version) return conflict();
+      if(action==='delete'&&current)return reply.redirect('/workspace/'+current.id+'/delete',303);
+      if(current&&action==='withdraw') {
+        const target=assetField(form,'target')==='private'?'private':'draft';
+        if(action==='withdraw'&&target==='private'&&validate(type,current.content,true,available)) return send(reply,page('请先补齐私有稿','<p>可以先撤回为草稿，或补齐当前工作稿再转为私有。</p>',actor,csrf),400);
+        if(!await assets.removePublic(actor.id,current.id,expected,action,target)) return conflict();
+        return reply.redirect('/workspace/'+current.id,303);
+      }
+      const selected=assetField(form,'visibility');
+      if(Object.hasOwn(form,'visibility')&&!['draft','private','public'].includes(selected)&&!(recovery&&!selected))return send(reply,page('状态无效','<p>请重新选择资产状态。</p>'),400);
+      const status=(selected|| (action!=='save-draft'?assetField(form,'saveStatus'):''))==='private'?'private':'draft';
+      const publish=action==='publish'||(['save','restore'].includes(action)&&selected==='public');
+      const unpublish=action==='save'&&Boolean(selected)&&!publish&&!!current?.published_revision_id;
+      const assetId=current?.id??randomUUID();
+      const checkedFile=upload?attachmentFor(type,upload):undefined;
+      const pathTopic=available.some(([topic])=>topic===assetField(form,'topic'))?assetField(form,'topic'):'';
+      const file=checkedFile&&upload?locateAttachment(checkedFile,pathTopic,type,assetId,upload.bytes,assetField(form,'attachmentAccess')==='private'):checkedFile;
+      const removeAttachment=assetField(form,'removeAttachment')==='1';
+      const content=contentFrom(type,form,file??(removeAttachment?undefined:current?.content.attachment),action==='resume'||action==='preview');
+      const visibility=recovery&&!selected?'':selected==='public'?'public':status;
+      const reselect=!!upload||assetField(form,'reselect')==='1';
+      const render=(error:string,code:number)=>send(reply,page(current?'编辑资产':'新建资产',editor({type,content,csrf,current,error,canUpload:!!files,reselect,removeAttachment,saveStatus:visibility,available}),actor,csrf),code);
+      if(action==='resume')return render('',200);
+      if(upload&&!file) return render('附件类型、内容或大小不符合要求。',400);
+      if(action==='restore'&&!selected)return render('请选择要恢复为草稿、私有还是公开。',400);
+      const error=action==='preview'?'':validate(type,content,publish||(!selected&&status==='private'),available);
+      if(error) return render(error,400);
+      if(action==='preview') return send(reply,page('资产预览',assetPreview({type,content,csrf,current,available,visibility,removeAttachment,reselect,values:form}),actor,csrf),200);
+      if(publish&&Object.values(content).some(v=>typeof v==='string'&&/(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_|github_pat_|sk-[A-Za-z0-9]{8})[A-Za-z0-9_-]{16,}|\bAKIA[A-Z0-9]{16}\b)/.test(v)))return render('检测到疑似私钥或访问凭证，请移除敏感内容后再公开。',400);
+      if(content.tags){const names=splitTags(content.tags),prev=splitTags(current?.content.tags||'').map(x=>x.toLowerCase());
+        if(names.some(x=>x.length>40))return render('每个标签最多 40 个字符。',400);
+        const known=(await db.query<{key:string,name:string,active:boolean}>('SELECT key,name,active FROM editor_tags WHERE key=ANY($1::text[])',[names.map(x=>x.toLowerCase())])).rows;
+        if(names.some(n=>known.some(t=>t.key===n.toLowerCase()&&!t.active)&&!prev.includes(n.toLowerCase())))return render('该标签已停用，请重新选择。',400);
+        content.tags=names.map(n=>known.find(t=>t.key===n.toLowerCase())?.name||n).join(', ');
+      }
+      if(current?.hidden_at&&publish) return render('已隐藏的资产不能直接重新公开。',409);
+      let committed=false,persisted=false;
+      try {
+        if(upload&&file&&files){await files.write(file,upload);persisted=true;}
+        const feedback=req.headers.accept?.includes('text/html')?'?saved='+(publish?'published':status)+(unpublish?'&withdrawn=1':''):'';
+        if(current){if(!await assets.update(actor.id,current.id,expected,content,status,publish,unpublish,recovery))return conflict();committed=true;return reply.redirect(recovery?'/discover?view=list&restored='+encodeURIComponent(publish?'public':status):'/workspace/'+current.id+feedback,303);}
+        const created=await assets.create(actor.id,type,content,status,publish,assetId);committed=true;
+        return reply.redirect('/workspace/'+created+feedback,303);
+      } catch(error){if((error as {code?:string}).code==='23503')return render('主题已变更，请重新选择。',409);throw error;}
+      finally {if(persisted&&!committed&&file&&files) await files.remove(file);}
+    } finally {if(multipartRequest) uploadSlots--;}
+  }
+
+  app.get('/workspace',async(req,reply)=>{
+    const {actor,csrf}=await context(req);
+    if(!actor) return reply.redirect('/login');
+    const query=req.query as {q?:string;status?:string};
+    const q=typeof query.q==='string'?query.q.trim().slice(0,100):'';
+    const statuses=[['','全部状态'],['public','公开'],['private','私有'],['draft','草稿'],['hidden','已隐藏']];
+    if(actor.role==='admin')statuses.push(['deleted','已删除']);
+    const status=statuses.some(([v])=>query.status===v)?query.status??'':'';
+    const extras=req.query as {type?:string;sort?:string;removed?:string};
+    const type=extras.type&&isType(extras.type)?extras.type:'',sort=['name','old'].includes(extras.sort||'')?extras.sort!:'recent';
+    const list=await assets.owned(actor.id,undefined,{q,status,type,sort,includeDeleted:actor.role==='admin'});
+    return send(reply,page('我的资产',workspace(list,{q,status,type,sort},statuses,csrf,extras.removed==='1'),actor,csrf,'<script type="module" src="/atlas.mjs"></script>','library'));
+  });
+  app.post('/workspace/capture',{bodyLimit:52000},async(req,reply)=>{
+    const {actor,csrf}=await context(req);if(!actor)return reply.redirect('/login',303);
+    const form=req.body as Form;if(!equalHex(field(form,'csrf'),csrf))return reply.code(403).send();
+    const note=field(form,'note').trim(),type=field(form,'type');if(!isType(type)||!note||note.length>4000)return reply.code(400).send();
+    const draft=editor({type,content:contentFrom(type,{}),csrf,canUpload:!!files,available:choices(await readTopics(db))});
+    const filled=draft.replace(/(<textarea id="quick-text"[^>]*>)(<\/textarea>)/,(_m,start,end)=>start+'\n'+esc(note)+end);
+    return send(reply,page('新建资产',filled+'<template id="atlas-transfer"></template>',actor,csrf));
+  });
+  app.get('/workspace/new',async(req,reply)=>{
+    const {actor,csrf}=await context(req);
+    if(!actor) return reply.redirect('/login');
+    const type=(req.query as {type?:string}).type;
+    const assetType:AssetType=type&&isType(type)?type:'prompt';
+    return send(reply,page('新建资产',editor({type:assetType,content:contentFrom(assetType,{}),csrf,canUpload:!!files,available:choices(await readTopics(db))}),actor,csrf));
+  });
+  app.post('/workspace/new',{bodyLimit:768*1024},(req,reply)=>writeAsset(req,reply));
+  app.get('/workspace/:id',async(req,reply)=>{
+    const {actor,csrf}=await context(req);
+    if(!actor) return reply.redirect('/login');
+    const {id}=req.params as {id:string};
+    if(!uuid.test(id)) return notFound(reply);
+    const current=await editable(actor,id);
+    if(!current) return send(reply,page('未找到','<p>资产不存在或已被删除。</p>',actor,csrf),404);
+    const {saved,withdrawn,read,from}=req.query as {saved?:string;withdrawn?:string;read?:string;from?:string};
+    if(!current.deleted_at&&read==='1'){
+      const endpoint='/workspace/'+id;
+      const attachment=current.content.attachment?endpoint+'/files/'+current.content.attachment.id:undefined;
+      const back=typeof from==='string'&&/^\/(?:discover|workspace)(?:\?[^\r\n]{0,1000})?$/.test(from)?esc(from):'/workspace';
+      return send(reply,page('资产详情','<a class="editor-back" href="'+back+'">← 返回资产列表</a><div class="reading-bar"><p>只读预览 · 当前工作版本</p><a class="secondary" href="'+endpoint+'">编辑资产</a></div>'+assetDetail(current.type,current.content,attachment,undefined,undefined,choices(await readTopics(db)).find(([k])=>k===current.content.topic)?.[1]),actor,csrf));
+    }
+    if(current.deleted_at&&read==='1'){
+      const endpoint='/workspace/'+id,back=typeof from==='string'&&/^\/(?:discover|workspace)(?:\?[^\r\n]{0,1000})?$/.test(from)?esc(from):'/discover?deleted=1';
+      const file=current.content.attachment?endpoint+'/files/'+current.content.attachment.id:undefined;
+      return send(reply,page('资产详情',`<div class="asset-studio asset-reading"><a class="editor-back" href="${back}">← 返回资产列表</a><div class="reading-bar"><div><p class="eyebrow">仅管理员可见</p><p class="reading-notice">已删除</p><p>所有者：${esc(current.author??'')}</p></div><a class="secondary studio-button" href="${endpoint}">编辑资产</a></div>`+assetDetail(current.type,current.content,file,undefined,undefined,current.topic_name??undefined)+'</div>',actor,csrf));
+    }
+    const notice=saved==='published'&&current.published_revision_id===current.working_revision_id&&!current.hidden_at?'资产已公开，可通过公开版链接查看。':saved===current.working_status?`已保存${saved==='private'?'私有工作稿':'草稿'}。${current.published_revision_id?'当前公开版本没有改变。':withdrawn==='1'?'旧公开版本已下架。':''}`:'';
+    return send(reply,page('编辑资产',editor({type:current.type,content:current.content,csrf,current,notice,canUpload:!!files,available:choices(await readTopics(db))}),actor,csrf));
+  });
+  app.post<{Params:{id:string}}>('/workspace/:id',{bodyLimit:768*1024},(req,reply)=>writeAsset(req,reply,req.params.id));
+  app.get('/workspace/:id/delete',async(req,reply)=>{
+    const {actor,csrf}=await context(req);
+    if(!actor)return reply.redirect('/login');
+    const {id}=req.params as {id:string};
+    const item=uuid.test(id)?(await assets.owned(actor.id,id))[0]:undefined;
+    if(!item)return notFound(reply);
+    return send(reply,page('确认删除资产',`<div class="editor-danger delete-confirm"><div><h2>${esc(item.content.title||'未命名资产')}</h2><p>删除后仅系统管理员可以查看或恢复。${item.published_revision_id?'当前公开链接会立即失效。':''}</p></div><form method="post" action="/workspace/${id}/delete" class="actions"><input type="hidden" name="csrf" value="${esc(csrf)}"><input type="hidden" name="version" value="${item.version}"><a class="secondary" href="/workspace/${id}">取消</a><button class="primary studio-delete" type="submit">确认删除</button></form></div>`,actor,csrf));
+  });
+  app.post<{Params:{id:string};Body:Form}>('/workspace/:id/delete',async(req,reply)=>{
+    if(field(req.body??{},'action'))return reply.code(400).send();
+    const {actor,csrf}=await context(req);
+    if(!actor)return reply.redirect('/login',303);
+    const {id}=req.params;
+    if(!equalHex(field(req.body??{},'csrf'),csrf))return reply.code(403).send();
+    const item=uuid.test(id)?(await assets.owned(actor.id,id))[0]:undefined;
+    if(!item)return notFound(reply);
+    const version=Number(field(req.body??{},'version'));
+    if(!Number.isSafeInteger(version)||version!==item.version||!await assets.removePublic(actor.id,id,version,'delete',item.working_status))
+      return send(reply,page('版本已变更',`<p>资产已更新，请重新核对后再删除。</p><a href="/workspace/${id}">返回编辑</a>`,actor,csrf),409);
+    return reply.redirect('/workspace?removed=1',303);
+  });
+  app.get('/assets/:id',async(req,reply)=>{
+    const {actor,csrf}=await context(req);
+    const {id}=req.params as {id:string};
+    if(!uuid.test(id)) return notFound(reply);
+    const list=await assets.visible(id);
+    const current=list[0];
+    if(!current) return send(reply,page('未找到','<p>该资产不存在或未公开。</p>',actor,csrf),404);
+    const attachmentVisible=current.content.attachment?.access!=='private'||actor?.id===current.owner||actor?.role==='admin';
+    const displayContent=attachmentVisible?current.content:{...current.content,attachment:undefined};
+    const fileUrl=displayContent.attachment?`/assets/${id}/files/${displayContent.attachment.id}`:undefined;
+    const from=(req.query as {from?:string}).from;
+    const back=typeof from==='string'&&/^\/discover(?:\?[^\r\n]{0,1000})?$/.test(from)?from:'/discover';
+    reply.header('content-security-policy',"default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    const extra=await social.details(current,{actor,csrf},(req.query as {reported?:string}).reported==='1');
+    return send(reply,page('资产详情',assetDetail(current.type,displayContent,fileUrl,current,back)+extra,actor,csrf,'<script type="module" src="/asset-copy.mjs"></script>','detail'));
+  });
+  attachmentPreviews(app,files,async(req,scope)=>{
+    const {id,fileId}=req.params as {id:string;fileId:string};
+    if(!files||!uuid.test(id)||!uuid.test(fileId))return;
+    const {actor,csrf}=await context(req);
+    const asset=scope==='assets'?(await assets.visible(id))[0]:actor?await editable(actor,id):undefined;
+    const file=asset?.content.attachment;
+    if(file?.id!==fileId)return;
+    if(file.access==='private'&&scope==='assets'&&actor?.id!==asset?.owner&&actor?.role!=='admin')return;
+    return {file,actor,csrf};
+  },officePreviewDir);
+  for(const scope of ['assets','workspace'] as const) app.get<{Params:{id:string;fileId:string}}>(`/${scope}/:id/files/:fileId`,async(req,reply)=>{
+    const {id,fileId}=req.params;
+    if(!files||!uuid.test(id)||!uuid.test(fileId)) return notFound(reply);
+    const actor=(await context(req)).actor;
+    const asset=scope==='assets'?(await assets.visible(id))[0]:actor?await editable(actor,id):undefined;
+    const file=asset?.content.attachment;
+    if(file?.access==='private'&&scope==='assets'&&actor?.id!==asset?.owner&&actor?.role!=='admin')return notFound(reply);
+    return file?.id===fileId?files.download(reply,file):notFound(reply);
+  });
+  return app;
+}

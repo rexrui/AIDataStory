@@ -1,0 +1,14 @@
+[Unit]
+Description=Dispatch AIDataStory preview jobs sequentially
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/bash /usr/local/libexec/aidatastory/preview-dispatch.sh
+TimeoutStartSec=150
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX

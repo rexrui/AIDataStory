@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const script = fileURLToPath(new URL('./build.mjs', import.meta.url));
+const source = name => readFileSync(new URL(`../../outputs/aidatastory-homepage/${name}`, import.meta.url), 'utf8');
+
+function build(t, env = {}) {
+  const out = mkdtempSync(join(tmpdir(), 'aidatastory-marketing-'));
+  t.after(() => rmSync(out, { recursive: true }));
+  const run = spawnSync(process.execPath, [script, out], { encoding: 'utf8', env: { ...process.env, ADS_DISCOVER_URL: '', ADS_REGISTER_URL: '', ...env } });
+  return { run, out };
+}
+
+test('preview keeps the original three screens and star renderer, with distinct demo destinations', t => {
+  const { run, out } = build(t);
+  assert.equal(run.status, 0, run.stderr);
+  const html = readFileSync(join(out, 'index.html'), 'utf8');
+  assert.deepEqual(html.match(/<section[^>]*class="screen[^>]*>/g), source('index.html').match(/<section[^>]*class="screen[^>]*>/g));
+  assert.equal(readFileSync(join(out, 'galaxy.js'), 'utf8'), source('galaxy.js'));
+  assert.match(html, /href="[^"]*aidatastory-product-prototype\/index\.html#\/discover"[^>]*>进入资产宇宙/);
+  assert.match(html, /href="[^"]*aidatastory-product-prototype\/index\.html#\/register"[^>]*>注册体验（演示）/);
+  assert.match(html, /不创建真实账号/);
+});
+
+test('deployment build accepts both explicit destinations and escapes query parameters', t => {
+  const { run, out } = build(t, { ADS_DISCOVER_URL:'https://product.example/discover?via=web&layout=atlas', ADS_REGISTER_URL:'https://product.example/register' });
+  assert.equal(run.status, 0, run.stderr);
+  const html = readFileSync(join(out, 'index.html'), 'utf8');
+  assert.match(html, /href="https:\/\/product.example\/discover\?via=web&amp;layout=atlas"/);
+  assert.match(html, /href="https:\/\/product.example\/register"[^>]*>注册/);
+  assert.doesNotMatch(html, /注册体验（演示）/);
+});
+
+test('rejects half-configured or executable deployment links', t => {
+  assert.match(build(t, { ADS_DISCOVER_URL:'/discover' }).run.stderr, /both routes/i);
+  assert.match(build(t, { ADS_DISCOVER_URL:'javascript:alert(1)', ADS_REGISTER_URL:'/register' }).run.stderr, /invalid route/i);
+});

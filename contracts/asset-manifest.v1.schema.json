@@ -1,0 +1,33 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://aidatastory.invalid/contracts/asset-manifest.v1.schema.json",
+  "title": "AIDataStory public asset manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "asset_id", "revision_id", "type", "title", "summary", "topic", "tags", "source", "license", "compatibility", "updated_at", "payload", "files", "links"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "asset_id": {"type": "string", "format": "uuid"},
+    "revision_id": {"type": "string", "format": "uuid"},
+    "type": {"enum": ["prompt", "skill", "tool", "agent", "ai_app"]},
+    "title": {"type": "string"},
+    "summary": {"type": "string"},
+    "topic": {"type": "string"},
+    "tags": {"type": "array", "items": {"type": "string"}},
+    "source": {"type": "string"},
+    "license": {"type": "string"},
+    "compatibility": {"type": "string"},
+    "updated_at": {"type": "string", "format": "date-time"},
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "body": {"type": "string"}, "subtype": {"enum": ["mcp_server", "api", "cli", "plugin", "other"]},
+        "url": {"type": "string"}, "permissions": {"type": "string"}, "dependencies": {"type": "string"},
+        "risks": {"type": "string"}, "goal": {"type": "string"}, "bounds": {"type": "string"}, "audience": {"type": "string"}, "workflow": {"type": "string"}
+      }
+    },
+    "files": {"type": "array", "maxItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["id", "name", "size"], "properties": {"id": {"type": "string", "format": "uuid"}, "name": {"type": "string"}, "size": {"type": "integer", "minimum": 1, "maximum": 5242880}}}},
+    "links": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["asset_id"], "properties": {"asset_id": {"type": "string", "format": "uuid"}}}}
+  }
+}

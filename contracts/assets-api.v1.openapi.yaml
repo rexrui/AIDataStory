@@ -1,0 +1,91 @@
+openapi: 3.1.0
+info: {title: AIDataStory Asset Read API, version: 1.0.0}
+security: [{}, {Bearer: []}]
+paths:
+  /api/v1/assets:
+    get:
+      operationId: searchAssets
+      parameters:
+        - {$ref: '#/components/parameters/Scope'}
+        - {name: q, in: query, schema: {type: string, maxLength: 200}}
+        - {name: type, in: query, schema: {enum: [prompt, skill, tool, agent, ai_app]}}
+        - {name: subtype, in: query, schema: {enum: [mcp_server, api, cli, plugin, other]}}
+        - {name: topic_id, in: query, schema: {type: string, maxLength: 64}}
+        - {name: tag, in: query, schema: {type: string, maxLength: 80}}
+        - {name: sort, in: query, schema: {enum: [updated, title, recommended], default: updated}}
+        - {name: cursor, in: query, description: Use with the same filters and authorization., schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: Authorized summaries without payload, files, or links.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, next_cursor]
+                properties:
+                  items: {type: array, items: {type: object}}
+                  total: {type: integer}
+                  next_cursor: {type: [string, 'null']}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/assets/{id}:
+    get:
+      operationId: showAsset
+      parameters: [{$ref: '#/components/parameters/Id'}, {$ref: '#/components/parameters/Scope'}]
+      responses:
+        '200': {$ref: '#/components/responses/Manifest'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/assets/{id}/revisions/{revision}:
+    get:
+      operationId: showAssetRevision
+      parameters: [{$ref: '#/components/parameters/Id'}, {$ref: '#/components/parameters/Revision'}, {$ref: '#/components/parameters/Scope'}]
+      responses:
+        '200': {$ref: '#/components/responses/Manifest'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/assets/{id}/revisions/{revision}/files/{file}:
+    get:
+      operationId: downloadAssetFile
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/Revision'}
+        - {$ref: '#/components/parameters/Scope'}
+        - {name: file, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Binary attachment belonging to the currently authorized revision.
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    Bearer: {type: http, scheme: bearer}
+  parameters:
+    Id: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    Revision: {name: revision, in: path, required: true, schema: {type: string, format: uuid}}
+    Scope:
+      name: scope
+      in: query
+      description: mine requires an authorized bearer and only reads its owner's private working revisions. Drafts are never served.
+      schema: {enum: [public, mine], default: public}
+  responses:
+    Manifest:
+      description: Current authorized manifest. An outdated or withdrawn revision is not retrievable.
+      content:
+        application/json:
+          schema: {$ref: './asset-manifest.v1.schema.json'}
+    Error:
+      description: 400 invalid query, 401 invalid credential, 403 missing scope, 404 not visible, 429 rate limit, 500 internal error.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, request_id]
+            properties:
+              request_id: {type: string}
+              error:
+                type: object
+                required: [code, message]
+                properties:
+                  code: {enum: [INVALID_ARGUMENT, INVALID_CREDENTIAL, SCOPE_REQUIRED, ASSET_NOT_FOUND, RATE_LIMITED, INTERNAL_ERROR]}
+                  message: {type: string}

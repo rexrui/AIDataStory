@@ -1,0 +1,58 @@
+import {Editor} from '@tiptap/core';
+import StarterKit from '@tiptap/starter-kit';
+import {TableKit} from '@tiptap/extension-table';
+import Placeholder from '@tiptap/extension-placeholder';
+
+const form=document.querySelector('#studio-edit');
+const escape=s=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const plainHTML=s=>'<p>'+escape(s).replace(/\n/g,'<br>')+'</p>';
+const button=(label,text,fn)=>{const b=document.createElement('button');b.type='button';b.setAttribute('aria-label',label);b.title=label;b.textContent=text;b.addEventListener('mousedown',e=>e.preventDefault());b.addEventListener('click',fn);return b;};
+let editor,source,htmlInput,plainMode=false,internal=false,dirty=false;
+const save=form?.querySelector('button[name=action][value=save]')||document.querySelector('button[form="studio-edit"][value=save],button[form="studio-edit"][value=restore]');
+const state=document.createElement('span');state.className='document-save-state';state.setAttribute('role','status');state.textContent='已载入 · 未修改';
+document.querySelector('.editor-toolbar > p')?.replaceChildren(state);
+function markDirty(){if(dirty)return;dirty=true;state.textContent='有未保存修改';state.dataset.dirty='true';if(save)save.title='保存本次修改；不会改变已选择的资产状态';}
+form?.addEventListener('input',markDirty);form?.addEventListener('change',markDirty);
+const root=document.querySelector('[data-rich-editor]');
+if(root&&form){
+ source=root.querySelector('[data-rich-source]');
+ const label=source.labels?.[0]?.textContent?.trim()||'资产正文';
+ const initial=root.querySelector('[data-rich-initial]')?.content.textContent||'';
+ const shell=document.createElement('div');shell.className='rich-editor-shell';
+ const toolbar=document.createElement('div');toolbar.className='rich-toolbar';toolbar.setAttribute('role','toolbar');toolbar.setAttribute('aria-label','正文格式');
+ const canvas=document.createElement('div');canvas.className='rich-editor-canvas';
+ const footer=document.createElement('div');footer.className='rich-footer';
+ const count=document.createElement('span');const mode=document.createElement('span');mode.textContent='富文本 · 输入 / 插入内容';footer.append(mode,count);
+ shell.append(toolbar,canvas,footer);source.after(shell);source.hidden=true;source.dataset.richActive='true';source.labels?.[0]?.setAttribute('for','document-editor');
+ source.setAttribute('aria-label',label+'（纯文本）');
+ htmlInput=document.createElement('input');htmlInput.type='hidden';htmlInput.name='bodyHtml';form.append(htmlInput);
+ const heading=document.createElement('select');heading.setAttribute('aria-label','段落样式');
+ for(const [value,text]of [['0','正文'],['1','标题 1'],['2','标题 2'],['3','标题 3']])heading.add(new Option(text,value));
+ heading.addEventListener('change',()=>{const level=Number(heading.value);if(level)editor.chain().focus().setHeading({level}).run();else editor.chain().focus().setParagraph().run();});toolbar.append(heading);
+ const controls=[];
+ const add=(name,glyph,command,active)=>{const b=button(name,glyph,()=>command(editor.chain().focus()).run());if(active)controls.push([b,active]);toolbar.append(b);return b;};
+ const separator=()=>{const s=document.createElement('span');s.className='rich-separator';s.setAttribute('aria-hidden','true');toolbar.append(s);};
+ add('粗体','B',c=>c.toggleBold(),'bold').classList.add('rich-bold');add('斜体','I',c=>c.toggleItalic(),'italic').classList.add('rich-italic');add('下划线','U',c=>c.toggleUnderline(),'underline');add('删除线','S̶',c=>c.toggleStrike(),'strike');separator();
+ add('无序列表','≡',c=>c.toggleBulletList(),'bulletList');add('有序列表','1.',c=>c.toggleOrderedList(),'orderedList');add('引用','❝',c=>c.toggleBlockquote(),'blockquote');add('代码块','‹/›',c=>c.toggleCodeBlock(),'codeBlock');separator();
+ const linkDialog=document.createElement('dialog');linkDialog.className='document-link-dialog';
+ const linkLabel=document.createElement('label');linkLabel.textContent='链接地址';const linkInput=document.createElement('input');linkInput.type='url';linkInput.placeholder='https://';linkInput.setAttribute('aria-label','链接地址');linkLabel.append(linkInput);
+ const linkError=document.createElement('p');linkError.setAttribute('role','status');
+ const linkActions=document.createElement('div');linkActions.append(button('取消链接设置','取消',()=>linkDialog.close()),button('插入链接','确定',()=>{const v=linkInput.value.trim();if(!v){editor.chain().focus().unsetLink().run();linkDialog.close();return;}try{const u=new URL(v);if(!['https:','http:','mailto:'].includes(u.protocol)||u.username||u.password)throw Error();editor.chain().focus().extendMarkRange('link').setLink({href:v}).run();linkDialog.close();}catch{linkError.textContent='请输入有效的 http、https 或 mailto 链接。';}}));
+ linkDialog.append(linkLabel,linkError,linkActions);document.body.append(linkDialog);
+ toolbar.append(button('设置链接','↗',()=>{linkInput.value=editor.getAttributes('link').href||'';linkError.textContent='';linkDialog.showModal();linkInput.focus();}));
+ add('插入表格','▦',c=>c.insertTable({rows:3,cols:3,withHeaderRow:true}));add('分隔线','—',c=>c.setHorizontalRule());separator();add('撤销','↶',c=>c.undo());add('重做','↷',c=>c.redo());
+ const tableTools=document.createElement('div');tableTools.className='rich-table-tools';tableTools.hidden=true;tableTools.setAttribute('role','group');tableTools.setAttribute('aria-label','表格操作');
+ for(const [text,command]of [['加行','addRowAfter'],['加列','addColumnAfter'],['删行','deleteRow'],['删列','deleteColumn'],['删除表格','deleteTable']])tableTools.append(button(text,text,()=>editor.chain().focus()[command]().run()));shell.insertBefore(tableTools,canvas);
+ const slash=document.createElement('div');slash.className='rich-slash';slash.hidden=true;slash.setAttribute('role','group');slash.setAttribute('aria-label','快捷插入');
+ const hideSlash=()=>{slash.hidden=true;};
+ for(const [text,fn]of [['正文',c=>c.setParagraph()],['标题',c=>c.setHeading({level:2})],['列表',c=>c.toggleBulletList()],['引用',c=>c.toggleBlockquote()],['代码块',c=>c.toggleCodeBlock()],['表格',c=>c.insertTable({rows:3,cols:3,withHeaderRow:true})]])slash.append(button('插入'+text,text,()=>{const {from,$from}=editor.state.selection;const start=$from.start();fn(editor.chain().focus().deleteRange({from:start,to:from})).run();hideSlash();}));shell.insertBefore(slash,canvas);
+ const sync=()=>{if(internal||!editor)return;internal=true;source.value=editor.getText({blockSeparator:'\n'});htmlInput.value=editor.getHTML();count.textContent=source.value.length.toLocaleString()+' / 40,000 字';source.dispatchEvent(new Event('input',{bubbles:true}));internal=false;};
+ const update=()=>{heading.value=String([1,2,3].find(level=>editor.isActive('heading',{level}))||0);for(const [b,active]of controls)b.setAttribute('aria-pressed',String(editor.isActive(active)));tableTools.hidden=!editor.isActive('table');};
+ editor=new Editor({element:canvas,extensions:[StarterKit.configure({heading:{levels:[1,2,3]},link:{openOnClick:false}}),TableKit.configure({table:{resizable:false}}),Placeholder.configure({placeholder:'写下资产的用法、场景或步骤，输入 / 插入内容…'})],content:initial||plainHTML(source.value),editorProps:{attributes:{id:'document-editor',role:'textbox','aria-label':label,'aria-multiline':'true',class:'document-prose'},handleKeyDown:(_view,e)=>{if(e.key==='Escape'){hideSlash();return false;}return false;}},onUpdate:()=>{sync();update();const {$from}=editor.state.selection;slash.hidden=!/^\/[\w\u4e00-\u9fff]*$/.test($from.parent.textContent);},onSelectionUpdate:update,onBlur:()=>setTimeout(hideSlash,180)});
+ htmlInput.value=initial||editor.getHTML();count.textContent=source.value.length.toLocaleString()+' / 40,000 字';update();
+ source.addEventListener('input',()=>{if(internal||plainMode)return;internal=true;editor.commands.setContent(plainHTML(source.value));htmlInput.value=editor.getHTML();count.textContent=source.value.length.toLocaleString()+' / 40,000 字';internal=false;});
+ const toggle=button('切换纯文本编辑','纯文本',()=>{plainMode=!plainMode;if(plainMode){sync();htmlInput.value='';source.hidden=false;canvas.hidden=true;toolbar.querySelectorAll('button,select').forEach(n=>{if(n!==toggle)n.disabled=true;});tableTools.hidden=true;hideSlash();mode.textContent='纯文本 · 格式不会保存';toggle.textContent='富文本';toggle.setAttribute('aria-label','切换富文本编辑');source.focus();}else{editor.commands.setContent(plainHTML(source.value));source.hidden=true;canvas.hidden=false;toolbar.querySelectorAll('button,select').forEach(n=>n.disabled=false);htmlInput.value=editor.getHTML();mode.textContent='富文本 · 输入 / 插入内容';toggle.textContent='纯文本';toggle.setAttribute('aria-label','切换纯文本编辑');editor.commands.focus();}markDirty();});toolbar.append(toggle);
+ form.addEventListener('submit',e=>{if(!plainMode)sync();if(source.value.length>40000||htmlInput.value.length>120000){e.preventDefault();state.textContent='正文过长，请精简后再保存';state.dataset.dirty='true';if(!plainMode)editor.commands.focus();else source.focus();}else{window.__documentSubmitting=true;}});
+}
+document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'&&form&&save){e.preventDefault();form.requestSubmit(save);}});
+window.addEventListener('beforeunload',e=>{if(dirty&&!window.__documentSubmitting){e.preventDefault();e.returnValue='';}});

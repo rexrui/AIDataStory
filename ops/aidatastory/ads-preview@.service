@@ -1,0 +1,40 @@
+[Unit]
+Description=Convert one AIDataStory Office attachment
+
+[Service]
+Type=oneshot
+User=adspreview
+Group=adspreview
+Environment=HOME=/tmp SAL_USE_VCLPLUGIN=svp
+UnsetEnvironment=DATABASE_URL PGPASSWORD ADS_TOS_ACCESS_KEY ADS_TOS_SECRET_KEY TOS_ACCESS_KEY TOS_SECRET_KEY
+WorkingDirectory=/work
+BindPaths=/var/lib/aidatastory-previews/%i:/work
+TemporaryFileSystem=/var/lib/aidatastory-previews:ro
+InaccessiblePaths=/etc/aidatastory /var/lib/aidatastory /opt/aidatastory /root /home -/var/lib/pgsql -/var/lib/postgresql -/run/postgresql -/run/dbus -/run/systemd
+ReadWritePaths=/work
+ExecStart=/usr/bin/bash /usr/local/libexec/aidatastory/preview-convert.sh run
+ExecStopPost=/usr/bin/bash /usr/local/libexec/aidatastory/preview-convert.sh finish
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+MemoryMax=600M
+CPUQuota=100%
+TasksMax=64
+LimitFSIZE=26214400
+LimitCORE=0
+TimeoutStartSec=65
+TimeoutStopSec=5
+KillMode=control-group
+UMask=0027
+StandardOutput=null
+StandardError=null

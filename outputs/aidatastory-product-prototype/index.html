@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>发现 · AIDataStory 交互原型</title><link rel="icon" href="data:,"><link rel="stylesheet" href="styles/tokens.css"><link rel="stylesheet" href="styles/app.css"><link rel="stylesheet" href="styles/workbench.css"><link rel="stylesheet" href="styles/account.css"><link rel="stylesheet" href="styles/controls.css"></head>
+<body>
+<a class="skip" href="#results">跳到资产结果</a>
+<header class="header">
+ <a class="brand" href="welcome.html" aria-label="返回宣传首页原型"><span class="brand-star" aria-hidden="true">✦</span> AIDataStory</a>
+ <nav aria-label="产品导航"><a href="#/discover" class="nav-active">发现</a><a href="#/workspace">我的资产</a><a href="#/workspace/new">＋ 创建</a></nav>
+ <button id="identity" class="identity" type="button" aria-haspopup="dialog" aria-controls="role-menu">访客 · 身份切换</button>
+</header>
+<main>
+<section id="discovery">
+ <div class="searchbar">
+  <form id="search-form" role="search">
+   <label class="type-field"><span class="sr-only">资产类型</span><select id="asset-type" aria-label="资产类型"><option value="">全部类型</option><option>Prompt</option><option>Skill</option><option>Tool</option><optgroup label="Tool 子类型"><option value="Tool:MCP Server">Tool · MCP Server</option><option value="Tool:API">Tool · API</option><option value="Tool:CLI">Tool · CLI</option><option value="Tool:插件">Tool · 插件</option><option value="Tool:其他">Tool · 其他</option></optgroup><option>Agent</option><option>AI App</option></select></label>
+   <label class="input-field"><span aria-hidden="true">⌕</span><span class="sr-only">搜索公开资产</span><input id="search-input" maxlength="200" placeholder="搜索公开资产、主题或用途" autocomplete="off"></label>
+   <button class="primary search-submit" type="submit">搜索 <span aria-hidden="true">↗</span></button>
+  </form>
+  <div class="view-switch" role="group" aria-label="结果视图"><button id="graph-view" aria-pressed="true">星图</button><button id="list-view" aria-pressed="false">列表</button></div>
+ </div>
+ <div class="contextbar"><div id="context"></div><div class="context-actions"><label><span class="sr-only">筛选主题</span><select id="topic-filter"><option value="">全部主题</option></select></label><span id="status" role="status" aria-live="polite"></span><button id="reset-query">重置筛选</button></div></div>
+ <div id="results" tabindex="-1">
+  <div id="graph-panel" class="graph-panel">
+   <div class="map-intro"><h1>资产宇宙</h1><p>放大查看资产名称，点击星点探索详情</p></div>
+   <canvas id="universe" aria-label="公开资产星图，可用列表视图访问所有资产" role="img"></canvas>
+   <div id="graph-labels"></div>
+   <div class="map-tools" role="group" aria-label="星图缩放"><button id="zoom-out" aria-label="缩小星图">−</button><output id="zoom-value" title="相对于全景的缩放比例" aria-live="off">100%</output><button id="zoom-in" aria-label="放大星图">＋</button><span></span><button id="fit-view">全景</button></div>
+   <div class="map-caption"><span class="legend-dot"></span> 每个星点对应一条示例资产 <span class="caption-extra">· 连线为作者声明关联示例</span></div>
+  </div>
+  <section id="list-panel" class="list-panel" hidden aria-label="公开资产列表"><div class="list-heading"><div><span class="eyebrow">DISCOVER & REUSE</span><h1>发现你的下一个好方法。</h1></div><label>排序 <select id="list-sort"><option value="relevance">默认顺序</option><option value="updated">最近更新</option><option value="title">名称</option></select></label></div><div id="asset-list"></div><button id="more-results" class="secondary">显示更多</button></section>
+  <aside id="inspector" class="inspector" aria-label="选中资产摘要" hidden></aside>
+  <section id="empty-state" class="empty-state" hidden><span aria-hidden="true">⌕</span><h2>还没有找到匹配的资产</h2><p>试试更简短的关键词，或清除类型与主题筛选。</p><button class="primary" data-clear>清除筛选</button></section>
+ </div>
+ <footer class="demo-footer"><a href="welcome.html">← 宣传首页</a><button id="manage-topics" type="button" hidden>主题管理</button><span>交互原型 · 全部内容为示例 · 非真实平台库存</span></footer>
+</section>
+<section id="detail-view" class="detail-view" hidden></section>
+<section id="workbench" class="workbench" aria-label="资产工作台" hidden></section>
+<section id="account" class="workbench" aria-label="作者主页与个人设置" hidden></section>
+</main>
+<dialog id="social-report" aria-labelledby="report-title"></dialog>
+<dialog id="notice"><form method="dialog"><button class="close" aria-label="关闭说明">×</button><span class="eyebrow">PROTOTYPE NOTICE</span><h2 id="notice-title"></h2><p id="notice-text"></p><button id="demo-login" class="primary" type="button">以普通用户体验</button><button class="secondary">返回浏览</button></form></dialog>
+<dialog id="role-menu" aria-labelledby="role-menu-title">
+ <form method="dialog"><button class="close" aria-label="关闭身份菜单">×</button></form>
+ <span class="eyebrow">DEMO SESSION</span><h2 id="role-menu-title">切换演示身份</h2>
+ <p id="role-current" class="wb-note"></p>
+ <p>仅切换当前浏览器的演示权限，不需要账号密码。</p>
+ <div class="role-options">
+  <button id="role-member" class="secondary" type="button">以普通用户体验</button>
+  <button id="role-admin" class="primary" type="button">以系统管理员演示</button>
+  <button id="role-guest" class="secondary" type="button">退出登录，作为访客浏览</button>
+ </div>
+ <div class="role-shortcuts">
+  <button id="role-settings" class="secondary" type="button" hidden>个人设置</button>
+  <button id="role-topics" class="secondary" type="button" hidden>打开主题管理</button>
+ </div>
+</dialog>
+<dialog id="topic-manager" aria-labelledby="topic-heading"><form id="topic-form">
+ <button class="close" id="close-topics" type="button" aria-label="关闭主题管理">×</button>
+ <h2 id="topic-heading">主题分类管理</h2>
+ <p>设置仅保存在当前浏览器。主题保存后就会生成星云，尚无公开资产时显示 0。最多 20 个主题，含 5 个默认主题。</p>
+ <p id="topic-capacity" role="status"></p>
+ <div id="topic-fields"></div>
+ <p id="topic-error" role="alert" hidden></p>
+ <button class="secondary" id="add-topic" type="button">＋ 新增主题</button>
+ <button class="primary" type="submit">保存主题</button>
+</form></dialog>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<script type="module" src="src/app.mjs?v=continuous-nebula-6"></script>
+</body></html>

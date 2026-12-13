@@ -1,0 +1,65 @@
+import { createHash, randomUUID } from 'node:crypto';
+import type { Db } from '../db.js';
+import { isType, subtypes, type AssetType, type Content } from '../assets/model.js';
+
+export type Topic={id:string;name:string;slot:number};
+export const readTopics=async(db:Db)=>(await db.query<Topic>('SELECT id,name,slot FROM topics ORDER BY slot')).rows;
+export const choices=(topics:Topic[])=>topics.map(t=>[t.id,t.name] as const);
+export async function changeTopic(db:Db,action:string,id:string,name:string){
+ if(action==='add')return (await db.query(`INSERT INTO topics(id,name,slot) SELECT $1,$2,s FROM generate_series(5,19) s
+  WHERE NOT EXISTS(SELECT 1 FROM topics WHERE slot=s) ORDER BY s LIMIT 1 ON CONFLICT DO NOTHING RETURNING id`,[randomUUID(),name])).rows.length>0;
+ if(action==='rename')return (await db.query('UPDATE topics SET name=$2 WHERE id=$1 RETURNING id',[id,name])).rows.length>0;
+ if(action==='remove')return (await db.query(`DELETE FROM topics t WHERE t.id=$1 AND t.slot>=5
+  AND NOT EXISTS(SELECT 1 FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id AND r.asset_id=a.id
+  WHERE a.published_topic_id=t.id OR r.content->>'topic'=t.id) RETURNING t.id`,[id])).rows.length>0;
+ return false;
+}
+export type Item={id:string;revision:string;owner:string;type:AssetType;content:Content;author:string;updated:string;topic_name:string|null;key:string;total:number;visibility?:'public'|'private'|'draft'|'hidden'|'deleted';mine?:boolean};
+type Filters={q:string;type:string;subtype:string;topic:string;tag:string;sort:string;limit:number;cursor:string};
+export class BadQuery extends Error{}
+export function filters(raw:unknown,max=100,defaultLimit=20):Filters{
+ const r=(raw??{}) as Record<string,unknown>;
+ const s=(k:string)=>{const v=r[k];if(v==null)return '';if(typeof v!=='string')throw new BadQuery();return v;};
+ const q=s('q').trim(),type=s('type'),subtype=s('subtype'),topic=s('topic_id'),tag=s('tag').trim().toLowerCase(),sort=s('sort')||'updated',cursor=s('cursor'),v=s('limit'),limit=v?Number(v):defaultLimit;
+ if(q.length>200||q.split(/\s+/).length>12||type&&!isType(type)||subtype&&(!Object.hasOwn(subtypes,subtype)||type&&type!=='tool')||topic.length>64||tag.length>80||!['updated','title','recommended'].includes(sort)||!Number.isInteger(limit)||limit<1||limit>max||cursor.length>1200)throw new BadQuery();
+ return {q,type,subtype,topic,tag,sort,limit,cursor};
+}
+type Access={owner?:string;viewer?:string;following?:string;interests?:string[];deleted?:'include'|'only'};
+const parts=(access:Access)=>access.viewer?{
+ rev:`CASE WHEN a.owner_id=$1::uuid ${access.deleted?'OR a.deleted_at IS NOT NULL':''} THEN a.working_revision_id ELSE a.published_revision_id END`,
+ scope:`(a.owner_id=$1::uuid OR a.hidden_at IS NULL ${access.deleted?'OR a.deleted_at IS NOT NULL':''})`,
+ projection:", (a.owner_id=$1::uuid) AS mine, CASE WHEN a.deleted_at IS NOT NULL THEN 'deleted' WHEN a.hidden_at IS NOT NULL THEN 'hidden' WHEN a.owner_id<>$1::uuid OR a.published_revision_id=a.working_revision_id THEN 'public' ELSE a.working_status END AS visibility",
+}:access.owner?{rev:'a.working_revision_id',scope:"a.owner_id=$1::uuid AND a.working_status='private'",projection:''}:{rev:'a.published_revision_id',scope:access.following?'EXISTS (SELECT 1 FROM follows f WHERE f.user_id=$1::uuid AND f.author_id=a.owner_id)':'$1::uuid IS NULL',projection:''};
+const fields=`a.id,a.owner_id AS owner,a.type,r.id AS revision,r.content,u.nickname AS author,
+ to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated,t.name AS topic_name`;
+export async function readItem(db:Db,id:string,access:Access={}){
+ const {rev,scope}=parts(access);
+ return (await db.query<Item>(`SELECT ${fields} FROM assets a JOIN asset_revisions r ON r.id=${rev} AND r.asset_id=a.id
+ JOIN users u ON u.id=a.owner_id LEFT JOIN topics t ON t.id=r.content->>'topic'
+ WHERE a.deleted_at IS NULL AND a.hidden_at IS NULL AND u.disabled_at IS NULL AND ${scope} AND a.id=$2`,[access.owner??access.following??null,id])).rows[0];
+}
+export async function discover(db:Db,f:Filters,access:Access={}){
+ const {rev,scope,projection}=parts(access);
+ const key=f.sort==='title'?"lower(r.content->>'title')":f.sort==='recommended'?`(CASE WHEN r.content->>'topic'=ANY($10::text[]) THEN '1' ELSE '0' END)||to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS.US')`:"to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS.US')";
+ const dir=f.sort==='title'?'ASC':'DESC', op=dir==='ASC'?'>':'<';
+ const binding=createHash('sha256').update(JSON.stringify([f.q,f.type,f.subtype,f.topic,f.tag,f.sort,access])).digest('hex');
+ let after:string|null=null,id:string|null=null;
+ if(f.cursor){try{const c=JSON.parse(Buffer.from(f.cursor,'base64url').toString());if(!Array.isArray(c)||c[0]!==binding||typeof c[1]!=='string'||c[1].length>240||typeof c[2]!=='string'||!/^[a-f0-9-]{36}$/.test(c[2])||!/^([a-f0-9]{8}-)([a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(c[2]))throw Error();[,after,id]=c;}catch{throw new BadQuery();}}
+ const where=`FROM assets a JOIN asset_revisions r ON r.id=${rev} AND r.asset_id=a.id
+ JOIN users u ON u.id=a.owner_id LEFT JOIN topics t ON t.id=r.content->>'topic'
+ WHERE ${access.viewer&&access.deleted==='only'?'a.deleted_at IS NOT NULL':access.viewer&&access.deleted==='include'?'TRUE':'a.deleted_at IS NULL'} AND ${access.viewer?'TRUE':'a.hidden_at IS NULL'} AND u.disabled_at IS NULL AND ${scope}
+ AND ($2='' OR a.type=$2) AND ($3='' OR (a.type='tool' AND r.content->>'subtype'=$3))
+ AND ($4='' OR r.content->>'topic'=$4${access.viewer?" OR ($4='__unassigned' AND t.id IS NULL)":''})
+ AND ($9='' OR EXISTS (SELECT 1 FROM regexp_split_to_table(coalesce(r.content->>'tags',''),'[,，、]') tag WHERE lower(btrim(tag))=$9))
+ AND NOT EXISTS(SELECT 1 FROM unnest($5::text[]) word
+ WHERE strpos(lower(concat_ws(' ',r.content->>'title',r.content->>'summary',r.content->>'tags',t.name)),word)=0)`;
+ const args=[access.viewer??access.owner??access.following??null,f.type,f.subtype,f.topic,f.q.toLowerCase().split(/\s+/).filter(Boolean),after,id,f.limit+1,f.tag,access.interests??[]];
+ const {rows}=await db.query<Item>(`WITH matched AS (SELECT ${fields}${projection},${key} AS key ${where}),
+ counted AS (SELECT count(*)::int AS total FROM matched)
+ SELECT page.*,counted.total FROM counted LEFT JOIN LATERAL (
+ SELECT * FROM matched WHERE ($6::text IS NULL OR (key COLLATE "C",id) ${op} ($6 COLLATE "C",$7::uuid))
+ ORDER BY key COLLATE "C" ${dir},id ${dir} LIMIT $8
+ ) page ON true ORDER BY page.key COLLATE "C" ${dir},page.id ${dir}`,f.sort==='recommended'?args:args.slice(0,9));
+ const total=rows[0]?.total??0,items=rows.filter(row=>row.id).slice(0,f.limit),last=items.at(-1);
+ return {items,total,next_cursor:rows.length>f.limit&&last?Buffer.from(JSON.stringify([binding,last.key,last.id])).toString('base64url'):null};
+}

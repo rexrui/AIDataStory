@@ -1,0 +1,30 @@
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const source = new URL('../../outputs/aidatastory-homepage/', import.meta.url);
+const prototype = fileURLToPath(new URL('../../outputs/aidatastory-product-prototype/index.html', import.meta.url));
+const out = process.argv[2] ? resolve(process.argv[2]) : fileURLToPath(new URL('./dist/', import.meta.url));
+const { ADS_DISCOVER_URL: discover, ADS_REGISTER_URL: register } = process.env;
+if (Boolean(discover) !== Boolean(register)) throw new Error('Configure both routes, or leave both unset for a demo build.');
+const demo = !discover;
+function route(value) {
+  if (!/^(?:\/(?!\/)|https:\/\/)/i.test(value) || /[\s\\<>"']/.test(value)) throw new Error('Invalid route: use an absolute HTTPS URL or a site-root path.');
+  const url = new URL(value, 'https://aidatastory.invalid');
+  if (url.username || url.password) throw new Error('Invalid route: credentials in links are not allowed.');
+  return value.replaceAll('&', '&amp;');
+}
+const previewPath = relative(out, prototype).split(sep).map(encodeURIComponent).join('/');
+const discoverHref = demo ? `${previewPath}#/discover` : route(discover);
+const registerHref = demo ? `${previewPath}#/register` : route(register);
+const original = await readFile(new URL('index.html', source), 'utf8');
+const actions = /<div class="hero-actions">[\s\S]*?<\/div>/g;
+if ([...original.matchAll(actions)].length !== 1) throw new Error('Expected exactly one approved hero action group.');
+const html = original.replace(actions, () => `<div class="hero-actions"${demo ? ' aria-describedby="demo-route-note"' : ''}>
+          <a class="button-primary" href="${discoverHref}">进入资产宇宙 <span aria-hidden="true">↗</span></a>
+          <a class="text-action" href="${registerHref}">${demo ? '注册体验（演示）' : '注册'} <span aria-hidden="true">→</span></a>
+        </div>${demo ? '\n        <p id="demo-route-note" style="margin:10px 0 0;color:var(--subtle);font-size:12px">当前为本地预览，不创建真实账号。</p>' : ''}`);
+await mkdir(out, { recursive: true });
+await copyFile(new URL('galaxy.js', source), resolve(out, 'galaxy.js'));
+await writeFile(resolve(out, 'index.html'), html);
+console.log(`${demo ? 'Local demo' : 'Configured'} homepage built in ${out}`);

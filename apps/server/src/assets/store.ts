@@ -1,0 +1,58 @@
+import { randomUUID } from 'node:crypto';
+import type { Db } from '../db.js';
+import type { AssetType, Content } from './model.js';
+
+export type Asset={id:string;type:AssetType;version:number;working_status:'draft'|'private';working_revision_id:string;published_revision_id:string|null;hidden_at:string|null;deleted_at?:string|null;content:Content;author?:string;owner?:string;updated?:string;topic_name?:string|null};
+const projection='a.id,a.type,a.version,a.working_status,a.working_revision_id,a.published_revision_id,a.hidden_at,r.content';
+export function assetStore(db:Db){
+  return {
+    async deleted(id:string){
+      return (await db.query<Asset>(`SELECT ${projection},a.owner_id AS owner,u.nickname AS author,t.name AS topic_name,to_char(a.deleted_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS deleted_at
+        FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id AND r.asset_id=a.id JOIN users u ON u.id=a.owner_id
+        LEFT JOIN topics t ON t.id=r.content->>'topic' WHERE a.id=$1 AND a.deleted_at IS NOT NULL AND u.disabled_at IS NULL`,[id])).rows[0];
+    },
+    async owned(owner:string,id?:string,filter:{q:string;status:string;type?:string;sort?:string;includeDeleted?:boolean}={q:'',status:''}){
+      const order=filter.sort==='name'?"lower(r.content->>'title'),a.id":filter.sort==='old'?'a.updated_at ASC,a.id':'a.updated_at DESC,a.id';
+      return (await db.query<Asset>(`SELECT ${projection},a.deleted_at,to_char(a.updated_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS updated FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id AND r.asset_id=a.id
+        WHERE a.owner_id=$1 AND (a.deleted_at IS NULL OR $5::boolean) AND ($2::uuid IS NULL OR a.id=$2)
+        AND ($3::text='' OR strpos(lower(coalesce(r.content->>'title','') || ' ' || coalesce(r.content->>'summary','')),lower($3))>0)
+        AND ($4::text='' OR CASE WHEN a.deleted_at IS NOT NULL THEN 'deleted' WHEN a.hidden_at IS NOT NULL THEN 'hidden' WHEN a.published_revision_id IS NOT NULL THEN 'public' ELSE a.working_status END=$4)
+        AND ($6::text='' OR a.type=$6) ORDER BY ${order} LIMIT 100`,[owner,id??null,filter.q,filter.status,Boolean(filter.includeDeleted),filter.type||''])).rows;
+    },
+    async visible(id?:string){
+      return (await db.query<Asset>(`SELECT ${projection},a.owner_id AS owner,u.nickname AS author,t.name AS topic_name,to_char(r.created_at,'YYYY-MM-DD') AS updated FROM assets a JOIN asset_revisions r ON r.id=a.published_revision_id AND r.asset_id=a.id JOIN users u ON u.id=a.owner_id LEFT JOIN topics t ON t.id=a.published_topic_id
+        WHERE a.deleted_at IS NULL AND a.hidden_at IS NULL AND u.disabled_at IS NULL ${id?'AND a.id=$1':''} ORDER BY r.created_at DESC,a.id LIMIT 50`,id?[id]:[])).rows;
+    },
+    async create(owner:string,type:AssetType,content:Content,status:string,publish:boolean,id:string=randomUUID()){
+      const rev=randomUUID();
+      await db.query(`WITH a AS (INSERT INTO assets(id,owner_id,type,working_revision_id,published_revision_id,working_status,published_topic_id)
+        VALUES($1,$2,$3,$4,CASE WHEN $5::boolean THEN $4::uuid ELSE NULL END,$6,CASE WHEN $5 THEN $7::jsonb->>'topic' ELSE NULL END) RETURNING id),
+        r AS (INSERT INTO asset_revisions(id,asset_id,content) SELECT $4,id,$7::jsonb FROM a RETURNING id,asset_id)
+        INSERT INTO asset_events(id,asset_id,revision_id,kind) SELECT $8,asset_id,id,'publish' FROM r WHERE $5`,[id,owner,type,rev,publish,status,JSON.stringify(content),randomUUID()]);
+      return id;
+    },
+    async update(actor:string,id:string,expected:number,content:Content,status:string,publish:boolean,unpublish=false,restore=false){
+      const rev=randomUUID();
+      const result=await db.query(`WITH a AS (UPDATE assets SET working_revision_id=$4,
+        published_revision_id=CASE WHEN $5::boolean THEN $4::uuid WHEN $9::boolean THEN NULL ELSE published_revision_id END,
+        published_topic_id=CASE WHEN $5 THEN $7::jsonb->>'topic' WHEN $9 THEN NULL ELSE published_topic_id END,
+        working_status=$6,updated_at=now(),version=version+1,deleted_at=NULL
+        WHERE id=$1 AND version=$3 AND (NOT $5 OR hidden_at IS NULL)
+        AND (CASE WHEN $10::boolean THEN deleted_at IS NOT NULL AND
+          EXISTS(SELECT 1 FROM users WHERE id=$2 AND role='admin' AND disabled_at IS NULL)
+          AND EXISTS(SELECT 1 FROM users WHERE id=assets.owner_id AND disabled_at IS NULL)
+          ELSE owner_id=$2 AND deleted_at IS NULL END) RETURNING id),
+        r AS (INSERT INTO asset_revisions(id,asset_id,content) SELECT $4,id,$7::jsonb FROM a RETURNING id,asset_id),
+        e AS (INSERT INTO asset_events(id,asset_id,revision_id,kind) SELECT $8,asset_id,id,CASE WHEN $5 THEN 'publish' ELSE 'withdraw' END FROM r WHERE $5 OR $9)
+        SELECT id FROM r`,[id,actor,expected,rev,publish,status,JSON.stringify(content),randomUUID(),unpublish,restore]);
+      return result.rows.length>0;
+    },
+    async removePublic(owner:string,id:string,expected:number,kind:'withdraw'|'delete',target:'draft'|'private'){
+      const result=await db.query(`WITH a AS (UPDATE assets SET published_revision_id=NULL,published_topic_id=NULL,working_status=$4,updated_at=now(),
+        deleted_at=CASE WHEN $5::text='delete' THEN now() ELSE deleted_at END,version=version+1
+        WHERE id=$1 AND owner_id=$2 AND version=$3 AND deleted_at IS NULL RETURNING id,working_revision_id)
+        INSERT INTO asset_events(id,asset_id,revision_id,kind) SELECT $6,id,working_revision_id,$5 FROM a RETURNING id`,[id,owner,expected,target,kind,randomUUID()]);
+      return result.rows.length>0;
+    },
+  };
+}

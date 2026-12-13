@@ -1,0 +1,37 @@
+{
+  "name": "aidatastory-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/build-document.mjs",
+    "start": "node dist/main.js",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@fastify/formbody": "8.0.2",
+    "@fastify/multipart": "9.4.0",
+    "@volcengine/tos-sdk": "2.9.1",
+    "entities": "9.0.0",
+    "fastify": "5.12.8",
+    "pg": "8.23.1",
+    "sanitize-html": "2.18.2"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.5.16",
+    "@tiptap/core": "3.35.1",
+    "@tiptap/extension-placeholder": "3.35.1",
+    "@tiptap/extension-table": "3.35.1",
+    "@tiptap/pm": "3.35.1",
+    "@tiptap/starter-kit": "3.35.1",
+    "@types/node": "24.19.2",
+    "@types/pg": "8.23.1",
+    "@types/sanitize-html": "2.16.2",
+    "esbuild": "0.28.2",
+    "pdfjs-dist": "6.5.438",
+    "typescript": "5.9.3"
+  }
+}
