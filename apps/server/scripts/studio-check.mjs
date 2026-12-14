@@ -98,6 +98,7 @@ try{
   if(round>=3){
    await page.getByLabel('资产状态').selectOption('public');
    await page.route('**/studio/suggest',route=>route.fulfill({json:{suggestions:{title:'不要覆盖',summary:'不要覆盖用途',tags:'验收标签'}}}));
+   await page.locator('.doc-assist summary').click();
    await page.getByLabel('快速记录原文').fill('整理资产的标签');
    await page.getByRole('button',{name:'整理为字段'}).click();
    await page.getByRole('button',{name:'建议标签：验收标签'}).click();

@@ -27,3 +27,28 @@ test('legacy text is escaped rather than reinterpreted as rich HTML',()=>{
  assert.equal(c.bodyHtml,undefined);const html=assetDetail('prompt',c);
  assert.match(html,/&lt;script&gt;literal prompt/);assert.doesNotMatch(html,/<script>literal/);
 });
+
+test('writing starts with title, summary and a single body before the property inspector',()=>{
+ for(const type of ['prompt','skill','agent','tool','ai_app']){
+  const markup=editor({type,content:contentFrom(type,{}),csrf:'test',canUpload:true});
+  const order=['name="title"','name="summary"','data-rich-editor','id="editor-01"'].map(n=>markup.indexOf(n));
+  assert.ok(order[0]>=0&&order.every((n,i)=>!i||n>order[i-1]),type+' document order');
+  assert.equal(markup.match(/name="body"/g)?.length,1);
+  assert.equal(markup.match(/name="visibility"/g)?.length,1);
+  assert.match(markup,/data-doc-focus/);
+  assert.match(markup,/data-doc-properties/);
+  assert.match(markup,/name="attachmentAccess"/);
+ }
+});
+test('readonly preview offers only resume, while public reuse uses the existing copy endpoint',()=>{
+ const content=contentFrom('skill',{title:'Read',body:'hello',source:'https://example.org/library'});
+ const preview=assetPreview({type:'skill',content,csrf:'test',visibility:'private',available:[]});
+ assert.ok(!preview.includes('href="/discover"'),'preview must not navigate away from unsaved text');
+ assert.match(preview,/value="resume"/);
+ assert.doesNotMatch(preview,/data-copy-source|contenteditable/);
+ const published=assetDetail('skill',content,undefined,{id:'abc',owner:'author'},'/discover?view=list');
+ assert.match(published,/data-copy-source="\/assets\/abc\/copy"/);
+ assert.equal(published.match(/复制正文/g)?.length,1);
+ assert.match(published,/href="\/discover\?view=list"/);
+ assert.doesNotMatch(assetDetail('skill',contentFrom('skill',{})),/复制正文/);
+});

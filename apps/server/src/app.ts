@@ -239,7 +239,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       const content=contentFrom(type,form,file??(removeAttachment?undefined:current?.content.attachment),action==='resume'||action==='preview');
       const visibility=recovery&&!selected?'':selected==='public'?'public':status;
       const reselect=!!upload||assetField(form,'reselect')==='1';
-      const render=(error:string,code:number)=>send(reply,page(current?'编辑资产':'新建资产',editor({type,content,csrf,current,error,canUpload:!!files,reselect,removeAttachment,saveStatus:visibility,available}),actor,csrf),code);
+      const render=(error:string,code:number)=>send(reply,page(current?'编辑资产':'新建资产',editor({type,content,csrf,current,error,canUpload:!!files,reselect,removeAttachment,resumed:action==='resume',attachmentAccess:assetField(form,'attachmentAccess'),saveStatus:visibility,available}),actor,csrf),code);
       if(action==='resume')return render('',200);
       if(upload&&!file) return render('附件类型、内容或大小不符合要求。',400);
       if(action==='restore'&&!selected)return render('请选择要恢复为草稿、私有还是公开。',400);
