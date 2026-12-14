@@ -1,6 +1,40 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {draftFromHTML,toHTML} from '../client/markdown-desk.mjs';
+import {createRequire} from 'node:module';
+import {draftFromHTML,mountMarkdown,toHTML} from '../client/markdown-desk.mjs';
+
+// Reuse Turndown's own server-side DOM to exercise the dialog handlers.
+const {createWindow}=createRequire(import.meta.resolve('turndown'))('@mixmark-io/domino');
+function openDesk(t,original){
+ const window=createWindow(),{document}=window;
+ if(!window.Element.prototype.append){
+  window.Element.prototype.append=function(...nodes){for(const node of nodes)this.appendChild(node);};
+  t.after(()=>{delete window.Element.prototype.append;});
+ }
+ const prompts=[],changes=[],actions={};
+ Object.assign(globalThis,{window,document,confirm:message=>{prompts.push(message);return false;}});
+ t.after(()=>{delete globalThis.window;delete globalThis.document;delete globalThis.confirm;});
+ const create=document.createElement.bind(document),toolbar=create('div'),input=create('input');
+ Object.defineProperty(document,'createElement',{value:tag=>tag==='input'?input:create(tag)});
+ toolbar.append(create('button'),create('button'));
+ mountMarkdown({
+  editor:{getHTML:()=>original,commands:{setContent:html=>changes.push(html),focus(){}}},
+  form:create('form'),toolbar,
+  button(label,text,fn){actions[label]=fn;return create('button');}
+ });
+ const dialog=document.querySelector('dialog'),source=dialog.querySelector('textarea');
+ Object.defineProperties(dialog,{
+  showModal:{value:()=>{dialog.open=true;}},
+  close:{value:()=>{dialog.open=false;}}
+ });
+ Object.defineProperty(source,'focus',{value:()=>{}});
+ actions.Markdown();
+ const importText=value=>{
+  input.files=[new File([value],'draft.md')];
+  return input.onchange();
+ };
+ return {dialog,source,prompts,changes,importText,apply:actions.应用到正文};
+}
 
 test('Markdown renders available editor formats',()=>{
  assert.match(toHTML('## 标题'), /<h2>标题<\/h2>/);
@@ -43,4 +77,60 @@ test('protected images keep their identity and size, never exporting their priva
  assert.doesNotMatch(restored,/src=/);
  assert.match(toHTML(draft.markdown,draft.images,true),new RegExp('src="'+src+'"'));
  assert.doesNotMatch(toHTML(draft.markdown.replace('12121212','21212121'),draft.images,true),/<img/);
+});
+
+const photo='<img data-file="12121212-3456-4567-8888-131313131313" data-size="75">';
+test('Apply warns on invalidated or missing images and cancellation preserves both drafts',async t=>{
+ const {dialog,source,prompts,changes,apply,importText}=openDesk(t,photo);
+ const original=source.value;
+ await importText('另一篇文章');
+ assert.equal(source.value,'另一篇文章');
+ for(const value of [source.value,original.replace('-75)','-50)'),'`'+original+'`']){
+  source.value=value;
+  apply();
+  assert.match(prompts.pop(),/图片/);
+  assert.equal(dialog.open,true);
+  assert.equal(source.value,value);
+  assert.deepEqual(changes,[]);
+ }
+ globalThis.confirm=()=>true;
+ source.value=original.replace('-75)','-50)');
+ apply();
+ assert.equal(dialog.open,false);
+ assert.doesNotMatch(changes[0],/<img/);
+});
+
+test('Apply checks repeated references without warning when all images survive',t=>{
+ const {source,prompts,changes,apply}=openDesk(t,photo+photo);
+ const original=source.value;
+ source.value=original.split('\n')[0];
+ apply();
+ assert.match(prompts.pop(),/图片/);
+ source.value='正文\n\n'+original;
+ apply();
+ assert.equal(prompts.length,0);
+ assert.equal(changes[0].match(/<img/g).length,2);
+});
+
+test('custom column widths are lossy but default minimum widths are not',()=>{
+ const table=(attrs,style)=>draftFromHTML('<table><colgroup><col style="'+style+'"></colgroup><tr><th '+attrs+'>甲</th></tr></table>').lossy;
+ assert.equal(table('','min-width: 25px'),false);
+ assert.equal(table('colwidth="142"',''),true);
+ assert.equal(table('','width: 142px;'),true);
+});
+
+test('import explains and enforces both Apply limits before replacing a draft',async t=>{
+ const {dialog,source,importText,changes,apply}=openDesk(t,'<p>原文</p>');
+ const notice=dialog.querySelector('p');
+ assert.match(notice.textContent,/4 万|40000/);
+ assert.equal(source.maxLength,40000);
+ for(const value of ['a'.repeat(40001),'&'.repeat(30000)]){
+  await importText(value);
+  assert.equal(source.value,'原文');
+  assert.match(notice.textContent,/长度|过长|超出/);
+ }
+ await importText('文'.repeat(40000));
+ assert.equal(source.value.length,40000);
+ apply();
+ assert.equal(changes.length,1);
 });

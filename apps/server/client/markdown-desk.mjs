@@ -2,6 +2,8 @@ import MarkdownIt from 'markdown-it';
 import TurndownService from 'turndown';
 
 const md=new MarkdownIt({html:false});
+const markdownLimit=40000,htmlLimit=120000;
+const lengthNotice='Markdown 长度最多 4 万字符，转换后的正文最多 12 万字符。';
 const idPattern=/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
 function safeLink(href){
  try{
@@ -18,15 +20,27 @@ md.renderer.rules.link_open=(tokens,i,options,env,renderer)=>{
  return renderer.renderToken(tokens,i,options);
 };
 // The Markdown carries a local reference only. Never load a URL from the draft itself.
-md.renderer.rules.image=(tokens,i,options,{images,preview})=>{
- const token=tokens[i],image=images?.get(token.attrGet('src'));
+md.renderer.rules.image=(tokens,i,options,{images,preview,remaining})=>{
+ const token=tokens[i],ref=token.attrGet('src'),image=images?.get(ref);
  if(!image)return md.utils.escapeHtml(token.content||'［图片未载入］');
+ if(remaining?.has(ref)){
+  const count=remaining.get(ref);
+  if(count===1)remaining.delete(ref);
+  else remaining.set(ref,count-1);
+ }
  const {id,size,src}=image;
  const path=preview&&src?' src="'+md.utils.escapeHtml(src)+'"':'';
  return '<img data-file="'+id+'" data-size="'+size+'" alt="正文图片"'+path+'>';
 };
 export function toHTML(markdown,images,preview=false){
  return md.render(markdown,{images,preview});
+}
+function prepareDraft(value,images){
+ if(value.length>markdownLimit)return;
+ // Count actual image tokens: a reference inside a code block restores nothing.
+ const remaining=new Map(Array.from(images,([ref,image])=>[ref,image.count]));
+ const html=md.render(value,{images,remaining});
+ if(html.length<=htmlLimit)return {html,missing:remaining.size>0};
 }
 
 export function draftFromHTML(html){
@@ -53,7 +67,8 @@ export function draftFromHTML(html){
    return '［图片无法转换］';
   }
   const ref='#image-'+id+'-'+size,src=node.getAttribute('src')||'';
-  images.set(ref,{id,size,src:/^\/workspace\/media\/[\w-]+\/[\w-]+$/.test(src)?src:''});
+  const count=(images.get(ref)?.count||0)+1;
+  images.set(ref,{id,size,count,src:/^\/workspace\/media\/[\w-]+\/[\w-]+$/.test(src)?src:''});
   return '\n\n![正文图片]('+ref+')\n\n';
  }});
  service.addRule('cell',{filter:['td','th'],replacement(text,node){
@@ -66,16 +81,21 @@ export function draftFromHTML(html){
   if(cells.some(cell=>first!==(cell.nodeName==='TH')))lossy=true;
   return text+'|\n'+(first?'| --- '.repeat(cells.length)+'|\n':'');
  }});
- service.addRule('table',{filter:'table',replacement:text=>'\n\n'+text.trim()+'\n\n'});
+ service.addRule('table',{filter:'table',replacement(text,node){
+  if(node.querySelector('[colwidth],col[width]')||
+   Array.from(node.querySelectorAll('col[style]')).some(col=>/(?:^|;)\s*width\s*:/i.test(col.getAttribute('style'))))lossy=true;
+  return '\n\n'+text.trim()+'\n\n';
+ }});
  const markdown=service.turndown(html);
  return {markdown,images,lossy};
 }
 export function mountMarkdown({editor,toolbar,form,button}){
  const dialog=document.createElement('dialog');
  dialog.className='md-desk';dialog.setAttribute('aria-label','Markdown');
- dialog.innerHTML='<header><strong>Markdown</strong></header><textarea aria-label="Markdown 源文" spellcheck="false" maxlength="120000"></textarea><article class="document-prose" hidden></article><p role="status"></p><footer></footer>';
+ dialog.innerHTML='<header><strong>Markdown</strong></header><textarea aria-label="Markdown 源文" spellcheck="false"></textarea><article class="document-prose" hidden></article><p role="status"></p><footer></footer>';
  document.body.append(dialog);
  const source=dialog.querySelector('textarea'),preview=dialog.querySelector('article'),notice=dialog.querySelector('p');
+ source.maxLength=markdownLimit;
  let draft;
  const switchView=editing=>{
   source.hidden=!editing;preview.hidden=editing;
@@ -84,7 +104,7 @@ export function mountMarkdown({editor,toolbar,form,button}){
   else source.focus();
  };
  const toggle=button('预览','预览',()=>switchView(source.hidden));
- const note=()=>{notice.textContent=draft.lossy?'原文包含 Markdown 无法完整表达的格式。应用前请检查预览。':'仅应用后替换正文。图片引用只在本资产中有效。';};
+ const note=()=>{notice.textContent=(draft.lossy?'原文包含 Markdown 无法完整表达的格式。应用前请检查预览。':'仅应用后替换正文。图片引用只在本资产中有效。')+'最多 4 万字符。';};
  const close=()=>{if(source.value===draft.markdown||confirm('放弃尚未应用的 Markdown 修改？'))dialog.close();};
  dialog.oncancel=e=>{e.preventDefault();close();};
  dialog.querySelector('header').append(toggle,button('关闭','关闭',close));
@@ -93,10 +113,11 @@ export function mountMarkdown({editor,toolbar,form,button}){
  importFile.onchange=async()=>{
   const f=importFile.files[0];importFile.value='';
   if(!f)return;
-  if(f.size>480000){notice.textContent='文件过大，请导入不超过 12 万字符的 Markdown。';return;}
+  if(f.size>markdownLimit*4){notice.textContent=lengthNotice;return;}
   try{
    const value=await f.text();
-   if(value.length>120000||value.includes('\0'))throw Error();
+   if(value.includes('\0'))throw Error();
+   if(!prepareDraft(value,draft.images)){notice.textContent=lengthNotice;return;}
    if(source.value!==draft.markdown&&!confirm('替换窗口中的 Markdown？'))return;
    source.value=value;switchView(true);note();
   }catch{notice.textContent='请检查文件编码与长度。';}
@@ -112,10 +133,11 @@ export function mountMarkdown({editor,toolbar,form,button}){
   setTimeout(()=>URL.revokeObjectURL(a.href),1000);
  }),button('应用到正文','应用到正文',()=>{
   if(source.value!==draft.markdown){
-   const html=toHTML(source.value,draft.images);
-   if(html.length>120000||source.value.length>40000){notice.textContent='转换后超出正文长度，请精简后再应用。';return;}
-   if(draft.lossy&&!confirm('部分原有格式会改变，仍要应用？'))return;
-   editor.commands.setContent(html);
+   const result=prepareDraft(source.value,draft.images);
+   if(!result){notice.textContent=lengthNotice;return;}
+   const warning=(result.missing?'原有图片引用缺失或无效，应用后会丢失图片。':'')+(draft.lossy?'部分原有格式会改变。':'');
+   if(warning&&!confirm(warning+'仍要应用？'))return;
+   editor.commands.setContent(result.html);
   }
   dialog.close();editor.commands.focus();
  }));
