@@ -229,6 +229,17 @@ try{
  await btn('切换富文本编辑').click();
  assert.equal(await body.locator('img').count(),0,'removed image stays removed after a no-op plain text toggle');
  assert.equal(await body.locator('h2').count(),1);
+ await page.getByText(/恢复稿已保存/).first().waitFor({timeout:8000});
+ await page.goto(url);
+ await page.getByRole('link',{name:'继续上次编辑'}).click();
+ await body.waitFor();
+ assert.equal(await body.locator('img').count(),0);
+ page.once('dialog',dialog=>dialog.accept());
+ const returned=page.waitForEvent('framenavigated',frame=>frame===page.mainFrame());
+ await btn('丢弃恢复稿').click();
+ assert.equal((await returned).url(),url,'discard must return to the saved asset');
+ await page.locator('.ProseMirror img').waitFor();
+ assert.equal(await page.locator('[data-discard]').count(),0);
  assert.deepEqual(errors,[]);
  console.log('Document UI passed: five types, keyboard editing, focus, rich text roundtrip, read-only preview, private attachment, publish, Markdown, resizing, draft and revision recovery, themes and 3 widths');
 }finally{

@@ -150,7 +150,7 @@ export function mountTools({editor,toolbar,form,button,state,isPlain,setClean}){
   try{
    const res=await fetch('/workspace/discard',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({docId,seq:discard.dataset.discard||el.seq.value,csrf:el.csrf.value})});
    if(!res.ok)throw Error();
-   setClean();location.assign(form.action);
+   setClean();location.assign(form.getAttribute('action'));
   }catch{tell('丢弃失败，请刷新查看最新版本');}
  };
  form.addEventListener('submit',e=>{
