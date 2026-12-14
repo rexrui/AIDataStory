@@ -1,6 +1,8 @@
+import {randomUUID} from 'node:crypto';
+import {safeMetadata} from './documents.js';
 import { esc } from '../identity/views.js';
 import { topics } from '../identity/store.js';
-import { fields, subtypes, types, type AssetType, type Content } from './model.js';
+import { fields, uuid, subtypes, types, type AssetType, type Content } from './model.js';
 import type { Asset } from './store.js';
 import {documentDetail} from './document-view.js';
 
@@ -27,20 +29,20 @@ export function assetList(list:Asset[],mine:boolean,filtered=false){
   return list.length?`<ul class="asset-list">${list.map(a=>`<li><p class="eyebrow">${types[a.type]}</p><a href="/assets/${a.id}">${esc(a.content.title||'未命名资产')}</a>${a.content.summary?`<p>${esc(a.content.summary)}</p>`:''}</li>`).join('')}</ul>`:'<p class="help">还没有公开资产。</p>';
 }
 const state=(a:Asset)=>a.deleted_at?'已删除':a.hidden_at?'已隐藏':a.published_revision_id?(a.published_revision_id===a.working_revision_id?'公开':'公开版仍在线 · 有未发布修改'):a.working_status==='private'?'私有':'草稿';
-export function assetDetail(type:AssetType,c:Content,fileUrl?:string,published?:Asset,back='/discover',previewTopic?:string){
+export function assetDetail(type:AssetType,c:Content,fileUrl?:string,published?:Asset,back='/discover',previewTopic?:string,previewId?:string){
   const displayTopic=previewTopic??published?.topic_name??topics.find(([id])=>id===c.topic)?.[1]??'';
-  return documentDetail(type,c,fileUrl,published,back,displayTopic);
+  return documentDetail(type,c,fileUrl,published,back,displayTopic,previewId);
 }
 export function assetPreview({type,content,csrf,current,available,visibility,removeAttachment=false,reselect=false,values={}}:{type:AssetType;content:Content;csrf:string;current?:Asset;available:ReadonlyArray<readonly [string,string]>;visibility:''|'draft'|'private'|'public';removeAttachment?:boolean;reselect?:boolean;values?:Record<string,unknown>}){
   const endpoint=current?'/workspace/'+current.id:'/workspace/new';
   const hidden=(name:string,value:string)=>`<input type="hidden" name="${name}" value="${esc(value)}">`;
-  const retained=Object.keys(fields).map(key=>hidden(key,typeof values[key]==='string'?values[key]:content[key as keyof typeof fields]??'')).join('')+(content.bodyHtml?hidden('bodyHtml',content.bodyHtml):'')+(typeof values.attachmentAccess==='string'?hidden('attachmentAccess',values.attachmentAccess):'');
+  const retained=['docId','seq','fileRefs'].map(k=>typeof values[k]==='string'?hidden(k,values[k]):'').join('')+Object.keys(fields).map(key=>hidden(key,typeof values[key]==='string'?values[key]:content[key as keyof typeof fields]??'')).join('')+(content.bodyHtml?hidden('bodyHtml',content.bodyHtml):'')+(typeof values.attachmentAccess==='string'?hidden('attachmentAccess',values.attachmentAccess):'');
   const status={draft:'草稿',private:'私有',public:'公开'}[visibility||'draft'];
-  return `<div class="asset-studio asset-reading"><div class="reading-bar"><div><p class="eyebrow">ASSET PREVIEW</p><p class="reading-notice" role="status">预览 · 未保存、未公开</p><p>${current?.deleted_at&&!visibility?'当前状态：已删除':`拟设状态：${status}`} · 仅你可见</p></div><form method="post" action="${endpoint}">${hidden('csrf',csrf)}${hidden('type',type)}${hidden('visibility',visibility)}${current?hidden('version',String(current.version)):''}${removeAttachment?hidden('removeAttachment','1'):''}${reselect?hidden('reselect','1'):''}${retained}<button type="submit" class="secondary studio-button" name="action" value="resume">← 返回编辑</button></form></div>${reselect?'<p class="editor-note">附件仅预览名称；返回编辑后需重新选择文件再保存。</p>':''}${assetDetail(type,content,undefined,undefined,undefined,available.find(([id])=>id===content.topic)?.[1])}</div>`;
+  return `<div class="asset-studio asset-reading"><div class="reading-bar"><div><p class="eyebrow">ASSET PREVIEW</p><p class="reading-notice" role="status">预览 · 未保存、未公开</p><p>${current?.deleted_at&&!visibility?'当前状态：已删除':`拟设状态：${status}`} · 仅你可见</p></div><form method="post" action="${endpoint}">${hidden('csrf',csrf)}${hidden('type',type)}${hidden('visibility',visibility)}${current?hidden('version',String(current.version)):''}${removeAttachment?hidden('removeAttachment','1'):''}${reselect?hidden('reselect','1'):''}${retained}<button type="submit" class="secondary studio-button" name="action" value="resume">← 返回编辑</button></form></div>${reselect?'<p class="editor-note">附件仅预览名称；返回编辑后需重新选择文件再保存。</p>':''}${assetDetail(type,content,undefined,undefined,undefined,available.find(([id])=>id===content.topic)?.[1],typeof values.docId==='string'&&uuid.test(values.docId)?values.docId:undefined)}</div>`;
 }
-export function editor({type,content:c,csrf,current,error='',notice='',canUpload=false,reselect=false,removeAttachment=false,resumed=false,attachmentAccess='',saveStatus=current?.deleted_at?'':current?.published_revision_id&&!current.hidden_at?'public':current?.working_status,available=topics}:{type:AssetType;content:Content;csrf:string;current?:Asset;error?:string;notice?:string;canUpload?:boolean;reselect?:boolean;removeAttachment?:boolean;resumed?:boolean;attachmentAccess?:string;saveStatus?:''|'draft'|'private'|'public';available?:ReadonlyArray<readonly [string,string]>}){
+export function editor({type,content:c,csrf,current,docId=current?.id??randomUUID(),seq='0',pending=false,returning=false,error='',notice='',canUpload=false,reselect=false,removeAttachment=false,resumed=false,attachmentAccess='',saveStatus=current?.deleted_at?'':current?.published_revision_id&&!current.hidden_at?'public':current?.working_status,available=topics}:{type:AssetType;content:Content;csrf:string;current?:Asset;docId?:string;seq?:string;pending?:boolean;returning?:boolean;error?:string;notice?:string;canUpload?:boolean;reselect?:boolean;removeAttachment?:boolean;resumed?:boolean;attachmentAccess?:string;saveStatus?:''|'draft'|'private'|'public';available?:ReadonlyArray<readonly [string,string]>}){
   const endpoint=current?'/workspace/'+current.id:'/workspace/new';
-  const hidden=`<input type="hidden" name="csrf" value="${esc(csrf)}"><input type="hidden" name="type" value="${type}">${current?`<input type="hidden" name="version" value="${current.version}">`:''}`;
+  const hidden=`<input type="hidden" name="docId" value="${esc(docId)}"><input type="hidden" name="seq" value="${pending?'0':esc(seq)}"><input type="hidden" name="csrf" value="${esc(csrf)}"><input type="hidden" name="type" value="${type}">${current?`<input type="hidden" name="version" value="${current.version}">`:''}`;
   const missing=error.startsWith('请填写名称、用途')?(['title','summary','topic'] as const).filter(key=>!c[key]):[];
   const invalid=(key:keyof typeof fields)=>missing.some(k=>k===key)||(key==='url'&&error.startsWith('外部入口必须'))||(key==='topic'&&error.startsWith('请选择有效主题'));
   const attrs=(key:keyof typeof fields)=>`id="field-${key}" name="${key}"${invalid(key)?' aria-invalid="true" aria-describedby="studio-error"':''}`;
@@ -73,13 +75,15 @@ export function editor({type,content:c,csrf,current,error='',notice='',canUpload
       ${current?'':`<nav class="doc-types" aria-label="资产类型">${(Object.keys(types) as AssetType[]).map(id=>`<a href="/workspace/new?type=${id}" title="${typeHints[id]}"${id===type?' aria-current="page"':''}>${types[id]}</a>`).join('')}</nav>`}
 
     ${current?`<span class="doc-version">${state(current)}${current.published_revision_id&&!current.hidden_at?`　<a href="/assets/${current.id}">查看当前公开版 ↗</a>`:''}</span>`:''}
+    ${current&&!recovery?`<a class="doc-history" href="${endpoint}/history">历史版本</a>`:''}
     <button type="button" data-doc-focus aria-pressed="false" hidden>专注写作</button>
     <button type="button" data-doc-properties aria-controls="editor-01" aria-expanded="true" hidden>资产属性</button>
   </div>
+  ${pending||returning?`<div class="doc-recover" role="status">${pending?`<a href="${current?endpoint+'?resume=1':'/workspace/new?resume='+docId}">继续上次编辑</a> · 云端有未提交内容`:'正在编辑恢复稿 · 手动保存后才生效'} <button type="button" data-discard="${pending?esc(seq):''}">丢弃恢复稿</button></div>`:''}
   <details class="doc-assist"><summary>✦　AI 快速记录</summary>
   <section class="studio-section quick-record"><label for="quick-text">贴一个项目链接，或描述你想留下的用法。</label><textarea id="quick-text" maxlength="4000" rows="3" aria-label="快速记录原文" placeholder="例如：记录这个 GitHub 项目，用来把研究笔记整理成演示文稿…"></textarea><footer><small>点击后发送至火山方舟；GitHub 链接会查询公开项目简介。建议经你确认才填入。</small><button type="button" id="quick-run" class="secondary">整理为字段</button></footer><div id="quick-result" aria-live="polite"></div></section><script type="module" src="/studio-assist.mjs"></script>
   </details>
-  <form id="studio-edit" class="doc-compose" method="post" action="${endpoint}"${upload?' enctype="multipart/form-data"':''}${resumed||error?' data-unsaved':''}>${hidden}
+  <form id="studio-edit" data-saved="${esc(JSON.stringify(current?safeMetadata(current.content).map(f=>f.id):[]))}" data-files="${esc(JSON.stringify(safeMetadata(c)))}" ${recovery?'data-deleted':''} ${pending?'data-pending':''} class="doc-compose" method="post" action="${endpoint}"${upload?' enctype="multipart/form-data"':''}${resumed||error?' data-unsaved':''}>${hidden}
     <div class="document-paper doc-writing">
       <div class="doc-lead">
         <label class="sr-only" for="field-title">名称</label>
@@ -89,7 +93,7 @@ export function editor({type,content:c,csrf,current,error='',notice='',canUpload
       </div>
       ${input('body',bodyLabel,true)}
       ${specific?`<section class="doc-specific"><h2>${types[type]} 信息</h2><div class="fields">${specific}</div></section>`:''}
-        ${upload?`<section class="studio-section attachment-section"><h2>附件与材料</h2><p class="studio-hint">支持 PPT、PDF、Word、Excel、图片和文本。每次一个文件，最多 5 MiB；原件保留，Office 仅生成只读预览。</p><label>上传附件<input name="attachment" type="file" accept=".pdf,.ppt,.pptx,.doc,.docx,.xls,.xlsx,.md,.txt,.json,.png,.jpg,.jpeg,.webp${type==='skill'?',.zip':''}"></label>${attachmentPrivacy}<p class="editor-field-hint">此选项只应用于新上传文件。仅自己附件不会因资产公开而公开；所有文件均存入受保护目录。</p>${current?.content.attachment?`<div class="document-current-file"><p><a href="${endpoint}/files/${current.content.attachment.id}">当前附件：${esc(current.content.attachment.name)}</a> · ${current.content.attachment.access==='private'?'仅自己':'跟随资产状态'}</p><a class="secondary" href="${endpoint}/files/${current.content.attachment.id}/view">站内预览 ↗</a></div><label class="choice"><input type="checkbox" name="removeAttachment" value="1"${removeAttachment?' checked':''}>移除工作稿附件</label>`:''}</section>`:''}
+        ${upload?`<section class="studio-section attachment-section"><h2>附件与材料</h2><p class="studio-hint">支持 PPT、PDF、Word、Excel、图片和文本。最多 10 个文件，每个 5 MiB；原件保留，Office 仅生成只读预览。</p><label>上传附件<input name="attachment" type="file" multiple accept=".pdf,.ppt,.pptx,.doc,.docx,.xls,.xlsx,.md,.txt,.json,.png,.jpg,.jpeg,.webp${type==='skill'?',.zip':''}"></label>${attachmentPrivacy}<p class="editor-field-hint">此选项只应用于新上传文件。仅自己附件不会因资产公开而公开；所有文件均存入受保护目录。</p>${current?.content.attachment?`<div class="document-current-file"><p><a href="${endpoint}/files/${current.content.attachment.id}">当前附件：${esc(current.content.attachment.name)}</a> · ${current.content.attachment.access==='private'?'仅自己':'跟随资产状态'}</p><a class="secondary" href="${endpoint}/files/${current.content.attachment.id}/view">站内预览 ↗</a></div><label class="choice"><input type="checkbox" name="removeAttachment" value="1"${removeAttachment?' checked':''}>移除工作稿附件</label>`:''}</section>`:''}
 
     </div>
     <aside id="editor-01" class="doc-inspector" aria-label="资产属性面板">

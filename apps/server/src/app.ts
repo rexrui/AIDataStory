@@ -1,3 +1,4 @@
+import {cleanUploads,documents,draftFor,draftToken,draftLinks,resolveFiles,attached,sendImage,historical,historyView} from './assets/documents.js';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import formbody from '@fastify/formbody';
 import multipart from '@fastify/multipart';
@@ -10,7 +11,7 @@ import { identityStore, topics } from './identity/store.js';
 import { authForm, esc, page, settingsForm } from './identity/views.js';
 import { assetStore } from './assets/store.js';
 import {workspace} from './assets/workspace.js';
-import { contentFrom, field as assetField, isType, uuid, validate, type AssetType } from './assets/model.js';
+import { fileList,contentFrom, field as assetField, isType, uuid, validate, type AssetType } from './assets/model.js';
 import { attachmentFor, locateAttachment, diskAttachments, parseAssetForm, type AttachmentStorage } from './assets/files.js';
 import { assetDetail, assetList, assetPreview, editor } from './assets/views.js';
 import { prototypeDiscovery, discoveryData, registerPrototypeAssets } from './assets/prototype.js';
@@ -60,11 +61,12 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const token=sessionToken(req.headers.cookie);
     return {token,actor:await store.actor(token),csrf:token?csrfFor(token):''};
   };
+  documents(app,db,files,context);
   assist(app,db,context);
   app.get('/studio-assist.mjs',async(_r,p)=>p.type('text/javascript').send(await readFile(new URL('../../web/studio-assist.mjs',import.meta.url))));
   const social=community(db,app,context);
   machine(db,app,context,files);
-  const cleanup=setInterval(()=>{void store.cleanup().catch(()=>process.stderr.write('Session cleanup failed.\n'));},3600_000);
+  const cleanup=setInterval(()=>{if(files)void cleanUploads(db,files).catch(()=>process.stderr.write('Upload cleanup deferred.\\n'));void store.cleanup().catch(()=>process.stderr.write('Session cleanup failed.\n'));},3600_000);
   cleanup.unref(); app.addHook('onClose',async()=>clearInterval(cleanup));
   function allowAuth(ip:string) {
     const now=Date.now();
@@ -231,15 +233,27 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       const status=(selected|| (action!=='save-draft'?assetField(form,'saveStatus'):''))==='private'?'private':'draft';
       const publish=action==='publish'||(['save','restore'].includes(action)&&selected==='public');
       const unpublish=action==='save'&&Boolean(selected)&&!publish&&!!current?.published_revision_id;
-      const assetId=current?.id??randomUUID();
+      const docId=assetField(form,'docId');
+      const assetId=current?.id??(uuid.test(docId)?docId:randomUUID());
+      if(docId&&docId!==assetId)return notFound(reply);
+      const seq=draftToken(form.seq);
+      if(!seq)return reply.code(400).send();
+      const matches=(draft:Awaited<ReturnType<typeof draftFor>>)=>draft
+        ?draft.seq===seq&&draft.base_version===(current?.version??0)&&draft.kind===type
+        :seq==='0';
+      const snapshot=await draftFor(db,actor.id,assetId);
+      if(!recovery&&!matches(snapshot)&&action!=='preview'&&action!=='resume')return conflict();
+      if(!current&&docId&&(await db.query('SELECT id FROM assets WHERE id=$1',[docId])).rows.length)return conflict();
       const checkedFile=upload?attachmentFor(type,upload):undefined;
       const pathTopic=available.some(([topic])=>topic===assetField(form,'topic'))?assetField(form,'topic'):'';
       const file=checkedFile&&upload?locateAttachment(checkedFile,pathTopic,type,assetId,upload.bytes,assetField(form,'attachmentAccess')==='private'):checkedFile;
       const removeAttachment=assetField(form,'removeAttachment')==='1';
-      const content=contentFrom(type,form,file??(removeAttachment?undefined:current?.content.attachment),action==='resume'||action==='preview');
+      const refs=await resolveFiles(db,actor.id,assetId,type,form,current);
+      if(!refs||upload&&form.fileRefs!==undefined)return send(reply,page('附件无效','<p>请检查附件数量和权限。</p>',actor,csrf),400);
+      const content=attached(contentFrom(type,form,undefined,action==='resume'||action==='preview'),file?[file]:refs);
       const visibility=recovery&&!selected?'':selected==='public'?'public':status;
       const reselect=!!upload||assetField(form,'reselect')==='1';
-      const render=(error:string,code:number)=>send(reply,page(current?'编辑资产':'新建资产',editor({type,content,csrf,current,error,canUpload:!!files,reselect,removeAttachment,resumed:action==='resume',attachmentAccess:assetField(form,'attachmentAccess'),saveStatus:visibility,available}),actor,csrf),code);
+      const render=(error:string,code:number)=>send(reply,page(current?'编辑资产':'新建资产',editor({type,content,csrf,current,docId:assetId,seq,error,canUpload:!!files,reselect,removeAttachment,resumed:action==='resume',attachmentAccess:assetField(form,'attachmentAccess'),saveStatus:visibility,available}),actor,csrf),code);
       if(action==='resume')return render('',200);
       if(upload&&!file) return render('附件类型、内容或大小不符合要求。',400);
       if(action==='restore'&&!selected)return render('请选择要恢复为草稿、私有还是公开。',400);
@@ -254,13 +268,26 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
         content.tags=names.map(n=>known.find(t=>t.key===n.toLowerCase())?.name||n).join(', ');
       }
       if(current?.hidden_at&&publish) return render('已隐藏的资产不能直接重新公开。',409);
+      const save=async(conn:Db)=>{
+        const latest=await draftFor(conn,actor.id,assetId);
+        if(!recovery&&!matches(latest))return false;
+        const writer=assetStore(conn);
+        if(current){
+          if(!await writer.update(actor.id,current.id,expected,content,status,publish,unpublish,recovery))return false;
+        }else{
+          if((await conn.query('SELECT id FROM assets WHERE id=$1',[assetId])).rows.length)return false;
+          await writer.create(actor.id,type,content,status,publish,assetId);
+        }
+        if(!recovery&&latest)await conn.query('DELETE FROM document_drafts WHERE owner_id=$1 AND doc_id=$2 AND seq=$3',[actor.id,assetId,seq]);
+        return true;
+      };
       let committed=false,persisted=false;
       try {
         if(upload&&file&&files){await files.write(file,upload);persisted=true;}
         const feedback=req.headers.accept?.includes('text/html')?'?saved='+(publish?'published':status)+(unpublish?'&withdrawn=1':''):'';
-        if(current){if(!await assets.update(actor.id,current.id,expected,content,status,publish,unpublish,recovery))return conflict();committed=true;return reply.redirect(recovery?'/discover?view=list&restored='+encodeURIComponent(publish?'public':status):'/workspace/'+current.id+feedback,303);}
-        const created=await assets.create(actor.id,type,content,status,publish,assetId);committed=true;
-        return reply.redirect('/workspace/'+created+feedback,303);
+        committed=await (db.serialized?db.serialized(assetId,save):save(db));
+        if(!committed)return conflict();
+        return reply.redirect(recovery?'/discover?view=list&restored='+encodeURIComponent(publish?'public':status):'/workspace/'+assetId+feedback,303);
       } catch(error){if((error as {code?:string}).code==='23503')return render('主题已变更，请重新选择。',409);throw error;}
       finally {if(persisted&&!committed&&file&&files) await files.remove(file);}
     } finally {if(multipartRequest) uploadSlots--;}
@@ -277,7 +304,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const extras=req.query as {type?:string;sort?:string;removed?:string};
     const type=extras.type&&isType(extras.type)?extras.type:'',sort=['name','old'].includes(extras.sort||'')?extras.sort!:'recent';
     const list=await assets.owned(actor.id,undefined,{q,status,type,sort,includeDeleted:actor.role==='admin'});
-    return send(reply,page('我的资产',workspace(list,{q,status,type,sort},statuses,csrf,extras.removed==='1'),actor,csrf,'<script type="module" src="/atlas.mjs"></script>','library'));
+    return send(reply,page('我的资产',(await draftLinks(db,actor.id))+workspace(list,{q,status,type,sort},statuses,csrf,extras.removed==='1'),actor,csrf,'<script type="module" src="/atlas.mjs"></script>','library'));
   });
   app.post('/workspace/capture',{bodyLimit:52000},async(req,reply)=>{
     const {actor,csrf}=await context(req);if(!actor)return reply.redirect('/login',303);
@@ -291,10 +318,24 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const {actor,csrf}=await context(req);
     if(!actor) return reply.redirect('/login');
     const type=(req.query as {type?:string}).type;
+    const resume=(req.query as {resume?:string}).resume;
+    if(resume){
+      const d=await draftFor(db,actor.id,resume);
+      if(!d||d.base_version!==0)return notFound(reply);
+      return send(reply,page('新建资产',editor({type:d.kind,content:d.content,docId:d.doc_id,seq:d.seq,returning:true,resumed:true,saveStatus:d.visibility,csrf,canUpload:!!files,available:choices(await readTopics(db))}),actor,csrf));
+    }
     const assetType:AssetType=type&&isType(type)?type:'prompt';
     return send(reply,page('新建资产',editor({type:assetType,content:contentFrom(assetType,{}),csrf,canUpload:!!files,available:choices(await readTopics(db))}),actor,csrf));
   });
   app.post('/workspace/new',{bodyLimit:768*1024},(req,reply)=>writeAsset(req,reply));
+  app.get('/workspace/:id/history',async(req,reply)=>{
+    const {actor,csrf}=await context(req);
+    const {id}=req.params as {id:string};
+    const offset=Number((req.query as {offset?:string}).offset??0);
+    const current=actor&&uuid.test(id)&&(await assets.owned(actor.id,id))[0];
+    if(!current||!Number.isSafeInteger(offset)||offset<0||offset>1000000)return notFound(reply);
+    return send(reply,page('历史版本',await historyView(db,current,offset),actor,csrf));
+  });
   app.get('/workspace/:id',async(req,reply)=>{
     const {actor,csrf}=await context(req);
     if(!actor) return reply.redirect('/login');
@@ -303,6 +344,8 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const current=await editable(actor,id);
     if(!current) return send(reply,page('未找到','<p>资产不存在或已被删除。</p>',actor,csrf),404);
     const {saved,withdrawn,read,from}=req.query as {saved?:string;withdrawn?:string;read?:string;from?:string};
+    const {revision,resume}=req.query as {revision?:string;resume?:string};
+    if(revision!==undefined&&resume!==undefined)return reply.code(400).send();
     if(!current.deleted_at&&read==='1'){
       const endpoint='/workspace/'+id;
       const attachment=current.content.attachment?endpoint+'/files/'+current.content.attachment.id:undefined;
@@ -315,7 +358,23 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       return send(reply,page('资产详情',`<div class="asset-studio asset-reading"><a class="editor-back" href="${back}">← 返回资产列表</a><div class="reading-bar"><div><p class="eyebrow">仅管理员可见</p><p class="reading-notice">已删除</p><p>所有者：${esc(current.author??'')}</p></div><a class="secondary studio-button" href="${endpoint}">编辑资产</a></div>`+assetDetail(current.type,current.content,file,undefined,undefined,current.topic_name??undefined)+'</div>',actor,csrf));
     }
     const notice=saved==='published'&&current.published_revision_id===current.working_revision_id&&!current.hidden_at?'资产已公开，可通过公开版链接查看。':saved===current.working_status?`已保存${saved==='private'?'私有工作稿':'草稿'}。${current.published_revision_id?'当前公开版本没有改变。':withdrawn==='1'?'旧公开版本已下架。':''}`:'';
-    return send(reply,page('编辑资产',editor({type:current.type,content:current.content,csrf,current,notice,canUpload:!!files,available:choices(await readTopics(db))}),actor,csrf));
+    const d=current.deleted_at?undefined:await draftFor(db,actor.id,id);
+    if(revision&&d)return send(reply,page('尚有恢复稿',`<div class="doc-recover">请先查看并处理恢复稿，再载入历史版本。<a href="/workspace/${id}?resume=1">查看恢复稿</a></div>`,actor,csrf),409);
+    if(resume==='1'&&d&&d.base_version!==current.version){
+      const warning=`<div class="reading-bar"><div><p class="reading-notice" role="alert">当前版本已变更 · 恢复稿只读</p>
+        <p>请复制需要保留的内容后再丢弃恢复稿。当前保存版不会改变。</p><a href="/workspace/${id}">返回当前版本</a></div>
+        <form method="post" action="/workspace/discard">
+         <input type="hidden" name="csrf" value="${esc(csrf)}"><input type="hidden" name="docId" value="${id}">
+         <input type="hidden" name="seq" value="${esc(d.seq)}"><input type="hidden" name="returnToEditor" value="1">
+         <label class="choice"><input type="checkbox" required>已保留所需内容</label>
+         <button class="secondary studio-button">丢弃恢复稿</button></form></div>`;
+      return send(reply,page('只读恢复稿',warning+assetDetail(d.kind,d.content,undefined,undefined,undefined,undefined,id),actor,csrf));
+    }
+    const old=revision&&!current.deleted_at?await historical(db,id,revision):undefined;
+    if(revision&&!old)return notFound(reply);
+    const loaded=resume==='1'&&d?.base_version===current.version?d:undefined;
+    const message=old?'已载入历史版本，尚未提交。请检查附件权限后再保存。':d&&d.base_version!==current.version?'当前版本已变更，请先核对恢复稿。':notice;
+    return send(reply,page('编辑资产',editor({type:current.type,content:old??loaded?.content??current.content,csrf,current,notice:message,seq:d?.seq,saveStatus:loaded?.visibility,pending:!!d&&!loaded,returning:!!loaded,resumed:!!loaded||!!old,canUpload:!!files,available:choices(await readTopics(db))}),actor,csrf));
   });
   app.post<{Params:{id:string}}>('/workspace/:id',{bodyLimit:768*1024},(req,reply)=>writeAsset(req,reply,req.params.id));
   app.get('/workspace/:id/delete',async(req,reply)=>{
@@ -346,8 +405,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const list=await assets.visible(id);
     const current=list[0];
     if(!current) return send(reply,page('未找到','<p>该资产不存在或未公开。</p>',actor,csrf),404);
-    const attachmentVisible=current.content.attachment?.access!=='private'||actor?.id===current.owner||actor?.role==='admin';
-    const displayContent=attachmentVisible?current.content:{...current.content,attachment:undefined};
+    const displayContent=attached(current.content,fileList(current.content).filter(f=>f.access!=='private'||actor?.id===current.owner||actor?.role==='admin'));
     const fileUrl=displayContent.attachment?`/assets/${id}/files/${displayContent.attachment.id}`:undefined;
     const from=(req.query as {from?:string}).from;
     const back=typeof from==='string'&&/^\/discover(?:\?[^\r\n]{0,1000})?$/.test(from)?from:'/discover';
@@ -360,7 +418,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     if(!files||!uuid.test(id)||!uuid.test(fileId))return;
     const {actor,csrf}=await context(req);
     const asset=scope==='assets'?(await assets.visible(id))[0]:actor?await editable(actor,id):undefined;
-    const file=asset?.content.attachment;
+    const file=asset&&fileList(asset.content).find(f=>f.id===fileId);
     if(file?.id!==fileId)return;
     if(file.access==='private'&&scope==='assets'&&actor?.id!==asset?.owner&&actor?.role!=='admin')return;
     return {file,actor,csrf};
@@ -370,9 +428,18 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     if(!files||!uuid.test(id)||!uuid.test(fileId)) return notFound(reply);
     const actor=(await context(req)).actor;
     const asset=scope==='assets'?(await assets.visible(id))[0]:actor?await editable(actor,id):undefined;
-    const file=asset?.content.attachment;
+    const file=asset&&fileList(asset.content).find(f=>f.id===fileId);
     if(file?.access==='private'&&scope==='assets'&&actor?.id!==asset?.owner&&actor?.role!=='admin')return notFound(reply);
     return file?.id===fileId?files.download(reply,file):notFound(reply);
+  });
+  for(const scope of ['assets','workspace'] as const)app.get(`/${scope}/:id/files/:fileId/image`,async(req,p)=>{
+    const {id,fileId}=req.params as Record<string,string>;
+    if(!files||!uuid.test(id)||!uuid.test(fileId))return notFound(p);
+    const actor=(await context(req)).actor;
+    const a=scope==='assets'?(await assets.visible(id))[0]:actor?await editable(actor,id):undefined;
+    const file=a&&fileList(a.content).find(f=>f.id===fileId);
+    if(scope==='assets'&&file?.access==='private'&&actor?.id!==a?.owner&&actor?.role!=='admin')return notFound(p);
+    return sendImage(p,files,file);
   });
   return app;
 }

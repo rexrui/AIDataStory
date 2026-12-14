@@ -17,7 +17,7 @@ export async function parseAssetForm(req:FastifyRequest):Promise<{form:Form;uplo
   if(!req.isMultipart()) return {form:(req.body??{}) as Form};
   const form:Form=Object.create(null);
   let upload:Upload|undefined;
-  for await(const part of req.parts({limits:{fileSize:5*MiB,files:1,fields:28,fieldSize:192*1024,parts:29}})){
+  for await(const part of req.parts({limits:{fileSize:5*MiB,files:1,fields:36,fieldSize:192*1024,parts:37}})){
     if(part.type==='file') {
       const bytes=await part.toBuffer();
       if(part.filename) upload={name:part.filename.replace(/^.*[\\/]/,'').replace(/[\x00-\x1f\x7f]/g,'_').slice(0,150),bytes};

@@ -51,7 +51,7 @@ async function main(){
  if(command==='logout'){const cleared=Boolean(credential('delete',base.origin));print({local_credential_removed:cleared,environment_token:process.env.AIDATASTORY_TOKEN!==undefined});return;}
  if(token!==undefined&&!key.test(token))fail(3,'凭证格式错误。');
  if(command==='login'&&!token)fail(3,'缺少凭证。');
- const opts={redirect:'error',signal:undefined,headers:token?{authorization:'Bearer '+token}:{}};
+ const opts={redirect:'error',signal:undefined,headers:{'x-ads-files':'all',...(token?{authorization:'Bearer '+token}:{})}};
  const request=async(path,params={},binary=false)=>{
   const url=new URL('/api/v1/assets'+path,base);
   for(const [k,val] of Object.entries(params))if(val!==undefined)url.searchParams.set(k,val);
@@ -79,7 +79,7 @@ async function main(){
   const rev=v.revision??(await request('/'+arg)).revision_id;
   if(!uuid.test(rev??''))fail(5,'修订 ID 无效。');
   const route='/'+arg+'/revisions/'+rev,a=await request(route);
-  if(a.asset_id!==arg||a.revision_id!==rev||!Array.isArray(a.files)||a.files.length>1)fail(5,'资产清单格式无效。');
+  if(a.asset_id!==arg||a.revision_id!==rev||!Array.isArray(a.files)||a.files.length>10)fail(5,'资产清单格式无效。');
   await writeFile(join(stage,'manifest.json'),JSON.stringify(a,null,2)+'\n',{mode:0o600});
   for(const file of a.files){
    if(!uuid.test(file.id??'')||!Number.isInteger(file.size)||file.size<1||file.size>5242880)fail(5,'附件清单无效。');
