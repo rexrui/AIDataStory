@@ -1,4 +1,4 @@
-import {cleanUploads,documents,draftFor,draftLinks,resolveFiles,attached,sendImage,historical,historyView} from './assets/documents.js';
+import {cleanUploads,documents,draftFor,draftToken,draftLinks,resolveFiles,attached,sendImage,historical,historyView} from './assets/documents.js';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import formbody from '@fastify/formbody';
 import multipart from '@fastify/multipart';
@@ -236,9 +236,13 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       const docId=assetField(form,'docId');
       const assetId=current?.id??(uuid.test(docId)?docId:randomUUID());
       if(docId&&docId!==assetId)return notFound(reply);
-      const seq=Number(form.seq||0);
+      const seq=draftToken(form.seq);
+      if(!seq)return reply.code(400).send();
+      const matches=(draft:Awaited<ReturnType<typeof draftFor>>)=>draft
+        ?draft.seq===seq&&draft.base_version===(current?.version??0)&&draft.kind===type
+        :seq==='0';
       const snapshot=await draftFor(db,actor.id,assetId);
-      if((snapshot?.seq??0)!==seq&&!recovery&&action!=='preview'&&action!=='resume')return conflict();
+      if(!recovery&&!matches(snapshot)&&action!=='preview'&&action!=='resume')return conflict();
       if(!current&&docId&&(await db.query('SELECT id FROM assets WHERE id=$1',[docId])).rows.length)return conflict();
       const checkedFile=upload?attachmentFor(type,upload):undefined;
       const pathTopic=available.some(([topic])=>topic===assetField(form,'topic'))?assetField(form,'topic'):'';
@@ -266,7 +270,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       if(current?.hidden_at&&publish) return render('已隐藏的资产不能直接重新公开。',409);
       const save=async(conn:Db)=>{
         const latest=await draftFor(conn,actor.id,assetId);
-        if(!recovery&&(latest?.seq??0)!==seq)return false;
+        if(!recovery&&!matches(latest))return false;
         const writer=assetStore(conn);
         if(current){
           if(!await writer.update(actor.id,current.id,expected,content,status,publish,unpublish,recovery))return false;
@@ -274,7 +278,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
           if((await conn.query('SELECT id FROM assets WHERE id=$1',[assetId])).rows.length)return false;
           await writer.create(actor.id,type,content,status,publish,assetId);
         }
-        if(latest)await conn.query('DELETE FROM document_drafts WHERE owner_id=$1 AND doc_id=$2 AND seq=$3',[actor.id,assetId,seq]);
+        if(!recovery&&latest)await conn.query('DELETE FROM document_drafts WHERE owner_id=$1 AND doc_id=$2 AND seq=$3',[actor.id,assetId,seq]);
         return true;
       };
       let committed=false,persisted=false;
@@ -340,6 +344,8 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const current=await editable(actor,id);
     if(!current) return send(reply,page('未找到','<p>资产不存在或已被删除。</p>',actor,csrf),404);
     const {saved,withdrawn,read,from}=req.query as {saved?:string;withdrawn?:string;read?:string;from?:string};
+    const {revision,resume}=req.query as {revision?:string;resume?:string};
+    if(revision!==undefined&&resume!==undefined)return reply.code(400).send();
     if(!current.deleted_at&&read==='1'){
       const endpoint='/workspace/'+id;
       const attachment=current.content.attachment?endpoint+'/files/'+current.content.attachment.id:undefined;
@@ -352,8 +358,18 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       return send(reply,page('资产详情',`<div class="asset-studio asset-reading"><a class="editor-back" href="${back}">← 返回资产列表</a><div class="reading-bar"><div><p class="eyebrow">仅管理员可见</p><p class="reading-notice">已删除</p><p>所有者：${esc(current.author??'')}</p></div><a class="secondary studio-button" href="${endpoint}">编辑资产</a></div>`+assetDetail(current.type,current.content,file,undefined,undefined,current.topic_name??undefined)+'</div>',actor,csrf));
     }
     const notice=saved==='published'&&current.published_revision_id===current.working_revision_id&&!current.hidden_at?'资产已公开，可通过公开版链接查看。':saved===current.working_status?`已保存${saved==='private'?'私有工作稿':'草稿'}。${current.published_revision_id?'当前公开版本没有改变。':withdrawn==='1'?'旧公开版本已下架。':''}`:'';
-    const {revision,resume}=req.query as {revision?:string;resume?:string};
     const d=current.deleted_at?undefined:await draftFor(db,actor.id,id);
+    if(revision&&d)return send(reply,page('尚有恢复稿',`<div class="doc-recover">请先查看并处理恢复稿，再载入历史版本。<a href="/workspace/${id}?resume=1">查看恢复稿</a></div>`,actor,csrf),409);
+    if(resume==='1'&&d&&d.base_version!==current.version){
+      const warning=`<div class="reading-bar"><div><p class="reading-notice" role="alert">当前版本已变更 · 恢复稿只读</p>
+        <p>请复制需要保留的内容后再丢弃恢复稿。当前保存版不会改变。</p><a href="/workspace/${id}">返回当前版本</a></div>
+        <form method="post" action="/workspace/discard">
+         <input type="hidden" name="csrf" value="${esc(csrf)}"><input type="hidden" name="docId" value="${id}">
+         <input type="hidden" name="seq" value="${esc(d.seq)}"><input type="hidden" name="returnToEditor" value="1">
+         <label class="choice"><input type="checkbox" required>已保留所需内容</label>
+         <button class="secondary studio-button">丢弃恢复稿</button></form></div>`;
+      return send(reply,page('只读恢复稿',warning+assetDetail(d.kind,d.content,undefined,undefined,undefined,undefined,id),actor,csrf));
+    }
     const old=revision&&!current.deleted_at?await historical(db,id,revision):undefined;
     if(revision&&!old)return notFound(reply);
     const loaded=resume==='1'&&d?.base_version===current.version?d:undefined;
@@ -416,13 +432,13 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     if(file?.access==='private'&&scope==='assets'&&actor?.id!==asset?.owner&&actor?.role!=='admin')return notFound(reply);
     return file?.id===fileId?files.download(reply,file):notFound(reply);
   });
-  app.get('/assets/:id/files/:fileId/image',async(req,p)=>{
+  for(const scope of ['assets','workspace'] as const)app.get(`/${scope}/:id/files/:fileId/image`,async(req,p)=>{
     const {id,fileId}=req.params as Record<string,string>;
     if(!files||!uuid.test(id)||!uuid.test(fileId))return notFound(p);
     const actor=(await context(req)).actor;
-    const a=(await assets.visible(id))[0];
+    const a=scope==='assets'?(await assets.visible(id))[0]:actor?await editable(actor,id):undefined;
     const file=a&&fileList(a.content).find(f=>f.id===fileId);
-    if(file?.access==='private'&&actor?.id!==a.owner&&actor?.role!=='admin')return notFound(p);
+    if(scope==='assets'&&file?.access==='private'&&actor?.id!==a?.owner&&actor?.role!=='admin')return notFound(p);
     return sendImage(p,files,file);
   });
   return app;

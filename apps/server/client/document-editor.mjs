@@ -203,6 +203,7 @@ if(root&&form){
     editor.commands.setContent(plainHTML(source.value),{emitUpdate:false});
     htmlInput.value=editor.getHTML();
    }
+   pruneImages();
    mode.textContent=richHint;
    toggle.textContent='纯文本';toggle.setAttribute('aria-label','切换纯文本编辑');
    update();editor.commands.focus();
@@ -211,7 +212,7 @@ if(root&&form){
  toolbar.append(toggle);
  mountMarkdown({editor,toolbar,form,button});
  form.addEventListener('submit',e=>{if(source.value.length>40000||htmlInput.value.length>120000){e.preventDefault();state.textContent='正文过长，请精简后再保存';state.dataset.dirty='true';if(!plainMode)editor.commands.focus();else source.focus();}else{window.__documentSubmitting=true;}});
- mountTools({editor,toolbar,form,button,state,setClean:()=>{dirty=false;}});
+ const pruneImages=mountTools({editor,toolbar,form,button,state,isPlain:()=>plainMode,setClean:()=>{dirty=false;}});
 }
 addEventListener('pageshow',()=>{window.__documentSubmitting=false;});
 document.addEventListener('keydown',e=>{if(!e.isComposing&&!document.querySelector('dialog[open]')&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'&&form&&save){e.preventDefault();form.requestSubmit(save);}});

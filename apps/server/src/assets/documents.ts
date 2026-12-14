@@ -8,16 +8,21 @@ import {field,fileList,withFiles,uuid,isType,contentFrom,fields,type Content,typ
 import {attachmentFor,locateAttachment,parseAssetForm,type AttachmentStorage} from './files.js';
 import {readTopics} from '../discovery/store.js';
 
-type Draft={doc_id:string;seq:number;base_version:number;kind:AssetType;content:Content;visibility:'draft'|'private'|'public';stamp:string};
+type Draft={doc_id:string;seq:string;base_version:number;kind:AssetType;content:Content;visibility:'draft'|'private'|'public';stamp:string};
+// Transport bigint tokens as decimal strings, including through JSON and hidden inputs.
+export function draftToken(value:unknown='0'){
+ const token=typeof value==='string'||Number.isSafeInteger(value)?String(value):'';
+ return /^(0|[1-9]\d{0,18})$/.test(token)&&BigInt(token)<=9223372036854775807n?token:undefined;
+}
 const stamp="to_char(updated_at AT TIME ZONE 'Asia/Shanghai','MM-DD HH24:MI') AS stamp";
 export async function draftFor(db:Db,owner:string,id:string){
  if(!uuid.test(id))return;
- return (await db.query<Draft>(`SELECT *,${stamp} FROM document_drafts WHERE owner_id=$1 AND doc_id=$2`,[owner,id])).rows[0];
+ return (await db.query<Draft>(`SELECT doc_id,seq::text,base_version,kind,content,visibility,${stamp} FROM document_drafts WHERE owner_id=$1 AND doc_id=$2`,[owner,id])).rows[0];
 }
 export async function draftLinks(db:Db,owner:string){
  const drafts=(await db.query<{doc_id:string;title:string;base_version:number;stamp:string}>(`SELECT doc_id,base_version,content->>'title' AS title,${stamp}
  FROM document_drafts d WHERE owner_id=$1 AND (base_version=0 OR EXISTS (SELECT 1 FROM assets a WHERE a.id=d.doc_id AND a.owner_id=d.owner_id AND a.deleted_at IS NULL))
- ORDER BY updated_at DESC LIMIT 25`,[owner])).rows;
+ ORDER BY (base_version=0) DESC,updated_at DESC LIMIT 75`,[owner])).rows;
  return drafts.length?`<details class="draft-list"><summary>继续上次编辑 · ${drafts.length}</summary>${drafts.map(d=>`<a href="/workspace/${d.base_version?d.doc_id+'?resume=1':'new?resume='+d.doc_id}">${esc(d.title||'未命名资产')}　<small>${d.stamp}</small></a>`).join('')}</details>`:'';
 }
 export function safeMetadata(c:Content){
@@ -100,9 +105,12 @@ export function documents(app:FastifyInstance,db:Db,storage:AttachmentStorage|un
  app.post('/workspace/discard',async(req,p)=>{
   const {actor,csrf}=await context(req),form=req.body as Form;
   if(!actor||!equalHex(field(form,'csrf'),csrf))return p.code(403).send();
-  if(!uuid.test(field(form,'docId'))||!/^\d{1,9}$/.test(field(form,'seq')))return p.code(400).send();
-  const rows=await db.query('DELETE FROM document_drafts WHERE owner_id=$1 AND doc_id=$2 AND seq=$3 RETURNING seq',[actor.id,form.docId,form.seq]);
-  return rows.rows.length?{ok:true}:p.code(409).send();
+  const id=field(form,'docId'),seq=draftToken(form.seq);
+  if(!uuid.test(id)||!seq||seq==='0')return p.code(400).send();
+  const discard=(conn:Db)=>conn.query('DELETE FROM document_drafts WHERE owner_id=$1 AND doc_id=$2 AND seq=$3 RETURNING seq',[actor.id,id,seq]);
+  const rows=await (db.serialized?db.serialized(id,discard):discard(db));
+  if(!rows.rows.length)return p.code(409).send();
+  return form.returnToEditor==='1'?p.redirect('/workspace/'+id,303):{ok:true};
  });
  let slots=0;
  for(const action of ['upload','snapshot'])app.post('/workspace/'+action,{bodyLimit:768*1024},async(req,p)=>{
@@ -114,8 +122,8 @@ export function documents(app:FastifyInstance,db:Db,storage:AttachmentStorage|un
   try{
    const {form,upload}=await parseAssetForm(req);
    if(!equalHex(field(form,'csrf'),csrf))return p.code(403).send();
-   const id=field(form,'docId'),type=field(form,'type'),base=Number(form.version||0),seq=Number(form.seq||0);
-   if(!uuid.test(id)||!isType(type)||![base,seq].every(n=>Number.isInteger(n)&&n>=0&&n<2147483647))return p.code(400).send();
+   const id=field(form,'docId'),type=field(form,'type'),base=Number(form.version||0),seq=draftToken(form.seq);
+   if(!uuid.test(id)||!isType(type)||!seq||!Number.isInteger(base)||base<0||base>=2147483647)return p.code(400).send();
    const current=(await assets.owned(actor.id,id))[0];
    if(!current&&(base|| (await db.query('SELECT id FROM assets WHERE id=$1',[id])).rows.length))return p.code(404).send();
    if(current&&(current.type!==type||current.version!==base))return p.code(409).send();
@@ -140,12 +148,12 @@ export function documents(app:FastifyInstance,db:Db,storage:AttachmentStorage|un
    const write=async(conn:Db)=>{
     const latest=(await conn.query<{version:number}>('SELECT version FROM assets WHERE id=$1',[id])).rows[0];
     if((latest?.version??0)!==base)return;
-    const result=await conn.query<{seq:number}>(seq===0?
+    const result=await conn.query<{seq:string}>(seq==='0'?
     `INSERT INTO document_drafts(owner_id,doc_id,base_version,kind,content,visibility) SELECT $1,$2,$3,$4,$5,$6
      WHERE (SELECT count(*) FROM document_drafts WHERE owner_id=$1 AND base_version=0)<50 OR $3::integer>0
-     ON CONFLICT DO NOTHING RETURNING seq`:
-    `UPDATE document_drafts SET content=$5,visibility=$6,seq=seq+1,updated_at=now()
-     WHERE owner_id=$1 AND doc_id=$2 AND base_version=$3 AND kind=$4 AND seq=$7 RETURNING seq`,seq===0?params.slice(0,6):params);
+     ON CONFLICT DO NOTHING RETURNING seq::text`:
+    `UPDATE document_drafts SET content=$5,visibility=$6,seq=DEFAULT,updated_at=now()
+     WHERE owner_id=$1 AND doc_id=$2 AND base_version=$3 AND kind=$4 AND seq=$7 RETURNING seq::text`,seq==='0'?params.slice(0,6):params);
     return result.rows[0];
    };
    const saved=await (db.serialized?db.serialized(id,write):write(db));

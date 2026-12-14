@@ -11,7 +11,7 @@ export const documentImage=form=>Node.create({
  }
 });
 
-export function mountTools({editor,toolbar,form,button,state,setClean}){
+export function mountTools({editor,toolbar,form,button,state,isPlain,setClean}){
  const el=form.elements,docId=el.docId.value;
  const hidden=(name,value)=>{
   const input=document.createElement('input');input.type='hidden';input.name=name;input.value=value;form.append(input);return input;
@@ -22,8 +22,24 @@ export function mountTools({editor,toolbar,form,button,state,setClean}){
  const controls=document.createElement('div');
  controls.className='doc-file-list';
  const status=document.createElement('p');status.setAttribute('role','status');
- const insert=file=>editor.chain().focus().insertContent({type:'documentImage',attrs:{'data-file':file.id,'data-size':'100'}}).run();
+ const insert=file=>{
+  if(isPlain()){
+   status.textContent='图片已在附件中，请切换到富文本后插入。';
+   return;
+  }
+  editor.chain().focus().insertContent({type:'documentImage',attrs:{'data-file':file.id,'data-size':'100'}}).run();
+ };
  const changed=()=>{refs.value=JSON.stringify(list.map(({id,access})=>({id,access})));refs.dispatchEvent(new Event('input',{bubbles:true}));};
+ const pruneImages=()=>{
+  if(isPlain())return;
+  const tr=editor.state.tr;
+  editor.state.doc.descendants((n,pos)=>{
+   if(n.type.name==='documentImage'&&!list.some(file=>file.id===n.attrs['data-file'])){
+    const at=tr.mapping.map(pos);tr.delete(at,at+n.nodeSize);
+   }
+  });
+  if(tr.docChanged)editor.view.dispatch(tr);
+ };
  const draw=()=>{
   refs.value=JSON.stringify(list.map(({id,access})=>({id,access})));
   controls.replaceChildren();
@@ -42,14 +58,7 @@ export function mountTools({editor,toolbar,form,button,state,setClean}){
    }
    row.append(button('移除 '+file.name,'移除',()=>{
     if(!confirm('从当前文档移除此文件和正文引用？历史版本仍保留。'))return;
-    const tr=editor.state.tr;
-    editor.state.doc.descendants((n,pos)=>{
-     if(n.type.name==='documentImage'&&n.attrs['data-file']===file.id){
-      const at=tr.mapping.map(pos);tr.delete(at,at+n.nodeSize);
-     }
-    });
-    if(tr.docChanged)editor.view.dispatch(tr);
-    list.splice(i,1);draw();changed();
+    list.splice(i,1);pruneImages();draw();changed();
    }));
    controls.append(row);
   });
@@ -57,6 +66,7 @@ export function mountTools({editor,toolbar,form,button,state,setClean}){
  let busy=0,queue=Promise.resolve(),failed=false,queuedSubmit=false;
  const enqueue=(items,inline=false)=>{
   if(!items.length)return;
+  const access=el.attachmentAccess.value;
   failed=false;
   for(const f of items){
    busy++;
@@ -68,10 +78,10 @@ export function mountTools({editor,toolbar,form,button,state,setClean}){
     status.textContent='正在上传 '+f.name+'…';
     const res=await fetch('/workspace/upload',{method:'POST',body:data});
     if(!res.ok)throw Error(res.status===429?'当前上传次数较多，请稍后再试。':'上传失败，请检查格式、大小和登录状态。');
-    const meta=await res.json();meta.access=el.attachmentAccess.value;
+    const meta=await res.json();meta.access=access;
     list.push(meta);draw();changed();
-    if(inline)insert(meta);
     if(!failed)status.textContent='已上传 '+list.length+' / 10 · 保存后附加到资产';
+    if(inline)insert(meta);
    }).catch(e=>{failed=true;state.textContent='有附件未上传';status.textContent=e.message||'上传失败，请重试';}).finally(()=>{busy--;});
   }
  };
@@ -138,7 +148,7 @@ export function mountTools({editor,toolbar,form,button,state,setClean}){
   if(!confirm('丢弃云端恢复稿及当前未提交修改？已保存版本不受影响。'))return;
   clearTimeout(timer);await writing;
   try{
-   const res=await fetch('/workspace/discard',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({docId,seq:el.seq.value,csrf:el.csrf.value})});
+   const res=await fetch('/workspace/discard',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({docId,seq:discard.dataset.discard||el.seq.value,csrf:el.csrf.value})});
    if(!res.ok)throw Error();
    setClean();location.assign(form.action);
   }catch{tell('丢弃失败，请刷新查看最新版本');}
@@ -167,4 +177,5 @@ export function mountTools({editor,toolbar,form,button,state,setClean}){
   submitting=true;
  });
  window.addEventListener('pageshow',()=>{submitting=false;});
+ return pruneImages;
 }
