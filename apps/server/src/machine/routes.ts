@@ -1,3 +1,4 @@
+import {fileList} from '../assets/model.js';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Db } from '../db.js';
@@ -17,11 +18,11 @@ export function machineError(req:FastifyRequest,reply:FastifyReply,code:keyof ty
 }
 const revisionPath='/api/v1/assets/:id/revisions/:revision';
 const listPath='/api/v1/assets';
-export function manifest(a:Item){
+export function manifest(a:Item,all=false,mine=false){
  const c=a.content;
  const keys=a.type==='prompt'||a.type==='skill'?['body']:a.type==='tool'?['body','subtype','url','permissions','dependencies','risks']:a.type==='agent'?['goal','bounds','url','body','workflow','audience','dependencies']:['audience','url','body'];
  const entries=keys.flatMap(k=>{const value=c[k as keyof typeof c];return typeof value==='string'&&value?[[k,value]]:[];});
- return {schema_version:1,asset_id:a.id,revision_id:a.revision,type:a.type,title:c.title,summary:c.summary,topic:a.topic_name??c.topic,tags:c.tags.split(/[,，、]/).map(t=>t.trim()).filter(Boolean),source:c.source,license:c.license,compatibility:'',updated_at:a.updated,payload:Object.fromEntries(entries),files:c.attachment&&c.attachment.access!=='private'?[{id:c.attachment.id,name:c.attachment.name,size:c.attachment.size}]:[],links:[]};
+ return {schema_version:1,asset_id:a.id,revision_id:a.revision,type:a.type,title:c.title,summary:c.summary,topic:a.topic_name??c.topic,tags:c.tags.split(/[,，、]/).map(t=>t.trim()).filter(Boolean),source:c.source,license:c.license,compatibility:'',updated_at:a.updated,payload:Object.fromEntries(entries),files:fileList(c).filter(f=>mine||f.access!=='private').slice(0,all?10:1).map(({id,name,size})=>({id,name,size})),links:[]};
 }
 export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>Promise<Session>,files?:AttachmentStorage){
  const buckets=new Map<string,{count:number;expires:number}>();
@@ -60,11 +61,11 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
   if(!uuid.test(id)||revision&&!uuid.test(revision)||file&&!uuid.test(file))return machineError(req,reply,'INVALID_ARGUMENT');
   const a=await readItem(db,id,scope);
   if(!a||revision&&a.revision!==revision)return machineError(req,reply,'ASSET_NOT_FOUND');
-  if(file){const meta=a.content.attachment;if(!files||meta?.id!==file)return machineError(req,reply,'ASSET_NOT_FOUND');
+  if(file){const meta=fileList(a.content).find(f=>f.id===file);if(!files||meta?.id!==file)return machineError(req,reply,'ASSET_NOT_FOUND');
     if(meta.access==='private'&&!scope.owner)return machineError(req,reply,'ASSET_NOT_FOUND');
     return files.download(reply,meta,()=>machineError(req,reply,'ASSET_NOT_FOUND'));
   }
-  return manifest(a);
+  return manifest(a,req.headers['x-ads-files']==='all',Boolean(scope.owner));
  });
  app.get('/settings/tokens',async(req,reply)=>{
   const {actor,csrf}=await context(req);if(!actor)return reply.redirect('/login');

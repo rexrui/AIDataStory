@@ -1,3 +1,5 @@
+import {mountMarkdown} from './markdown-desk.mjs';
+import {documentImage,mountTools} from './document-tools.mjs';
 import {Editor} from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import {TableKit} from '@tiptap/extension-table';
@@ -166,7 +168,7 @@ if(root&&form){
  }
  const sync=()=>{if(internal||!editor)return;internal=true;source.value=editor.getText({blockSeparator:'\n'});htmlInput.value=editor.getHTML();count.textContent=source.value.length.toLocaleString()+' / 40,000 字';source.dispatchEvent(new Event('input',{bubbles:true}));internal=false;};
  const update=()=>{heading.value=String([1,2,3].find(level=>editor.isActive('heading',{level}))||0);for(const [b,active]of controls)b.setAttribute('aria-pressed',String(editor.isActive(active)));tableTools.hidden=!editor.isActive('table');};
- editor=new Editor({element:canvas,injectCSS:false,extensions:[StarterKit.configure({heading:{levels:[1,2,3]},link:{openOnClick:false}}),TableKit.configure({table:{resizable:false}}),Placeholder.configure({placeholder:'写下资产的用法、场景或步骤，输入 / 插入内容…'})],content:initial||plainHTML(source.value),editorProps:{attributes:{id:'document-editor',role:'textbox','aria-label':label,'aria-multiline':'true',class:'document-prose'},handleKeyDown:(_view,e)=>slashKey(e)},onUpdate:()=>{sync();update();suggest();},onSelectionUpdate:()=>{update();if(!slash.hidden)suggest();},onBlur:()=>setTimeout(hideSlash,180)});
+ editor=new Editor({element:canvas,injectCSS:false,extensions:[documentImage(form),StarterKit.configure({heading:{levels:[1,2,3]},link:{openOnClick:false}}),TableKit.configure({table:{resizable:false}}),Placeholder.configure({placeholder:'写下资产的用法、场景或步骤，输入 / 插入内容…'})],content:initial||plainHTML(source.value),editorProps:{attributes:{id:'document-editor',role:'textbox','aria-label':label,'aria-multiline':'true',class:'document-prose'},handleKeyDown:(_view,e)=>slashKey(e)},onUpdate:()=>{sync();update();suggest();},onSelectionUpdate:()=>{update();if(!slash.hidden)suggest();},onBlur:()=>setTimeout(hideSlash,180)});
  editor.on('update',scheduleOutline);
  drawOutline();
  htmlInput.value=initial||editor.getHTML();count.textContent=source.value.length.toLocaleString()+' / 40,000 字';update();
@@ -207,7 +209,9 @@ if(root&&form){
   }
  });
  toolbar.append(toggle);
+ mountMarkdown({editor,toolbar,form,button});
  form.addEventListener('submit',e=>{if(source.value.length>40000||htmlInput.value.length>120000){e.preventDefault();state.textContent='正文过长，请精简后再保存';state.dataset.dirty='true';if(!plainMode)editor.commands.focus();else source.focus();}else{window.__documentSubmitting=true;}});
+ mountTools({editor,toolbar,form,button,state,setClean:()=>{dirty=false;}});
 }
 addEventListener('pageshow',()=>{window.__documentSubmitting=false;});
 document.addEventListener('keydown',e=>{if(!e.isComposing&&!document.querySelector('dialog[open]')&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'&&form&&save){e.preventDefault();form.requestSubmit(save);}});

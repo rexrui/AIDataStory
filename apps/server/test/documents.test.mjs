@@ -1,0 +1,113 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {cleanUploads} from '../dist/assets/documents.js';
+import {mkdtemp,rm,readdir} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {openDb} from '../dist/db.js';
+import {createApp} from '../dist/app.js';
+
+async function session(t){
+ const db=await openDb({dataDir:'memory://'}),origin='https://editor.test';
+ const dir=await mkdtemp(join(tmpdir(),'ads-p2-')),app=createApp(db,{origin,attachmentDir:dir});
+ t.after(async()=>{await app.close();await db.close();await rm(dir,{recursive:true});});
+ async function register(name){
+  const response=await app.inject({method:'POST',url:'/register',headers:{origin,'content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams({email:name+'@example.test',nickname:name,password:'a'}).toString()});
+  const cookie=response.headers['set-cookie'].split(';')[0];
+  const get=url=>app.inject({url,headers:{cookie}});
+  const csrf=(await get('/workspace/new')).body.match(/name="csrf" value="([^"]+)"/)[1];
+  const post=(url,payload)=>app.inject({url,method:'POST',headers:{origin,cookie},payload:{csrf,...payload}});
+  return {cookie,get,post,csrf};
+ }
+ const owner=await register('writer'),other=await register('reader');
+ const data={type:'prompt',title:'旧标题',summary:'用途',body:'first body',topic:'office',visibility:'public',action:'save'};
+ const url=(await owner.post('/workspace/new',data)).headers.location.split('?')[0],id=url.split('/').pop();
+ return {db,dir,app,owner,other,origin,url,id,data:{...data,docId:id,version:'1',seq:'0'}};
+}
+test('recovery is scoped, versioned and never a publication',async t=>{
+ const {db,owner,other,app,url,id,data}=await session(t);
+ const draft={...data,title:'private snapshot'};
+ const save='/workspace/snapshot';
+ assert.equal((await owner.post(save,draft)).statusCode,200);
+ assert.equal((await other.post(save,draft)).statusCode,404);
+ assert.equal((await owner.post(save,draft)).statusCode,409);
+ assert.equal((await owner.post(save,{...draft,csrf:'bad'})).statusCode,403);
+ assert.match((await owner.get(url+'?resume=1')).body,/private snapshot/);
+ assert.doesNotMatch((await app.inject('/assets/'+id)).body,/private snapshot/);
+ assert.equal((await db.query('select * from asset_revisions')).rows.length,1);
+ assert.equal((await owner.post(url,{...draft,seq:'1',title:'changed'})).statusCode,303);
+ assert.equal((await owner.post(save,{...draft,seq:'1'})).statusCode,409);
+ assert.doesNotMatch((await owner.get(url)).body,/继续上次编辑/);
+ assert.equal((await other.get(url+'/history')).statusCode,404);
+ const history=await owner.get(url+'/history');
+ assert.equal(history.statusCode,200);
+ assert.match(history.body,/旧标题/);
+ assert.match(history.body,/变更：名称/);
+ const old=(await db.query('select id from asset_revisions order by created_at')).rows[0].id;
+ assert.match((await owner.get(url+'?revision='+old)).body,/旧标题/);
+ assert.match((await app.inject('/assets/'+id)).body,/changed/);
+ const newId=randomUUID(),pending={...draft,docId:newId,version:'0'};
+ assert.equal((await owner.post(save,pending)).statusCode,200);
+ assert.match((await owner.get('/workspace')).body,new RegExp(newId));
+ assert.doesNotMatch((await other.get('/workspace')).body,new RegExp(newId));
+ assert.equal((await owner.post('/workspace/discard',{docId:newId,seq:'1'})).statusCode,200);
+ assert.doesNotMatch((await owner.get('/workspace')).body,new RegExp(newId));
+});
+test('multiple staged attachments, inline images, privacy, revocation and old client',async t=>{
+ const {app,owner,other,url,id,data,origin,db,dir}=await session(t);
+ const upload=async name=>{
+  const body=new FormData();
+  for(const [k,v] of Object.entries({csrf:owner.csrf,type:data.type,topic:data.topic,docId:id,version:'1'}))body.append(k,v);
+  body.append('attachment',new Blob([Buffer.from('89504e470d0a1a0a','hex')]),name);
+  const req=new Request(origin,{method:'POST',body});
+  const response=await app.inject({url:'/workspace/upload',method:'POST',headers:{origin,cookie:owner.cookie,'content-type':req.headers.get('content-type')},payload:Buffer.from(await req.arrayBuffer())});
+  assert.equal(response.statusCode,200);assert.doesNotMatch(response.body,/objectKey|sha256/);return response.json();
+ };
+ const a=await upload('alpha.png'),b=await upload('beta.png'),c=await upload('private.png');
+ const fileRefs=JSON.stringify([{id:a.id},{id:b.id},{id:c.id,access:'private'}]);
+ const bodyHtml='<p>photo</p><img data-file="'+a.id+'" data-size="75"><img data-file="'+c.id+'"><img src="https://example.test/t.png">';
+ assert.equal((await owner.post(url,{...data,fileRefs:JSON.stringify(Array(11).fill({id:a.id}))})).statusCode,400);
+ assert.equal((await other.post('/workspace/new',{...data,docId:randomUUID(),version:'0',fileRefs})).statusCode,400);
+ const preview=await owner.post(url,{...data,fileRefs,bodyHtml,action:'preview'});
+ assert.match(preview.body,new RegExp('/workspace/media/'+id+'/'+a.id));
+ assert.equal((await owner.post(url,{...data,fileRefs,bodyHtml})).statusCode,303);
+ await db.query("update document_uploads set touched_at=now()-interval '3 days'");
+ const retired=[];
+ await cleanUploads(db,{remove:async f=>retired.push(f.id)});
+ assert.deepEqual(retired,[]);
+ const publicPage='/assets/'+id;
+ const html=(await app.inject(publicPage)).body;
+ assert.match(html,/alpha.png/);assert.match(html,/beta.png/);
+ assert.match(html,new RegExp(a.id+'/image'));assert.doesNotMatch(html,new RegExp(c.id+'|private.png|example.test/t.png'));
+ assert.equal((await app.inject(publicPage+'/files/'+a.id+'/image')).statusCode,200);
+ assert.equal((await app.inject(publicPage+'/files/'+c.id+'/image')).statusCode,404);
+ assert.equal((await owner.get(url+'/files/'+c.id)).statusCode,200);
+ const api='/api/v1/assets/'+id;
+ assert.equal((await app.inject(api)).json().files.length,1);
+ assert.equal((await app.inject({url:api,headers:{'x-ads-files':'all'}})).json().files.length,2);
+ const host=await app.listen({host:'127.0.0.1',port:0});
+ const out=join(dir,'cli');
+ await promisify(execFile)(process.execPath,[new URL('../../cli/aidatastory.mjs',import.meta.url).pathname,'export',id,'--url',host,'--out',out],{env:{ADS_NO_KEYCHAIN:'1'}});
+ assert.deepEqual((await readdir(join(out,'files'))).sort(),[a.id+'-alpha.png',b.id+'-beta.png'].sort());
+ assert.equal((await owner.post(url,{...data,version:'2',visibility:'private',fileRefs,bodyHtml})).statusCode,303);
+ assert.equal((await app.inject(publicPage+'/files/'+a.id+'/image')).statusCode,404);
+});
+test('only one concurrent editor wins; unpublished upload cleanup preserves references',async t=>{
+ const {db,owner,url,id,data}=await session(t);
+ const results=await Promise.all(['a','b'].map(title=>owner.post('/workspace/snapshot',{...data,title})));
+ assert.deepEqual(results.map(r=>r.statusCode).sort(),[200,409]);
+ assert.equal((await owner.post(url,data)).statusCode,409);
+ assert.equal((await owner.post(url,{...data,seq:'1'})).statusCode,303);
+ const abandoned=randomUUID();
+ const pinned=randomUUID(),doc=randomUUID();
+ await db.query("INSERT INTO document_drafts(owner_id,doc_id,kind,base_version,content,visibility) SELECT owner_id,$1,type,0,$2,'draft' FROM assets WHERE id=$3",[doc,JSON.stringify({attachment:{id:pinned}}),id]);
+ await db.query("INSERT INTO document_uploads(id,owner_id,doc_id,kind,metadata,touched_at) SELECT $1,owner_id,$2,type,$3,now()-interval '3 days' FROM assets WHERE id=$4",[pinned,doc,JSON.stringify({id:pinned}),id]);
+ await db.query("INSERT INTO document_uploads(id,owner_id,doc_id,kind,metadata,touched_at) SELECT $1,owner_id,id,type,$2,now()-interval '3 days' FROM assets WHERE id=$3",[abandoned,JSON.stringify({id:abandoned}),id]);
+ const removed=[];
+
+ await cleanUploads(db,{remove:async f=>removed.push(f.id)});
+ assert.deepEqual(removed,[abandoned]);
+});

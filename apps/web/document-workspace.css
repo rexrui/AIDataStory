@@ -260,3 +260,44 @@ body:has(.studio-editor.is-focused)>.header{display:none}
 #main .doc-writing-outline button{background:transparent;color:var(--doc-muted);font-size:13px;line-height:1.6;border:0;border-left:2px solid var(--doc-line);border-radius:0;overflow-wrap:anywhere;white-space:normal;text-align:left;min-height:32px;padding:5px 10px;cursor:pointer}
 #main .doc-writing-outline button[data-level=H3]{padding-left:23px}
 #main .doc-writing-outline button:hover{background:var(--doc-soft);color:var(--doc-accent);border-color:var(--doc-pin)}
+/* P2 · files, recovery, and author-only revisions */
+.doc-file-list,.revision-list{display:grid;gap:8px;min-width:0}
+.doc-file-row,.doc-recover,.md-desk header,.md-desk footer{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.doc-file-row{border-top:1px solid var(--doc-line);padding:12px 0}
+.doc-file-row>span{flex:1 1 165px;min-width:0;overflow-wrap:anywhere;font-weight:560}
+.doc-file-row small{display:block;color:var(--doc-muted);font-variant-numeric:tabular-nums;margin-top:4px}
+#main .doc-file-row select{width:auto;max-width:100%;min-height:34px;font-size:13px}
+#main .doc-file-row button,#main .doc-recover button,.md-desk button,.doc-history,.doc-file-row a{
+ font:inherit;font-size:13px;color:var(--doc-accent);background:var(--doc-soft);border:1px solid transparent;
+ text-decoration:none;border-radius:6px;min-height:34px;padding:7px 10px;cursor:pointer
+}
+#main :is(.doc-file-row,.doc-recover) button:hover,.md-desk button:hover,.doc-history:hover{border-color:var(--doc-accent)}
+#main .doc-file-row button:last-child,#main .doc-recover button{color:var(--doc-muted);background:var(--doc-bg)}
+.doc-recover,.draft-list{grid-column:1/-1;padding:12px 16px;color:var(--doc-ink);background:var(--doc-paper);border-inline-start:3px solid var(--doc-accent);font-size:14px}
+.draft-list{margin:12px auto;max-width:1200px}
+.draft-list a{display:block;padding:6px;overflow-wrap:anywhere}
+.doc-recover button{margin-inline-start:auto}
+.document-prose img[data-file]{display:block;max-width:100%;height:auto;border-radius:6px;margin:14px auto;width:100%;cursor:pointer}
+.document-prose img[data-size="25"]{width:25%}.document-prose img[data-size="50"]{width:50%}.document-prose img[data-size="75"]{width:75%}
+.document-prose img.ProseMirror-selectednode{outline:2px solid var(--doc-accent);outline-offset:3px}
+.document-file-card+.document-file-card{margin-top:10px}
+.revision-list details{background:var(--doc-paper);color:var(--doc-ink);border:1px solid var(--doc-line);padding:18px;border-radius:8px;overflow-wrap:anywhere}
+.revision-list summary,.draft-list summary{cursor:pointer;color:var(--doc-accent)}
+.revision-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:20px 0}
+.revision-pair h2{font-size:15px}
+.revision-pair pre{background:var(--doc-code);color:var(--doc-ink);white-space:pre-wrap;overflow-wrap:anywhere;padding:14px;font-family:inherit;font-size:14px;line-height:1.75}
+.md-desk{width:min(850px,95vw);max-height:92dvh;box-sizing:border-box;border:1px solid var(--doc-line);border-radius:14px;background:var(--doc-paper);color:var(--doc-ink);padding:20px}
+.md-desk::backdrop{background:#09120f88}
+.md-desk strong{margin-right:auto}
+.md-desk textarea,.md-desk article{box-sizing:border-box;width:100%;height:54dvh;overflow:auto;color:var(--doc-ink)!important;border:1px solid var(--doc-line)!important;background:var(--doc-bg)!important;border-radius:6px;padding:16px;margin:16px 0 0}
+.md-desk [hidden],#main .doc-compose .rich-toolbar button[hidden]{display:none!important}
+.md-desk textarea{font:14px/1.8 ui-monospace,monospace;resize:none}
+.md-desk>p{color:var(--doc-muted);font-size:13px;margin:10px 0 16px}
+.md-desk footer button:last-child{margin-left:auto;color:var(--doc-paper);background:var(--doc-accent)}
+@media(max-width:650px){.revision-pair{grid-template-columns:minmax(0,1fr)}.md-desk{padding:12px}.md-desk footer{gap:6px}.md-desk button{padding:6px 8px}}
+#main :is(.revision-list,.draft-list,.doc-recover) :is(summary,a,small){color:var(--doc-accent)}
+#main .revision-list>p,#main .revision-list h2{color:var(--doc-muted)}
+#main .revision-list a.secondary{background:var(--doc-soft);color:var(--doc-accent)}
+#main .revision-list summary{line-height:1.8}
+#main .revision-list h1{font-size:clamp(24px,3vw,32px);margin:12px 0 0}
+#main .doc-recover{overflow-wrap:anywhere}
