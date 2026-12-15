@@ -76,6 +76,12 @@ try{
  await editor.pressSequentially('[[');
  await page.locator('[data-options] button').first().click();
  await editor.locator('a').waitFor();
+ await btn('Markdown').click();
+ const md=field('Markdown 源文');
+ assert.ok((await md.inputValue()).includes('/knowledge/asset/'+id));
+ await md.fill((await md.inputValue())+'\n\n补充说明');
+ await btn('应用到正文').click();
+ await editor.locator('a').waitFor();
  await check('writing');
  await btn('保存文档').click();
  await page.locator('.kb-prose a').waitFor();

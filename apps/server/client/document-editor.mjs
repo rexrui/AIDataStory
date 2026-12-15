@@ -190,6 +190,7 @@ if(root&&form){
   });
  }
  drawOutline();
+ if(note&&initial)source.value=editor.getText({blockSeparator:'\n'});
  htmlInput.value=initial||editor.getHTML();count.textContent=source.value.length.toLocaleString()+' / 40,000 字';update();
  const richHint=mode.textContent;
  let baseline=source.value;
@@ -230,7 +231,21 @@ if(root&&form){
  });
  toolbar.append(toggle);
  mountMarkdown({editor,toolbar,form,button});
- form.addEventListener('submit',e=>{if(source.value.length>40000||htmlInput.value.length>120000){e.preventDefault();state.textContent='正文过长，请精简后再保存';state.dataset.dirty='true';if(!plainMode)editor.commands.focus();else source.focus();}else{window.__documentSubmitting=true;}});
+ form.addEventListener('submit',e=>{
+  if(note&&htmlInput.value){
+   // Dynamic labels (especially escaped text) do not count toward stored
+   // document size. Only the server-authorized destination is persisted.
+   const draft=document.createElement('template');
+   draft.innerHTML=htmlInput.value;
+   for(const a of draft.content.querySelectorAll('a[href]')){
+    const href=a.getAttribute('href');
+    if(!/^\/knowledge\/(?:asset\/)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(href))continue;
+    const ref=document.createElement('a');
+    ref.setAttribute('href',href);ref.textContent='引用';a.replaceWith(ref);
+   }
+   htmlInput.value=draft.innerHTML;
+  }
+  if(((!note||!htmlInput.value)&&source.value.length>40000)||htmlInput.value.length>120000){e.preventDefault();state.textContent='正文过长，请精简后再保存';state.dataset.dirty='true';if(!plainMode)editor.commands.focus();else source.focus();}else{window.__documentSubmitting=true;}});
  const pruneImages=note?()=>{}:mountTools({editor,toolbar,form,button,state,isPlain:()=>plainMode,setClean:()=>{dirty=false;}});
 }
 addEventListener('pageshow',()=>{window.__documentSubmitting=false;});

@@ -1,7 +1,7 @@
 import {esc,page} from '../identity/views.js';
 import type {Profile} from '../identity/store.js';
 import {types,isType,type Attachment} from '../assets/model.js';
-import {renderBody,richText} from '../assets/rich-content.js';
+import {renderBody} from '../assets/rich-content.js';
 import {labels,url,lineage,anchor,type Pin,type Entry} from './store.js';
 import type {Hit} from './search.js';
 import type {Network} from './network.js';
@@ -79,11 +79,11 @@ export function article(rows:Entry[],n:Entry|undefined,csrf:string,refs:Pin[],no
  }
  if(note?.html&&net){
   const refs=new Map(net.nodes.map(h=>[h.key,h.title]));
-  const html=note.html.replace(anchor,(_,asset,id)=>{
+  const html=renderBody({bodyHtml:note.html}).replace(anchor,(_,asset,id)=>{
    const key=(asset?'a:':'n:')+id,title=refs.get(key);
    return title?'<a href="'+url(key)+'">'+e(title)+'</a>':'[引用不可用]';
   });
-  note={html,body:richText(html)};
+  note={html,body:note.body};
  }
  if(query.edit==='1'&&note)return editor(csrf,n.parent!,n,note);
  if(query.new==='note'&&!note)return editor(csrf,n.id);
@@ -96,7 +96,7 @@ export function article(rows:Entry[],n:Entry|undefined,csrf:string,refs:Pin[],no
  ${n.parent?form(csrf,'move',meta,folders(rows,n.id)+submit('移动'),'kb-line'):''}
  ${form(csrf,'remove',meta,'<label><input type="checkbox" required> 确认删除此'+type(n.kind)+'</label>'+submit('删除','kb-danger'),'kb-line')}</details>`;
  if(note&&net){
-  const content=renderBody({body:note.body,bodyHtml:note.html});
+  const content=note.html||renderBody({body:note.body});
   return top+`<div class="kb-meta">仅自己可见　·　更新于 ${n.stamp}　·　版本 ${n.version}</div><article class="document-prose kb-prose">${content||'暂无正文'}</article>`
    +relations(net,'n:'+n.id,csrf)+connect(csrf,'n:'+n.id)+options;
  }
@@ -108,7 +108,7 @@ export function article(rows:Entry[],n:Entry|undefined,csrf:string,refs:Pin[],no
  ${assets.map(p=>item(p.title,p.kind,'/knowledge/asset/'+p.id,'',form(csrf,'unpin',{id:p.id,parent:n.id},submit('移除引用')))).join('')}
  ${!inside.length&&!assets.length?'<p class="kb-muted">这里还是空的。写一篇文档，或引用已有资产。</p>':''}`+options;
 }
-const indexStatus:Record<string,string>={ready:'已加入全文检索。',pending:'Office 正在转换。请稍后再次点击解析。',changed:'版本已变化，请重新选择附件。',busy:'解析繁忙，请稍后重试。',failed:'未能提取文字。请检查文件后重试，扫描件暂不支持识别。',unsupported:'此类文件不支持文字检索。'};
+const indexStatus:Record<string,string>={ready:'已加入全文检索。',pending:'Office 正在转换。请稍后再次点击解析。',changed:'版本已变化，请重新选择附件。',busy:'解析繁忙，请稍后重试。',failed:'未能提取文字。Office 转换失败可在 1 分钟后重试，扫描件暂不支持识别。',unsupported:'此类文件不支持文字检索。'};
 export function assetPage(rows:Entry[],h:Hit,csrf:string,net:Network,files:Attachment[],indexed:{file_id:string;truncated:boolean}[],status=''){
  const id=h.key.slice(2);
  const available=files.filter(f=>/\.(pdf|docx?|pptx?|xlsx?|txt|md|json)$/i.test(f.name));

@@ -79,7 +79,7 @@ export async function extractText(file: Attachment, bytes: Buffer, officeDir?: s
     if (extension === 'pdf') return await readPdf(bytes);
     if (!officeExtensions.some(allowed => extension === allowed)) return { state: 'unsupported' };
     if (!officeDir) return failed;
-    const result = await new OfficePreviewCache(officeDir).ensure(file, bytes);
+    const result = await new OfficePreviewCache(officeDir).ensure(file, bytes, true);
     if (result.state === 'pending') return { state: 'pending' };
     if (result.state !== 'ready' || !result.path) return failed;
     return await readPreview(result.path);

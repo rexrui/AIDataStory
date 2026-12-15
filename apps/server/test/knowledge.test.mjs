@@ -176,3 +176,18 @@ test('a truncated backlink list never discards outgoing inline references on edi
  assert.equal((await a.post('save',{id:doc,version:'1',title:'编辑我',bodyHtml:html})).statusCode,303);
  assert.ok((await edit()).includes('/knowledge/asset/'+id));
 });
+test('workspace uses multiple keywords across fields and long hydrated notes stay readable',async t=>{
+ const {owner:a,db}=await fixture(t);
+ const {id}=await a.asset('测评');
+ assert.ok((await a.get('/workspace?q='+encodeURIComponent('测评 正文'))).body.includes('/workspace/'+id));
+ const book=await a.make('book','长文');
+ const markup='<p><strong>内容</strong></p>'.repeat(4250);
+ const note=await a.make('note','引用较多的笔记',book,{bodyHtml:markup+('<a href="/knowledge/asset/'+id+'">引用</a>').repeat(40)});
+ const store=assetStore(db),row=(await store.owned(a.id,id))[0];
+ await store.update(a.id,id,1,{...row.content,title:'&'.repeat(120)},'private',true);
+ for(const suffix of ['','?edit=1']){
+  const page=await a.get('/knowledge/'+note+suffix);
+  assert.equal(page.statusCode,200);
+  assert.ok(page.body.includes((suffix?'&amp;amp;':'&amp;').repeat(120)));
+ }
+});

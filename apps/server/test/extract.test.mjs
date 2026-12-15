@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
-import { mkdtemp, rm, truncate, unlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, utimes, truncate, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -139,4 +139,19 @@ test('Office extraction queues once, then reads only a bounded ready preview', a
   assert.deepEqual(await extractText(file, bytes, dir), { state: 'ready', text: 'Preview text', truncated: false });
   await truncate(result, 25 * 1024 * 1024 + 1);
   assert.deepEqual(await extractText(file, bytes, dir), { state: 'failed' });
+});
+test('explicit Office retry requeues only a cooled-down terminal error',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'knowledge-retry-'));
+ t.after(()=>rm(dir,{recursive:true,force:true}));
+ const bytes=Buffer.alloc(512);bytes.write('d0cf11e0a1b11ae1','hex');
+ const f=attachment('retry.doc',bytes),job=join(dir,f.sha256);
+ const error=join(job,'error');
+ assert.equal((await extractText(f,bytes,dir)).state,'pending');
+ await unlink(join(job,'input.doc'));
+ await writeFile(error,'conversion failed');
+ await unlink(join(job,'pending'));
+ assert.equal((await extractText(f,bytes,dir)).state,'failed');
+ await utimes(error,1,1);
+ assert.equal((await extractText(f,bytes,dir)).state,'pending');
+ assert.equal((await extractText(f,bytes,dir)).state,'pending');
 });
