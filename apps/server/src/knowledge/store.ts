@@ -28,19 +28,71 @@ const anchor=/<a href="\/assets\/([0-9a-f-]{36})(?:\/docs\/([0-9a-f-]{36}))?"[^>
 const keyFor=(asset:string,doc?:string)=>doc?'d:'+doc:'a:'+asset;
 const unavailable='[引用不可用]';
 type Body={body:string;bodyHtml?:string;refs?:string[]};
+type Origins=ReadonlySet<string>;
+export const referenceLimit='每篇正文最多插入 50 个引用。';
+
+// The input is sanitized HTML. Never substitute inside tag attributes, an
+// existing link's label, or a literal wiki example in <code>/<pre>.
+function textParts(html:string,replace:(text:string,code:boolean)=>string){
+ let depth=0;
+ return html.replace(/<a\b[^>]*>[\s\S]*?<\/a>|<[^>]+>|[^<]+/gi,part=>{
+  if(/^<(?:code|pre)>/.test(part))depth++;
+  if(/^<\/(?:code|pre)>/.test(part))depth--;
+  return part.startsWith('<')?part:replace(part,depth>0);
+ });
+}
+function internalLink(raw:string,origins?:Origins){
+ const value=decodeHTML(raw).trim();
+ let path=value;
+ if(!/^\/(?!\/)/.test(value)){
+  if(!origins||!/^https?:\/\//i.test(value)||!URL.canParse(value))return;
+  const url=new URL(value);
+  if(!origins.has(url.origin))return;
+  path=url.pathname;
+ }
+ const found=path.match(/^\/(?:assets|workspace)\/([\da-f-]{36})(?:\/docs\/([\da-f-]{36}))?\/?(?:[?#]|$)/i);
+ if(!found)return;
+ const [,asset,doc]=found;
+ return '<a href="/assets/'+asset.toLowerCase()+(doc?'/docs/'+doc.toLowerCase():'')+'">引用</a>';
+}
+// Also recognize Markdown copied as literal text (including auto-linked
+// destinations). Do not retain a client-supplied label in the stored body.
+export function prepareBody<T extends Body>(c:T,origins?:Origins){
+ const raw=c.bodyHtml||c.body;
+ if(!/\/(?:assets|workspace)\//i.test(raw)&&!raw.includes('[['))return {content:c,overflow:false};
+ const initial=cleanRich(c.bodyHtml||'<p>'+escapeText(c.body).replace(/\n/g,'<br>')+'</p>');
+ let html=initial.replace(/<a href="([^"]*)"[^>]*>[\s\S]*?<\/a>/g,(tag,url)=>internalLink(url,origins)??tag);
+ html=html.replace(/!?\[(?:\\.|[^\]\\\n]){0,512}\]\((<a href="\/assets\/[^"]+">引用<\/a>)\)/g,'$1');
+ let count=0;
+ html=textParts(html,(part,code)=>{
+  if(!code)count+=(part.match(refPattern)||[]).length;
+  if(!/\/(?:assets|workspace)\//i.test(part))return part;
+  const literal=/(?:!?\[(?:\\.|[^\]\\\n]){0,512}\]\()?(?:https?:\/\/[^\s<>()]+|\/(?:assets|workspace)\/[\da-f-]{36}(?:\/docs\/[\da-f-]{36})?\/?(?:[?#][^\s<>()]+)?(?!\/))\)?/gi;
+  return part.replace(literal,text=>{
+   const md=text.match(/^!?\[(?:\\.|[^\]\\\n])*\]\((.+)\)$/);
+   const link=internalLink(md?.[1]??text.replace(/\)$/,''),origins);
+   if(!link)return text;
+   return (code?unavailable:link)+(!md&&text.endsWith(')')?')':'');
+  });
+ });
+ count+=(html.match(anchor)||[]).length;
+ const content=html===initial?c:{...c,bodyHtml:html,body:richText(html)};
+ return {content,overflow:count>50};
+}
 
 // Canonicalize on every write (including drafts). A label sent by a client is never trusted.
-export async function normalizeRefs<T extends Body>(db:Db,owner:string,c:T):Promise<T>{
+export async function normalizeRefs<T extends Body>(db:Db,owner:string,input:T,origins?:Origins):Promise<T>{
+ const {content:c,overflow}=prepareBody(input,origins);
+ if(overflow)fail(400,referenceLimit);
  if(!c.bodyHtml&&!c.body.includes('[['))return {...c,refs:undefined};
  let html=cleanRich(c.bodyHtml||'<p>'+escapeText(c.body).replace(/\n/g,'<br>')+'</p>');
- const parts=/<a\b[^>]*>[\s\S]*?<\/a>|<[^>]+>|[^<]+/gi;
  const names=new Set<string>();
- for(const [part] of html.matchAll(parts)){
-  if(!part.startsWith('<'))for(const m of part.matchAll(refPattern))names.add(decodeHTML(m[1]).trim());
- }
+ textParts(html,(part,code)=>{
+  if(!code)for(const m of part.matchAll(refPattern))names.add(decodeHTML(m[1]).trim());
+  return part;
+ });
  const keys=Array.from(html.matchAll(anchor),m=>keyFor(m[1],m[2]));
  if(!keys.length&&!names.size)return {...c,refs:undefined};
- if(names.size+keys.length>50)fail(400,'每篇正文最多插入 50 个引用。');
  const hits=await matches(db,owner,keys,[...names]);
  const refs=new Set<string>();
  const canonical=(hit:Hit)=>{
@@ -51,16 +103,16 @@ export async function normalizeRefs<T extends Body>(db:Db,owner:string,c:T):Prom
   const h=hits.find(n=>n.key===keyFor(asset,doc)&&n.asset===asset);
   return h?canonical(h):unavailable;
  });
- html=html.replace(parts,part=>part.startsWith('<')?part:part.replace(refPattern,(text,name)=>{
+ html=textParts(html,(part,code)=>code?part:part.replace(refPattern,(text,name)=>{
   const exact=hits.filter(h=>h.title===decodeHTML(name).trim());
   return exact.length===1?canonical(exact[0]):text;
  }));
- if(Array.from(html.matchAll(anchor)).length>50)fail(400,'每篇正文最多插入 50 个引用。');
  return {...c,bodyHtml:html,body:richText(html),refs:[...refs]};
 }
 
 // Resolve independently of paged backlink lists. Sanitize before expanding long labels.
-export async function hydrate<T extends Body>(db:Db,viewer:string|null,c:T,edit=false):Promise<T>{
+export async function hydrate<T extends Body>(db:Db,viewer:string|null,input:T,edit=false,origins?:Origins):Promise<T>{
+ const {content:c}=prepareBody(input,origins);
  if(!c.bodyHtml?.includes('/assets/'))return c;
  const html=cleanRich(c.bodyHtml);
  const keys=Array.from(html.matchAll(anchor),m=>keyFor(m[1],m[2]));
@@ -72,7 +124,7 @@ export async function hydrate<T extends Body>(db:Db,viewer:string|null,c:T,edit=
  return {...c,bodyHtml};
 }
 
-export async function mutate(db:Db,owner:string,asset:string,f:Form){
+export async function mutate(db:Db,owner:string,asset:string,f:Form,origins?:Origins){
  const value=(k:string)=>field(f,k);
  const action=value('action'),id=value('document'),parent=value('parent'),kind=value('kind'),title=value('title');
  const shared=value('shared')==='1';
@@ -113,7 +165,7 @@ export async function mutate(db:Db,owner:string,asset:string,f:Form){
  const depth=action==='save'?Math.max(0,...rows.map(n=>lineage(rows,n.id).reverse().findIndex(v=>v.id===id))):0;
  if(path.length+depth>=12)return fail(409,'文档层级最多 12 层。');
  const raw=cleanRich(value('bodyHtml')).replace(/<img\b[^>]*>/gi,'');
- const c:Body=await normalizeRefs(db,owner,{body:raw?richText(raw):value('body'),bodyHtml:raw});
+ const c:Body=await normalizeRefs(db,owner,{body:raw?richText(raw):value('body'),bodyHtml:raw},origins);
  if(c.body.length>40000)return fail(413,'文档正文最多 40,000 字符。');
  const key=action==='create'?randomUUID():id;
  const args=[key,asset,parent||null,title,c.body,c.bodyHtml||'',shared,c.refs??[]];

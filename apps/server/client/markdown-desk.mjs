@@ -5,9 +5,22 @@ import TurndownService from 'turndown';
 const markdownLimit=40000,htmlLimit=120000;
 const lengthNotice='Markdown 长度最多 4 万字符，转换后的正文最多 12 万字符。';
 const idPattern=/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
+export function referencePath(href){
+ if(!href)return;
+ let path=href;
+ if(/^https?:\/\//i.test(href)){
+  if(!URL.canParse(href))return;
+  const url=new URL(href);
+  if(url.origin!==globalThis.location?.origin)return;
+  path=url.pathname;
+ }
+ const [base,scope,id,docs,doc,...rest]=path.split(/[?#]/,1)[0].replace(/\/$/,'').split('/');
+ if(base!==''||!['assets','workspace'].includes(scope)||!idPattern.test(id)||rest.length)return;
+ if(docs!==undefined&&(docs!=='docs'||!idPattern.test(doc)))return;
+ return ('/assets/'+id+(doc?'/docs/'+doc:'')).toLowerCase();
+}
 function safeLink(href){
- const parts=href?.split('/');
- if(parts?.[0]===''&&parts[1]==='assets'&&idPattern.test(parts[2])&&(parts.length===3||parts.length===5&&parts[3]==='docs'&&idPattern.test(parts[4])))return true;
+ if(referencePath(href))return true;
  try{
   const url=new URL(href);
   return ['https:','http:','mailto:'].includes(url.protocol)&&!url.username&&!url.password;
@@ -39,6 +52,28 @@ md.renderer.rules.image=(tokens,i,options,{images,preview,remaining})=>{
 return md;
 }
 const markdownRenderer=rendererFor();
+// Ask the Markdown parser whether a link inserted here really is a link.
+// An unfinished inline code span is still plain text until its closing ticks.
+function acceptsReference(value,end){
+ const before=value.slice(0,end-2);
+ if(before.endsWith('!'))return false;
+ let ticks=0;
+ for(const [run] of before.slice(before.lastIndexOf('\n\n')+1).matchAll(/(?<!\\)\x60+/g)){
+  if(!ticks)ticks=run.length;
+  else if(ticks===run.length)ticks=0;
+ }
+ if(ticks)return false;
+ const probe='/assets/'+crypto.randomUUID();
+ const tokens=markdownRenderer.parse(before+'[引用]('+probe+')'+value.slice(end),{});
+ return tokens.some(t=>t.children?.some(c=>c.type==='link_open'&&c.attrGet('href')===probe));
+}
+function unsafeReference(token){
+ const raw=/(?:^|[^\w.])\/(?:assets|workspace)\/[\da-f-]{36}/i;
+ if(token.type==='inline')return token.children.some(unsafeReference);
+ if(token.type==='image'&&referencePath(token.attrGet('src')))return true;
+ const origin=globalThis.location?.origin;
+ return raw.test(origin?token.content.replaceAll(origin,''):token.content);
+}
 export function toHTML(markdown,images,preview=false){
  return markdownRenderer.render(markdown,{images,preview});
 }
@@ -46,7 +81,10 @@ function prepareDraft(value,images){
  if(value.length>markdownLimit)return;
  // Count actual image tokens: a reference inside a code block restores nothing.
  const remaining=new Map(Array.from(images,([ref,image])=>[ref,image.count]));
- const html=markdownRenderer.render(value,{images,remaining});
+ const env={images,remaining};
+ const tokens=markdownRenderer.parse(value,env);
+ if(tokens.some(unsafeReference))return {invalidReference:true};
+ const html=markdownRenderer.renderer.render(tokens,markdownRenderer.options,env);
  if(html.length<=htmlLimit)return {html,missing:remaining.size>0};
 }
 
@@ -66,6 +104,10 @@ export function draftFromHTML(html){
  service.addRule('invalid-link',{
   filter:node=>node.nodeName==='A'&&!safeLink(node.getAttribute('href')),
   replacement(text){lossy=true;return text;}
+ });
+ service.addRule('asset-reference',{
+  filter:node=>node.nodeName==='A'&&!!referencePath(node.getAttribute('href')),
+  replacement:(text,node)=>'['+text+']('+referencePath(node.getAttribute('href'))+')'
  });
  service.addRule('image',{filter:'img',replacement(_,node){
   const id=node.getAttribute('data-file'),size=node.getAttribute('data-size')||'100';
@@ -106,7 +148,7 @@ export function mountMarkdown({editor,toolbar,form,button}){
  source.maxLength=markdownLimit;
  source.oninput=()=>{
   const end=source.selectionStart;
-  if(source.value.slice(end-2,end)!=='[[')return;
+  if(source.value.slice(end-2,end)!=='[['||!acceptsReference(source.value,end))return;
   document.dispatchEvent(new CustomEvent('knowledge-pick',{detail:hit=>{
    const title=hit.title.replace(/[\\[\]_*\x60~<>]/g,ch=>'\\'+ch);
    source.setRangeText('['+title+']('+hit.href+')',end-2,end,'end');
@@ -152,6 +194,7 @@ export function mountMarkdown({editor,toolbar,form,button}){
   if(source.value!==draft.markdown){
    const result=prepareDraft(source.value,draft.images);
    if(!result){notice.textContent=lengthNotice;return;}
+   if(result.invalidReference){notice.textContent='引用不能作为代码、图片或纯文本应用，请恢复链接或移除引用。';return;}
    const warning=(result.missing?'原有图片引用缺失或无效，应用后会丢失图片。':'')+(draft.lossy?'部分原有格式会改变。':'');
    if(warning&&!confirm(warning+'仍要应用？'))return;
    editor.commands.setContent(result.html);

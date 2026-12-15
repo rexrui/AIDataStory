@@ -136,10 +136,31 @@ test('import explains and enforces both Apply limits before replacing a draft',a
 });
 test('Markdown preserves only canonical asset and document UUID links',()=>{
  const id='12345678-1234-1234-abcd-123456789012';
+ for(const copied of ['/workspace/'+id+'?read=1#top','/assets/'+id+'?from=home']){
+  const d=draftFromHTML('<p><a href="'+copied+'">受保护的名称</a></p>');
+  assert.ok(d.markdown.includes('](/assets/'+id+')'),'copied owner links must not fall back to plain labels');
+ }
  for(const href of ['/assets/'+id,'/assets/'+id+'/docs/'+id]){
   const d=draftFromHTML('<p><a href="'+href+'">文档</a></p>');
   assert.ok(d.markdown.includes(href));
   assert.ok(toHTML(d.markdown,d.images).includes('href="'+href+'"'));
   assert.ok(!toHTML('[test]('+href+'/extra)',new Map()).includes('href='));
  }
+});
+test('Apply never turns a protected Markdown link into code, image alt text or escaped text',t=>{
+ const href='/assets/12345678-1234-1234-abcd-123456789012';
+ const {source,changes,dialog,apply}=openDesk(t,'<p><a href="'+href+'">保密文档</a></p>');
+ const link=source.value;
+ for(const value of ['`'+link+'`','```\n'+link+'\n```','!'+link,'\\'+link,'    '+link,link+'\n\n`'+link+'`']){
+  source.value=value;
+  apply();
+  assert.equal(dialog.open,true,'an invalidated reference must leave the draft editable');
+  assert.equal(source.value,value);
+  assert.match(dialog.querySelector('p').textContent,/引用/);
+  assert.deepEqual(changes,[]);
+ }
+ source.value='保留链接 '+link;
+ apply();
+ assert.equal(dialog.open,false);
+ assert.ok(changes[0].includes(href));
 });

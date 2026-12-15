@@ -29,7 +29,7 @@ export async function connections(db:Db,id:string,viewer:string|null,csrf='',res
  return panel(id,rows,net,owned?csrf:'','',owned?fileList(owned.content):[],indexed,result);
 }
 
-export function knowledge(app:FastifyInstance,db:Db,context:Context,files?:AttachmentStorage,officeDir?:string){
+export function knowledge(app:FastifyInstance,db:Db,context:Context,files?:AttachmentStorage,officeDir?:string,origins?:ReadonlySet<string>){
  let parsing=false;
  const recent=new Map<string,number[]>();
  async function index(owner:string,form:Form){
@@ -62,7 +62,7 @@ export function knowledge(app:FastifyInstance,db:Db,context:Context,files?:Attac
   try{
    const {id}=req.params as {id:string};
    if(!uuid.test(id))return absent(p);
-   const run=(tx:Db)=>mutate(tx,actor.id,id,f);
+   const run=(tx:Db)=>mutate(tx,actor.id,id,f,origins);
    const dest=field(f,'action')==='index'?await index(actor.id,{...f,id})
     :await (db.serialized?db.serialized(id,run):run(db));
    return p.redirect(dest,303);
@@ -95,7 +95,7 @@ export function knowledge(app:FastifyInstance,db:Db,context:Context,files?:Attac
     WHERE d.asset_id=$2 AND d.id=$3 AND d.version=$4`,[viewer,id,n.id,n.version])).rows[0]:undefined;
    if(n&&!content)return absent(p);
    const token=root.mine?csrf:'';
-   const markup=documentPage(id,rows,token,root.title,editing,n,content&&await hydrate(db,viewer,content,editing),parent);
+   const markup=documentPage(id,rows,token,root.title,editing,n,content&&await hydrate(db,viewer,content,editing,origins),parent);
    const links=n?panel(id,rows,await network(db,viewer,{focus:'d:'+n.id}),token,n.id):'';
    return p.type('text/html').send(page('子文档',markup+links+(token?picker:''),actor??undefined,csrf));
   });

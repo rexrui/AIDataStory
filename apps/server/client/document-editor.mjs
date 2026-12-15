@@ -1,4 +1,4 @@
-import {mountMarkdown} from './markdown-desk.mjs';
+import {mountMarkdown,referencePath} from './markdown-desk.mjs';
 import {documentImage,mountTools} from './document-tools.mjs';
 import {Editor} from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
@@ -175,6 +175,7 @@ if(root&&form){
  editor.on('update',scheduleOutline);
  {
   const pick=trigger=>{
+   if(editor.isActive('codeBlock')||editor.isActive('code'))return;
    const {from,to}=editor.state.selection;
    document.dispatchEvent(new CustomEvent('knowledge-pick',{detail:hit=>{
     editor.chain().focus().insertContentAt({from:from-trigger,to},[
@@ -186,17 +187,34 @@ if(root&&form){
   toolbar.append(button('引用文档或资产','[[ 引用',()=>pick(0)));
   editor.on('update',()=>{
    const {$from,empty}=editor.state.selection;
-   if(empty&&!editor.isActive('codeBlock')&&$from.parentOffset>=2&&$from.parent.textBetween($from.parentOffset-2,$from.parentOffset)==='[[')pick(2);
+   if(empty&&$from.parentOffset>=2&&$from.parent.textBetween($from.parentOffset-2,$from.parentOffset)==='[[')pick(2);
   });
  }
  drawOutline();
  if(initial&&initial.includes('/assets/'))source.value=editor.getText({blockSeparator:'\n'});
  htmlInput.value=initial||editor.getHTML();count.textContent=source.value.length.toLocaleString()+' / 40,000 字';update();
  const richHint=mode.textContent;
+ // Plain editing must never turn an authorized link label into public prose.
+ // Only this local table can turn an unchanged marker back into a link.
+ const plainLinks=new Map();
+ function plainValue(){
+  plainLinks.clear();
+  const original=editor.getText({blockSeparator:'\n'});
+  let next=0;
+  return editor.getText({blockSeparator:'\n',textSerializers:{text:({node})=>{
+   const href=referencePath(node.marks.find(m=>m.type.name==='link')?.attrs.href);
+   if(!href)return node.text;
+   let marker;
+   do{marker='⟦引用 '+(++next)+'⟧';}while(original.includes(marker));
+   plainLinks.set(marker,'<a href="'+escape(href)+'">'+escape(node.text)+'</a>');
+   return marker;
+  }}});
+ }
+ const restoreLinks=()=>plainHTML(source.value).replace(/⟦引用 \d+⟧/g,token=>plainLinks.get(token)||token);
  let baseline=source.value;
  source.addEventListener('input',()=>{
   if(internal)return;
-  if(plainMode)htmlInput.value=source.value===baseline?editor.getHTML():'';
+  if(plainMode)htmlInput.value=source.value===baseline?editor.getHTML():plainLinks.size?restoreLinks():'';
   else{
    internal=true;
    editor.commands.setContent(plainHTML(source.value),{emitUpdate:false});
@@ -213,14 +231,15 @@ if(root&&form){
   canvas.hidden=plainMode;
   toolbar.querySelectorAll('button,select').forEach(n=>{if(n!==toggle)n.disabled=plainMode;});
   if(plainMode){
+   source.value=plainValue();
    baseline=source.value;
    tableTools.hidden=true;hideSlash();
-   mode.textContent='修改纯文本将清除正文格式';
+   mode.textContent='修改纯文本将清除正文格式'+(plainLinks.size?'，保留编号标记可保留引用':'');
    toggle.textContent='富文本';toggle.setAttribute('aria-label','切换富文本编辑');
    source.focus();
   }else{
    if(source.value!==baseline){
-    editor.commands.setContent(plainHTML(source.value),{emitUpdate:false});
+    editor.commands.setContent(restoreLinks(),{emitUpdate:false});
     htmlInput.value=editor.getHTML();
    }
    pruneImages();
@@ -232,18 +251,29 @@ if(root&&form){
  toolbar.append(toggle);
  mountMarkdown({editor,toolbar,form,button});
  form.addEventListener('submit',e=>{
-  if(htmlInput.value.includes('/assets/')){
+  if(e.defaultPrevented)return;
+  if(/\/(?:assets|workspace)\/|\[\[/.test(htmlInput.value||source.value)){
    // Dynamic labels (especially escaped text) do not count toward stored
    // document size. Only the server-authorized destination is persisted.
    const draft=document.createElement('template');
-   draft.innerHTML=htmlInput.value;
+   draft.innerHTML=htmlInput.value||plainHTML(source.value);
+   let count=0;
    for(const a of draft.content.querySelectorAll('a[href]')){
-    const href=a.getAttribute('href');
-    if(!/^\/assets\/[a-f0-9-]{36}(?:\/docs\/[a-f0-9-]{36})?$/.test(href))continue;
+    const href=referencePath(a.getAttribute('href'));
+    if(!href)continue;
+    count++;
     const ref=document.createElement('a');
     ref.setAttribute('href',href);ref.textContent='引用';a.replaceWith(ref);
    }
-   htmlInput.value=draft.innerHTML;
+   const text=document.createTreeWalker(draft.content,NodeFilter.SHOW_TEXT);
+   while(text.nextNode()){
+    if(!text.currentNode.parentElement?.closest('code,pre,a'))count+=(text.currentNode.data.match(/\[\[[^\[\]\n]{1,120}\]\]/g)||[]).length;
+   }
+   if(count>50){
+    e.preventDefault();window.__documentSubmitting=false;
+    state.textContent='每篇正文最多插入 50 个引用，请精简后重试。';state.dataset.dirty='true';return;
+   }
+   if(htmlInput.value)htmlInput.value=draft.innerHTML;
   }
   if((!htmlInput.value&&source.value.length>40000)||htmlInput.value.length>120000){e.preventDefault();state.textContent='正文过长，请精简后再保存';state.dataset.dirty='true';if(!plainMode)editor.commands.focus();else source.focus();}else{window.__documentSubmitting=true;}});
  const pruneImages=note?()=>{}:mountTools({editor,toolbar,form,button,state,isPlain:()=>plainMode,setClean:()=>{dirty=false;}});

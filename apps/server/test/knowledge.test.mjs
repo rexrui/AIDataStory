@@ -13,7 +13,7 @@ const origin='https://kb.test';
 async function fixture(t){
  const db=await openDb({dataDir:'memory://'});
  const bytes=new Map();
- const app=createApp(db,{origin,attachmentStorage:{read:async f=>bytes.get(f.id)}});
+ const app=createApp(db,{origin,additionalOrigins:['https://alias.test'],attachmentStorage:{read:async f=>bytes.get(f.id)}});
  t.after(async()=>{await app.close();await db.close()});
  async function user(nickname){
   const res=await app.inject({method:'POST',url:'/register',headers:{origin,'content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams({email:nickname+'@test.example',password:randomUUID(),nickname}).toString()});
@@ -156,6 +156,70 @@ test('manual relationships are independent, opt-in and restricted to live endpoi
  assert.doesNotMatch((await a.get('/workspace/'+id)).body,/目标工具/);
  await assetStore(db).removePublic(b.id,y.id,1,'delete','private');
  assert.equal((await graph(a)).edges.length,0);
+});
+test('copied owner URLs, aliases and literal Markdown cannot publish private references',async t=>{
+ const {owner:a,guest,other:b,db}=await fixture(t);
+ const {id}=await a.asset('未公开目标',false);
+ const doc=await a.make(id,'私密注解');
+ const external='https://external.test/assets/'+randomUUID();
+ const paths=['/workspace/'+id+'?read=1',origin+'/workspace/'+id+'?read=1#x','https://alias.test/assets/'+id+'?from=home',origin+docURL(id,doc)+'#headline'];
+ const markup=paths.map(path=>'<p><a href="'+path+'">私密旧名</a></p>').join('')+
+  '<p>[私密旧名]('+paths[0]+') 另见 '+paths[2]+'</p><pre><code>[私密旧名]('+paths[3]+')</code></pre>'+
+  '<p><a href="'+external+'">外部资料</a></p>';
+ const source=randomUUID();
+ const write=await a.send('/workspace/new',{docId:source,type:'prompt',action:'publish',title:'副本',topic:'office',summary:'用途',bodyHtml:markup});
+ assert.equal(write.statusCode,303);
+ const read=url=>guest.get(url);
+ const owner=(await a.get('/workspace/'+source)).body;
+ assert.ok(owner.includes(docURL(id,doc))&&owner.includes('/assets/'+id));
+ assert.ok(owner.includes(external));
+ const check=async()=>{
+  for(const url of ['/assets/'+source,'/api/v1/assets/'+source,'/discover?view=relations','/discovery-data?view=relations']){
+   const res=await read(url);
+   assert.equal(res.statusCode,200);
+   assert.ok(!res.body.includes(id)&&!res.body.includes(doc)&&!/未公开目标|私密注解|私密旧名/.test(res.body),url);
+  }
+  for(const text of [id,doc,'私密旧名','私密注解']){
+   assert.equal((await b.get('/discovery-data?q='+encodeURIComponent(text))).json().total,0);
+   assert.equal((await read('/api/v1/assets?q='+encodeURIComponent(text))).json().total,0);
+  }
+ };
+ await check();
+ const n=await a.make(source,'公开说明','',{shared:'1',bodyHtml:markup});
+ const view=(await guest.get(docURL(source,n))).body;
+ assert.ok(!view.includes(id)&&!view.includes(doc)&&!view.includes('私密旧名'));
+ assert.ok(view.includes(external));
+ const snapshot=await a.send('/workspace/snapshot',{docId:source,type:'prompt',version:'1',bodyHtml:markup});
+ assert.equal(snapshot.statusCode,200);
+ const draft=(await a.get('/workspace/'+source+'?resume=1')).body;
+ assert.ok(draft.includes('/assets/'+id)&&!draft.includes('私密旧名'));
+ // Legacy stored aliases are authorized again on display, not trusted as external hyperlinks.
+ await db.query("UPDATE asset_revisions SET content=jsonb_set(content,'{bodyHtml}',to_jsonb($1::text)) WHERE asset_id=$2",[markup,source]);
+ await check();
+});
+test('literal wiki examples in inline and fenced code do not create edges',async t=>{
+ const {owner:a,db}=await fixture(t);
+ const {id}=await a.asset('示例目标');
+ const example='<p><code>[[示例目标]]</code></p><pre><code>[[示例目标]]</code></pre>';
+ const n=await a.make(id,'代码示例','',{bodyHtml:example});
+ const row=(await db.query('SELECT html,refs FROM asset_documents WHERE id=$1',[n])).rows[0];
+ assert.equal(row.html,example);
+ assert.deepEqual(row.refs,[]);
+ assert.ok(!(await a.get('/workspace/'+id)).body.includes('← 正文引用'));
+});
+test('over-limit references preserve the uncommitted editor for preview and save',async t=>{
+ const {owner:a,db}=await fixture(t);
+ const {id}=await a.asset('当前目标');
+ const source=randomUUID();
+ const bodyHtml='<p>保留开头 '+('<a href="/assets/'+id+'">错误标签</a> ').repeat(51)+'保留结尾</p>';
+ for(const action of ['preview','publish']){
+  const r=await a.send('/workspace/new',{docId:source,type:'prompt',action,title:'超限未提交',topic:'office',summary:'用途',bodyHtml});
+  assert.equal(r.statusCode,400);
+  assert.ok(r.body.includes('50 个引用')&&r.body.includes('id="studio-edit"'),'show limit in editor');
+  assert.ok(r.body.includes('保留开头')&&r.body.includes('保留结尾')&&!r.body.includes('错误标签'));
+  assert.equal(r.body.split('/assets/'+id).length-1,51);
+ }
+ assert.equal((await assetStore(db).owned(a.id,source)).length,0);
 });
 test('body and parsed attachments follow live revision and per-file visibility',async t=>{
  const {owner:a,other:b,guest,db}=await fixture(t);

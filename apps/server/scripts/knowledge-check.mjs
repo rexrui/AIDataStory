@@ -74,7 +74,13 @@ try{
  await btn('Markdown').click();
  const md=field('Markdown 源文');
  assert.ok((await md.inputValue()).includes('/assets/'+target));
- await md.fill((await md.inputValue())+'\n\n补充说明');
+ const originalMD=await md.inputValue();
+ for(const prefix of ['!','`','```\n','    ']){
+  await md.fill(prefix);
+  await md.pressSequentially('[[');
+  assert.ok(!await page.locator('.kb-picker').isVisible(),'do not open picker for '+JSON.stringify(prefix));
+ }
+ await md.fill(originalMD+'\n\n补充说明');
  await md.press('End');
  await md.pressSequentially('[[');
  await page.locator('[data-options] button',{hasText:'竞品采集助手'}).click();
@@ -115,8 +121,29 @@ try{
  await editor.pressSequentially('[[');
  await page.locator('[data-options] button',{hasText:'第一轮访谈记录'}).click();
  await editor.locator('a').waitFor();
+ await btn('切换纯文本编辑').click();
+ const plain=page.locator('[data-rich-source]');
+ assert.doesNotMatch(await plain.inputValue(),/第一轮访谈记录|\/assets\//);
+ await plain.fill((await plain.inputValue())+'调整段落');
+ await btn('切换富文本编辑').click();
+ await editor.locator('a').waitFor();
+ assert.match(await editor.innerText(),/调整段落/);
+ await btn('Markdown').click();
+ const valid=await md.inputValue();
+ await md.fill(valid+'\n\n'+('[引用](/assets/'+id+') ').repeat(50));
+ await btn('应用到正文').click();
+ await btn('预览').click();
+ await page.locator('.document-save-state',{hasText:'50'}).waitFor();
+ assert.equal(await editor.locator('a').count(),51);
+ await btn('Markdown').click();
+ await md.fill(valid);
+ await btn('应用到正文').click();
+ await btn('切换纯文本编辑').click();
+ await plain.fill((await plain.inputValue())+'直接保存');
  await btn('保存修改').click();
  await page.waitForURL(/saved=/);
+ await editor.locator('a').waitFor();
+ assert.match(await editor.innerText(),/直接保存/);
  const visitor=await browser.newPage();
  const privateId=note.split('/').pop();
  for(const path of ['/assets/'+target,'/api/v1/assets/'+target,'/discover?view=relations','/discovery-data?view=relations']){

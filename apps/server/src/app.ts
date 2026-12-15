@@ -1,4 +1,4 @@
-import {hydrate,normalizeRefs} from './knowledge/store.js';
+import {hydrate as resolveRefs,normalizeRefs,prepareBody,referenceLimit} from './knowledge/store.js';
 import {picker} from './knowledge/views.js';
 import {network} from './knowledge/network.js';
 import {knowledge,connections} from './knowledge/routes.js';
@@ -65,8 +65,9 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const token=sessionToken(req.headers.cookie);
     return {token,actor:await store.actor(token),csrf:token?csrfFor(token):''};
   };
-  documents(app,db,files,context);
-  knowledge(app,db,context,files,officePreviewDir);
+  const hydrate:typeof resolveRefs=(conn,viewer,content,edit)=>resolveRefs(conn,viewer,content,edit,postOrigins);
+  documents(app,db,files,context,postOrigins);
+  knowledge(app,db,context,files,officePreviewDir,postOrigins);
   assist(app,db,context);
   app.get('/studio-assist.mjs',async(_r,p)=>p.type('text/javascript').send(await readFile(new URL('../../web/studio-assist.mjs',import.meta.url))));
   const social=community(db,app,context);
@@ -256,11 +257,12 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       const removeAttachment=assetField(form,'removeAttachment')==='1';
       const refs=await resolveFiles(db,actor.id,assetId,type,form,current);
       if(!refs||upload&&form.fileRefs!==undefined)return send(reply,page('附件无效','<p>请检查附件数量和权限。</p>',actor,csrf),400);
-      const content=attached(contentFrom(type,form,undefined,action==='resume'||action==='preview'),file?[file]:refs);
+      const {content,overflow}=prepareBody(attached(contentFrom(type,form,undefined,action==='resume'||action==='preview'),file?[file]:refs),postOrigins);
       const visibility=recovery&&!selected?'':selected==='public'?'public':status;
       const reselect=!!upload||assetField(form,'reselect')==='1';
-      const draft=async()=>hydrate(db,actor.id,await normalizeRefs(db,actor.id,content),true);
+      const draft=async()=>hydrate(db,actor.id,overflow?content:await normalizeRefs(db,actor.id,content),true);
       const render=async(error:string,code:number)=>send(reply,page(current?'编辑资产':'新建资产',editor({type,content:await draft(),knowledge:current&&!recovery?await connections(db,current.id,actor.id,csrf):'',csrf,current,docId:assetId,seq,error,canUpload:!!files,reselect,removeAttachment,resumed:action==='resume',attachmentAccess:assetField(form,'attachmentAccess'),saveStatus:visibility,available}),actor,csrf),code);
+      if(overflow)return render(referenceLimit,400);
       if(action==='resume')return render('',200);
       if(upload&&!file) return render('附件类型、内容或大小不符合要求。',400);
       if(action==='restore'&&!selected)return render('请选择要恢复为草稿、私有还是公开。',400);
