@@ -114,7 +114,7 @@ test('a killed PDF subprocess fails closed and the next request still succeeds',
   assert.ok(worker.spawnargs.includes('--jitless'));
   if (process.platform === 'linux') {
     assert.equal(worker.spawnfile, '/usr/bin/prlimit');
-    assert.ok(worker.spawnargs.includes('--as=' + 320 * 1024 * 1024));
+    assert.ok(worker.spawnargs.includes('--as=' + 896 * 1024 * 1024));
     assert.ok(worker.spawnargs.includes('--data=' + 224 * 1024 * 1024));
     assert.ok(worker.spawnargs.includes('--core=0'));
   }

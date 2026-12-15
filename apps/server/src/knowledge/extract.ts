@@ -16,7 +16,7 @@ const pdfReader = fileURLToPath(new URL('./extract-pdf.mjs', import.meta.url));
 // Never fall back to launching an unrestricted parser if prlimit is missing.
 const MiB = 1024 * 1024;
 const pdfCommand = process.platform === 'linux'
-  ? ['/usr/bin/prlimit', '--as=' + 320 * MiB, '--data=' + 224 * MiB, '--core=0', '--', process.execPath]
+  ? ['/usr/bin/prlimit', '--as=' + 896 * MiB, '--data=' + 224 * MiB, '--core=0', '--', process.execPath]
   : [process.execPath];
 
 function bounded(text: string, truncated = false): Extraction {
