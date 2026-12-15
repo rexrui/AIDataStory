@@ -32,7 +32,7 @@ html[data-theme=dark] :is(.atlas-badge img,.atlas-menu img){filter:grayscale(1) 
 html[data-theme=dark] :is(.studio-step,.studio-arrow,.editor-rail nav b,.studio-empty-mark){color:#c6d3ce!important}
 html[data-theme=dark] .atlas-hero>img{filter:grayscale(1) brightness(3);opacity:.85}
 html[data-theme=dark] .atlas-info>img,html[data-theme=dark] .atlas-nav img,html[data-theme=dark] .atlas-edit img{outline:1px solid #4d5d55;background:#c5d3cb}
-html[data-theme] #discovery .feed-tabs{background:var(--ui-bg)!important;color:var(--ui-text)!important;border-block:1px solid var(--ui-line);padding:6px 24px;min-height:42px;display:flex;align-items:center;gap:6px;flex-shrink:0}
+html[data-theme] #discovery .feed-tabs{overflow-x:auto;white-space:nowrap;scrollbar-width:thin;background:var(--ui-bg)!important;color:var(--ui-text)!important;border-block:1px solid var(--ui-line);padding:6px 24px;min-height:42px;display:flex;align-items:center;gap:6px;flex-shrink:0}
 html[data-theme] #discovery .feed-tabs a{background:transparent!important;color:var(--ui-muted)!important;border:0!important;border-radius:7px;padding:7px 12px;font-size:13px;min-height:32px}
 html[data-theme] #discovery .feed-tabs a[aria-current]{background:var(--ui-soft)!important;color:var(--ui-accent)!important}
 html[data-theme=light] #discovery #graph-panel{background:#edf3f6!important}

@@ -134,3 +134,13 @@ test('import explains and enforces both Apply limits before replacing a draft',a
  apply();
  assert.equal(changes.length,1);
 });
+test('only private note markdown preserves stable local UUID targets',()=>{
+ const href='/knowledge/asset/12345678-1234-1234-abcd-123456789012';
+ const original='<p><a href="'+href+'">文档</a></p>';
+ const d=draftFromHTML(original,true);
+ assert.ok(d.markdown.includes(href));
+ assert.ok(toHTML(d.markdown,d.images,false,true).includes('href="'+href+'"'));
+ assert.ok(!toHTML(d.markdown,d.images).includes('href=')); // raw text, no clickable link in an asset
+ assert.equal(draftFromHTML(original).lossy,true);
+ assert.ok(!toHTML('[test]('+href+'/extra)',new Map(),false,true).includes('href='));
+});

@@ -10,15 +10,17 @@ const escape=s=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':
 const plainHTML=s=>'<p>'+escape(s).replace(/\n/g,'<br>')+'</p>';
 const button=(label,text,fn)=>{const b=document.createElement('button');b.type='button';b.setAttribute('aria-label',label);b.title=label;b.textContent=text;b.addEventListener('mousedown',e=>e.preventDefault());b.addEventListener('click',fn);return b;};
 let editor,source,htmlInput,plainMode=false,internal=false,dirty=false;
-const save=form?.querySelector('button[name=action][value=save]')||document.querySelector('button[form="studio-edit"][value=save],button[form="studio-edit"][value=restore]');
-const state=document.createElement('span');state.className='document-save-state';state.setAttribute('role','status');state.textContent='未修改';
+const note=form?.hasAttribute('data-note');
+const save=form?.querySelector('.kb-primary')||form?.querySelector('button[name=action][value=save]')||document.querySelector('button[form="studio-edit"][value=save],button[form="studio-edit"][value=restore]');
+const state=form?.querySelector('[data-note-state]')||document.createElement('span');state.className='document-save-state';state.setAttribute('role','status');state.textContent=note?'仅自己可见 · 手动保存':'未修改';
 document.querySelector('.editor-toolbar > p')?.replaceChildren(state);
-function markDirty(){if(dirty)return;dirty=true;state.textContent='有未保存修改';state.dataset.dirty='true';if(save)save.title='保存本次修改；不会改变已选择的资产状态';}
+function markDirty(){if(dirty)return;dirty=true;state.textContent='有未保存修改';state.dataset.dirty='true';if(save&&!note)save.title='保存本次修改；不会改变已选择的资产状态';}
 if(form){
  if(form.hasAttribute('data-unsaved'))markDirty();
  const track=e=>{if(e.target.name)markDirty();};
  form.addEventListener('input',track);
  form.addEventListener('change',track);
+ if(!note){
  const desk=form.closest('.studio-editor');
  const focus=desk.querySelector('[data-doc-focus]'),properties=desk.querySelector('[data-doc-properties]');
  const inspector=form.querySelector('#editor-01');
@@ -61,6 +63,7 @@ if(form){
  explain();
  form.addEventListener('input',explain);
  form.addEventListener('change',explain);
+ }
 }
 const root=document.querySelector('[data-rich-editor]');
 if(root&&form){
@@ -144,7 +147,7 @@ if(root&&form){
  const outline=document.createElement('nav');
  outline.className='doc-writing-outline';
  outline.setAttribute('aria-label','写作目录');
- form.querySelector('#editor-01').append(outline);
+ form.querySelector('#editor-01')?.append(outline);
  let outlineFrame;
  function drawOutline(){
   const titles=plainMode?[]:[...canvas.querySelectorAll('h1,h2,h3')].filter(h=>h.textContent.trim());
@@ -168,9 +171,26 @@ if(root&&form){
  }
  const sync=()=>{if(internal||!editor)return;internal=true;source.value=editor.getText({blockSeparator:'\n'});htmlInput.value=editor.getHTML();count.textContent=source.value.length.toLocaleString()+' / 40,000 字';source.dispatchEvent(new Event('input',{bubbles:true}));internal=false;};
  const update=()=>{heading.value=String([1,2,3].find(level=>editor.isActive('heading',{level}))||0);for(const [b,active]of controls)b.setAttribute('aria-pressed',String(editor.isActive(active)));tableTools.hidden=!editor.isActive('table');};
- editor=new Editor({element:canvas,injectCSS:false,extensions:[documentImage(form),StarterKit.configure({heading:{levels:[1,2,3]},link:{openOnClick:false}}),TableKit.configure({table:{resizable:false}}),Placeholder.configure({placeholder:'写下资产的用法、场景或步骤，输入 / 插入内容…'})],content:initial||plainHTML(source.value),editorProps:{attributes:{id:'document-editor',role:'textbox','aria-label':label,'aria-multiline':'true',class:'document-prose'},handleKeyDown:(_view,e)=>slashKey(e)},onUpdate:()=>{sync();update();suggest();},onSelectionUpdate:()=>{update();if(!slash.hidden)suggest();},onBlur:()=>setTimeout(hideSlash,180)});
+ editor=new Editor({element:canvas,injectCSS:false,extensions:[...(note?[]:[documentImage(form)]),StarterKit.configure({heading:{levels:[1,2,3]},link:{openOnClick:false}}),TableKit.configure({table:{resizable:false}}),Placeholder.configure({placeholder:note?'输入 / 插入内容，输入 [[ 引用文档或资产…':'写下资产的用法、场景或步骤，输入 / 插入内容…'})],content:initial||plainHTML(source.value),editorProps:{attributes:{id:'document-editor',role:'textbox','aria-label':label,'aria-multiline':'true',class:'document-prose'},handleKeyDown:(_view,e)=>slashKey(e)},onUpdate:()=>{sync();update();suggest();},onSelectionUpdate:()=>{update();if(!slash.hidden)suggest();},onBlur:()=>setTimeout(hideSlash,180)});
  editor.on('update',scheduleOutline);
+ if(note){
+  const pick=trigger=>{
+   const {from,to}=editor.state.selection;
+   document.dispatchEvent(new CustomEvent('knowledge-pick',{detail:hit=>{
+    editor.chain().focus().insertContentAt({from:from-trigger,to},[
+     {type:'text',text:hit.title,marks:[{type:'link',attrs:{href:(hit.key.startsWith('a:')?'/knowledge/asset/':'/knowledge/')+hit.key.slice(2)}}]},
+     {type:'text',text:' ',marks:[]}
+    ]).run();
+   }}));
+  };
+  toolbar.append(button('引用文档或资产','[[ 引用',()=>pick(0)));
+  editor.on('update',()=>{
+   const {$from,empty}=editor.state.selection;
+   if(empty&&!editor.isActive('codeBlock')&&$from.parentOffset>=2&&$from.parent.textBetween($from.parentOffset-2,$from.parentOffset)==='[[')pick(2);
+  });
+ }
  drawOutline();
+ if(note&&initial)source.value=editor.getText({blockSeparator:'\n'});
  htmlInput.value=initial||editor.getHTML();count.textContent=source.value.length.toLocaleString()+' / 40,000 字';update();
  const richHint=mode.textContent;
  let baseline=source.value;
@@ -211,8 +231,22 @@ if(root&&form){
  });
  toolbar.append(toggle);
  mountMarkdown({editor,toolbar,form,button});
- form.addEventListener('submit',e=>{if(source.value.length>40000||htmlInput.value.length>120000){e.preventDefault();state.textContent='正文过长，请精简后再保存';state.dataset.dirty='true';if(!plainMode)editor.commands.focus();else source.focus();}else{window.__documentSubmitting=true;}});
- const pruneImages=mountTools({editor,toolbar,form,button,state,isPlain:()=>plainMode,setClean:()=>{dirty=false;}});
+ form.addEventListener('submit',e=>{
+  if(note&&htmlInput.value){
+   // Dynamic labels (especially escaped text) do not count toward stored
+   // document size. Only the server-authorized destination is persisted.
+   const draft=document.createElement('template');
+   draft.innerHTML=htmlInput.value;
+   for(const a of draft.content.querySelectorAll('a[href]')){
+    const href=a.getAttribute('href');
+    if(!/^\/knowledge\/(?:asset\/)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(href))continue;
+    const ref=document.createElement('a');
+    ref.setAttribute('href',href);ref.textContent='引用';a.replaceWith(ref);
+   }
+   htmlInput.value=draft.innerHTML;
+  }
+  if(((!note||!htmlInput.value)&&source.value.length>40000)||htmlInput.value.length>120000){e.preventDefault();state.textContent='正文过长，请精简后再保存';state.dataset.dirty='true';if(!plainMode)editor.commands.focus();else source.focus();}else{window.__documentSubmitting=true;}});
+ const pruneImages=note?()=>{}:mountTools({editor,toolbar,form,button,state,isPlain:()=>plainMode,setClean:()=>{dirty=false;}});
 }
 addEventListener('pageshow',()=>{window.__documentSubmitting=false;});
 document.addEventListener('keydown',e=>{if(!e.isComposing&&!document.querySelector('dialog[open]')&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'&&form&&save){e.preventDefault();form.requestSubmit(save);}});
