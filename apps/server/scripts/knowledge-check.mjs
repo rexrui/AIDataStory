@@ -94,9 +94,18 @@ try{
  await check('network');
  await page.goto(note+'?edit=1');
  await editor.locator('a').waitFor();
- await db.query('UPDATE knowledge_nodes SET version=version+1 WHERE kind=\'note\'');
- await editor.press('End');
- await editor.pressSequentially('draft');
+ // Schedule another author's tab between our successful POST and its GET.
+ await page.route(origin+'/knowledge',async route=>{
+  const response=await route.fetch({maxRedirects:0});
+  assert.equal(response.status(),303);
+  await db.query("UPDATE knowledge_nodes SET version=version+1 WHERE kind='note'");
+  await editor.press('End');
+  await editor.pressSequentially('draft');
+  await route.fulfill({response});
+ },{times:1});
+ await btn('保存文档').click();
+ await page.locator('[data-note-state]',{hasText:'有新修改'}).waitFor();
+ assert.equal(await page.locator('input[name=version]').inputValue(),'2');
  await btn('保存文档').click();
  await page.locator('[data-note-state]',{hasText:'已变化'}).waitFor();
  assert.match(await editor.innerText(),/draft/);

@@ -1,8 +1,8 @@
 import {esc,page} from '../identity/views.js';
 import type {Profile} from '../identity/store.js';
 import {types,isType,type Attachment} from '../assets/model.js';
-import {renderBody} from '../assets/rich-content.js';
-import {labels,url,lineage,refPattern,type Pin,type Entry} from './store.js';
+import {renderBody,richText} from '../assets/rich-content.js';
+import {labels,url,lineage,anchor,type Pin,type Entry} from './store.js';
 import type {Hit} from './search.js';
 import type {Network} from './network.js';
 
@@ -77,6 +77,14 @@ export function article(rows:Entry[],n:Entry|undefined,csrf:string,refs:Pin[],no
   ${rows.length?`<h2>全部知识库</h2>${rows.filter(r=>!r.parent).map(r=>item(r.title,r.kind,'/knowledge/'+r.id)).join('')}`:''}
   ${recent.length?`<h2>最近编辑</h2>${recent.map(r=>item(r.title,r.kind,'/knowledge/'+r.id,e(location(rows,r).slice(0,-r.title.length-3))+' · '+r.stamp)).join('')}`:''}`;
  }
+ if(note?.html&&net){
+  const refs=new Map(net.nodes.map(h=>[h.key,h.title]));
+  const html=note.html.replace(anchor,(_,asset,id)=>{
+   const key=(asset?'a:':'n:')+id,title=refs.get(key);
+   return title?'<a href="'+url(key)+'">'+e(title)+'</a>':'[引用不可用]';
+  });
+  note={html,body:richText(html)};
+ }
  if(query.edit==='1'&&note)return editor(csrf,n.parent!,n,note);
  if(query.new==='note'&&!note)return editor(csrf,n.id);
  const trail=lineage(rows,n.parent);
@@ -88,11 +96,7 @@ export function article(rows:Entry[],n:Entry|undefined,csrf:string,refs:Pin[],no
  ${n.parent?form(csrf,'move',meta,folders(rows,n.id)+submit('移动'),'kb-line'):''}
  ${form(csrf,'remove',meta,'<label><input type="checkbox" required> 确认删除此'+type(n.kind)+'</label>'+submit('删除','kb-danger'),'kb-line')}</details>`;
  if(note&&net){
-  const refs=net.nodes.filter(h=>net.edges.some(l=>l.kind==='inline'&&l.src==='n:'+n.id&&l.dst===h.key));
-  const content=renderBody({body:note.body,bodyHtml:note.html}).replace(/<a\b[^>]*>[\s\S]*?<\/a>|<[^>]+>|[^<]+/gi,part=>part.startsWith('<')?part:part.replace(refPattern,(raw,name)=>{
-   const dest=refs.find(h=>e(h.title)===name);
-   return dest?`<a href="${url(dest.key)}">${e(dest.title)}</a>`:raw;
-  }));
+  const content=renderBody({body:note.body,bodyHtml:note.html});
   return top+`<div class="kb-meta">仅自己可见　·　更新于 ${n.stamp}　·　版本 ${n.version}</div><article class="document-prose kb-prose">${content||'暂无正文'}</article>`
    +relations(net,'n:'+n.id,csrf)+connect(csrf,'n:'+n.id)+options;
  }

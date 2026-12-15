@@ -73,9 +73,9 @@ if(form)document.addEventListener('submit',async e=>{
    return;
   }
   if(body!==snapshot()){
-   const saved=new DOMParser().parseFromString(await response.text(),'text/html');
-   const version=saved.querySelector('input[name=version]')?.value;
-   if(!version)throw Error();
+   // A later GET can already include somebody else's edit. Only advance
+   // from the exact version accepted by our own successful POST.
+   const version=String(Number(JSON.parse(body).version||0)+1);
    form.elements.namedItem('action').value='save';
    history.replaceState(null,'',next.pathname+'?edit=1');
    form.querySelector('.kb-heading a').href=next.pathname;

@@ -1,8 +1,9 @@
 import {randomUUID} from 'node:crypto';
 import type {Db} from '../db.js';
 import {uuid,field,type Form} from '../assets/model.js';
-import {cleanRich,richText} from '../assets/rich-content.js';
-import {lookup,visible,type Hit} from './search.js';
+import {decodeHTML} from 'entities';
+import {cleanRich,richText,escapeText} from '../assets/rich-content.js';
+import {visible,type Hit} from './search.js';
 
 export type Entry={id:string;parent:string|null;kind:'book'|'folder'|'note';title:string;version:number;stamp:string};
 export type Edge={src:string;dst:string;kind:'ref'|'depends'|'calls'|'inline'|'contains';shared:boolean;mine:boolean};
@@ -35,17 +36,39 @@ export function lineage(items:Entry[],id?:string|null){
  }
  return out;
 }
-export const refPattern=/\[\[([^\[\]\n]{1,120})\]\]/g;
-async function saveRefs(db:Db,owner:string,id:string,body:string,html:string){
- const source='n:'+id,seen=new Set<string>();
- const names=[...new Set(Array.from(body.matchAll(refPattern),m=>m[1].trim()).filter(Boolean))];
- const tokens=Array.from(html.matchAll(/href="\/knowledge\/(?:asset\/)?([0-9a-f-]{36})"/g),m=>(m[0].includes('/asset/')?'a:':'n:')+m[1]);
- if(names.length+tokens.length>50)fail(400,'每篇文档最多插入 50 个引用。');
- for(const key of new Set(tokens))if(await target(db,owner,key))seen.add(key);
- for(const name of names){
-  const matches=(await lookup(db,owner,name)).filter(h=>h.title===name);
-  if(matches.length===1)seen.add(matches[0].key);
+const refPattern=/\[\[([^\[\]\n]{1,120})\]\]/g;
+export const anchor=/<a href="\/knowledge\/(asset\/)?([0-9a-f-]{36})"[^>]*>[\s\S]*?<\/a>/g;
+// The author's document contains stable destinations, never a copy of another
+// author's title. Resolve each label again with the reading user's access.
+async function normalizeRefs(db:Db,owner:string,raw:string,plain:string){
+ if(!raw&&!plain.includes('[['))return {body:plain,html:''};
+ let html=cleanRich(raw||'<p>'+escapeText(plain).replace(/\n/g,'<br>')+'</p>').replace(/<img\b[^>]*>/gi,'');
+ const canonical=(key:string)=>'<a href="'+url(key)+'">引用</a>';
+ html=html.replace(anchor,(_,asset,id)=>canonical((asset?'a:':'n:')+id));
+ const parts=/<a\b[^>]*>[\s\S]*?<\/a>|<[^>]+>|[^<]+/gi;
+ const names=new Set<string>();
+ for(const [part] of html.matchAll(parts)){
+  if(!part.startsWith('<'))for(const m of part.matchAll(refPattern))names.add(decodeHTML(m[1]).trim());
  }
+ if(names.size>50)fail(400,'每篇文档最多插入 50 个引用。');
+ if(names.size){
+  const matches=await db.query<{key:string;title:string}>(`SELECT min(key) AS key,title FROM (
+   SELECT 'a:'||a.id AS key,r.content->>'title' AS title ${visible()} AND r.content->>'title'=ANY($2::text[])
+   UNION ALL SELECT 'n:'||id,title FROM knowledge_nodes WHERE owner_id=$1 AND kind='note' AND title=ANY($2::text[])
+  ) exact GROUP BY title HAVING count(*)=1`,[owner,[...names]]);
+  const byName=new Map(matches.rows.map(r=>[r.title,r.key]));
+  html=html.replace(parts,part=>part.startsWith('<')?part:part.replace(refPattern,(text,name)=>{
+   const key=byName.get(decodeHTML(name).trim());
+   return key?canonical(key):text;
+  }));
+ }
+ return {html,body:richText(html)};
+}
+async function saveRefs(db:Db,owner:string,id:string,html:string){
+ const source='n:'+id,seen=new Set<string>();
+ const tokens=Array.from(html.matchAll(anchor),m=>(m[1]?'a:':'n:')+m[2]);
+ if(tokens.length>50)fail(400,'每篇文档最多插入 50 个引用。');
+ for(const key of new Set(tokens))if(await target(db,owner,key))seen.add(key);
  seen.delete(source);
  await db.query("DELETE FROM knowledge_edges WHERE owner_id=$1 AND src=$2 AND kind='inline'",[owner,source]);
  if(seen.size)await db.query("INSERT INTO knowledge_edges(owner_id,src,dst,kind) SELECT $1,$2,dst,'inline' FROM unnest($3::text[]) dst",[owner,source,[...seen]]);
@@ -91,8 +114,7 @@ export async function mutate(db:Db,owner:string,f:Form){
   const isNote=(action==='create'?kind:current?.kind)==='note';
   const raw=isNote?value('bodyHtml'):'';
   if(raw.length>120000)return fail(413,'格式内容超过 120,000 字符。');
-  const html=cleanRich(raw).replace(/<img\b[^>]*>/gi,'');
-  const body=html?richText(html):isNote&&typeof f.body==='string'?f.body:'';
+  const {html,body}=await normalizeRefs(db,owner,raw,isNote&&typeof f.body==='string'?f.body:'');
   if(body.length>40000)return fail(413,'文档正文最多 40,000 字符。');
   const key=action==='create'?randomUUID():id;
   if(action==='create')await db.query('INSERT INTO knowledge_nodes(id,owner_id,parent,kind,title,body,html) VALUES($1,$2,$3,$4,$5,$6,$7)',[key,owner,parent||null,kind,title,body,html]);
@@ -102,7 +124,7 @@ export async function mutate(db:Db,owner:string,f:Form){
    const saved=await db.query('UPDATE knowledge_nodes SET title=$3,body=$4,html=$5,version=version+1,updated_at=now() WHERE owner_id=$1 AND id=$2 AND version=$6 RETURNING id',[owner,id,title,body,html,current.version]);
    if(!saved.rows.length)return conflict();
   }
-  if(isNote)await saveRefs(db,owner,key,body,html);
+  if(isNote)await saveRefs(db,owner,key,html);
   return '/knowledge/'+key;
  }
  if(!current)return missing();

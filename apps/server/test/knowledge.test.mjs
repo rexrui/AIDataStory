@@ -89,7 +89,8 @@ test('body and parsed attachments follow live revision and per-file visibility',
  await a.make('note','私有文档',book,{body:'内容短语'});
  const {id,attachments}=await a.asset('检索资产',true,[['public.txt','已校验关键词'],['mine.md','私密关键词','private']]);
  const find=(who,q)=>who.get('/knowledge?q='+encodeURIComponent(q));
- assert.match((await find(a,'内容短语')).body,/私有文档/);
+ assert.match((await find(a,'内容短语')).body,/class="kb-row".*私有文档/);
+ assert.doesNotMatch((await find(a,'无此短语')).body,/class="kb-row"/);
  assert.doesNotMatch((await find(b,'内容短语')).body,/私有文档/);
  const found=async q=>(await guest.get('/discovery-data?q='+encodeURIComponent(q))).json().total;
  assert.equal(await found('正文测试'),1);
@@ -130,4 +131,31 @@ test('same file changing access, removal, stale index and malicious requests',as
  assert.deepEqual(responses.map(r=>r.statusCode).sort(),[303,409]);
  assert.equal((await a.get('/knowledge?q=x&q=y')).statusCode,400);
  assert.equal((await guest.get('/knowledge/targets')).statusCode,401);
+});
+test('inline labels follow stable IDs and disappear on revocation, including editor and snippets',async t=>{
+ const {owner:a,other:b,db}=await fixture(t);
+ const book=await a.make('book','引用测试');
+ const {id}=await b.asset('来自乙的名称');
+ const doc=await a.make('note','测试文档',book,{body:'手记 [[来自乙的名称]]'});
+ const rich=await a.make('note','富文本文档',book,{bodyHtml:'<p>手记 <a href="/knowledge/asset/'+id+'">来自乙的名称</a></p>'});
+ const store=assetStore(db);
+ const row=(await store.owned(b.id,id))[0];
+ await store.update(b.id,id,1,{...row.content,title:'调整后的名称'},'private',true);
+ const copy=await a.asset('来自乙的名称');
+ const read=d=>a.get('/knowledge/'+d);
+ const saved=(await db.query('SELECT html,body FROM knowledge_nodes WHERE id=$1',[doc])).rows[0];
+ assert.match(saved.html,new RegExp(id));
+ assert.doesNotMatch(saved.body,/来自乙的名称/);
+ assert.equal((await a.post('save',{id:doc,version:'1',title:'测试文档',bodyHtml:saved.html})).statusCode,303);
+ assert.match((await read(doc)).body,/调整后的名称/);
+ assert.doesNotMatch((await read(doc)).body,new RegExp(copy.id));
+ await store.removePublic(b.id,id,2,'withdraw','private');
+ for(const d of [doc,rich]){
+  for(const suffix of ['','?edit=1']){
+   const body=(await read(d+suffix)).body;
+   assert.doesNotMatch(body,/来自乙的名称|调整后的名称/);
+   assert.match(body,/引用不可用/);
+  }
+ }
+ assert.doesNotMatch((await a.get('/knowledge?q='+encodeURIComponent('手记'))).body,/来自乙的名称|调整后的名称/);
 });
