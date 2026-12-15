@@ -6,3 +6,9 @@ for(const [input,output]of [['client/document-editor.mjs','document-editor.mjs']
  await build({entryPoints:[new URL(input,root).pathname],outfile:new URL('vendor/'+output,web).pathname,bundle:true,format:'esm',platform:'browser',target:'es2022',minify:true,legalComments:'eof',logLevel:'warning'});
 }
 await copyFile(new URL('node_modules/pdfjs-dist/build/pdf.worker.min.mjs',root),new URL('vendor/document-worker.mjs',web));
+// The server's text-only subprocess ships independently of the browser viewer.
+await build({
+ entryPoints:[new URL('client/extract-pdf.mjs',root).pathname],
+ outfile:new URL('dist/knowledge/extract-pdf.mjs',root).pathname,
+ bundle:true,format:'esm',platform:'node',target:'node24',minify:true,legalComments:'eof',logLevel:'warning',
+});
