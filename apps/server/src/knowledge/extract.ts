@@ -12,6 +12,12 @@ type Extraction = { state: 'ready'; text: string; truncated: boolean } |
 const failed = { state: 'failed' } as const;
 const maxText = 60_000;
 const pdfReader = fileURLToPath(new URL('./extract-pdf.mjs', import.meta.url));
+// V8 heap limits alone don't cover ArrayBuffers or native decompression.
+// Never fall back to launching an unrestricted parser if prlimit is missing.
+const MiB = 1024 * 1024;
+const pdfCommand = process.platform === 'linux'
+  ? ['/usr/bin/prlimit', '--as=' + 320 * MiB, '--data=' + 224 * MiB, '--core=0', '--', process.execPath]
+  : [process.execPath];
 
 function bounded(text: string, truncated = false): Extraction {
   truncated ||= text.length > maxText;
@@ -22,12 +28,16 @@ function bounded(text: string, truncated = false): Extraction {
 
 function readPdf(bytes: Buffer): Promise<Extraction> {
   return new Promise(resolve => {
-    const child = execFile(process.execPath, [
+    const [command, ...args] = pdfCommand;
+    const child = execFile(command, [
+      ...args, '--jitless', '--disable-wasm-trap-handler', '--v8-pool-size=1',
       '--permission', '--allow-fs-read=' + pdfReader, '--disable-sigusr1',
-      '--disallow-code-generation-from-strings', '--max-old-space-size=128',
+      '--disallow-code-generation-from-strings', '--max-old-space-size=96',
       pdfReader, String(maxText),
     ], {
-      env: {}, timeout: 8_000, killSignal: 'SIGKILL', maxBuffer: 6 * maxText + 1024,
+      // Keep thread stacks and libc arena reservations small within RLIMIT_AS.
+      env: { MALLOC_ARENA_MAX: '1', UV_THREADPOOL_SIZE: '1' },
+      timeout: 8_000, killSignal: 'SIGKILL', maxBuffer: 6 * maxText + 1024,
     }, (error, stdout) => {
       if (error) return resolve(failed);
       try {
@@ -49,7 +59,7 @@ async function readPreview(path: string): Promise<Extraction> {
   let bytes: Buffer;
   try {
     const info = await handle.stat();
-    if (!info.isFile() || info.size < 5 || info.size > 25 * 1024 * 1024) return failed;
+    if (!info.isFile() || info.size < 5 || info.size > 25 * MiB) return failed;
     bytes = Buffer.alloc(info.size);
     if ((await handle.read(bytes)).bytesRead !== info.size) return failed;
   } finally {
@@ -60,7 +70,7 @@ async function readPreview(path: string): Promise<Extraction> {
 
 export async function extractText(file: Attachment, bytes: Buffer, officeDir?: string): Promise<Extraction> {
   try {
-    if (!bytes.length || bytes.length !== file.size || bytes.length > 5 * 1024 * 1024) return failed;
+    if (!bytes.length || bytes.length !== file.size || bytes.length > 5 * MiB) return failed;
     if (file.sha256 !== undefined && createHash('sha256').update(bytes).digest('hex') !== file.sha256) return failed;
     const extension = extname(file.name).slice(1).toLowerCase();
     if (['txt', 'md', 'json'].includes(extension)) {

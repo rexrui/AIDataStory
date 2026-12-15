@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { channel } from 'node:diagnostics_channel';
 import { mkdtemp, rm, truncate, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -90,6 +91,36 @@ test('PDF extraction limits long pages and fails cleanly on missing or corrupt t
   for (const bytes of [pdf(['']), Buffer.from('%PDF-1.7\ncorrupt\n%%EOF')]) {
     assert.deepEqual(await extract('book.pdf', bytes), { state: 'failed' });
   }
+});
+
+test('a killed PDF subprocess fails closed and the next request still succeeds', async () => {
+  // Interrupt the real child while the parent may still be writing to stdin.
+  const children = channel('child_process');
+  let worker;
+  const interrupt = ({ process: child }) => {
+    child.once('spawn', () => {
+      if (!child.spawnargs.some(arg => arg.endsWith('extract-pdf.mjs'))) return;
+      worker = child;
+      child.kill('SIGKILL');
+    });
+  };
+  children.subscribe(interrupt);
+  try {
+    assert.deepEqual(await extract('book.pdf', Buffer.alloc(5 * 1024 * 1024)), { state: 'failed' });
+  } finally {
+    children.unsubscribe(interrupt);
+  }
+  assert.equal(worker.signalCode, 'SIGKILL');
+  assert.ok(worker.spawnargs.includes('--jitless'));
+  if (process.platform === 'linux') {
+    assert.equal(worker.spawnfile, '/usr/bin/prlimit');
+    assert.ok(worker.spawnargs.includes('--as=' + 320 * 1024 * 1024));
+    assert.ok(worker.spawnargs.includes('--data=' + 224 * 1024 * 1024));
+    assert.ok(worker.spawnargs.includes('--core=0'));
+  }
+  assert.deepEqual(await extract('retry.pdf', pdf(['Recovered'])), {
+    state: 'ready', text: 'Recovered', truncated: false,
+  });
 });
 
 test('Office extraction queues once, then reads only a bounded ready preview', async t => {

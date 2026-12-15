@@ -1,4 +1,4 @@
-import { buffer } from 'node:stream/consumers';
+import { arrayBuffer } from 'node:stream/consumers';
 
 // One document per restricted Node process. Reserve stdout for the result,
 // including during module initialization (PDF.js normally logs a warning).
@@ -13,7 +13,7 @@ async function extract() {
   await import('pdfjs-dist/legacy/build/pdf.worker.mjs');
   const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const task = getDocument({
-    data: new Uint8Array(await buffer(process.stdin)), verbosity: 0, stopAtErrors: true,
+    data: new Uint8Array(await arrayBuffer(process.stdin)), verbosity: 0, stopAtErrors: true,
     useWorkerFetch: false, useSystemFonts: false, useWasm: false, disableFontFace: true,
     disableAutoFetch: true, maxImageSize: 0,
     BinaryDataFactory: class {
