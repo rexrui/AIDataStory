@@ -9,11 +9,11 @@ export interface Db {
 
 export async function openDb({databaseUrl, dataDir, migrate=true}: {databaseUrl?: string; dataDir?: string;migrate?:boolean}): Promise<Db> {
   if (!databaseUrl && !dataDir) throw new Error('Configure DATABASE_URL or an explicit local development data directory.');
-  const migrations = await Promise.all(['001-identity.sql','002-assets.sql','003-discovery.sql','004-community.sql','005-machine.sql','006-account-safety.sql','007-editor-tags.sql','008-documents.sql'].map(file=>readFile(new URL('../migrations/'+file,import.meta.url),'utf8')));
+  const migrations = await Promise.all(['001-identity.sql','002-assets.sql','003-discovery.sql','004-community.sql','005-machine.sql','006-account-safety.sql','007-editor-tags.sql','008-documents.sql','009-knowledge.sql'].map(file=>readFile(new URL('../migrations/'+file,import.meta.url),'utf8')));
   if (databaseUrl) {
     const pool = new pg.Pool({connectionString:databaseUrl, max:5, connectionTimeoutMillis:3000, statement_timeout:5000});
     pool.on('error', () => process.stderr.write('Idle PostgreSQL connection failed.\n'));
-    try { if(migrate) { for(const sql of migrations) await pool.query(sql); } else await pool.query('SELECT users.disabled_at,assets.published_topic_id FROM users,assets,topics,follows,machine_tokens,account_recovery,document_drafts,document_uploads LIMIT 0'); } catch (error) { await pool.end(); throw error; }
+    try { if(migrate) { for(const sql of migrations) await pool.query(sql); } else await pool.query('SELECT users.disabled_at,assets.published_topic_id FROM users,assets,topics,follows,machine_tokens,account_recovery,document_drafts,document_uploads,knowledge_nodes,knowledge_pins,knowledge_edges,knowledge_files LIMIT 0'); } catch (error) { await pool.end(); throw error; }
     return {query:async <T>(query:string,params:unknown[] = []) => ({rows:(await pool.query(query,params)).rows as T[]}), close:()=>pool.end(),
       async serialized(key,work){
         const client=await pool.connect();

@@ -1,3 +1,4 @@
+import {assetMatches} from '../knowledge/search.js';
 import { randomUUID } from 'node:crypto';
 import type { Db } from '../db.js';
 import type { AssetType, Content } from './model.js';
@@ -15,7 +16,7 @@ export function assetStore(db:Db){
       const order=filter.sort==='name'?"lower(r.content->>'title'),a.id":filter.sort==='old'?'a.updated_at ASC,a.id':'a.updated_at DESC,a.id';
       return (await db.query<Asset>(`SELECT ${projection},a.deleted_at,to_char(a.updated_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS updated FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id AND r.asset_id=a.id
         WHERE a.owner_id=$1 AND (a.deleted_at IS NULL OR $5::boolean) AND ($2::uuid IS NULL OR a.id=$2)
-        AND ($3::text='' OR strpos(lower(coalesce(r.content->>'title','') || ' ' || coalesce(r.content->>'summary','')),lower($3))>0)
+        AND ($3::text='' OR ${assetMatches('lower($3)','a.owner_id=$1')})
         AND ($4::text='' OR CASE WHEN a.deleted_at IS NOT NULL THEN 'deleted' WHEN a.hidden_at IS NOT NULL THEN 'hidden' WHEN a.published_revision_id IS NOT NULL THEN 'public' ELSE a.working_status END=$4)
         AND ($6::text='' OR a.type=$6) ORDER BY ${order} LIMIT 100`,[owner,id??null,filter.q,filter.status,Boolean(filter.includeDeleted),filter.type||''])).rows;
     },

@@ -75,7 +75,7 @@ export function editor({type,content:c,csrf,current,docId=current?.id??randomUUI
       ${current?'':`<nav class="doc-types" aria-label="资产类型">${(Object.keys(types) as AssetType[]).map(id=>`<a href="/workspace/new?type=${id}" title="${typeHints[id]}"${id===type?' aria-current="page"':''}>${types[id]}</a>`).join('')}</nav>`}
 
     ${current?`<span class="doc-version">${state(current)}${current.published_revision_id&&!current.hidden_at?`　<a href="/assets/${current.id}">查看当前公开版 ↗</a>`:''}</span>`:''}
-    ${current&&!recovery?`<a class="doc-history" href="${endpoint}/history">历史版本</a>`:''}
+    ${current&&!recovery?`<a class="doc-history" href="${endpoint}/history">历史版本</a><a href="/knowledge/asset/${current.id}" target="_blank" rel="noopener">关联知识 ↗</a>`:''}
     <button type="button" data-doc-focus aria-pressed="false" hidden>专注写作</button>
     <button type="button" data-doc-properties aria-controls="editor-01" aria-expanded="true" hidden>资产属性</button>
   </div>

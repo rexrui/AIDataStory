@@ -1,3 +1,4 @@
+import {assetMatches} from '../knowledge/search.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Db } from '../db.js';
 import { isType, subtypes, type AssetType, type Content } from '../assets/model.js';
@@ -52,7 +53,7 @@ export async function discover(db:Db,f:Filters,access:Access={}){
  AND ($4='' OR r.content->>'topic'=$4${access.viewer?" OR ($4='__unassigned' AND t.id IS NULL)":''})
  AND ($9='' OR EXISTS (SELECT 1 FROM regexp_split_to_table(coalesce(r.content->>'tags',''),'[,，、]') tag WHERE lower(btrim(tag))=$9))
  AND NOT EXISTS(SELECT 1 FROM unnest($5::text[]) word
- WHERE strpos(lower(concat_ws(' ',r.content->>'title',r.content->>'summary',r.content->>'tags',t.name)),word)=0)`;
+ WHERE NOT ${assetMatches('word',access.viewer||access.owner?'a.owner_id=$1':'false','t.name')})`;
  const args=[access.viewer??access.owner??access.following??null,f.type,f.subtype,f.topic,f.q.toLowerCase().split(/\s+/).filter(Boolean),after,id,f.limit+1,f.tag,access.interests??[]];
  const {rows}=await db.query<Item>(`WITH matched AS (SELECT ${fields}${projection},${key} AS key ${where}),
  counted AS (SELECT count(*)::int AS total FROM matched)
