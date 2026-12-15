@@ -159,3 +159,20 @@ test('inline labels follow stable IDs and disappear on revocation, including edi
  }
  assert.doesNotMatch((await a.get('/knowledge?q='+encodeURIComponent('手记'))).body,/来自乙的名称|调整后的名称/);
 });
+test('a truncated backlink list never discards outgoing inline references on edit',async t=>{
+ const {db,owner:a}=await fixture(t);
+ const root=await a.make('book','大量反链');
+ const {id}=await a.asset('正文目标');
+ const doc=await a.make('note','编辑我',root,{body:'[[正文目标]]'});
+ await db.query(`WITH sources AS (
+   INSERT INTO knowledge_nodes(id,owner_id,parent,kind,title)
+   SELECT ('00000000-0000-4000-8000-'||lpad(i::text,12,'0'))::uuid,$1,$2,'note','引用方'||i FROM generate_series(1,301) i
+   RETURNING id)
+   INSERT INTO knowledge_edges(owner_id,src,dst,kind)
+   SELECT $1,'n:'||id,$3,'ref' FROM sources`,[a.id,root,'n:'+doc]);
+ const edit=async()=> (await a.get('/knowledge/'+doc+'?edit=1')).body;
+ assert.ok((await edit()).includes('/knowledge/asset/'+id));
+ const html=(await db.query('SELECT html FROM knowledge_nodes WHERE id=$1',[doc])).rows[0].html;
+ assert.equal((await a.post('save',{id:doc,version:'1',title:'编辑我',bodyHtml:html})).statusCode,303);
+ assert.ok((await edit()).includes('/knowledge/asset/'+id));
+});

@@ -16,7 +16,8 @@ export async function network(db:Db,owner:string|null,focus=''):Promise<Network>
  FROM knowledge_edges e JOIN allowed a ON a.key=e.src JOIN allowed b ON b.key=e.dst
  WHERE (e.owner_id=$1 OR (e.shared AND a.published AND b.published))
  AND (($2::text='' AND ($1::uuid IS NULL OR e.owner_id=$1 OR a.mine OR b.mine)) OR e.src=$2 OR e.dst=$2)
- ORDER BY e.src,e.dst,e.kind LIMIT 301`,[owner,focus])).rows;
+ -- Preserve every outgoing inline ID (max 50) even on documents with many backlinks.
+ ORDER BY CASE WHEN e.src=$2 AND e.kind='inline' THEN 0 ELSE 1 END,e.src,e.dst,e.kind LIMIT 301`,[owner,focus])).rows;
  let truncated=rows.length>300;
  const nodes=new Map<string,Hit>();
  const edges=rows.slice(0,300).map(({a,b,...e})=>{nodes.set(a.key,a);nodes.set(b.key,b);return e;});
