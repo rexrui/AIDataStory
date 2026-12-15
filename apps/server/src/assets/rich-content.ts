@@ -20,7 +20,8 @@ export function richText(html:string):string{
  return decodeHTML(sanitizeHtml(safe,{allowedTags:[],allowedAttributes:{}})).replace(/\t\n/g,'\n').replace(/\n{3,}/g,'\n\n').trim();
 }
 export function renderBody(content:{body?:string;bodyHtml?:string}):string{
- if(content.bodyHtml)return cleanRich(content.bodyHtml);
+ // The write limit applies before readable link labels are expanded.
+ if(content.bodyHtml)return sanitizeHtml(content.bodyHtml,options);
  return '<p class="document-plain">'+escapeText(content.body||'')+'</p>';
 }
 export const escapeText=(s:string)=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));

@@ -1,3 +1,4 @@
+import {picker} from '../knowledge/views.js';
 import {randomUUID} from 'node:crypto';
 import {safeMetadata} from './documents.js';
 import { esc } from '../identity/views.js';
@@ -29,18 +30,18 @@ export function assetList(list:Asset[],mine:boolean,filtered=false){
   return list.length?`<ul class="asset-list">${list.map(a=>`<li><p class="eyebrow">${types[a.type]}</p><a href="/assets/${a.id}">${esc(a.content.title||'未命名资产')}</a>${a.content.summary?`<p>${esc(a.content.summary)}</p>`:''}</li>`).join('')}</ul>`:'<p class="help">还没有公开资产。</p>';
 }
 const state=(a:Asset)=>a.deleted_at?'已删除':a.hidden_at?'已隐藏':a.published_revision_id?(a.published_revision_id===a.working_revision_id?'公开':'公开版仍在线 · 有未发布修改'):a.working_status==='private'?'私有':'草稿';
-export function assetDetail(type:AssetType,c:Content,fileUrl?:string,published?:Asset,back='/discover',previewTopic?:string,previewId?:string){
+export function assetDetail(type:AssetType,c:Content,fileUrl?:string,published?:Asset,back='/discover',previewTopic?:string,previewId?:string,knowledge=''){
   const displayTopic=previewTopic??published?.topic_name??topics.find(([id])=>id===c.topic)?.[1]??'';
-  return documentDetail(type,c,fileUrl,published,back,displayTopic,previewId);
+  return documentDetail(type,c,fileUrl,published,back,displayTopic,previewId,knowledge);
 }
 export function assetPreview({type,content,csrf,current,available,visibility,removeAttachment=false,reselect=false,values={}}:{type:AssetType;content:Content;csrf:string;current?:Asset;available:ReadonlyArray<readonly [string,string]>;visibility:''|'draft'|'private'|'public';removeAttachment?:boolean;reselect?:boolean;values?:Record<string,unknown>}){
   const endpoint=current?'/workspace/'+current.id:'/workspace/new';
   const hidden=(name:string,value:string)=>`<input type="hidden" name="${name}" value="${esc(value)}">`;
-  const retained=['docId','seq','fileRefs'].map(k=>typeof values[k]==='string'?hidden(k,values[k]):'').join('')+Object.keys(fields).map(key=>hidden(key,typeof values[key]==='string'?values[key]:content[key as keyof typeof fields]??'')).join('')+(content.bodyHtml?hidden('bodyHtml',content.bodyHtml):'')+(typeof values.attachmentAccess==='string'?hidden('attachmentAccess',values.attachmentAccess):'');
+  const retained=['docId','seq','fileRefs'].map(k=>typeof values[k]==='string'?hidden(k,values[k]):'').join('')+Object.keys(fields).map(key=>hidden(key,key==='body'&&content.bodyHtml?content.body:typeof values[key]==='string'?values[key]:content[key as keyof typeof fields]??'')).join('')+(content.bodyHtml?hidden('bodyHtml',content.bodyHtml):'')+(typeof values.attachmentAccess==='string'?hidden('attachmentAccess',values.attachmentAccess):'');
   const status={draft:'草稿',private:'私有',public:'公开'}[visibility||'draft'];
   return `<div class="asset-studio asset-reading"><div class="reading-bar"><div><p class="eyebrow">ASSET PREVIEW</p><p class="reading-notice" role="status">预览 · 未保存、未公开</p><p>${current?.deleted_at&&!visibility?'当前状态：已删除':`拟设状态：${status}`} · 仅你可见</p></div><form method="post" action="${endpoint}">${hidden('csrf',csrf)}${hidden('type',type)}${hidden('visibility',visibility)}${current?hidden('version',String(current.version)):''}${removeAttachment?hidden('removeAttachment','1'):''}${reselect?hidden('reselect','1'):''}${retained}<button type="submit" class="secondary studio-button" name="action" value="resume">← 返回编辑</button></form></div>${reselect?'<p class="editor-note">附件仅预览名称；返回编辑后需重新选择文件再保存。</p>':''}${assetDetail(type,content,undefined,undefined,undefined,available.find(([id])=>id===content.topic)?.[1],typeof values.docId==='string'&&uuid.test(values.docId)?values.docId:undefined)}</div>`;
 }
-export function editor({type,content:c,csrf,current,docId=current?.id??randomUUID(),seq='0',pending=false,returning=false,error='',notice='',canUpload=false,reselect=false,removeAttachment=false,resumed=false,attachmentAccess='',saveStatus=current?.deleted_at?'':current?.published_revision_id&&!current.hidden_at?'public':current?.working_status,available=topics}:{type:AssetType;content:Content;csrf:string;current?:Asset;docId?:string;seq?:string;pending?:boolean;returning?:boolean;error?:string;notice?:string;canUpload?:boolean;reselect?:boolean;removeAttachment?:boolean;resumed?:boolean;attachmentAccess?:string;saveStatus?:''|'draft'|'private'|'public';available?:ReadonlyArray<readonly [string,string]>}){
+export function editor({type,content:c,knowledge='',csrf,current,docId=current?.id??randomUUID(),seq='0',pending=false,returning=false,error='',notice='',canUpload=false,reselect=false,removeAttachment=false,resumed=false,attachmentAccess='',saveStatus=current?.deleted_at?'':current?.published_revision_id&&!current.hidden_at?'public':current?.working_status,available=topics}:{type:AssetType;content:Content;csrf:string;current?:Asset;docId?:string;knowledge?:string;seq?:string;pending?:boolean;returning?:boolean;error?:string;notice?:string;canUpload?:boolean;reselect?:boolean;removeAttachment?:boolean;resumed?:boolean;attachmentAccess?:string;saveStatus?:''|'draft'|'private'|'public';available?:ReadonlyArray<readonly [string,string]>}){
   const endpoint=current?'/workspace/'+current.id:'/workspace/new';
   const hidden=`<input type="hidden" name="docId" value="${esc(docId)}"><input type="hidden" name="seq" value="${pending?'0':esc(seq)}"><input type="hidden" name="csrf" value="${esc(csrf)}"><input type="hidden" name="type" value="${type}">${current?`<input type="hidden" name="version" value="${current.version}">`:''}`;
   const missing=error.startsWith('请填写名称、用途')?(['title','summary','topic'] as const).filter(key=>!c[key]):[];
@@ -75,7 +76,7 @@ export function editor({type,content:c,csrf,current,docId=current?.id??randomUUI
       ${current?'':`<nav class="doc-types" aria-label="资产类型">${(Object.keys(types) as AssetType[]).map(id=>`<a href="/workspace/new?type=${id}" title="${typeHints[id]}"${id===type?' aria-current="page"':''}>${types[id]}</a>`).join('')}</nav>`}
 
     ${current?`<span class="doc-version">${state(current)}${current.published_revision_id&&!current.hidden_at?`　<a href="/assets/${current.id}">查看当前公开版 ↗</a>`:''}</span>`:''}
-    ${current&&!recovery?`<a class="doc-history" href="${endpoint}/history">历史版本</a><a href="/knowledge/asset/${current.id}" target="_blank" rel="noopener">关联知识 ↗</a>`:''}
+    ${current&&!recovery?`<a class="doc-history" href="${endpoint}/history">历史版本</a><a href="#asset-knowledge">子文档与关系 ↓</a>`:''}
     <button type="button" data-doc-focus aria-pressed="false" hidden>专注写作</button>
     <button type="button" data-doc-properties aria-controls="editor-01" aria-expanded="true" hidden>资产属性</button>
   </div>
@@ -104,5 +105,5 @@ export function editor({type,content:c,csrf,current,docId=current?.id??randomUUI
      ${input('tags','标签')}${input('source','来源（选填）')}
     </aside>
   </form>
-  </div>`;
+  ${knowledge}${picker}</div>`;
 }

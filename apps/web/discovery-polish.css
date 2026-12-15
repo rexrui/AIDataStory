@@ -6,6 +6,7 @@ body:has(#discovery) .header :is(a,button){color:var(--d-ink)}
 body:has(#discovery) .header :is(.account-entry,.real-identity){background:var(--d-panel);border-color:var(--d-line)}
 body:has(#discovery) .header a[aria-current]{background:#f19b8510;color:var(--d-accent);box-shadow:inset 0 -2px var(--d-accent)}
 #discovery :is(.searchbar,.contextbar,.demo-footer){background:var(--d-bg)!important;border-color:var(--d-line)!important;color:var(--d-muted)}
+#discovery .demo-footer a{color:var(--ui-accent)}
 #discovery :is(#search-form,.view-switch){background:var(--d-panel)!important;border-color:var(--d-line)!important;box-shadow:none}
 #discovery :is(button,input,select,.compact-trigger){color:var(--d-ink)!important;border-color:var(--d-line)!important;background:var(--d-panel)!important;font-family:inherit}
 #discovery input::placeholder{color:#9babae}

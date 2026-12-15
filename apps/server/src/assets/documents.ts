@@ -1,3 +1,4 @@
+import {normalizeRefs} from '../knowledge/store.js';
 import {randomUUID} from 'node:crypto';
 import type {FastifyInstance, FastifyRequest, FastifyReply} from 'fastify';
 import type {Db} from '../db.js';
@@ -141,7 +142,7 @@ export function documents(app:FastifyInstance,db:Db,storage:AttachmentStorage|un
    }
    const list=await resolveFiles(db,actor.id,id,type,form,current);
    if(!list)return p.code(400).send();
-   const content=attached(contentFrom(type,form,undefined,true),list);
+   const content=await normalizeRefs(db,actor.id,attached(contentFrom(type,form,undefined,true),list));
    if(Object.entries(fields).some(([k,max])=>content[k as keyof typeof fields].length>max))return p.code(413).send();
    const visibility=['public','private'].includes(field(form,'visibility'))?form.visibility:'draft';
    const params=[actor.id,id,base,type,JSON.stringify(content),visibility,seq];

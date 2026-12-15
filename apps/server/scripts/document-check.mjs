@@ -131,7 +131,7 @@ try{
  await page.getByText('资产已公开，可通过公开版链接查看。',{exact:true}).waitFor();
  await check('edit');
  await page.goto(url+'?read=1');
- await page.getByText('notes.txt',{exact:true}).waitFor();
+ await page.locator('#document-attachment').getByText('notes.txt',{exact:true}).waitFor();
  await page.getByRole('link',{name:'站内预览'}).click();
  await page.getByText('private example',{exact:true}).waitFor();
  assert.equal((await visitor.request.get(page.url())).status(),404);

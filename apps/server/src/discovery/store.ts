@@ -25,10 +25,10 @@ export function filters(raw:unknown,max=100,defaultLimit=20):Filters{
  if(q.length>200||q.split(/\s+/).length>12||type&&!isType(type)||subtype&&(!Object.hasOwn(subtypes,subtype)||type&&type!=='tool')||topic.length>64||tag.length>80||!['updated','title','recommended'].includes(sort)||!Number.isInteger(limit)||limit<1||limit>max||cursor.length>1200)throw new BadQuery();
  return {q,type,subtype,topic,tag,sort,limit,cursor};
 }
-type Access={owner?:string;viewer?:string;following?:string;interests?:string[];deleted?:'include'|'only'};
+type Access={mine?:boolean;owner?:string;viewer?:string;following?:string;interests?:string[];deleted?:'include'|'only'};
 const parts=(access:Access)=>access.viewer?{
  rev:`CASE WHEN a.owner_id=$1::uuid ${access.deleted?'OR a.deleted_at IS NOT NULL':''} THEN a.working_revision_id ELSE a.published_revision_id END`,
- scope:`(a.owner_id=$1::uuid OR a.hidden_at IS NULL ${access.deleted?'OR a.deleted_at IS NOT NULL':''})`,
+ scope:access.mine?'a.owner_id=$1::uuid':`(a.owner_id=$1::uuid OR a.hidden_at IS NULL ${access.deleted?'OR a.deleted_at IS NOT NULL':''})`,
  projection:", (a.owner_id=$1::uuid) AS mine, CASE WHEN a.deleted_at IS NOT NULL THEN 'deleted' WHEN a.hidden_at IS NOT NULL THEN 'hidden' WHEN a.owner_id<>$1::uuid OR a.published_revision_id=a.working_revision_id THEN 'public' ELSE a.working_status END AS visibility",
 }:access.owner?{rev:'a.working_revision_id',scope:"a.owner_id=$1::uuid AND a.working_status='private'",projection:''}:{rev:'a.published_revision_id',scope:access.following?'EXISTS (SELECT 1 FROM follows f WHERE f.user_id=$1::uuid AND f.author_id=a.owner_id)':'$1::uuid IS NULL',projection:''};
 const fields=`a.id,a.owner_id AS owner,a.type,r.id AS revision,r.content,u.nickname AS author,

@@ -1,3 +1,4 @@
+import {normalizeRefs} from '../knowledge/store.js';
 import {assetMatches} from '../knowledge/search.js';
 import { randomUUID } from 'node:crypto';
 import type { Db } from '../db.js';
@@ -26,6 +27,7 @@ export function assetStore(db:Db){
     },
     async create(owner:string,type:AssetType,content:Content,status:string,publish:boolean,id:string=randomUUID()){
       const rev=randomUUID();
+      content=await normalizeRefs(db,owner,content);
       await db.query(`WITH a AS (INSERT INTO assets(id,owner_id,type,working_revision_id,published_revision_id,working_status,published_topic_id)
         VALUES($1,$2,$3,$4,CASE WHEN $5::boolean THEN $4::uuid ELSE NULL END,$6,CASE WHEN $5 THEN $7::jsonb->>'topic' ELSE NULL END) RETURNING id),
         r AS (INSERT INTO asset_revisions(id,asset_id,content) SELECT $4,id,$7::jsonb FROM a RETURNING id,asset_id)
@@ -34,6 +36,7 @@ export function assetStore(db:Db){
     },
     async update(actor:string,id:string,expected:number,content:Content,status:string,publish:boolean,unpublish=false,restore=false){
       const rev=randomUUID();
+      content=await normalizeRefs(db,actor,content);
       const result=await db.query(`WITH a AS (UPDATE assets SET working_revision_id=$4,
         published_revision_id=CASE WHEN $5::boolean THEN $4::uuid WHEN $9::boolean THEN NULL ELSE published_revision_id END,
         published_topic_id=CASE WHEN $5 THEN $7::jsonb->>'topic' WHEN $9 THEN NULL ELSE published_topic_id END,
