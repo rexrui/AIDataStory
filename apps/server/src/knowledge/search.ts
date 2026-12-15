@@ -8,9 +8,21 @@ function descendants(root:string){
  FROM paths p JOIN asset_documents d ON d.asset_id=p.asset_id AND d.parent=p.id`;
 }
 
-// The caller picks the visible asset revision r. Old file indexes confer no access.
-export function assetMatches(word:string,ownerCheck:string,extra="''"){
- return `(strpos(lower(concat_ws(' ',r.content->>'title',r.content->>'summary',r.content->>'body',r.content->>'tags',${extra})),${word})>0
+// Bind the pattern as a value; an unrelated site's /assets/... route is not ours.
+export function legacyPattern(origins?:ReadonlySet<string>){
+ const known=Array.from(origins??[],url=>url.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&'));
+ const prefix=known.length?'(^|[^a-z0-9._/:-]|'+known.join('|')+')':'';
+ return prefix+'/(assets|workspace)/[a-f0-9-]{36}';
+}
+
+// Legacy rich text may contain a copied private link label in its plain
+// text projection. Do not search that field until a normal save canonicalizes
+// it. Other metadata, current attachments and canonical bodies still match.
+export function assetMatches(word:string,ownerCheck:string,legacy:string,extra="''"){
+ const body=`CASE WHEN NOT (r.content ? 'refs')
+  AND concat_ws(' ',r.content->>'body',r.content->>'bodyHtml') ~* ${legacy}
+  THEN '' ELSE r.content->>'body' END`;
+ return `(strpos(lower(concat_ws(' ',r.content->>'title',r.content->>'summary',${body},r.content->>'tags',${extra})),${word})>0
  OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(r.content->'attachments',jsonb_build_array(r.content->'attachment'))) f
  JOIN knowledge_files i ON i.asset_id=a.id AND i.file_id::text=f->>'id'
  WHERE (coalesce(f->>'access','')<>'private' OR (${ownerCheck})) AND strpos(lower(i.body),${word})>0)

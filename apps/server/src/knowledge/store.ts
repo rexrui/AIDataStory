@@ -67,12 +67,15 @@ export function prepareBody<T extends Body>(c:T,origins?:Origins){
  html=textParts(html,(part,code)=>{
   if(!code)count+=(part.match(refPattern)||[]).length;
   if(!/\/(?:assets|workspace)\//i.test(part))return part;
-  const literal=/(?:!?\[(?:\\.|[^\]\\\n]){0,512}\]\()?(?:https?:\/\/[^\s<>()]+|\/(?:assets|workspace)\/[\da-f-]{36}(?:\/docs\/[\da-f-]{36})?\/?(?:[?#][^\s<>()]+)?(?!\/))\)?/gi;
+  // Match the exact route before optional query/fragment text. Punctuation
+  // belongs to the surrounding prose, even without intervening whitespace.
+  const literal=/(?:!?\[(?:\\.|[^\]\\\n]){0,512}\]\()?(?:(?:https?:\/\/[^/\s<>()]+)?\/(?:assets|workspace)\/[\da-f-]{36}(?:\/docs\/[\da-f-]{36})?\/?(?!\/)(?:[?#](?:&amp;|[^\s<>()，。；：！？、（）《》【】“”‘’,;!"])+)?|https?:\/\/[^\s<>()，。；：！？、（）]*)(?:\))?/gi;
   return part.replace(literal,text=>{
    const md=text.match(/^!?\[(?:\\.|[^\]\\\n])*\]\((.+)\)$/);
-   const link=internalLink(md?.[1]??text.replace(/\)$/,''),origins);
+   const suffix=md?'':text.match(/[.)?:]+$/)?.[0]??'';
+   const link=internalLink(md?.[1]??text.slice(0,text.length-suffix.length),origins);
    if(!link)return text;
-   return (code?unavailable:link)+(!md&&text.endsWith(')')?')':'');
+   return (code?unavailable:link)+suffix;
   });
  });
  count+=(html.match(anchor)||[]).length;

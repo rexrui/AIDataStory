@@ -174,7 +174,7 @@ test('copied owner URLs, aliases and literal Markdown cannot publish private ref
  assert.ok(owner.includes(docURL(id,doc))&&owner.includes('/assets/'+id));
  assert.ok(owner.includes(external));
  const check=async()=>{
-  for(const url of ['/assets/'+source,'/api/v1/assets/'+source,'/discover?view=relations','/discovery-data?view=relations']){
+  for(const url of ['/assets/'+source,'/assets/'+source+'/copy','/api/v1/assets/'+source,'/discover?view=relations','/discovery-data?view=relations']){
    const res=await read(url);
    assert.equal(res.statusCode,200);
    assert.ok(!res.body.includes(id)&&!res.body.includes(doc)&&!/未公开目标|私密注解|私密旧名/.test(res.body),url);
@@ -194,8 +194,59 @@ test('copied owner URLs, aliases and literal Markdown cannot publish private ref
  const draft=(await a.get('/workspace/'+source+'?resume=1')).body;
  assert.ok(draft.includes('/assets/'+id)&&!draft.includes('私密旧名'));
  // Legacy stored aliases are authorized again on display, not trusted as external hyperlinks.
- await db.query("UPDATE asset_revisions SET content=jsonb_set(content,'{bodyHtml}',to_jsonb($1::text)) WHERE asset_id=$2",[markup,source]);
+ const old=contentFrom('prompt',{title:'副本',summary:'用途',topic:'office',bodyHtml:markup});
+ assert.ok(old.body.includes('私密旧名')&&old.body.includes(id));
+ await db.query('UPDATE asset_revisions SET content=$1::jsonb WHERE asset_id=$2',[JSON.stringify(old),source]);
  await check();
+ assert.deepEqual((await db.query('SELECT content FROM asset_revisions WHERE asset_id=$1',[source])).rows[0].content,JSON.parse(JSON.stringify(old)));
+});
+test('legacy body search excludes internal labels without hiding ordinary linked assets',async t=>{
+ const {owner:a,guest,db}=await fixture(t);
+ const hidden=(await a.asset('私有资产',false)).id;
+ const source=(await a.asset('历史来源')).id;
+ const external='https://other.test/assets/'+randomUUID();
+ const found=async q=>{
+  const results=[];
+  for(const path of ['/discovery-data?q=','/api/v1/assets?q='])results.push((await guest.get(path+encodeURIComponent(q))).json().total);
+  return results;
+ };
+ const historical=async href=>{
+  const old=contentFrom('skill',{title:'历史来源',summary:'用途',topic:'office',bodyHtml:'<p><a href="'+href+'">历史链接名称</a></p>'});
+  await db.query('UPDATE asset_revisions SET content=$1::jsonb WHERE asset_id=$2',[JSON.stringify(old),source]);
+ };
+ for(const href of ['/workspace/'+hidden+'?read=1','https://alias.test/assets/'+hidden+'#top',origin+'/assets/'+hidden]){
+  await historical(href);
+  assert.deepEqual(await found('历史链接名称'),[0,0]);
+  assert.deepEqual(await found('历史来源'),[1,1]);
+ }
+ await historical(external);
+ assert.deepEqual(await found('历史链接名称'),[1,1]);
+ assert.ok((await guest.get('/assets/'+source)).body.includes(external));
+ assert.match((await guest.get('/assets/'+source+'/copy')).body,/历史链接名称/);
+ const content=contentFrom('skill',{title:'历史来源',summary:'用途',topic:'office',bodyHtml:'<p>正常文段<a href="/assets/'+hidden+'">隐藏名称</a></p>'});
+ await assetStore(db).update(a.id,source,1,content,'private',true);
+ assert.deepEqual(await found('正常文段'),[1,1]);
+});
+test('literal reference URLs preserve CJK and ASCII punctuation but never disclose private identifiers',async t=>{
+ const {owner:a,guest}=await fixture(t);
+ const target=(await a.asset('内部名称',false)).id;
+ const doc=await a.make(target,'内部笔记');
+ const source=randomUUID();
+ const body='请读 '+origin+'/assets/'+target+'。'+origin+'/workspace/'+target+'，谢谢。'+
+  ' 再看 https://alias.test'+docURL(target,doc)+'?from=a#top；完毕！'+
+  ' Read '+origin+'/assets/'+target+'. See '+origin+'/workspace/'+target+'?read=1, thanks!';
+ const saved=await a.send('/workspace/new',{docId:source,action:'publish',type:'prompt',title:'示例',topic:'office',summary:'用途',body});
+ assert.equal(saved.statusCode,303);
+ for(const path of ['/assets/'+source,'/assets/'+source+'/copy','/api/v1/assets/'+source]){
+  const res=await guest.get(path);
+  assert.equal(res.statusCode,200);
+  assert.ok(!res.body.includes(target)&&!res.body.includes(doc),path);
+  for(const text of ['。','，谢谢。','；完毕！','. See ',', thanks!'])assert.ok(res.body.includes(text),text);
+ }
+ for(const path of ['/discovery-data?q=','/api/v1/assets?q=']){
+  assert.equal((await guest.get(path+target)).json().total,0);
+  assert.equal((await guest.get(path+encodeURIComponent('谢谢'))).json().total,1);
+ }
 });
 test('literal wiki examples in inline and fenced code do not create edges',async t=>{
  const {owner:a,db}=await fixture(t);

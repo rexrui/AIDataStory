@@ -6,6 +6,7 @@ import { equalHex } from '../identity/security.js';
 import { esc, page } from '../identity/views.js';
 import { field, uuid, types } from '../assets/model.js';
 import { readItem } from '../discovery/store.js';
+import { prepareBody } from '../knowledge/store.js';
 
 type Session={actor?:Profile;csrf:string};
 const reasons={copyright:'版权或来源',unsafe:'不安全内容',privacy:'隐私信息',spam:'垃圾信息',other:'其他'};
@@ -16,7 +17,7 @@ const send=(reply:FastifyReply,title:string,body:string,{actor,csrf}:Session,cod
 const form=(req:FastifyRequest)=>(req.body??{}) as Record<string,unknown>;
 const empty='<p class="wb-note">暂无可见记录。</p>';
 const assetsHTML=(rows:{id:string;type:keyof typeof types;title:string}[])=>rows.length?rows.map(a=>`<article class="wb-row"><h2><a href="/assets/${a.id}">${esc(a.title)}</a></h2><span class="wb-pill">${types[a.type]}</span></article>`).join(''):empty;
-export function community(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>Promise<Session>){
+export function community(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>Promise<Session>,origins:ReadonlySet<string>){
  const getId=(req:FastifyRequest)=>(req.params as {id:string}).id;
  const signed=(s:Session,f:ReturnType<typeof form>)=>s.actor&&equalHex(field(f,'csrf'),s.csrf);
  const absent=(r:FastifyReply,s:Session)=>send(r,'不可访问','<p>该内容不存在或不可访问。</p><a href="/discover">返回发现</a>',s,404);
@@ -70,7 +71,7 @@ export function community(db:Db,app:FastifyInstance,context:(req:FastifyRequest)
  app.get('/assets/:id/copy',async(req,reply)=>{
   const id=getId(req);if(!uuid.test(id))return reply.code(404).send();
   const a=await readItem(db,id);if(!a||!['prompt','skill'].includes(a.type)||!a.content.body)return reply.code(404).send();
-  return reply.type('text/plain; charset=utf-8').send(a.content.body);
+  return reply.type('text/plain; charset=utf-8').send(prepareBody(a.content,origins).content.body);
  });
  app.post('/assets/:id/copied',async(req,reply)=>{
   const id=getId(req);if(!uuid.test(id))return reply.code(404).send();

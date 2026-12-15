@@ -41,7 +41,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const alias=new URL(origin);alias.hostname=previewOrigin.hostname==='localhost'?'127.0.0.1':'localhost';
     postOrigins.add(alias.origin);
   }
-  const store=identityStore(db),assets=assetStore(db),secure=new URL(origin).protocol==='https:';
+  const store=identityStore(db),assets=assetStore(db,postOrigins),secure=new URL(origin).protocol==='https:';
   const files=attachmentStorage??(attachmentDir?diskAttachments(attachmentDir):undefined);
   const attempts=new Map<string,{count:number;until:number}>();
   let hashes=0;
@@ -70,8 +70,8 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   knowledge(app,db,context,files,officePreviewDir,postOrigins);
   assist(app,db,context);
   app.get('/studio-assist.mjs',async(_r,p)=>p.type('text/javascript').send(await readFile(new URL('../../web/studio-assist.mjs',import.meta.url))));
-  const social=community(db,app,context);
-  machine(db,app,context,files);
+  const social=community(db,app,context,postOrigins);
+  machine(db,app,context,files,postOrigins);
   const cleanup=setInterval(()=>{if(files)void cleanUploads(db,files).catch(()=>process.stderr.write('Upload cleanup deferred.\\n'));void store.cleanup().catch(()=>process.stderr.write('Session cleanup failed.\n'));},3600_000);
   cleanup.unref(); app.addHook('onClose',async()=>clearInterval(cleanup));
   function allowAuth(ip:string) {
@@ -107,7 +107,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const f=filters({q:raw.q,type,subtype,tag:raw.tag,topic_id:all.find(t=>t.name===raw.topic)?.id,sort:raw.sort==='title'?'title':raw.sort==='updated'?'updated':'recommended',cursor:raw.cursor},300,300);
     if(following&&!actor||mine&&(!mixed||following))throw new BadQuery();
     const canRecover=mixed&&actor?.role==='admin',onlyDeleted=canRecover&&raw.deleted==='1';
-    const found=await discover(db,f,{mine,viewer:mixed?actor?.id:undefined,following:following?actor?.id:undefined,interests:actor?.interests,deleted:canRecover?(onlyDeleted?'only':'include'):undefined});
+    const found=await discover(db,f,{mine,viewer:mixed?actor?.id:undefined,following:following?actor?.id:undefined,interests:actor?.interests,deleted:canRecover?(onlyDeleted?'only':'include'):undefined},postOrigins);
     const graph=raw.view==='relations'?await network(db,mixed?actor!.id:null,{assets:found.items.map(item=>item.id)}):undefined;
     return {...found,topics:all,mixed,canRecover,onlyDeleted,mine,network:graph};
   }
