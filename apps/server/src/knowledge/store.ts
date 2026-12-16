@@ -3,7 +3,7 @@ import {decodeHTML} from 'entities';
 import type {Db} from '../db.js';
 import {field,type Form} from '../assets/model.js';
 import {cleanRich,richText,escapeText} from '../assets/rich-content.js';
-import {visible,docURL,href,legacyBody,matches,type Hit} from './search.js';
+import {visible,docURL,href,descendants,legacyBody,legacyDoc,docVersion,matches,type Hit} from './search.js';
 
 export const labels={ref:'引用',depends:'依赖',calls:'调用',contains:'包含',derived:'衍生',alternative:'替代',collaborates:'协作'};
 export const fail=(statusCode:number,message:string):never=>{throw Object.assign(Error(message),{statusCode,knowledge:true});};
@@ -55,25 +55,66 @@ function internalLink(raw:string,origins?:Origins){
  const [,asset,doc]=found;
  return '<a href="/assets/'+asset.toLowerCase()+(doc?'/docs/'+doc.toLowerCase():'')+'">引用</a>';
 }
-// Also recognize Markdown copied as literal text (including auto-linked
-// destinations). Do not retain a client-supplied label in the stored body.
+// Consume the label, destination and optional Markdown title as a unit.
+// Balance nested/escaped brackets; an editor may already have auto-linked
+// the destination. Never let a partial Markdown match hide a URL from the
+// bare-URL fallback below.
+function pastedMarkdown(html:string,origins?:Origins){
+ if(!html.includes(']('))return html;
+ const syntax=/<a\b[^>]*>[\s\S]*?<\/a>|<[^>]+>|\\.|[\[\]]/g;
+ const destination=/(?:\s|<br \/>)*(?:&lt;)?(?:<a href="(\/assets\/[^"]+)">引用<\/a>|((?:https?:\/\/[^/\s<>]+)?\/(?:assets|workspace)\/[\da-f-]{36}(?:\/docs\/[\da-f-]{36})?\/?(?!\/)))/iy;
+ const title=/(?:\s|<br \/>)+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^)\\])*\))/y;
+ const end=/(?:\s|<br \/>)*\)/y;
+ const starts:number[]=[];
+ let result='',cursor=0,code=0,token;
+ while((token=syntax.exec(html))){
+  const [part]=token;
+  if(/^<\/?(?:p|li|h[1-4]|pre|td|th)\b/.test(part))starts.length=0;
+  if(/^<(?:code|pre)>/.test(part))code++;
+  if(/^<\/(?:code|pre)>/.test(part))code--;
+  if(part==='[')starts.push(token.index);
+  if(part!==']'||!starts.length)continue;
+  let start=starts.pop()!;
+  if(html[syntax.lastIndex]!=='(')continue;
+  destination.lastIndex=syntax.lastIndex+1;
+  const found=destination.exec(html);
+  const link=found&&internalLink(found[1]||found[2],origins);
+  if(!link)continue;
+  let i=destination.lastIndex;
+  if(/[?#]/.test(html.charAt(i))){
+   let depth=0;
+   while(i<html.length&&!/[\s<]/.test(html[i])&&!html.startsWith('&gt;',i)){
+    if(html[i]==='(')depth++;
+    if(html[i]===')'&&depth--===0)break;
+    i+=html[i]==='\\'?2:1;
+   }
+  }
+  if(html.startsWith('&gt;',i))i+=4;
+  title.lastIndex=i;
+  end.lastIndex=title.test(html)?title.lastIndex:i;
+  if(html[start-1]==='!')start--;
+  result+=html.slice(cursor,start)+(code?unavailable:link);
+  syntax.lastIndex=cursor=end.test(html)?end.lastIndex:i;
+  starts.length=0;
+ }
+ return result+html.slice(cursor);
+}
 export function prepareBody<T extends Body>(c:T,origins?:Origins){
  const raw=c.bodyHtml||c.body;
  if(!/\/(?:assets|workspace)\//i.test(raw)&&!raw.includes('[['))return {content:c,overflow:false};
  const initial=cleanRich(c.bodyHtml||'<p>'+escapeText(c.body).replace(/\n/g,'<br>')+'</p>');
  let html=initial.replace(/<a href="([^"]*)"[^>]*>[\s\S]*?<\/a>/g,(tag,url)=>internalLink(url,origins)??tag);
- html=html.replace(/!?\[(?:\\.|[^\]\\\n]){0,512}\]\((<a href="\/assets\/[^"]+">引用<\/a>)\)/g,'$1');
+ html=pastedMarkdown(html,origins);
  let count=0;
  html=textParts(html,(part,code)=>{
   if(!code)count+=(part.match(refPattern)||[]).length;
   if(!/\/(?:assets|workspace)\//i.test(part))return part;
   // Match the exact route before optional query/fragment text. Punctuation
   // belongs to the surrounding prose, even without intervening whitespace.
-  const literal=/(?:!?\[(?:\\.|[^\]\\\n]){0,512}\]\()?(?:(?:https?:\/\/[^/\s<>()]+)?\/(?:assets|workspace)\/[\da-f-]{36}(?:\/docs\/[\da-f-]{36})?\/?(?!\/)(?:[?#](?:&amp;|[^\s<>()，。；：！？、（）《》【】“”‘’,;!"])+)?|https?:\/\/[^\s<>()，。；：！？、（）]*)(?:\))?/gi;
+  const literal=/(?:(?:https?:\/\/[^/\s<>()]+)?\/(?:assets|workspace)\/[\da-f-]{36}(?:\/docs\/[\da-f-]{36})?\/?(?!\/)(?:[?#](?:&amp;|[^\s<>()，。；：！？、（）《》【】“”‘’,;!"])+)?|https?:\/\/[^\s<>()，。；：！？、（）]*)/gi;
   return part.replace(literal,text=>{
-   const md=text.match(/^!?\[(?:\\.|[^\]\\\n])*\]\((.+)\)$/);
-   const suffix=md?'':text.match(/[.)?:]+$/)?.[0]??'';
-   const link=internalLink(md?.[1]??text.slice(0,text.length-suffix.length),origins);
+   const suffix=text.match(/[.)?:]+$/)?.[0]??'';
+   const link=internalLink(text.slice(0,text.length-suffix.length),origins);
    if(!link)return text;
    return (code?unavailable:link)+suffix;
   });
@@ -85,14 +126,21 @@ export function prepareBody<T extends Body>(c:T,origins?:Origins){
 
 // Project only possible body hits within the caller's visibility and filters.
 // Bound the rich text in memory and send back just matching terms per revision.
-export async function legacyHits(db:Db,where:string,args:unknown[],words:string[],origins?:Origins){
+export async function legacyHits(db:Db,where:string,args:unknown[],words:string[],origins?:Origins,ownerCheck='a.owner_id=$1'){
  if(!words.length)return '{}';
  const hits:Record<string,string[]>={};
  const batch=32,terms='$'+(args.length+1),after='$'+(args.length+2);
- const sql=`SELECT r.id,r.content->>'body' AS body,r.content->>'bodyHtml' AS "bodyHtml" ${where}
-  AND ${legacyBody}
-  AND EXISTS (SELECT 1 FROM unnest(${terms}::text[]) word WHERE strpos(lower(r.content->>'body'),word)>0)
-  AND (${after}::uuid IS NULL OR r.id>${after}) ORDER BY r.id LIMIT ${batch}`;
+ const sql=`WITH RECURSIVE roots AS (SELECT a.id,a.owner_id,r.id revision ${where}),
+  paths AS (${descendants('d.asset_id IN (SELECT id FROM roots)')}),
+  candidates AS (
+   SELECT r.id::text AS id,r.content->>'body' AS body,r.content->>'bodyHtml' AS "bodyHtml"
+   FROM roots a JOIN asset_revisions r ON r.id=a.revision WHERE ${legacyBody}
+   UNION ALL SELECT ${docVersion},d.body,d.html
+   FROM paths p JOIN asset_documents d ON d.id=p.id JOIN roots a ON a.id=p.asset_id
+   WHERE (p.inherited OR (${ownerCheck})) AND ${legacyDoc}
+  ) SELECT * FROM candidates WHERE (${after}::text IS NULL OR id>${after})
+  AND EXISTS (SELECT 1 FROM unnest(${terms}::text[]) word WHERE strpos(lower(body),word)>0)
+  ORDER BY id LIMIT ${batch}`;
  const page=(cursor:string|null)=>db.query<Body&{id:string}>(sql,[...args,words,cursor]);
  let {rows}=await page(null);
  for(;;){
@@ -138,16 +186,27 @@ export async function normalizeRefs<T extends Body>(db:Db,owner:string,input:T,o
 
 // Resolve independently of paged backlink lists. Sanitize before expanding long labels.
 export async function hydrate<T extends Body>(db:Db,viewer:string|null,input:T,edit=false,origins?:Origins):Promise<T>{
- const {content:c}=prepareBody(input,origins);
- if(!c.bodyHtml?.includes('/assets/'))return c;
- const html=cleanRich(c.bodyHtml);
- const keys=Array.from(html.matchAll(anchor),m=>keyFor(m[1],m[2]));
- const hits=await matches(db,viewer,keys);
- const bodyHtml=html.replace(anchor,(_,asset,doc)=>{
-  const hit=hits.find(h=>h.key===keyFor(asset,doc)&&h.asset===asset);
-  return hit?'<a href="'+href(hit,edit)+'" target="_blank" rel="noopener noreferrer">'+escapeText(hit.title)+'</a>':unavailable;
+ return (await hydrateMany(db,viewer,[input],edit,origins))[0];
+}
+// History compares multiple revisions. Resolve all of their targets in the
+// same visibility snapshot, including the working version on every page.
+export async function hydrateMany<T extends Body>(db:Db,viewer:string|null,inputs:T[],edit=false,origins?:Origins):Promise<T[]>{
+ const keys=new Set<string>();
+ const prepared=inputs.map(input=>{
+  const {content}=prepareBody(input,origins);
+  const html=content.bodyHtml?.includes('/assets/')?cleanRich(content.bodyHtml):'';
+  for(const m of html.matchAll(anchor))keys.add(keyFor(m[1],m[2]));
+  return {content,html};
  });
- return {...c,bodyHtml};
+ const hits=new Map((await matches(db,viewer,[...keys])).map(h=>[h.key,h]));
+ return prepared.map(({content,html})=>{
+  if(!html)return content;
+  const bodyHtml=html.replace(anchor,(_,asset,doc)=>{
+   const hit=hits.get(keyFor(asset,doc));
+   return hit&&hit.asset===asset?'<a href="'+href(hit,edit)+'" target="_blank" rel="noopener noreferrer">'+escapeText(hit.title)+'</a>':unavailable;
+  });
+  return {...content,bodyHtml};
+ });
 }
 
 export async function mutate(db:Db,owner:string,asset:string,f:Form,origins?:Origins){

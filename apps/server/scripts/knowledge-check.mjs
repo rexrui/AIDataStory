@@ -121,6 +121,30 @@ try{
  await editor.pressSequentially('[[');
  await page.locator('[data-options] button',{hasText:'第一轮访谈记录'}).click();
  await editor.locator('a').waitFor();
+ // Converting the whole paragraph to code or clearing a mark must not turn
+ // an authorized label into unprotected prose, even from a keyboard shortcut.
+ const draftHTML=await editor.innerHTML();
+ const mod=await page.evaluate(()=>navigator.platform.includes('Mac')?'Meta':'Control');
+ const protectedDraft=async action=>{
+  await action();
+  assert.equal(await editor.innerHTML(),draftHTML,'preserve draft and private link');
+  assert.match(await page.locator('.document-save-state').innerText(),/引用/);
+ };
+ await protectedDraft(()=>btn('代码块').click());
+ await protectedDraft(()=>editor.press(mod+'+Alt+c'));
+ await editor.press(mod+'+a');
+ await protectedDraft(()=>editor.press(mod+'+e'));
+ await btn('设置链接').click();
+ await field('链接地址').fill('');
+ await protectedDraft(()=>btn('插入链接').click());
+ await editor.press('ArrowRight');
+ await editor.press('End');
+ await editor.press('Enter');
+ await editor.pressSequentially('example');
+ await btn('代码块').click();
+ assert.equal(await editor.locator('pre').innerText(),'example');
+ await btn('代码块').click();
+ assert.equal(await editor.locator('a').count(),1);
  await btn('切换纯文本编辑').click();
  const plain=page.locator('[data-rich-source]');
  assert.doesNotMatch(await plain.inputValue(),/第一轮访谈记录|\/assets\//);
@@ -171,8 +195,21 @@ try{
  await page.locator('#status',{hasText:'1 条'}).waitFor();
  await page.locator('#list-view').click();
  await page.locator('#asset-list',{hasText:'竞品分析工作流'}).waitFor();
+ await db.query(`WITH docs AS (
+  INSERT INTO asset_documents(id,asset_id,title)
+  SELECT gen_random_uuid(),$1,'分页目标'||i FROM generate_series(1,301) i RETURNING id
+ ) INSERT INTO asset_links(owner_id,src,dst,kind) SELECT $2,$3,'d:'||id,'depends' FROM docs`,[id,owner,'d:'+privateId]);
  await page.goto(note+'?edit=1');
  await editor.locator('a').nth(1).waitFor();
+ await field('文档标题').fill('翻页时保留草稿');
+ await page.locator('[data-relation-page]',{hasText:'下一页'}).click();
+ await page.locator('[data-relation-page]',{hasText:'上一页'}).waitFor();
+ assert.equal(await btn('解除').count(),1);
+ await btn('解除').click();
+ await page.locator('[data-knowledge-state]',{hasText:'已更新'}).waitFor();
+ assert.equal(await btn('解除').count(),300);
+ assert.equal(await field('文档标题').inputValue(),'翻页时保留草稿');
+ assert.equal(await editor.locator('a').count(),2);
  // Schedule another author's tab between our successful POST and its GET.
  await page.route(origin+'/workspace/'+id+'/knowledge',async route=>{
   const response=await route.fetch({maxRedirects:0});

@@ -200,6 +200,66 @@ test('copied owner URLs, aliases and literal Markdown cannot publish private ref
  await check();
  assert.deepEqual((await db.query('SELECT content FROM asset_revisions WHERE asset_id=$1',[source])).rows[0].content,JSON.parse(JSON.stringify(old)));
 });
+test('titled Markdown protects private targets in assets, subdocuments and legacy reads',async t=>{
+ const {owner:a,guest,db}=await fixture(t);
+ const {id}=await a.asset('私有标题',false);
+ const doc=await a.make(id,'内部手记');
+ const src=randomUUID(),path='/assets/'+id,alias='https://alias.test'+docURL(id,doc);
+ const body='可见文段 [私有标题]('+path+' "私有附注") '+
+  "[私有标题]( <"+alias+"> '私有附注' ) "+
+  '[私有[标题]]('+path+'?x=(y) (私有附注)) [外部标题](https://other.test'+path.replace(id,randomUUID())+' "外站")';
+ const bodyHtml='<p>'+body.replaceAll('<','&lt;').replaceAll('>','&gt;')+
+  ' [私有标题](<a href="'+alias+'">'+alias+'</a> "私有附注")</p>'+
+  '<pre><code>[[代码示例]] [私有标题]('+path+' "私有附注")</code></pre>';
+ const saved=await a.send('/workspace/new',{docId:src,type:'prompt',action:'publish',topic:'office',title:'粘贴示例',summary:'用途',body});
+ assert.equal(saved.statusCode,303);
+ const child=await a.make(src,'共享手记','',{shared:'1',bodyHtml});
+ const check=async()=>{
+  for(const url of ['/assets/'+src,docURL(src,child),'/assets/'+src+'/copy','/api/v1/assets/'+src]){
+   const res=await guest.get(url);
+   assert.equal(res.statusCode,200);
+   assert.ok(!res.body.includes(id)&&!res.body.includes(doc)&&!/私有|内部手记/.test(res.body),url);
+   assert.ok(res.body.includes('可见文段')&&res.body.includes('外部标题'),url);
+  }
+  assert.match((await guest.get(docURL(src,child))).body,/\[\[代码示例\]\]/);
+  for(const endpoint of ['/discovery-data?q=','/api/v1/assets?q=']){
+   for(const q of ['私有',id,doc])assert.equal((await guest.get(endpoint+encodeURIComponent(q))).json().total,0,q);
+   for(const q of ['可见文段','代码示例'])assert.equal((await guest.get(endpoint+encodeURIComponent(q))).json().total,1,q);
+  }
+ };
+ await t.test('new writes',async()=>{
+  await check();
+  const saved=(await assetStore(db).owned(a.id,src))[0].content;
+  assert.deepEqual(saved.refs.sort(),['a:'+id,'d:'+doc]);
+  assert.ok(!saved.bodyHtml.includes('私有'));
+ });
+ const legacy={...contentFrom('prompt',{title:'旧正文',body}),refs:[]};
+ await db.query('UPDATE asset_revisions SET content=$1 WHERE asset_id=$2',[JSON.stringify(legacy),src]);
+ await db.query('UPDATE asset_documents SET body=$1,html=$2 WHERE id=$3',[body+' [[代码示例]]',bodyHtml,child]);
+ await t.test('historical rows with a refs field',check);
+});
+test('history diff rechecks targets on both sides without rewriting revisions',async t=>{
+ const {owner:a,other:b,db}=await fixture(t);
+ const {id}=await a.asset('来源');
+ const {id:target}=await b.asset('可撤回名称');
+ const store=assetStore(db);
+ await store.update(a.id,id,1,contentFrom('skill',{title:'来源',body:'当前文段'}),'private',false);
+ const rows=async()=> (await db.query('SELECT id,content FROM asset_revisions WHERE asset_id=$1 ORDER BY created_at',[id])).rows;
+ const [old,current]=await rows();
+ for(const [revision,body] of [[old,'旧文段 [过时名称](https://alias.test/workspace/'+target+'?read=1 "附注")'],
+  [current,'当前文段 [过时名称]('+origin+'/assets/'+target+')']]){
+  await db.query('UPDATE asset_revisions SET content=$1 WHERE id=$2',[JSON.stringify({...revision.content,body}),revision.id]);
+ }
+ const before=await rows();
+ const history=async()=> (await a.get('/workspace/'+id+'/history')).body;
+ assert.match(await history(),/可撤回名称/);
+ await store.removePublic(b.id,target,1,'withdraw','private');
+ const diff=await history();
+ assert.ok(!diff.includes(target)&&!/过时名称|可撤回名称/.test(diff));
+ assert.match(diff,/旧文段 \[引用不可用\]/);
+ assert.match(diff,/当前文段 \[引用不可用\]/);
+ assert.deepEqual(await rows(),before);
+});
 test('legacy body search excludes internal labels without hiding ordinary linked assets',async t=>{
  const {owner:a,guest,db}=await fixture(t);
  const hidden=(await a.asset('私有资产',false)).id;
@@ -357,6 +417,31 @@ test('a truncated backlink list never discards outgoing inline references on edi
  const html=(await db.query('SELECT html FROM asset_documents WHERE id=$1',[doc])).rows[0].html;
  assert.equal((await a.post(root,'save',{document:doc,version:'1',title:'编辑我',bodyHtml:html})).statusCode,303);
  assert.ok((await edit()).includes('/assets/'+id));
+});
+test('manual outgoing links stay manageable beyond large incoming and outgoing lists',async t=>{
+ const {db,owner:a,guest}=await fixture(t);
+ const {id}=await a.asset('关系测试');
+ const doc='ffffffff-ffff-4fff-bfff-ffffffffffff',src='d:'+doc;
+ await db.query("INSERT INTO asset_documents(id,asset_id,title,shared) VALUES($1,$2,'关系文档',true)",[doc,id]);
+ const incoming=await db.query(`INSERT INTO asset_documents(id,asset_id,title,refs)
+  SELECT gen_random_uuid(),$1,'引用方'||i,ARRAY[$2::text] FROM generate_series(1,301) i RETURNING id`,[id,src]);
+ const edge={document:doc,to:'a:'+id,kind:'calls'};
+ const url=docURL(id,doc);
+ assert.equal((await a.post(id,'link',edge)).statusCode,303);
+ const panel=async(page=1)=>(await a.get(url+'?relationPage='+page)).body;
+ assert.ok((await panel()).includes('解除'),'incoming links must not displace manual links');
+ assert.equal((await a.post(id,'unlink',edge)).statusCode,303);
+ assert.ok(!(await panel()).includes('解除'));
+ await db.query(`INSERT INTO asset_links(owner_id,src,dst,kind)
+  SELECT $1,$2,'d:'||id,'depends' FROM asset_documents WHERE asset_id=$3 AND id<>$4`,[a.id,src,id,doc]);
+ const first=await panel(),next=await panel(2);
+ assert.ok(first.includes('relationPage=2'));
+ const targets=html=>Array.from(html.matchAll(/name="to" value="d:([a-f0-9-]+)"/g),m=>m[1]);
+ assert.deepEqual([...targets(first),...targets(next)].sort(),incoming.rows.map(r=>r.id).sort());
+ assert.equal((await a.post(id,'unlink',{document:doc,to:'d:'+targets(next)[0],kind:'depends'})).statusCode,303);
+ assert.ok(!(await panel(2)).includes('解除'));
+ const visitor=await guest.get(url+'?relationPage=2');
+ assert.ok(!visitor.body.includes('解除')&&!visitor.body.includes(incoming.rows[0].id));
 });
 test('workspace uses multiple keywords across fields and long hydrated notes stay readable',async t=>{
  const {owner:a,db}=await fixture(t);

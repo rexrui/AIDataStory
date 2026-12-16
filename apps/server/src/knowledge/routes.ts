@@ -21,12 +21,12 @@ function term(req:FastifyRequest){
  if(typeof q!=='string'||q.length>120||q.trim().split(/\s+/).length>12)throw Object.assign(Error(),{statusCode:400});
  return q.trim();
 }
-export async function connections(db:Db,id:string,viewer:string|null,csrf='',result='',publicRoot=false){
+export async function connections(db:Db,id:string,viewer:string|null,csrf='',opts:{index?:string;relationPage?:string}={},publicRoot=false){
  const rows=await tree(db,viewer,id);
- const net=await network(db,viewer,{focus:'a:'+id,publicRoot:publicRoot?id:undefined});
  const owned=csrf&&viewer?(await assetStore(db).owned(viewer,id))[0]:null;
+ const net=await network(db,viewer,{focus:'a:'+id,publicRoot:publicRoot?id:undefined,relationPage:owned?opts.relationPage??'1':undefined});
  const indexed=owned?(await db.query<{file_id:string;truncated:boolean}>('SELECT file_id,truncated FROM knowledge_files WHERE asset_id=$1',[id])).rows:[];
- return panel(id,rows,net,owned?csrf:'','',owned?fileList(owned.content):[],indexed,result);
+ return panel(id,rows,net,owned?csrf:'','',owned?fileList(owned.content):[],indexed,opts.index);
 }
 
 export function knowledge(app:FastifyInstance,db:Db,context:Context,files?:AttachmentStorage,officeDir?:string,origins?:ReadonlySet<string>){
@@ -96,7 +96,7 @@ export function knowledge(app:FastifyInstance,db:Db,context:Context,files?:Attac
    if(n&&!content)return absent(p);
    const token=root.mine?csrf:'';
    const markup=documentPage(id,rows,token,root.title,editing,n,content&&await hydrate(db,viewer,content,editing,origins),parent);
-   const links=n?panel(id,rows,await network(db,viewer,{focus:'d:'+n.id}),token,n.id):'';
+   const links=n?panel(id,rows,await network(db,viewer,{focus:'d:'+n.id,relationPage:token?query(req).relationPage??'1':undefined}),token,n.id):'';
    return p.type('text/html').send(page('子文档',markup+links+(token?picker:''),actor??undefined,csrf));
   });
  }

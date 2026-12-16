@@ -16,12 +16,16 @@ export function panel(id:string,rows:Entry[],net:Network,csrf:string,doc='',file
  const key=doc?'d:'+doc:'a:'+id;
  const form=(action:string,data:Record<string,string>,body:string)=>`<form method="post" action="${endpoint(id)}" class="kb-line" data-knowledge>${hidden({csrf,action,document:doc,...data})}${body}</form>`;
  const byKey=new Map(net.nodes.map(n=>[n.key,n]));
- const lines=net.edges.map(l=>{
+ const line=(l:Network['edges'][number])=>{
   const out=l.src===key,other=byKey.get(out?l.dst:l.src)!;
   const label=l.kind==='inline'?'正文引用':labels[l.kind];
   const owned=csrf&&out&&l.mine&&l.kind!=='inline';
   return `<div class="kb-related"><small>${out?label+' →':'← '+label}</small><a target="_blank" rel="noopener" href="${other.href}">${esc(other.title)}</a>${owned?`<small>${l.shared?'已共享':'仅自己'}</small>`+form('unlink',{to:l.dst,kind:l.kind},'<button>解除</button>'):''}</div>`;
- }).join('');
+ };
+ const lines=net.edges.map(line).join('');
+ const manual=net.manual;
+ const pageLink=(page:number,label:string)=>`<a data-relation-page href="${doc?docURL(id,doc)+'?':'/workspace/'+id+'?read=1&amp;'}relationPage=${page}#asset-knowledge">${label}</a>`;
+ const pages=manual&&(manual.more||manual.page>1)?`<nav class="kb-line" aria-label="手动关系分页"><small>手动关系 · 第 ${manual.page} 页</small>${manual.page>1?pageLink(manual.page-1,'上一页'):''}${manual.more?pageLink(manual.page+1,'下一页'):''}</nav>`:'';
  const add=csrf?form('link',{to:''},`<select name="kind" aria-label="关系类型">${options}</select><button type="button" data-choose>选择文档或资产</button><label><input type="checkbox" name="shared" value="1"> 两端公开时共享</label><button class="kb-primary" disabled>添加关系</button>`):'';
  const docs=rows.filter(r=>r.parent===(doc||null));
  const link=doc?'?parent='+doc:'';
@@ -34,7 +38,7 @@ export function panel(id:string,rows:Entry[],net:Network,csrf:string,doc='',file
  return form('index',{file:f.id},`<span>${esc(f.name)}</span><small>${parsed?(parsed.truncated?'已部分解析':'已可检索'):''}</small><button>${parsed?'重新解析':'解析附件'}</button>`);}).join('')}</section>`:'';
  if(!docsPanel&&!lines&&!csrf)return '';
  return `<div class="kb kb-panel" id="asset-knowledge">${docsPanel}
- ${lines||csrf?`<section><header><h2>关系与反向链接</h2>${help}</header>${net.truncated?'<small>仅展示前 300 条关系</small>':''}${lines}${add}</section>`:''}
+ ${lines||csrf?`<section><header><h2>关系与反向链接</h2>${help}</header>${pages}${manual?.edges.map(line).join('')||''}${net.truncated?'<small>'+(manual?'正文引用及反向链接':'关系')+'仅展示前 300 条</small>':''}${lines}${add}</section>`:''}
  ${indexing}<span data-knowledge-state role="status"></span></div>`;
 }
 export const chart=`<section id="relations-panel" class="kb-chart" hidden><header><div><strong>关系图谱</strong> ${help}</div><small data-graph-status></small></header><div class="kb-map"><svg data-network role="group" aria-label="资产关系图"></svg><aside data-node></aside></div></section>`;

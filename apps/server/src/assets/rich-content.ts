@@ -16,7 +16,11 @@ export function cleanRich(html:string):string{
  return sanitizeHtml(html,options);
 }
 export function richText(html:string):string{
- const safe=cleanRich(html).replace(/<br\s*\/?>/gi,'\n').replace(/<\/(?:p|h[1-4]|li|pre|blockquote|tr)>/gi,'\n').replace(/<\/(?:td|th)>/gi,'\t');
+ return renderedText(cleanRich(html));
+}
+// Authorized labels can expand past the write limit after sanitization.
+export function renderedText(html:string):string{
+ const safe=html.replace(/<br\s*\/?>/gi,'\n').replace(/<\/(?:p|h[1-4]|li|pre|blockquote|tr)>/gi,'\n').replace(/<\/(?:td|th)>/gi,'\t');
  return decodeHTML(sanitizeHtml(safe,{allowedTags:[],allowedAttributes:{}})).replace(/\t\n/g,'\n').replace(/\n{3,}/g,'\n\n').trim();
 }
 export function renderBody(content:{body?:string;bodyHtml?:string}):string{

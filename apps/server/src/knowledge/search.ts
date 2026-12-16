@@ -1,17 +1,21 @@
 import type {Db} from '../db.js';
 
 // Access is inherited at every step; never trust a leaf's shared flag alone.
-function descendants(root:string){
+export function descendants(root:string){
  return `SELECT d.id,d.asset_id,d.shared AS inherited FROM asset_documents d
  WHERE d.parent IS NULL AND ${root}
  UNION ALL SELECT d.id,d.asset_id,(p.inherited AND d.shared)
  FROM paths p JOIN asset_documents d ON d.asset_id=p.asset_id AND d.parent=p.id`;
 }
 
-// Match prepareBody's fast path only. URL and origin handling belong to the
-// same parser used by readers, not a second interpretation of hosts in SQL.
-export const legacyBody=`(NOT (r.content ? 'refs') AND
- coalesce(nullif(r.content->>'bodyHtml',''),r.content->>'body') ~* '/(assets|workspace)/|\\[\\[')`;
+// A revision with canonical refs can also contain pasted Markdown, including
+// an auto-linked destination that is visible only in its HTML.
+const suspect=(body:string,html:string,legacy:string)=>
+ `(${body} ~* '/(assets|workspace)/' OR
+ ((${legacy} OR strpos(${body},'](')>0) AND ${html} ~* '/(assets|workspace)/'))`;
+export const legacyBody=suspect("r.content->>'body'","r.content->>'bodyHtml'","NOT (r.content ? 'refs')");
+export const legacyDoc=suspect('d.body','d.html','cardinality(d.refs)=0');
+export const docVersion="('d:'||d.id||':'||d.version)";
 
 // If a legacy revision was not projected (e.g. a concurrent publish), never
 // fall back to matching its untrusted plain-text link labels.
@@ -25,7 +29,9 @@ export function assetMatches(word:string,ownerCheck:string,legacy:string,extra="
  WHERE (coalesce(f->>'access','')<>'private' OR (${ownerCheck})) AND strpos(lower(i.body),${word})>0)
  OR EXISTS (WITH RECURSIVE paths AS (${descendants('d.asset_id=a.id')})
  SELECT 1 FROM paths p JOIN asset_documents d ON p.id=d.id
- WHERE (p.inherited OR (${ownerCheck})) AND strpos(lower(d.title||' '||d.body),${word})>0))`;
+ WHERE (p.inherited OR (${ownerCheck})) AND (strpos(lower(d.title),${word})>0 OR
+  CASE WHEN ${legacyDoc} THEN coalesce((${legacy}::jsonb->${docVersion}) ? ${word},false)
+  ELSE strpos(lower(d.body),${word})>0 END)))`;
 }
 
 export type Hit={key:string;asset:string;title:string;kind:string;mine:boolean;published:boolean};

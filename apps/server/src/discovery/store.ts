@@ -55,11 +55,12 @@ export async function discover(db:Db,f:Filters,access:Access={},origins?:Readonl
  AND ($5='' OR EXISTS (SELECT 1 FROM regexp_split_to_table(coalesce(r.content->>'tags',''),'[,，、]') tag WHERE lower(btrim(tag))=$5))`;
  const scopeArgs=[access.viewer??access.owner??access.following??null,f.type,f.subtype,f.topic,f.tag];
  const words=f.q.toLowerCase().split(/\s+/).filter(Boolean);
- const hits=await legacyHits(db,where,scopeArgs,words,origins);
+ const ownerCheck=access.viewer||access.owner?'a.owner_id=$1':'false';
+ const hits=await legacyHits(db,where,scopeArgs,words,origins,ownerCheck);
  const args=[...scopeArgs,words,after,id,f.limit+1,hits,access.interests??[]];
  const {rows}=await db.query<Item>(`WITH matched AS (SELECT ${fields}${projection},${key} AS key ${where}
  AND NOT EXISTS(SELECT 1 FROM unnest($6::text[]) word
- WHERE NOT ${assetMatches('word',access.viewer||access.owner?'a.owner_id=$1':'false','$10','t.name')})),
+ WHERE NOT ${assetMatches('word',ownerCheck,'$10','t.name')})),
  counted AS (SELECT count(*)::int AS total FROM matched)
  SELECT page.*,counted.total FROM counted LEFT JOIN LATERAL (
  SELECT * FROM matched WHERE ($7::text IS NULL OR (key COLLATE "C",id) ${op} ($7 COLLATE "C",$8::uuid))

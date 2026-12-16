@@ -1,6 +1,8 @@
 import {mountMarkdown,referencePath} from './markdown-desk.mjs';
 import {documentImage,mountTools} from './document-tools.mjs';
 import {Editor} from '@tiptap/core';
+import {Plugin} from '@tiptap/pm/state';
+import {AddMarkStep,RemoveMarkStep} from '@tiptap/pm/transform';
 import StarterKit from '@tiptap/starter-kit';
 import {TableKit} from '@tiptap/extension-table';
 import Placeholder from '@tiptap/extension-placeholder';
@@ -13,6 +15,22 @@ let editor,source,htmlInput,plainMode=false,internal=false,dirty=false;
 const note=form?.hasAttribute('data-note');
 const save=form?.querySelector('.kb-primary')||form?.querySelector('button[name=action][value=save]')||document.querySelector('button[form="studio-edit"][value=save],button[form="studio-edit"][value=restore]');
 const state=form?.querySelector('[data-note-state]')||document.createElement('span');state.className='document-save-state';state.setAttribute('role','status');state.textContent=note?'手动保存':'未修改';
+// Code blocks strip marks; inline code and replacement links exclude them.
+// Reject the entire formatting transaction (toolbar, input rule or shortcut).
+// Deleting/replacing the text itself is still an ordinary edit.
+function protectsReferences(tr){
+ const destructive=tr.steps.some((step,i)=>{
+  if(step instanceof RemoveMarkStep)return step.mark.type.name==='link'&&referencePath(step.mark.attrs.href);
+  if(!(step instanceof AddMarkStep)||!step.mark.type.excludes(tr.doc.type.schema.marks.link))return false;
+  let strips=false;
+  tr.docs[i].nodesBetween(step.from,step.to,node=>{
+   if(node.marks.some(m=>m.type.name==='link'&&referencePath(m.attrs.href)&&!m.eq(step.mark)))strips=true;
+  });
+  return strips;
+ });
+ if(destructive)state.textContent='已保留引用。请先删除整条引用，再更改格式或链接。';
+ return !destructive;
+}
 document.querySelector('.editor-toolbar > p')?.replaceChildren(state);
 function markDirty(){if(dirty)return;dirty=true;state.textContent='有未保存修改';state.dataset.dirty='true';if(save&&!note)save.title='保存本次修改；不会改变已选择的资产状态';}
 if(form){
@@ -172,6 +190,7 @@ if(root&&form){
  const sync=()=>{if(internal||!editor)return;internal=true;source.value=editor.getText({blockSeparator:'\n'});htmlInput.value=editor.getHTML();count.textContent=source.value.length.toLocaleString()+' / 40,000 字';source.dispatchEvent(new Event('input',{bubbles:true}));internal=false;};
  const update=()=>{heading.value=String([1,2,3].find(level=>editor.isActive('heading',{level}))||0);for(const [b,active]of controls)b.setAttribute('aria-pressed',String(editor.isActive(active)));tableTools.hidden=!editor.isActive('table');};
  editor=new Editor({element:canvas,injectCSS:false,extensions:[...(note?[]:[documentImage(form)]),StarterKit.configure({heading:{levels:[1,2,3]},link:{openOnClick:false}}),TableKit.configure({table:{resizable:false}}),Placeholder.configure({placeholder:note?'输入 / 插入内容，输入 [[ 引用文档或资产…':'写下资产的用法、场景或步骤，输入 / 插入内容…'})],content:initial||plainHTML(source.value),editorProps:{attributes:{id:'document-editor',role:'textbox','aria-label':label,'aria-multiline':'true',class:'document-prose'},handleKeyDown:(_view,e)=>slashKey(e)},onUpdate:()=>{sync();update();suggest();},onSelectionUpdate:()=>{update();if(!slash.hidden)suggest();},onBlur:()=>setTimeout(hideSlash,180)});
+ editor.registerPlugin(new Plugin({filterTransaction:protectsReferences}));
  editor.on('update',scheduleOutline);
  {
   const pick=trigger=>{

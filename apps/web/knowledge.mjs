@@ -58,16 +58,26 @@ document.addEventListener('pointerdown',e=>{
 });
 
 // Replace the relation panel only, leaving any open body and unsaved fields alone.
+document.addEventListener('click',e=>{
+ const link=e.target.closest('[data-relation-page]');
+ if(!link||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
+ e.preventDefault();
+ refreshPanel(link.closest('#asset-knowledge'),link.href);
+});
 document.addEventListener('submit',async e=>{
  const form=e.target.closest('[data-knowledge]');
  if(!form)return;
  e.preventDefault();
- const panel=form.closest('#asset-knowledge'),status=panel.querySelector('[data-knowledge-state]');
  const button=form.querySelector('[type=submit],button:not([type])');
  button.disabled=true;
+ await refreshPanel(form.closest('#asset-knowledge'),form.getAttribute('action'),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(form)))});
+ button.disabled=false;
+});
+async function refreshPanel(panel,url,options){
+ const status=panel.querySelector('[data-knowledge-state]');
  status.textContent='正在更新…';
  try{
-  const response=await fetch(form.getAttribute('action'),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(form)))});
+  const response=await fetch(url,options);
   const parsed=new DOMParser().parseFromString(await response.text(),'text/html');
   const fresh=parsed.querySelector('#asset-knowledge');
   if(!response.ok||!fresh){
@@ -77,8 +87,7 @@ document.addEventListener('submit',async e=>{
   panel.replaceWith(fresh);setupHelp();
   fresh.querySelector('[data-knowledge-state]').textContent='已更新';
  }catch{status.textContent='未能确认更新，请检查网络。';}
- finally{button.disabled=false;}
-});
+}
 
 const picker=document.querySelector('.kb-picker');
 if(picker){

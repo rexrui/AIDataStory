@@ -1,4 +1,5 @@
-import {normalizeRefs} from '../knowledge/store.js';
+import {hydrateMany,normalizeRefs} from '../knowledge/store.js';
+import {renderedText} from './rich-content.js';
 import {randomUUID} from 'node:crypto';
 import type {FastifyInstance, FastifyRequest, FastifyReply} from 'fastify';
 import type {Db} from '../db.js';
@@ -78,13 +79,17 @@ const names:Record<keyof typeof fields,string>={
  permissions:'权限',dependencies:'依赖',risks:'风险',goal:'目标',bounds:'能力边界',audience:'适用人群',workflow:'流程',releaseNote:'版本说明'
 };
 const keys=Object.keys(names) as Array<keyof typeof names>;
-export async function historyView(db:Db,current:Asset,offset:number){
+export async function historyView(db:Db,current:Asset,offset:number,viewer:string,origins:ReadonlySet<string>){
  const rows=(await db.query<{id:string;content:Content;stamp:string}>(`SELECT id,content,to_char(created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS') AS stamp
  FROM asset_revisions WHERE asset_id=$1 ORDER BY created_at DESC,id DESC LIMIT 11 OFFSET $2`,[current.id,offset])).rows;
  const url='/workspace/'+current.id;
- return `<section class="revision-list"><a href="${url}">← 编辑资产</a><h1>历史版本</h1><p>与当前保存版对照。载入后仍需手动保存，附件重新设为仅自己。</p>${rows.slice(0,10).map(({id,content:c,stamp})=>{
+ const page=rows.slice(0,10);
+ const resolved=await hydrateMany(db,viewer,[current.content,...page.map(row=>row.content)],false,origins);
+ const [working,...previous]=resolved.map(c=>c.bodyHtml?{...c,body:renderedText(c.bodyHtml)}:c);
+ return `<section class="revision-list"><a href="${url}">← 编辑资产</a><h1>历史版本</h1><p>与当前保存版对照。载入后仍需手动保存，附件重新设为仅自己。</p>${page.map(({id,stamp},index)=>{
+ const c=previous[index];
  const isCurrent=id===current.working_revision_id;
- const changes=keys.filter(k=>(current.content[k]||'')!==(c[k]||'')||k==='body'&&current.content.bodyHtml!==c.bodyHtml);
+ const changes=keys.filter(k=>(working[k]||'')!==(c[k]||'')||k==='body'&&working.bodyHtml!==c.bodyHtml);
  const filesChanged=JSON.stringify(safeMetadata(c))!==JSON.stringify(safeMetadata(current.content));
  const labels=changes.map(k=>names[k]);
  if(filesChanged)labels.push('附件');
@@ -95,7 +100,7 @@ export async function historyView(db:Db,current:Asset,offset:number){
   return lines.join('');
  };
  return `<details><summary>${stamp}　${esc(c.title||'未命名资产')}　<small>${isCurrent?'当前版':labels.length?'变更：'+labels.join('、'):'内容相同'}${current.published_revision_id===id?' · 公开版':''}</small></summary>
- <div class="revision-pair"><section><h2>此版本</h2>${display(c)}</section>${isCurrent?'':`<section><h2>当前版</h2>${display(current.content)}</section>`}</div>
+ <div class="revision-pair"><section><h2>此版本</h2>${display(c)}</section>${isCurrent?'':`<section><h2>当前版</h2>${display(working)}</section>`}</div>
  ${isCurrent?'':`<a class="secondary" href="${url}?revision=${id}">载入此版本</a>`}</details>`;
  }).join('')}${offset?`<a href="?offset=${offset-10}">上一页</a>`:''} ${rows.length>10?`<a href="?offset=${offset+10}">下一页</a>`:''}</section>`;
 }
