@@ -6,6 +6,72 @@ const guide={
 };
 export const labels=Object.fromEntries(Object.entries(guide).map(([k,[name]])=>[k,name]));
 labels.inline='正文引用';
+labels.material='资料引用';
+
+const tabs=[...document.querySelectorAll('.kb-tabs [data-tab]')];
+const menu=document.querySelector('#kb-menu'),toggle=document.querySelector('[data-menu]');
+function openMenu(open){
+ if(!menu)return;
+ menu.hidden=!open;toggle.setAttribute('aria-expanded',String(open));
+}
+if(toggle)toggle.onclick=()=>openMenu(menu.hidden);
+function activate(tab){
+ openMenu(false);
+ for(const el of tabs){
+  el.setAttribute('aria-selected',String(tab===el));
+  el.tabIndex=tab===el?0:-1;
+  document.getElementById(el.getAttribute('aria-controls')).hidden=tab!==el;
+ }
+ const form=document.querySelector('.doc-compose');
+ if(form)form.hidden=tab.dataset.tab==='relations';
+}
+if(tabs.length){
+ const byHash=()=>tabs.find(t=>t.getAttribute('aria-controls')===location.hash.slice(1))||tabs[0];
+ activate(byHash());
+ addEventListener('hashchange',()=>activate(byHash()));
+ tabs.forEach((tab,i)=>{
+  tab.onclick=()=>activate(tab);
+  tab.onkeydown=e=>{
+   const next={ArrowLeft:(i+tabs.length-1)%tabs.length,ArrowRight:(i+1)%tabs.length,Home:0,End:tabs.length-1}[e.key];
+   if(next!==undefined){e.preventDefault();tabs[next].click();tabs[next].focus();}
+  };
+ });
+ document.querySelector('.document-outline')?.addEventListener('click',()=>activate(tabs[0]));
+ document.querySelector('.doc-writing-outline')?.addEventListener('click',()=>activate(tabs[0]));
+ document.addEventListener('click',e=>{
+  if(e.target.closest('[data-doc-focus],.doc-writing-outline'))activate(tabs[0]);
+ });
+ document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&menu&&!menu.hidden&&!document.querySelector('dialog[open]')){
+   openMenu(false);toggle.focus();
+  }
+ });
+}
+
+const states={ready:'已可检索',busy:'正忙，请稍后重试',failed:'解析失败',changed:'版本已变更，请重试',unsupported:'格式暂不支持',empty:'未提取到文字'};
+document.addEventListener('click',async e=>{
+ const button=e.target.closest('[data-index]');
+ if(!button)return;
+ const file=button.dataset.index,pane=button.closest('[data-pane]'),{token:csrf,id}=pane.dataset;
+ button.disabled=true;
+ button.closest('[data-file]').querySelector('[data-index-status]').textContent='正在解析…';
+ let state='failed',message;
+ try{
+  const r=await fetch('/workspace/'+id+'/knowledge',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'index',csrf,file})});
+  if(r.ok&&r.redirected){
+   state=new URL(r.url).searchParams.get('index');
+   if(state==='ready'){
+    const parsed=new DOMParser().parseFromString(await r.text(),'text/html');
+    message=parsed.querySelector('[data-file="'+file+'"] [data-index-status]')?.textContent;
+   }
+  }
+ }catch{}
+ const row=pane.querySelector('[data-file="'+file+'"]');
+ if(!row)return;
+ row.querySelector('[data-index-status]').textContent=message||states[state]||states.failed;
+ const action=row.querySelector('button[data-index]');
+ action.disabled=false;action.textContent=state==='ready'?'重新解析':'重试';
+});
 
 function setupHelp(){
  const button=document.querySelector('[data-relation-help]');
@@ -82,7 +148,9 @@ document.addEventListener('submit',async e=>{
  e.preventDefault();
  const button=form.querySelector('[type=submit],button:not([type])');
  button.disabled=true;
- await refreshPanel(form.closest('#asset-knowledge'),form.getAttribute('action'),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(form)))});
+ const panel=form.closest('#asset-knowledge'),data=Object.fromEntries(new FormData(form));
+ if(panel.dataset.total)data.root='1';
+ await refreshPanel(panel,form.getAttribute('action'),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)});
  button.disabled=false;
 });
 async function refreshPanel(panel,url,options){
@@ -96,7 +164,10 @@ async function refreshPanel(panel,url,options){
    status.textContent=parsed.querySelector('.workbench p')?.textContent||'未能更新，请检查登录状态。';return;
   }
   panel.querySelector('[data-relation-help]')?.onblur?.();
+  fresh.hidden=panel.hidden;
   panel.replaceWith(fresh);setupHelp();
+  const count=document.querySelector('[data-count="relations"]');
+  if(count)count.textContent=fresh.dataset.total;
   fresh.querySelector('[data-knowledge-state]').textContent='已更新';
  }catch{status.textContent='未能确认更新，请检查网络。';}
 }
@@ -104,18 +175,20 @@ async function refreshPanel(panel,url,options){
 const picker=document.querySelector('.kb-picker');
 if(picker){
  const query=picker.querySelector('input'),list=picker.querySelector('[data-options]');
- let accept,timer,request;
+ let accept,timer,request,assetsOnly;
  function load(){
   clearTimeout(timer);
   request?.abort();
   list.textContent='正在查找…';
   timer=setTimeout(async()=>{
    const params=new URLSearchParams({q:query.value});
+   if(assetsOnly)params.set('kind','asset');
    const controller=request=new AbortController();
    try{
     const response=await fetch('/workspace/reference-targets?'+params,{signal:controller.signal});
     if(!response.ok)throw Error();
-    const hits=await response.json();
+    const items=await response.json();
+    const hits=assetsOnly?items.filter(item=>item.asset!==document.querySelector('.doc-compose')?.elements.docId.value):items;
     if(controller.signal.aborted)return;
     list.textContent=hits.length?'':'没有匹配内容，试试其他名称。';
     for(const hit of hits){
@@ -129,7 +202,9 @@ if(picker){
    }catch{if(!controller.signal.aborted)list.textContent='未能载入，请检查登录状态后重试。';}
   },140);
  }
- function show(fn){
+ function show(fn,assets=false){
+  assetsOnly=assets;
+  picker.querySelector('strong').textContent=assets?'引用已有资产':'选择文档或资产';
   accept=fn;
   query.value='';picker.showModal();query.focus();load();
  }
@@ -145,6 +220,7 @@ if(picker){
   });
  });
  document.addEventListener('knowledge-pick',e=>show(e.detail));
+ document.addEventListener('material-pick',e=>show(e.detail,true));
 }
 
 // Keep unsaved text on screen if the document was edited in another tab.

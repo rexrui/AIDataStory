@@ -19,11 +19,21 @@ export const docVersion="('d:'||d.id||':'||d.version)";
 
 // If a legacy revision was not projected (e.g. a concurrent publish), never
 // fall back to matching its untrusted plain-text link labels.
-export function assetMatches(word:string,ownerCheck:string,legacy:string,extra="''"){
+export function assetMatches(word:string,ownerCheck:string,legacy:string,extra="''",viewer='$1'){
  const body=`CASE WHEN ${legacyBody} THEN coalesce((${legacy}::jsonb->r.id::text) ? ${word},false)
   ELSE strpos(lower(coalesce(r.content->>'body','')),${word})>0 END`;
  return `(strpos(lower(concat_ws(' ',r.content->>'title',r.content->>'summary',r.content->>'tags',${extra})),${word})>0
  OR ${body}
+ OR EXISTS (SELECT 1 FROM jsonb_array_elements(r.content->'materials') m
+ WHERE m->>'kind'='url' AND (m->>'access'='follow' OR (${ownerCheck})) AND strpos(lower(m->>'name'),${word})>0)
+ OR EXISTS (SELECT 1 FROM jsonb_array_elements(r.content->'materials') m
+ JOIN assets target ON target.id=(m->>'id')::uuid
+ JOIN users author ON author.id=target.owner_id
+ JOIN asset_revisions current_target ON current_target.asset_id=target.id AND current_target.id=
+  CASE WHEN target.owner_id=${viewer}::uuid THEN target.working_revision_id ELSE target.published_revision_id END
+ WHERE m->>'kind'='asset' AND (m->>'access'='follow' OR (${ownerCheck}))
+ AND author.disabled_at IS NULL AND target.deleted_at IS NULL AND (target.hidden_at IS NULL OR target.owner_id=${viewer}::uuid)
+ AND strpos(lower(current_target.content->>'title'),${word})>0)
  OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(r.content->'attachments',jsonb_build_array(r.content->'attachment'))) f
  JOIN knowledge_files i ON i.asset_id=a.id AND i.file_id::text=f->>'id'
  WHERE (coalesce(f->>'access','')<>'private' OR (${ownerCheck})) AND strpos(lower(i.body),${word})>0)
@@ -49,7 +59,9 @@ export function visible(assetScope='true',publicRoot=false){
 }
 export const rootFields=(viewer:string)=>`a.id AS asset,coalesce(nullif(r.content->>'title',''),'未命名资产') title,a.type kind,
    (a.owner_id=${viewer}::uuid) IS TRUE mine,(a.published_revision_id IS NOT NULL AND a.hidden_at IS NULL) published,
-   ARRAY(SELECT jsonb_array_elements_text(r.content->'refs')) AS refs,a.updated_at`;
+   ARRAY(SELECT jsonb_array_elements_text(r.content->'refs')) AS refs,
+   ARRAY(SELECT 'a:'||(m->>'id') FROM jsonb_array_elements(r.content->'materials') m
+    WHERE m->>'kind'='asset' AND (m->>'access'='follow' OR a.owner_id=${viewer}::uuid)) AS materials,a.updated_at`;
 export function visibleNodes(authorizedRoots:string){
  return `WITH RECURSIVE roots AS (${authorizedRoots}), paths AS (${descendants('d.asset_id IN (SELECT asset FROM roots)')}),
  allowed AS (
@@ -60,10 +72,10 @@ export function visibleNodes(authorizedRoots:string){
  )`;
 }
 export const columns='key,asset,title,kind,mine,published';
-export async function lookup(db:Db,viewer:string,q:string){
+export async function lookup(db:Db,viewer:string,q:string,assetsOnly=false){
  const terms=q.toLowerCase().split(/\s+/).filter(Boolean);
  const {rows}=await db.query<Hit>(`${visible()} SELECT ${columns} FROM allowed
- WHERE NOT EXISTS (SELECT 1 FROM unnest($2::text[]) w WHERE strpos(lower(title),w)=0)
+ WHERE ${assetsOnly?"kind<>'document' AND":''} NOT EXISTS (SELECT 1 FROM unnest($2::text[]) w WHERE strpos(lower(title),w)=0)
  ORDER BY mine DESC,updated_at DESC,key LIMIT 30`,[viewer,terms]);
  return rows.map(h=>({...h,href:href(h,true)}));
 }

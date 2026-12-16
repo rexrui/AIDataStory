@@ -4,7 +4,7 @@ import {BadQuery,discoveryScope,type filters,type Access} from '../discovery/sto
 import {visible,visibleNodes,rootFields,columns,href,docURL,type Hit} from './search.js';
 import {labels} from './store.js';
 
-type Edge={src:string;dst:string;kind:keyof typeof labels|'inline';shared:boolean;mine:boolean};
+type Edge={src:string;dst:string;kind:keyof typeof labels|'inline'|'material';shared:boolean;mine:boolean};
 export type Network={nodes:(Hit&{href:string})[];edges:Edge[];truncated:boolean;manual?:{page:number;more:boolean;edges:Edge[]}};
 
 // Keep document ancestry, ownership and opt-in sharing identical across all
@@ -13,10 +13,11 @@ function authorizedEdges(viewer:string,condition:string){
  return `links AS (
   SELECT src,dst,kind,shared,(owner_id=${viewer}) IS TRUE AS mine FROM asset_links
   UNION ALL SELECT key,unnest(refs),'inline',true,mine FROM allowed
+  UNION ALL SELECT 'a:'||asset,unnest(materials),'material',true,mine FROM roots
  ), authorized AS (
   SELECT e.*,a.asset AS origin,b.asset AS destination,a.title AS source,b.title AS target
   FROM links e JOIN allowed a ON a.key=e.src JOIN allowed b ON b.key=e.dst
-  WHERE e.src<>e.dst AND (e.kind='inline' OR e.mine OR (e.shared AND a.published AND b.published))
+  WHERE e.src<>e.dst AND (e.kind IN ('inline','material') OR e.mine OR (e.shared AND a.published AND b.published))
   AND (${condition})
  )`;
 }
@@ -30,7 +31,8 @@ export async function network(db:Db,viewer:string|null,opts:{focus?:string;asset
  // never displace an unlink action. Discovery retains its single graph cap.
  const manage=!!focus&&!!viewer&&opts.relationPage!==undefined;
  const page=typeof opts.relationPage==='string'&&/^[1-9]\d{0,6}$/.test(opts.relationPage)?Number(opts.relationPage):1;
- const manual=manage?"e.src=$2 AND e.mine AND e.kind<>'inline'":'false';
+ const manual=manage?`(e.src=$2 OR (e.dst=$2 AND e.src='a:'||e.destination))
+  AND e.mine AND e.kind NOT IN ('inline','material')`:'false';
  const {rows}=await db.query<{nodes:Hit[];edges:Edge[];owned:Edge[]}>(`${visible(scope,!!publicRoot)},
  ${authorizedEdges('$1',"$2::text='' OR e.src=$2 OR e.dst=$2")}, owned AS (
   SELECT src,dst,kind,shared,mine FROM authorized e WHERE ${manual}
@@ -39,7 +41,7 @@ export async function network(db:Db,viewer:string|null,opts:{focus?:string;asset
   SELECT src,dst,kind,shared,mine FROM authorized e WHERE NOT (${manual})
   ORDER BY CASE WHEN e.src=$2 AND e.kind='inline' THEN 0 ELSE 1 END,e.src,e.dst,e.kind LIMIT 301
  ), nodes AS (
-  SELECT ${columns} FROM allowed WHERE key IN (SELECT src FROM edges UNION SELECT dst FROM edges UNION SELECT dst FROM owned)
+  SELECT ${columns} FROM allowed WHERE key IN (SELECT src FROM edges UNION SELECT dst FROM edges UNION SELECT dst FROM owned UNION SELECT src FROM owned)
   OR ($2='' AND kind<>'document')
  )
  SELECT (SELECT json_agg(n) FROM nodes n) nodes,(SELECT json_agg(e) FROM edges e) edges,
@@ -50,9 +52,34 @@ export async function network(db:Db,viewer:string|null,opts:{focus?:string;asset
 }
 
 type Star={id:string;title:string;type:string;mine:boolean};
-type FocusEdge={kind:Edge['kind'];direction:'in'|'out';source:string;href?:string;target?:string;targetHref?:string};
+type FocusEdge={kind:Edge['kind'];direction:'in'|'out';source:string;href?:string;target?:string;targetHref?:string;manage?:Edge};
 export type FocusGroup=Star&{edges:FocusEdge[]};
 type Link=Edge&{origin:string;destination:string;source:string;target:string};
+const direct=(viewer:string,id:string)=>`${authorizedEdges(viewer,`a.asset<>b.asset AND (a.asset=${id} OR b.asset=${id})`)},
+  direct AS (
+   SELECT *,CASE WHEN origin=${id} THEN destination ELSE origin END AS neighbor FROM authorized
+  )`;
+const starFields='asset AS id,title,kind AS type,mine';
+
+// Asset detail pages include the whole document tree, and page peers rather than
+// individual sources. The author can always reach their outgoing records first.
+export async function relations(db:Db,id:string,viewer:string|null,requested?:string,publicRoot=false){
+ const page=typeof requested==='string'&&/^[1-9]\d{0,6}$/.test(requested)?Number(requested):1;
+ const size=30;
+ const {rows}=await db.query<{total:number;neighbors:Star[];edges:Link[]}>(`
+  ${visible('true',publicRoot)},${direct('$1','$2')}, peers AS (
+   SELECT neighbor,bool_or(origin=$2) AS outgoing FROM direct GROUP BY neighbor
+  ), page AS (
+   SELECT ${starFields},outgoing FROM peers JOIN roots ON asset=neighbor
+   ORDER BY outgoing DESC,asset LIMIT ${size} OFFSET ${(page-1)*size}
+  )
+  SELECT (SELECT count(*)::int FROM peers) AS total,
+   (SELECT json_agg(p ORDER BY outgoing DESC,id) FROM page p) AS neighbors,
+   (SELECT json_agg(d ORDER BY src,dst,kind) FROM direct d WHERE neighbor IN (SELECT id FROM page)) AS edges`,
+   publicRoot?[viewer,id,id]:[viewer,id]);
+ const {total,neighbors,edges}=rows[0];
+ return {page,total,more:total>page*size,groups:groupEdges(id,neighbors??[],edges??[],!publicRoot)};
+}
 
 export async function focus(db:Db,id:string,f:ReturnType<typeof filters>,access:Access,origins?:ReadonlySet<string>){
  if(f.cursor&&!uuid.test(f.cursor))throw new BadQuery();
@@ -61,12 +88,9 @@ export async function focus(db:Db,id:string,f:ReturnType<typeof filters>,access:
  // results in an admin list are recoverable records, not graph endpoints.
  const roots=`SELECT ${rootFields('$8')},r.content->>'topic' AS topic,r.content->>'tags' AS tags
    ${source} AND a.deleted_at IS NULL`;
- const star='asset AS id,title,kind AS type,mine';
+ const star=starFields;
  const {rows}=await db.query<{center:Star;neighbors:Star[];edges:Link[];similar:(Star&{reason:string})[]}>(`
-  ${visibleNodes(roots)}, ${authorizedEdges('$8','a.asset<>b.asset AND (a.asset=$9 OR b.asset=$9)')},
-  direct AS (
-   SELECT *,CASE WHEN origin=$9 THEN destination ELSE origin END AS neighbor FROM authorized
-  ), page AS (
+  ${visibleNodes(roots)}, ${direct('$8','$9')}, page AS (
    SELECT ${star} FROM roots WHERE asset IN (SELECT neighbor FROM direct)
     AND ($10::uuid IS NULL OR asset>$10) ORDER BY asset LIMIT $11
   ), suggestions AS (
@@ -86,11 +110,16 @@ export async function focus(db:Db,id:string,f:ReturnType<typeof filters>,access:
   [...args,access.viewer??null,id,f.cursor||null,f.limit+1,f.limit]);
  const {center,neighbors,edges,similar}=rows[0];
  if(!center)return null;
- const groups:FocusGroup[]=(neighbors??[]).slice(0,f.limit).map(star=>({...star,edges:[]}));
+ const groups=groupEdges(id,(neighbors??[]).slice(0,f.limit),edges??[]);
+ return {center,groups,similar:similar??[],next_cursor:neighbors?.length>f.limit?groups.at(-1)!.id:null};
+}
+function groupEdges(id:string,neighbors:Star[],edges:Link[],manage=false){
+ const groups:FocusGroup[]=neighbors.map(star=>({...star,edges:[]}));
  const byId=new Map(groups.map(g=>[g.id,g]));
- for(const edge of edges??[]){
-  const out=edge.origin===center.id;
-  const link:FocusEdge={kind:edge.kind,direction:out?'out':'in',source:edge.kind==='inline'?'正文':'手动关联'};
+ for(const edge of edges){
+  const out=edge.origin===id;
+  const link:FocusEdge={kind:edge.kind,direction:out?'out':'in',source:edge.kind==='inline'?'正文':edge.kind==='material'?'资料':'手动关联'};
+  if(manage&&out&&edge.mine&&edge.kind!=='inline'&&edge.kind!=='material')link.manage=edge;
   if(edge.src.startsWith('d:')){
    link.source=edge.source;link.href=docURL(edge.origin,edge.src.slice(2));
   }
@@ -99,5 +128,5 @@ export async function focus(db:Db,id:string,f:ReturnType<typeof filters>,access:
   }
   byId.get(out?edge.destination:edge.origin)!.edges.push(link);
  }
- return {center,groups,similar:similar??[],next_cursor:neighbors?.length>f.limit?groups.at(-1)!.id:null};
+ return groups;
 }

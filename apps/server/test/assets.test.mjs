@@ -194,7 +194,8 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   assert.deepEqual(await readdir(join(dir,'uploads')).catch(e=>e.code==='ENOENT'?[]:Promise.reject(e)),[]);
   assert.equal((await uploadRequest(payload.replace('skill.md','skill.exe'))).statusCode,400);
   assert.deepEqual(await readdir(join(dir,'uploads')).catch(e=>e.code==='ENOENT'?[]:Promise.reject(e)),[]);
-  const upload=await app.inject({url:create,method:'POST',headers:{origin,cookie:owner,'content-type':'multipart/form-data; boundary='+delimiter},payload});
+  const publicPayload=payload.replace(`--${delimiter}--\r\n`,`--${delimiter}\r\nContent-Disposition: form-data; name="attachmentAccess"\r\n\r\ninherit\r\n--${delimiter}--\r\n`);
+  const upload=await uploadRequest(publicPayload);
   assert.equal(upload.statusCode,303);
   const fileEditor=upload.headers.location,fileAsset='/assets/'+fileEditor.split('/').at(-1);
   const published=await get(fileAsset);
@@ -210,7 +211,7 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   assert.equal((await get(fileAsset)).statusCode,404);
   assert.doesNotMatch((await get('/discover')).body,/附件权限测试/);
   assert.match((await get(fileEditor,owner)).body,/附件权限测试/);
-  const internalPayload=payload.replace('skill.md','internal.pdf').replace('Private file payload','%PDF-1.7\ninternal fixture\n%%EOF').replace(`--${delimiter}--\r\n`,`--${delimiter}\r\nContent-Disposition: form-data; name="attachmentAccess"\r\n\r\nprivate\r\n--${delimiter}--\r\n`);
+  const internalPayload=payload.replace('skill.md','internal.pdf').replace('Private file payload','%PDF-1.7\ninternal fixture\n%%EOF');
   const internal=await uploadRequest(internalPayload);assert.equal(internal.statusCode,303);
   const internalEditor=internal.headers.location,internalId=internalEditor.split('/').at(-1);
   const internalMeta=(await db.query('SELECT r.content FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id WHERE a.id=$1',[internalId])).rows[0].content.attachment;

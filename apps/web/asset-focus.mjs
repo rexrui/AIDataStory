@@ -41,7 +41,7 @@ export function mountFocus(inspector,{types,lookup,clean,onUpdate,onRevoked}){
  const provenance=(text,href)=>href?'<a href="'+esc(href)+'">'+esc(text)+'</a>':esc(text);
  function line({kind,direction,source,href,target,targetHref}){
   const label=direction==='out'?labels[kind]+' →':'← '+labels[kind];
-  return '<div class="focus-edge"><b>'+label+'</b><span>'+provenance(source,href)+
+  return '<div class="focus-edge"><b>'+label+'</b><span>'+provenance(kind==='material'?'资产资料':source,href)+
    (targetHref?' → '+provenance(target,targetHref):'')+'</span></div>';
  }
  function render(){

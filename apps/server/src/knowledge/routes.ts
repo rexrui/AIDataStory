@@ -9,7 +9,7 @@ import {esc,page} from '../identity/views.js';
 import {extractText} from './extract.js';
 import {mutate,tree,hydrate,fail} from './store.js';
 import {lookup,visible,matches} from './search.js';
-import {network} from './network.js';
+import {network,relations} from './network.js';
 import {panel,documentPage,picker} from './views.js';
 
 type Context=(req:FastifyRequest)=>Promise<{actor?:Profile|null;csrf:string}>;
@@ -23,10 +23,9 @@ function term(req:FastifyRequest){
 }
 export async function connections(db:Db,id:string,viewer:string|null,csrf='',opts:{index?:string;relationPage?:string}={},publicRoot=false){
  const rows=await tree(db,viewer,id);
- const owned=csrf&&viewer?(await assetStore(db).owned(viewer,id))[0]:null;
- const net=await network(db,viewer,{focus:'a:'+id,publicRoot:publicRoot?id:undefined,relationPage:owned?opts.relationPage??'1':undefined});
- const indexed=owned?(await db.query<{file_id:string;truncated:boolean}>('SELECT file_id,truncated FROM knowledge_files WHERE asset_id=$1',[id])).rows:[];
- return panel(id,rows,net,owned?csrf:'','',owned?fileList(owned.content):[],indexed,opts.index);
+ const net=await relations(db,id,viewer,opts.relationPage,publicRoot);
+ const indexed=csrf?(await db.query<{file_id:string;truncated:boolean}>('SELECT file_id,truncated FROM knowledge_files WHERE asset_id=$1',[id])).rows:[];
+ return {id,rows,net,indexed,csrf};
 }
 
 export function knowledge(app:FastifyInstance,db:Db,context:Context,files?:AttachmentStorage,officeDir?:string,origins?:ReadonlySet<string>){
@@ -75,7 +74,7 @@ export function knowledge(app:FastifyInstance,db:Db,context:Context,files?:Attac
  app.get('/workspace/reference-targets',async(req,p)=>{
   const {actor}=await context(req);
   if(!actor)return p.code(401).send();
-  return lookup(db,actor.id,term(req));
+  return lookup(db,actor.id,term(req),query(req).kind==='asset');
  });
  app.get('/knowledge',async(_req,p)=>p.redirect('/workspace'));
  app.get('/knowledge/graph',async(req,p)=>{

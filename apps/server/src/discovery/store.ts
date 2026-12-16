@@ -55,7 +55,7 @@ export async function discoveryScope(db:Db,f:Filters,access:Access,origins?:Read
  const ownerCheck=access.viewer||access.owner?'a.owner_id=$1':'false';
  const hits=await legacyHits(db,where,scopeArgs,words,origins,ownerCheck);
  const source=`${where} AND NOT EXISTS(SELECT 1 FROM unnest($6::text[]) word
- WHERE NOT ${assetMatches('word',ownerCheck,'$7','t.name')})`;
+ WHERE NOT ${assetMatches('word',ownerCheck,'$7','t.name',access.viewer?'$1':'NULL')})`;
  return {source,args:[...scopeArgs,words,hits],projection};
 }
 export async function discover(db:Db,f:Filters,access:Access={},origins?:ReadonlySet<string>){

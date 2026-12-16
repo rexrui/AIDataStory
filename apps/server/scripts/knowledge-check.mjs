@@ -46,7 +46,7 @@ try{
     }
     const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);
     assert.ok(overflow<=1,[name,width,theme,'overflow',overflow].join(' '));
-    if(evidence&&(width!==320||name==='focus'))await page.screenshot({path:join(evidence,name+'-'+width+'-'+(theme==='暗色'?'dark':'light')+'.png')});
+    if(evidence)await page.screenshot({path:join(evidence,name+'-'+width+'-'+(theme==='暗色'?'dark':'light')+'.png')});
    }
   }
   await page.setViewportSize({width:1440,height:930});
@@ -64,7 +64,10 @@ try{
  const target=randomUUID();
  await assetStore(db).create(owner,'tool',contentFrom('tool',{title:'竞品采集助手',topic:'office',body:'说明',summary:'采集示例',subtype:'api',url:'https://example.test',permissions:'无',dependencies:'无',risks:'无'}),'private',true,target);
  await page.goto(origin+'/workspace/'+id+'?read=1');
- await page.getByRole('link',{name:'新建子文档'}).click();
+ const tab=name=>page.getByRole('tab',{name:new RegExp('^'+name)});
+ await tab('资料').tap();
+ await btn('添加资料').click();
+ await page.getByRole('link',{name:'新建在线文档'}).click();
  const editor=page.locator('.tiptap');
  await editor.waitFor();
  await field('文档标题').fill('第一轮访谈记录');
@@ -105,8 +108,28 @@ try{
  await guide.waitFor({state:'hidden'});
  await page.setViewportSize({width:1440,height:930});
  await page.goto(origin+'/workspace/'+target);
+ await tab('关联').click();
  await page.locator('.kb-related a',{hasText:'第一轮访谈记录'}).waitFor();
+ await tab('正文').click();
  await editor.fill('未保存的工作内容');
+ await tab('正文').press('ArrowRight');
+ assert.equal(await tab('资料').getAttribute('aria-selected'),'true');
+ await btn('添加资料').click();
+ await btn('引用已有资产').click();
+ await page.locator('[data-options] button',{hasText:'竞品分析工作流'}).click();
+ const material=field('竞品分析工作流 可见性');
+ assert.equal(await material.inputValue(),'private');
+ await btn('添加资料').click();
+ await btn('添加外部链接').click();
+ await field('链接名称').fill('访谈资料');
+ await field('外部链接地址').fill('https://notes.example.test/start');
+ await btn('确认链接').click();
+ await btn('编辑 访谈资料').click();
+ await field('外部链接地址').fill('https://notes.example.test/final');
+ await btn('确认链接').click();
+ assert.equal(await page.getByRole('link',{name:'访谈资料'}).getAttribute('href'),'https://notes.example.test/final');
+ await check('materials');
+ await tab('关联').click();
  await page.locator('[data-choose]').click();
  await page.locator('[data-options] button',{hasText:'竞品分析工作流'}).click();
  await help.hover();
@@ -118,6 +141,11 @@ try{
  await page.getByLabel('关系类型').selectOption('calls');
  await btn('添加关系').click();
  await page.locator('.kb-related',{hasText:'调用'}).waitFor();
+ await check('relations');
+ await tab('资料').click();
+ await material.waitFor();
+ await field('访谈资料 可见性').waitFor();
+ await tab('正文').click();
  assert.match(await editor.innerText(),/未保存的工作内容/);
  await editor.press('End');
  await editor.pressSequentially('[[');
@@ -200,6 +228,7 @@ try{
  assert.equal(await sky.getAttribute('data-neighbors'),'1');
  assert.equal(await neighbor(target).count(),1);
  assert.match(await inspector.innerText(),/调用/);
+ assert.match(await inspector.innerText(),/资料引用/);
  assert.match(await inspector.innerText(),/相似工作流/);
  assert.ok((await inspector.getByRole('link',{name:'第一轮访谈记录'}).first().getAttribute('href')).includes(privateId));
  await help.focus();
@@ -301,7 +330,7 @@ try{
  reader.on('pageerror',e=>errors.push(e.message));
  await checkFocusRefresh(reader,owner);
  assert.deepEqual(errors,[]);
- console.log('knowledge: asset, subdocument, rich reference, backlink, relation, search, graph, stale save and 18 layout/contrast checks passed');
+ console.log('knowledge: asset, materials, subdocument, rich reference, backlink, relation, search, graph, stale save and 30 layout/contrast checks passed');
 }finally{
  await browser?.close();await app.close();await db.close();
 }

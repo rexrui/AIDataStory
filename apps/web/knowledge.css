@@ -45,6 +45,61 @@
 .kb-picker [data-options]{max-height:46svh;min-height:100px;overflow:auto;margin-top:12px}
 .kb-picker [data-options] button{width:100%;border:none;justify-content:space-between;text-align:left;gap:12px;padding:10px}
 .kb-picker small{flex-shrink:0}
+.kb-tabs,.kb-tabs [role=tablist],.kb-materials header,.kb-menu,.kb-item,.kb-source{display:flex;align-items:center;gap:10px;min-width:0}
+.kb-tabs{justify-content:space-between;border-bottom:1px solid var(--ui-line);margin:0 0 18px;gap:4px}
+#main .kb-tabs :is(button,a){display:inline-flex;align-items:center;gap:5px;background:none;color:var(--ui-muted);font:inherit;font-weight:560;font-size:14px;line-height:1.3;white-space:nowrap;padding:0 9px;min-height:42px;border:none;box-shadow:none;border-radius:0;text-decoration:none;cursor:pointer}
+#main .kb-tabs button[aria-selected=true]{color:var(--ui-accent);box-shadow:0 2px var(--ui-accent);font-weight:650}
+#main .kb-tabs :is(button,a):hover{color:var(--ui-accent);background:var(--ui-soft)}
+#main .kb-tabs :is(button,a):focus-visible{outline:2px solid var(--ui-accent);outline-offset:2px}
+.kb-tabs [data-count]{font-variant-numeric:tabular-nums;font-size:12px}
+.kb-materials,.kb-relations{margin:0;scroll-margin-top:108px}
+.studio-editor :is(.kb-materials,.kb-relations){padding:clamp(18px,3vw,34px);border:1px solid var(--ui-line);border-radius:12px;background:var(--ui-panel)}
+.studio-editor:has(#tab-relations[aria-selected=true]) [data-doc-properties],.studio-editor.is-focused .kb-tabs,
+#main [data-pane][hidden],#main .kb-menu[hidden]{display:none!important}
+.kb-materials header{justify-content:space-between;margin-bottom:14px}
+#main .kb-materials h2{font-size:18px;font-weight:650;letter-spacing:0;margin:0}
+.kb-menu,.kb-item,.kb-source{flex-wrap:wrap}
+.kb-menu{gap:8px;padding:12px;margin:0 0 14px;background:var(--ui-soft);border-radius:8px}
+.kb-upload{display:flex;gap:8px 16px;flex-wrap:wrap;align-items:center;width:100%}
+#main .kb-upload label{display:flex;align-items:center}
+#main .kb-upload select{width:auto}
+#main .kb-upload input[type=file]{flex:1 1 180px}
+.kb-item{padding:14px 0;border-bottom:1px solid var(--ui-line);gap:8px 12px}
+.kb-item>small:first-child{flex:0 0 64px;color:var(--ui-muted);font-size:12px}
+.kb-item>div,.kb-item>span{min-width:0;flex:1 1 150px;overflow-wrap:anywhere}
+.kb-item[data-link-row]:not(:has(button:nth-of-type(2))) select{margin-right:46px}
+.kb-item>div>a,.kb-item>span{color:var(--ui-text);font-weight:560;font-size:15px}
+.kb-item a:hover,.kb-related a:hover{text-decoration:underline;text-underline-offset:3px}
+.kb-item>div>small:last-child{display:block;margin-top:3px}
+#main .kb-item select{max-width:100%;width:auto;font-size:13px;min-height:34px}
+#main .kb-item button:has(svg){width:34px;height:34px;padding:6px;color:var(--ui-muted);border:0;background:none}
+#main .kb-item button:has(svg):hover{background:var(--ui-soft);color:var(--ui-accent)}
+.kb-item svg{width:18px;height:18px;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;fill:none}
+.kb-privacy{display:block;margin-top:18px}
+.kb-external form,.kb-external label{display:grid;gap:10px}
+.kb-external form{gap:16px}
+.kb-external small:empty{display:none}
+.kb-source{min-height:34px;font-size:13px}
+.kb-source span{color:var(--ui-muted)}
+#main .kb-source a{font-size:13px;min-width:60px;flex:0 1 auto;font-weight:450}
+.kb-source form{margin-left:auto!important}
+.kb-relations .kb-related>div:first-child{flex:1 1 140px;min-width:0}
+.kb-relations .kb-related>div+div{flex:2 1 260px;min-width:0}
+.kb-relations>.kb-line{margin:20px 0}
+.kb-relations>.kb-line select{flex:0 1 105px;min-width:88px}
+.kb-relations>.kb-line label{display:flex;align-items:center;gap:4px;font-size:13px}
+@media(max-width:540px){
+ .kb-tabs [role=tablist]{gap:4px}
+ #main .kb-tabs :is(button,a){font-size:13px;padding:0 4px;gap:3px}
+ .kb-tabs [data-count]{font-size:11px}
+ .kb-item>div,.kb-item>span{flex-basis:calc(100% - 88px)}
+ .kb-item>small:first-child{flex-basis:52px}
+ .kb-item,.kb-source{gap:8px}
+ .kb-item[data-link-row]:not(:has(button:nth-of-type(2))) select{margin-right:0}
+ .kb-relations .kb-related{gap:5px}
+ .kb-menu{align-items:stretch;flex-direction:column}
+ .kb-menu a{padding-block:8px}
+}
 @media(max-width:850px){
  .kb-line select{width:100%}
  #discovery .view-switch button{font-size:13px;padding-inline:10px;white-space:nowrap}
