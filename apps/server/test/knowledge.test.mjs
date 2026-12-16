@@ -211,14 +211,23 @@ test('legacy body search excludes internal labels without hiding ordinary linked
   return results;
  };
  const historical=async href=>{
-  const old=contentFrom('skill',{title:'历史来源',summary:'用途',topic:'office',bodyHtml:'<p><a href="'+href+'">历史链接名称</a></p>'});
+  const bodyHtml='<p><a href="'+href+'">历史链接名称</a></p><p>独立文段</p><p><a href="'+external+'">外站资料</a></p>';
+  const old=contentFrom('skill',{title:'历史来源',summary:'用途',topic:'office',bodyHtml});
   await db.query('UPDATE asset_revisions SET content=$1::jsonb WHERE asset_id=$2',[JSON.stringify(old),source]);
+  return JSON.parse(JSON.stringify(old));
  };
- for(const href of ['/workspace/'+hidden+'?read=1','https://alias.test/assets/'+hidden+'#top',origin+'/assets/'+hidden]){
-  await historical(href);
-  assert.deepEqual(await found('历史链接名称'),[0,0]);
-  assert.deepEqual(await found('历史来源'),[1,1]);
+ for(const href of ['/workspace/'+hidden+'?read=1','https://alias.test/assets/'+hidden+'#top',origin+'/assets/'+hidden,origin+':443/workspace/'+hidden+'?read=1']){
+  await t.test(href,async()=>{
+   const old=await historical(href);
+   assert.deepEqual(await found('历史链接名称'),[0,0]);
+   assert.deepEqual(await found('历史来源'),[1,1]);
+   assert.deepEqual(await found('独立文段'),[1,1]);
+   assert.deepEqual(await found('历史来源 外站资料'),[1,1]);
+   assert.deepEqual((await db.query('SELECT content FROM asset_revisions WHERE asset_id=$1',[source])).rows[0].content,old);
+  });
  }
+ await historical(origin+':8443/workspace/'+hidden+'?read=1');
+ assert.deepEqual(await found('历史链接名称'),[1,1]);
  await historical(external);
  assert.deepEqual(await found('历史链接名称'),[1,1]);
  assert.ok((await guest.get('/assets/'+source)).body.includes(external));

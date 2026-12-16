@@ -8,21 +8,18 @@ function descendants(root:string){
  FROM paths p JOIN asset_documents d ON d.asset_id=p.asset_id AND d.parent=p.id`;
 }
 
-// Bind the pattern as a value; an unrelated site's /assets/... route is not ours.
-export function legacyPattern(origins?:ReadonlySet<string>){
- const known=Array.from(origins??[],url=>url.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&'));
- const prefix=known.length?'(^|[^a-z0-9._/:-]|'+known.join('|')+')':'';
- return prefix+'/(assets|workspace)/[a-f0-9-]{36}';
-}
+// Match prepareBody's fast path only. URL and origin handling belong to the
+// same parser used by readers, not a second interpretation of hosts in SQL.
+export const legacyBody=`(NOT (r.content ? 'refs') AND
+ coalesce(nullif(r.content->>'bodyHtml',''),r.content->>'body') ~* '/(assets|workspace)/|\\[\\[')`;
 
-// Legacy rich text may contain a copied private link label in its plain
-// text projection. Do not search that field until a normal save canonicalizes
-// it. Other metadata, current attachments and canonical bodies still match.
+// If a legacy revision was not projected (e.g. a concurrent publish), never
+// fall back to matching its untrusted plain-text link labels.
 export function assetMatches(word:string,ownerCheck:string,legacy:string,extra="''"){
- const body=`CASE WHEN NOT (r.content ? 'refs')
-  AND concat_ws(' ',r.content->>'body',r.content->>'bodyHtml') ~* ${legacy}
-  THEN '' ELSE r.content->>'body' END`;
- return `(strpos(lower(concat_ws(' ',r.content->>'title',r.content->>'summary',${body},r.content->>'tags',${extra})),${word})>0
+ const body=`CASE WHEN ${legacyBody} THEN coalesce((${legacy}::jsonb->r.id::text) ? ${word},false)
+  ELSE strpos(lower(coalesce(r.content->>'body','')),${word})>0 END`;
+ return `(strpos(lower(concat_ws(' ',r.content->>'title',r.content->>'summary',r.content->>'tags',${extra})),${word})>0
+ OR ${body}
  OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(r.content->'attachments',jsonb_build_array(r.content->'attachment'))) f
  JOIN knowledge_files i ON i.asset_id=a.id AND i.file_id::text=f->>'id'
  WHERE (coalesce(f->>'access','')<>'private' OR (${ownerCheck})) AND strpos(lower(i.body),${word})>0)

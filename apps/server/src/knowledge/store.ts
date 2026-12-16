@@ -3,7 +3,7 @@ import {decodeHTML} from 'entities';
 import type {Db} from '../db.js';
 import {field,type Form} from '../assets/model.js';
 import {cleanRich,richText,escapeText} from '../assets/rich-content.js';
-import {visible,docURL,href,matches,type Hit} from './search.js';
+import {visible,docURL,href,legacyBody,matches,type Hit} from './search.js';
 
 export const labels={ref:'引用',depends:'依赖',calls:'调用',contains:'包含',derived:'衍生',alternative:'替代',collaborates:'协作'};
 export const fail=(statusCode:number,message:string):never=>{throw Object.assign(Error(message),{statusCode,knowledge:true});};
@@ -81,6 +81,29 @@ export function prepareBody<T extends Body>(c:T,origins?:Origins){
  count+=(html.match(anchor)||[]).length;
  const content=html===initial?c:{...c,bodyHtml:html,body:richText(html)};
  return {content,overflow:count>50};
+}
+
+// Project only possible body hits within the caller's visibility and filters.
+// Bound the rich text in memory and send back just matching terms per revision.
+export async function legacyHits(db:Db,where:string,args:unknown[],words:string[],origins?:Origins){
+ if(!words.length)return '{}';
+ const hits:Record<string,string[]>={};
+ const batch=32,terms='$'+(args.length+1),after='$'+(args.length+2);
+ const sql=`SELECT r.id,r.content->>'body' AS body,r.content->>'bodyHtml' AS "bodyHtml" ${where}
+  AND ${legacyBody}
+  AND EXISTS (SELECT 1 FROM unnest(${terms}::text[]) word WHERE strpos(lower(r.content->>'body'),word)>0)
+  AND (${after}::uuid IS NULL OR r.id>${after}) ORDER BY r.id LIMIT ${batch}`;
+ const page=(cursor:string|null)=>db.query<Body&{id:string}>(sql,[...args,words,cursor]);
+ let {rows}=await page(null);
+ for(;;){
+  for(const row of rows){
+   const body=prepareBody(row,origins).content.body.toLowerCase();
+   const found=words.filter(word=>body.includes(word));
+   if(found.length)hits[row.id]=found;
+  }
+  if(rows.length<batch)return JSON.stringify(hits);
+  rows=(await page(rows.at(-1)!.id)).rows;
+ }
 }
 
 // Canonicalize on every write (including drafts). A label sent by a client is never trusted.

@@ -1,4 +1,5 @@
-import {assetMatches,legacyPattern} from '../knowledge/search.js';
+import {assetMatches} from '../knowledge/search.js';
+import {legacyHits} from '../knowledge/store.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Db } from '../db.js';
 import { isType, subtypes, type AssetType, type Content } from '../assets/model.js';
@@ -51,15 +52,18 @@ export async function discover(db:Db,f:Filters,access:Access={},origins?:Readonl
  WHERE ${access.viewer&&access.deleted==='only'?'a.deleted_at IS NOT NULL':access.viewer&&access.deleted==='include'?'TRUE':'a.deleted_at IS NULL'} AND ${access.viewer?'TRUE':'a.hidden_at IS NULL'} AND u.disabled_at IS NULL AND ${scope}
  AND ($2='' OR a.type=$2) AND ($3='' OR (a.type='tool' AND r.content->>'subtype'=$3))
  AND ($4='' OR r.content->>'topic'=$4${access.viewer?" OR ($4='__unassigned' AND t.id IS NULL)":''})
- AND ($9='' OR EXISTS (SELECT 1 FROM regexp_split_to_table(coalesce(r.content->>'tags',''),'[,，、]') tag WHERE lower(btrim(tag))=$9))
- AND NOT EXISTS(SELECT 1 FROM unnest($5::text[]) word
- WHERE NOT ${assetMatches('word',access.viewer||access.owner?'a.owner_id=$1':'false','$10','t.name')})`;
- const args=[access.viewer??access.owner??access.following??null,f.type,f.subtype,f.topic,f.q.toLowerCase().split(/\s+/).filter(Boolean),after,id,f.limit+1,f.tag,legacyPattern(origins),access.interests??[]];
- const {rows}=await db.query<Item>(`WITH matched AS (SELECT ${fields}${projection},${key} AS key ${where}),
+ AND ($5='' OR EXISTS (SELECT 1 FROM regexp_split_to_table(coalesce(r.content->>'tags',''),'[,，、]') tag WHERE lower(btrim(tag))=$5))`;
+ const scopeArgs=[access.viewer??access.owner??access.following??null,f.type,f.subtype,f.topic,f.tag];
+ const words=f.q.toLowerCase().split(/\s+/).filter(Boolean);
+ const hits=await legacyHits(db,where,scopeArgs,words,origins);
+ const args=[...scopeArgs,words,after,id,f.limit+1,hits,access.interests??[]];
+ const {rows}=await db.query<Item>(`WITH matched AS (SELECT ${fields}${projection},${key} AS key ${where}
+ AND NOT EXISTS(SELECT 1 FROM unnest($6::text[]) word
+ WHERE NOT ${assetMatches('word',access.viewer||access.owner?'a.owner_id=$1':'false','$10','t.name')})),
  counted AS (SELECT count(*)::int AS total FROM matched)
  SELECT page.*,counted.total FROM counted LEFT JOIN LATERAL (
- SELECT * FROM matched WHERE ($6::text IS NULL OR (key COLLATE "C",id) ${op} ($6 COLLATE "C",$7::uuid))
- ORDER BY key COLLATE "C" ${dir},id ${dir} LIMIT $8
+ SELECT * FROM matched WHERE ($7::text IS NULL OR (key COLLATE "C",id) ${op} ($7 COLLATE "C",$8::uuid))
+ ORDER BY key COLLATE "C" ${dir},id ${dir} LIMIT $9
  ) page ON true ORDER BY page.key COLLATE "C" ${dir},page.id ${dir}`,f.sort==='recommended'?args:args.slice(0,10));
  const total=rows[0]?.total??0,items=rows.filter(row=>row.id).slice(0,f.limit),last=items.at(-1);
  return {items,total,next_cursor:rows.length>f.limit&&last?Buffer.from(JSON.stringify([binding,last.key,last.id])).toString('base64url'):null};
