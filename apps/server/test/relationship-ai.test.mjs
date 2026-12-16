@@ -277,6 +277,24 @@ const accessCodes=[
  ['库存查询','暗号青鸟']
 ];
 
+test('automatic analysis skips public titles and excerpts containing credentials or contact details',async t=>{
+ const {b,ok,save,work,requests}=await fixture(t);
+ const unsafe=[
+  ...accessCodes.map(([title,code])=>title+' '+code),
+  '物流工具 Ｐａｓｓ－Ｐｈｒａｓｅ bird','票务查询 登录码 AXY','工单查询 Security code JKL',
+  '采购工具 微 信 号 alix','售后查询 WXID qwer','订单管理 Skype lily'
+ ];
+ for(const title of unsafe)await b.make(title,'说明');
+ const safe='Access Report';
+ await b.make(safe,'说明');
+ await ok('enable');
+ const body=unsafe.map(title=>'调用'+title).join('。');
+ await save(body);await work();
+ assert.deepEqual(requests,[]);
+ await save(body+'。调用'+safe);await work();
+ assert.deepEqual(requests,[{excerpts:['调用'+safe],candidates:[{candidate:1,title:safe,type:'skill',summary:'说明'}]}]);
+});
+
 test('only verified context reaches the model, never free-form access codes',async t=>{
  const {ok,save,work,requests,status}=await fixture(t);
  await ok('enable');

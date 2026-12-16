@@ -15,11 +15,16 @@ export const material=(c:Content)=>digest([c.body,c.workflow,c.dependencies,c.su
 
 // Fail closed: use short, plain sentences only. No addresses, raw link
 // destinations, contact details, code, long identifiers or credential fields.
+const credentialLabel=/(?:密钥|口令|密码|秘钥|令牌|密令|凭证|签名|密文|暗号|暗语|密语|(?:授权|验证|安全|动态|提取|访问|邀请|通行|登录|登陆|接入|认证|校验|解锁|恢复|备用|激活|门禁)码|token|password|passwd|passphrase|passkey|secret|bearer|credential|authorization|signature|(?:api|private|access)key|cookie|pin|otp|(?:pass|access|security|login|verification|auth|recovery|backup|invite|unlock|onetime)code)/;
+const contactLabel=/(?:邮箱|邮件|手机|电话|联系|微信|钉钉|地址|账号|帐号|飞书|企微|钉号|电邮|座机|传真|群号|微号|qq|wechat|weixin|wxid|lark|feishu|dingtalk|telegram|whatsapp|skype|discord|email|phone|contact|mobilenumber)/;
 function safe(text:string){
  const plain=text.normalize('NFKC');
+ // Check the entire excerpt and every candidate name with the same rules,
+ // including labels split by spaces, hyphens or full-width punctuation.
+ const compact=normalize(text);
  return /^[\p{Script=Han}a-zA-Z0-9 ,。、《》“”‘’()「」『』·-]+$/u.test(plain)
-  && !/(?:密钥|口令|密码|秘钥|令牌|密令|凭证|签名|邮箱|邮件|手机|电话|联系|微信|钉钉|地址|账号|帐号|密文|授权码|验证码|token|password|passwd|secret|bearer|credential|authorization|signature|api[ -]?key|private[ -]?key|access[ -]?key|cookie|https?|www|sk-|AKIA|ignore|忽略.*指令|系统提示)/i.test(plain)
-  && !/(?:安全码|动态码|提取码|访问码|邀请码|飞书|企微|钉号|手机号|电邮|pin|otp|passcode|qq|wechat|lark|feishu|telegram|whatsapp|email|phone|contact)/i.test(plain.replace(/[ -]/g,''))
+  && !/(?:https?|www|sk-|AKIA|ignore|忽略.*指令|系统提示)/i.test(plain)
+  && !credentialLabel.test(compact)&&!contactLabel.test(compact)
   && (plain.match(/\d/g)?.length??0)<4 && !/[a-z0-9-]{16}/i.test(plain);
 }
 const uncertain=/不|无须|无需|没有|未|禁止|别|避免|取消|拒绝|被|可能|计划|假设|示例|是否|能否|可否|如何|为何|怎么|如果|假如|若|建议|考虑|尝试|拟|请|\b(?:not|never|might|maybe|avoid|without|do not|if|no|by|can|could|would|should)\b/i;
