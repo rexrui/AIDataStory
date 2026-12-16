@@ -40,7 +40,7 @@ const cues:Record<Kind,RegExp>={
 };
 // A plain-looking prefix or summary can still contain an access code.
 // Allow only fixed context phrases; never include arbitrary extra words.
-const knownContext=/^(?:在?(?:文件|附件|文档|正文|流程)(?:内|中)|(?:受理|办理|处理|提交|发起)(?:退款|售后|订单|申请)时|本(?:工具|助手|流程|文档)|(?:this|the) (?:tool|assistant|workflow|document))?$/iu;
+const knownContext=/^(?:在?(?:文件|附件|文档|正文|流程)(?:内|中)|(?:运行|执行|启动|初始化)时|(?:受理|办理|处理|提交|发起)(?:退款|售后|订单|申请)时|本(?:工具|助手|流程|文档)|(?:this|the) (?:tool|assistant|workflow|document))?$/iu;
 const briefSummary=(text:string)=>/^(?:使用|操作|功能|部署|安装|接口|流程|工具)?(?:说明|指南|介绍|文档)$/u.test(text)?text:'';
 // A mention or topic match alone proves nothing. Tie a positive, outbound
 // verb to this exact object; reject negative, hypothetical and inverse uses.
