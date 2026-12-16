@@ -115,6 +115,65 @@ test('versioned materials and body links share a neighbor, not a lifetime or aud
   assert.ok(!r.body.includes(target)&&!/退款新名|退款查询/.test(r.body),path);
  }
 });
+test('hidden material recovery respects the selected version even after the target republishes',async t=>{
+ const {owner:a,other:b,guest,db}=await fixture(t),store=assetStore(db);
+ const snapshot='/workspace/snapshot';
+ for(const from of ['draft','history'])for(const keep of [false,true])for(const autosave of [false,true]){
+  await t.test([from,keep?'private':'removed',autosave?'autosave':'direct'].join(' '),async()=>{
+   const {id}=await a.asset('资料来源'),edit='/workspace/'+id;
+   const target=(await b.asset('撤回资料')).id;
+   const shared={kind:'asset',id:target,access:'follow'};
+   const expected=keep?[{...shared,access:'private'}]:[];
+   const row=async()=>(await store.owned(a.id,id))[0];
+   const original=await row();
+   if(from==='history'&&keep)await store.update(a.id,id,1,{...original.content,materials:[shared]},'private',true);
+   const previous=await row();
+   await store.update(a.id,id,previous.version,{...previous.content,title:'当前版',materials:[shared]},'private',true);
+   const base={docId:id,type:'skill',version:String((await row()).version),title:'资料来源',topic:'office',summary:'说明',body:'测试'};
+   if(from==='draft'){
+    const saved=await a.send(snapshot,{...base,materials:JSON.stringify(expected)});
+    assert.equal(saved.statusCode,200);
+   }
+   const other=(await store.owned(b.id,target))[0];
+   assert.ok(await store.removePublic(b.id,target,1,'withdraw','private'));
+   const fields=(res,status=200)=>{
+    assert.equal(res.statusCode,status);
+    assert.ok(!res.body.includes(target)&&!res.body.includes('撤回资料'));
+    const data=Object.fromEntries([...res.body.matchAll(/name="(seq|sourceRevision|materials)" value="([^"]*)"/g)].map(([,key,value])=>[key,decodeHTML(value)]));
+    assert.equal(data.materials,'[]');
+    assert.ok(data.seq);
+    if(from==='history')assert.equal(data.sourceRevision,previous.working_revision_id);
+    return {...base,...data};
+   };
+   let form=fields(await a.get(edit+(from==='draft'?'?resume=1':'?revision='+previous.working_revision_id)));
+   form=fields(await a.send(edit,{...form,action:'preview'}));
+   form=fields(await a.send(edit,{...form,action:'resume'}));
+   form=fields(await a.send(edit,{...form,action:'publish',title:''}),400);
+   if(autosave)for(let i=0;i<2;i++){
+    const res=await a.send(snapshot,form);
+    assert.equal(res.statusCode,200);
+    form.seq=res.json().seq;
+    const draft=(await db.query('SELECT content FROM document_drafts WHERE doc_id=$1',[id])).rows[0];
+    assert.deepEqual(draft.content.materials,expected);
+   }
+   assert.equal((await a.send(edit,{...form,action:'publish'})).statusCode,303);
+   assert.ok(await store.update(b.id,target,2,other.content,'private',true));
+   assert.deepEqual((await guest.get('/discovery-focus/'+id)).json().groups,[]);
+   assert.ok(!(await guest.get('/assets/'+id)).body.includes(target));
+   assert.deepEqual((await row()).content.materials,expected);
+  });
+ }
+});
+test('a historical material source must be a revision of the edited asset',async t=>{
+ const {owner:a,other:b,db}=await fixture(t);
+ const {id}=await a.asset('资料来源'),target=(await b.asset('无权载入')).id;
+ const sourceRevision=(await assetStore(db).owned(b.id,target))[0].working_revision_id;
+ for(const path of ['/workspace/snapshot','/workspace/'+id]){
+  const res=await a.send(path,{type:'skill',docId:id,version:'1',action:'save-draft',materials:'[]',sourceRevision});
+  assert.equal(res.statusCode,404);
+  assert.ok(!res.body.includes(sourceRevision));
+ }
+});
 test('material validation rejects unsafe URLs and forged references; legacy edits preserve existing entries',async t=>{
  const {owner:a,other:b,db}=await fixture(t);
  const {id}=await a.asset('资料来源');

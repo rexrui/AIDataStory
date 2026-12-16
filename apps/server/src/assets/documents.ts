@@ -22,6 +22,9 @@ export async function draftFor(db:Db,owner:string,id:string){
  if(!uuid.test(id))return;
  return (await db.query<Draft>(`SELECT doc_id,seq::text,base_version,kind,content,visibility,${stamp} FROM document_drafts WHERE owner_id=$1 AND doc_id=$2`,[owner,id])).rows[0];
 }
+export function matchesDraft(draft:Draft|undefined,seq:string,base:number,type:AssetType){
+ return draft?draft.seq===seq&&draft.base_version===base&&draft.kind===type:seq==='0';
+}
 export async function draftLinks(db:Db,owner:string){
  const drafts=(await db.query<{doc_id:string;title:string;base_version:number;stamp:string}>(`SELECT doc_id,base_version,content->>'title' AS title,${stamp}
  FROM document_drafts d WHERE owner_id=$1 AND (base_version=0 OR EXISTS (SELECT 1 FROM assets a WHERE a.id=d.doc_id AND a.owner_id=d.owner_id AND a.deleted_at IS NULL))
@@ -77,6 +80,15 @@ export async function historical(db:Db,id:string,revision:string){
  if(!uuid.test(revision))return;
  const row=(await db.query<{content:Content}>('SELECT content FROM asset_revisions WHERE asset_id=$1 AND id=$2',[id,revision])).rows[0];
  if(row)return withFiles({...row.content,materials:row.content.materials?.map(m=>({...m,access:'private'}))},fileList(row.content).map(f=>({...f,access:'private'})));
+}
+// Forms contain only visible items. Recover hidden ones from the same server-side
+// version the author is editing. A matched snapshot supersedes its history seed.
+export async function materialSource(db:Db,current:Asset|undefined,revision:unknown,draft?:Draft){
+ if(draft)return {prior:draft.content.materials};
+ if(revision===undefined)return {prior:current?.content.materials};
+ if(!current||current.deleted_at||typeof revision!=='string')return;
+ const old=await historical(db,current.id,revision);
+ if(old)return {prior:old.materials,revision};
 }
 const names:Record<keyof typeof fields,string>={
  title:'名称',summary:'用途',body:'正文',topic:'主题',tags:'标签',source:'来源',license:'许可',subtype:'工具类型',url:'入口',
@@ -154,7 +166,11 @@ export function documents(app:FastifyInstance,db:Db,storage:AttachmentStorage|un
    }
    const list=await resolveFiles(db,actor.id,id,type,form,current);
    if(!list)return p.code(400).send();
-   const {materials,valid}=await resolveMaterials(db,actor.id,id,form.materials,current?.content.materials,origins);
+   const draft=seq==='0'?undefined:await draftFor(db,actor.id,id);
+   if(!matchesDraft(draft,seq,base,type))return p.code(409).send();
+   const source=await materialSource(db,current,form.sourceRevision,draft);
+   if(!source)return p.code(404).send();
+   const {materials,valid}=await resolveMaterials(db,actor.id,id,form.materials,source.prior,origins);
    if(!valid)return p.code(400).send();
    const content=await normalizeRefs(db,actor.id,{...attached(contentFrom(type,form,undefined,true),list),materials},origins);
    if(Object.entries(fields).some(([k,max])=>content[k as keyof typeof fields].length>max))return p.code(413).send();
