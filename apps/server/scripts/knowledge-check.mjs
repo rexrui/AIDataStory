@@ -296,8 +296,83 @@ try{
  await btn('保存文档').click();
  await page.locator('[data-note-state]',{hasText:'已变化'}).waitFor();
  assert.match(await editor.innerText(),/draft/);
+ const reader=await browser.newPage({reducedMotion:'reduce'});
+ reader.setDefaultTimeout(5000);
+ reader.on('pageerror',e=>errors.push(e.message));
+ await checkFocusRefresh(reader,owner);
  assert.deepEqual(errors,[]);
  console.log('knowledge: asset, subdocument, rich reference, backlink, relation, search, graph, stale save and 18 layout/contrast checks passed');
 }finally{
  await browser?.close();await app.close();await db.close();
+}
+
+async function checkFocusRefresh(page,owner){
+ // Sorting by title puts every Z neighbor beyond the 300 loaded stars.
+ // Focus pages instead sort by UUID, so both revocations hit page one.
+ const store=assetStore(db);
+ const publish=(title,id)=>store.create(owner,'skill',contentFrom('skill',{title,topic:'office',body:'说明',summary:'示例'}),'private',true,id);
+ const center=await publish('A 公开中心');
+ await db.query(`WITH fill AS (
+  INSERT INTO assets(id,owner_id,type,working_revision_id,published_revision_id,working_status)
+  SELECT gen_random_uuid(),$1,'skill',rev,rev,'private' FROM (SELECT gen_random_uuid() rev FROM generate_series(1,300)) f
+  RETURNING id,working_revision_id
+ ) INSERT INTO asset_revisions(id,asset_id,content)
+ SELECT working_revision_id,id,'{"title":"M 填充","topic":"office","tags":""}'::jsonb FROM fill`,[owner]);
+ const ids=Array.from({length:54},()=>randomUUID()).sort(),[revoked,far]=ids,doc=randomUUID();
+ for(const [i,key] of ids.entries()){
+  await publish(key===revoked?'Z 撤回目标':key===far?'Z 跨页目标':'Z 其他目标 '+i,key);
+  await db.query("INSERT INTO asset_links(owner_id,src,dst,kind,shared) VALUES($1,$2,$3,'calls',true)",[owner,'a:'+center,'a:'+key]);
+ }
+ await db.query("INSERT INTO asset_documents(id,asset_id,title,shared,refs) VALUES($1,$2,'撤回的出处',true,ARRAY[$3])",[doc,center,'a:'+far]);
+ const panel=page.locator('#inspector'),sky=page.locator('#universe');
+ const neighbor=id=>panel.locator('[data-neighbor="'+id+'"]');
+ const button=name=>panel.getByRole('button',{name,exact:true});
+ const count=async n=>{
+  await page.locator('#universe[data-neighbors="'+n+'"]').waitFor();
+  assert.equal(await panel.locator('[data-neighbor]').count(),n);
+ };
+ await page.goto(origin+'/discover?sort=title&view=graph');
+ await page.locator('[data-star="'+center+'"]').press('Enter');
+ await count(12);
+ assert.equal(await page.locator('[data-star="'+far+'"]').count(),0);
+ await neighbor(far).click();
+ await neighbor(center).click();
+ await button('上一步').click();
+ await neighbor(center).waitFor();
+ assert.equal(await panel.locator('h2').innerText(),'Z 跨页目标');
+ assert.equal(await panel.locator('[data-show-list]').isVisible(),false);
+ const href=await panel.getByRole('link',{name:'撤回的出处'}).getAttribute('href');
+ assert.equal(href,'/assets/'+center+'/docs/'+doc);
+ assert.equal((await page.request.get(origin+href)).status(),200);
+ await button('上一步').click();
+ await count(12);
+ assert.equal(await panel.getAttribute('data-asset'),center);
+ await neighbor(revoked).waitFor();
+ await panel.getByRole('link',{name:'撤回的出处'}).waitFor();
+ assert.ok(await store.removePublic(owner,revoked,1,'withdraw','private'));
+ await db.query('UPDATE asset_documents SET shared=false WHERE id=$1',[doc]);
+ await button('加载更多').press('Enter');
+ await count(24);
+ const markup=await panel.innerHTML()+await page.locator('.focus-stars').innerHTML();
+ for(const text of [revoked,'Z 撤回目标',doc,'撤回的出处'])assert.ok(!markup.includes(text),'remove revoked focus data: '+text);
+ assert.equal(await neighbor(far).count(),1,'keep the independent shared edge');
+ assert.equal(await page.evaluate(()=>document.activeElement.dataset.neighbor),ids[12],'focus the first new neighbor despite the removed row');
+ for(const n of [36,48]){
+  await button('加载更多').click();
+  await count(n);
+ }
+ // The refreshed window exceeds one API response. A later page failure
+ // must not leave old groups on either surface, even while retrying.
+ await page.route(/\/discovery-focus\/[^?]+\?.*cursor=/,route=>route.fulfill({status:503}),{times:1});
+ await button('加载更多').click();
+ await button('重试').waitFor();
+ assert.equal(await sky.getAttribute('data-neighbors'),'0');
+ assert.equal(await panel.locator('[data-neighbor]').count(),0);
+ await button('重试').click();
+ await count(53);
+ await neighbor(far).click();
+ await neighbor(center).waitFor();
+ await button('查看资产').click();
+ await page.waitForURL(url=>url.pathname==='/assets/'+far);
+ assert.match(await page.locator('h1').innerText(),/Z 跨页目标/);
 }

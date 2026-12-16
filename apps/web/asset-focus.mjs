@@ -24,8 +24,9 @@ export function mountFocus(inspector,{types,lookup,clean,onUpdate,onRevoked}){
   if(!item||item.id===current?.center.id)return;
   if(current&&!back)path.push(current.center.id);
   active?.abort();
-  const center=lookup(item.id)??star(item);
-  current={center,groups:[],similar:[],cursor:null};
+  const {id,title,type,mine}=item;
+  const center=lookup(id)??star({id,title,type,mine});
+  current={center,groups:[],similar:[],cursor:null,offset:0};
   inspector.querySelector('[data-relation-help]').onblur?.();
   inspector.hidden=false;inspector.scrollTop=0;
   inspector.dataset.asset=center.id;
@@ -55,31 +56,51 @@ export function mountFocus(inspector,{types,lookup,clean,onUpdate,onRevoked}){
  }
  async function load(){
   active?.abort();
-  const request=active=new AbortController(),{center,cursor,groups}=current;
+  const request=active=new AbortController();
+  // A cursor cannot attest to earlier permissions. Rebuild the whole
+  // requested window; keep only the numeric offset for a failed retry.
+  if(current.groups.length)current.offset=current.groups.length;
+  const {center,offset,pageSize,cursor}=current;
   const params=new URLSearchParams(location.search);
   params.delete('cursor');
-  if(cursor)params.set('cursor',cursor);
-  const more=body.querySelector('[data-load-focus]');
-  if(more){more.disabled=true;more.textContent='加载中…';}
-  else body.textContent='正在查找关联…';
+  body.textContent='正在查找关联…';
+  if(offset){
+   current.groups=[];current.similar=[];current.cursor=null;
+   onUpdate(current);
+  }
   try{
-   const response=await fetch('/discovery-focus/'+center.id+'?'+params,{signal:request.signal});
-   if(request.signal.aborted)return;
-   if(response.status===404){clear();onRevoked();return;}
-   if(!response.ok)throw Error();
-   const data=await response.json();
-   if(request.signal.aborted)return;
+   const groups=[];
+   let data;
+   do{
+    // Preserve the initial page size; the API accepts at most 50 per request.
+    if(offset)params.set('limit',Math.min(50,offset+pageSize-groups.length));
+    const response=await fetch('/discovery-focus/'+center.id+'?'+params,{signal:request.signal});
+    if(request.signal.aborted)return;
+    if(response.status===404){clear();onRevoked();return;}
+    if(!response.ok)throw Error();
+    data=await response.json();
+    if(request.signal.aborted)return;
+    groups.push(...data.groups.map(star));
+    if(!data.next_cursor||!offset||groups.length>=offset+pageSize)break;
+    if(!data.groups.length)throw Error();
+    params.set('cursor',data.next_cursor);
+   }while(true);
    current.center={...center,...star(data.center)};
    if(center.title!==current.center.title||center.type!==current.center.type)showCenter(current.center);
-   current.groups=[...new Map([...groups,...data.groups.map(star)].map(g=>[g.id,g])).values()];
+   current.pageSize??=groups.length;
+   current.groups=groups;
    current.similar=data.similar.map(star);
    current.cursor=data.next_cursor;
    render();
-   if(cursor)body.querySelectorAll('[data-neighbor]')[groups.length]?.focus();
+   if(offset){
+    // UUID order is stable even if an earlier neighbor disappeared.
+    const next=cursor?groups.findIndex(g=>g.id>cursor):offset;
+    (body.querySelectorAll('[data-neighbor]')[next]??inspector).focus();
+   }
   }catch{
    if(request.signal.aborted)return;
-   if(more){more.disabled=false;more.textContent='重试';}
-   else body.innerHTML='<p>关联暂时无法加载</p><button data-load-focus>重试</button>';
+   body.innerHTML='<p>关联暂时无法加载</p><button data-load-focus>重试</button>';
+   if(offset)body.querySelector('[data-load-focus]').focus();
   }
  }
  inspector.addEventListener('click',e=>{
