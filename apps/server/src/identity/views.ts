@@ -4,7 +4,7 @@ import { productStyles } from '../assets/prototype.js';
 export const esc = (s:string) => s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const hidden=(token:string)=>`<input type="hidden" name="csrf" value="${esc(token)}">`;
 export function page(title:string, body:string, actor?:Profile, csrf='', extraHead='', layout='workbench') {
-  const active=layout==='library'?'我的资产':layout!=='workbench'?'发现':title==='新建资产'?'创建':['我的资产','编辑资产'].includes(title)?'我的资产':'';
+  const active=layout==='reports'?'举报审核':layout==='library'?'我的资产':layout!=='workbench'?'发现':title==='新建资产'?'创建':['我的资产','编辑资产'].includes(title)?'我的资产':'';
   const nav=(href:string,label:string,name=label)=>`<a href="${href}"${active===name?' class="nav-active" aria-current="page"':''}>${label}</a>`;
   const auth=['注册','登录'].includes(title);
   const assetEditor=['编辑资产','新建资产'].includes(title)&&body.includes('class="asset-studio studio-editor"');

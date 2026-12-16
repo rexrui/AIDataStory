@@ -240,9 +240,15 @@ try{
    const tagRow=admin.locator('.tag-library details').filter({hasText:'标签验收'+width});
    await tagRow.locator('summary').click();
    const tagSearch=admin.getByLabel('搜索标签',{exact:true});
+   await tagSearch.fill('验收'+width);
+   assert.equal(await admin.locator('.tag-library details:visible').count(),1);
+   await tagRow.locator('summary').waitFor();
+   await tagSearch.fill('使用中');
+   assert.equal(await admin.locator('.tag-library details:visible').count(),0,'search by tag name, not status');
    await tagSearch.fill('没有这个标签999');
    await admin.getByText('未找到标签',{exact:true}).waitFor();
    await tagSearch.fill('');
+   await admin.getByText('未找到标签',{exact:true}).waitFor({state:'hidden'});
    await tagRow.getByRole('button',{name:'停用',exact:true}).click();
    await tagRow.locator('summary').getByText(/已停用/).waitFor();
    await admin.goto(origin+'/admin/topics');

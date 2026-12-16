@@ -82,7 +82,8 @@ export function community(db:Db,app:FastifyInstance,context:(req:FastifyRequest)
   const s=await context(req);if(s.actor?.role!=='admin')return reply.code(403).send();
   const rows=(await db.query<{id:string;asset_id:string;reason:keyof typeof reasons;note:string;title:string|null}>(`SELECT r.id,r.asset_id,r.reason,r.note,rev.content->>'title' AS title FROM reports r JOIN assets a ON a.id=r.asset_id
  LEFT JOIN asset_revisions rev ON rev.id=a.published_revision_id AND ${publicWhere} WHERE r.status='open' ORDER BY r.created_at LIMIT 100`)).rows;
-  return send(reply,'举报审核',rows.map(r=>`<section class="wb-paper wb-editor"><h2>${r.title?`<a href="/assets/${r.asset_id}">${esc(r.title)}</a>`:'资产不再公开'}</h2><p>${esc(reasons[r.reason]??r.reason)}：${esc(r.note)}</p><form class="fields" action="/admin/reports/${r.id}" method="post">${token(s.csrf)}<label>处置原因 <input name="decision" maxlength="300" required></label><div class="actions">${r.title?button('action','hide','下架公开资产'):''}${button('action','dismiss','驳回举报')}</div></form></section>`).join('')||empty,s);
+  const body=rows.map(r=>`<section class="wb-paper wb-editor"><h2>${r.title?`<a href="/assets/${r.asset_id}">${esc(r.title)}</a>`:'资产不再公开'}</h2><p>${esc(reasons[r.reason]??r.reason)}：${esc(r.note)}</p><form class="fields" action="/admin/reports/${r.id}" method="post">${token(s.csrf)}<label>处置原因 <input name="decision" maxlength="300" required></label><div class="actions">${r.title?button('action','hide','下架公开资产'):''}${button('action','dismiss','驳回举报')}</div></form></section>`).join('')||empty;
+  return reply.type('text/html; charset=utf-8').send(page('举报审核',body,s.actor,s.csrf,'','reports'));
  });
  app.post('/admin/reports/:id',async(req,reply)=>{
   const s=await context(req),f=form(req),id=getId(req),action=field(f,'action'),decision=field(f,'decision');
