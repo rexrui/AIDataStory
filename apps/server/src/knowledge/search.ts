@@ -42,16 +42,18 @@ export const href=(h:Hit,edit=false)=>h.kind==='document'?docURL(h.asset,h.key.s
 // $1 is the viewer; assetScope can further restrict graph results to the discovery page.
 // Store only canonical keys, never destination titles, in a revision's reference list.
 export function visible(assetScope='true',publicRoot=false){
- return `WITH RECURSIVE roots AS (
-  SELECT a.id AS asset,coalesce(nullif(r.content->>'title',''),'未命名资产') title,a.type kind,
-   (a.owner_id=$1::uuid) IS TRUE mine,(a.published_revision_id IS NOT NULL AND a.hidden_at IS NULL) published,
-   ARRAY(SELECT jsonb_array_elements_text(r.content->'refs')) AS refs,a.updated_at
+ return visibleNodes(`SELECT ${rootFields('$1')}
   FROM assets a JOIN users u ON u.id=a.owner_id
   JOIN asset_revisions r ON r.asset_id=a.id AND r.id=CASE WHEN a.owner_id=$1::uuid ${publicRoot?'AND a.id<>$3::uuid':''} THEN a.working_revision_id ELSE a.published_revision_id END
-  WHERE a.deleted_at IS NULL AND u.disabled_at IS NULL AND (a.owner_id=$1 OR a.hidden_at IS NULL) AND ${assetScope}
- ), paths AS (${descendants('d.asset_id IN (SELECT asset FROM roots)')}),
+  WHERE a.deleted_at IS NULL AND u.disabled_at IS NULL AND (a.owner_id=$1 OR a.hidden_at IS NULL) AND ${assetScope}`);
+}
+export const rootFields=(viewer:string)=>`a.id AS asset,coalesce(nullif(r.content->>'title',''),'未命名资产') title,a.type kind,
+   (a.owner_id=${viewer}::uuid) IS TRUE mine,(a.published_revision_id IS NOT NULL AND a.hidden_at IS NULL) published,
+   ARRAY(SELECT jsonb_array_elements_text(r.content->'refs')) AS refs,a.updated_at`;
+export function visibleNodes(authorizedRoots:string){
+ return `WITH RECURSIVE roots AS (${authorizedRoots}), paths AS (${descendants('d.asset_id IN (SELECT asset FROM roots)')}),
  allowed AS (
-  SELECT 'a:'||asset AS key,roots.* FROM roots
+  SELECT 'a:'||asset AS key,asset,title,kind,mine,published,refs,updated_at FROM roots
   UNION ALL SELECT 'd:'||d.id,d.asset_id,d.title,'document',r.mine,r.published AND p.inherited,d.refs,d.updated_at
   FROM paths p JOIN roots r ON r.asset=p.asset_id JOIN asset_documents d ON p.id=d.id
   WHERE r.mine OR p.inherited

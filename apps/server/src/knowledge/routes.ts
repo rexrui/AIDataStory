@@ -78,7 +78,14 @@ export function knowledge(app:FastifyInstance,db:Db,context:Context,files?:Attac
   return lookup(db,actor.id,term(req));
  });
  app.get('/knowledge',async(_req,p)=>p.redirect('/workspace'));
- app.get('/knowledge/graph',async(req,p)=>p.redirect('/discover?view=relations'+(query(req).mine==='1'?'&scope=mine':'')));
+ app.get('/knowledge/graph',async(req,p)=>{
+  const raw=query(req),params=new URLSearchParams({view:'graph'});
+  for(const key of ['q','tag','topic','type','sort'])if(typeof raw[key]==='string')params.set(key,raw[key]);
+  if(raw.scope==='mine'||raw.mine==='1')params.set('scope','mine');
+  else if(raw.feed==='following')params.set('feed','following');
+  if(raw.deleted==='1')params.set('deleted','1');
+  return p.redirect('/discover?'+params);
+ });
  for(const route of ['/assets/:id/docs/:document','/workspace/:id/docs/new']){
   app.get(route,async(req,p)=>{
    const {actor,csrf}=await context(req),viewer=actor?.id??null;

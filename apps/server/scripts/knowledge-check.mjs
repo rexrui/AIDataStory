@@ -38,13 +38,15 @@ try{
     await page.evaluate(()=>window.scrollTo(0,0));
     await page.waitForTimeout(100);
     await auditContrast(page);
-    if(name==='network'){
-     const themed=await page.locator('.kb-map').evaluate(map=>getComputedStyle(map.querySelector('input')).backgroundColor===getComputedStyle(map).backgroundColor);
-     assert.ok(themed,'node search uses the graph panel theme');
+    if(name==='focus'){
+     const panel=await page.locator('#inspector').boundingBox(),sky=await page.locator('#universe').boundingBox();
+     assert.ok(width===1440?panel.x>=sky.x+sky.width-1:panel.y>=sky.y+sky.height-1,'keep stars clear of the panel');
+     if(width<768)assert.ok(sky.y<=325,'leave room for the focused sky and its connections');
+     assert.ok(panel.y+panel.height<=await page.evaluate(()=>innerHeight+1));
     }
     const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);
     assert.ok(overflow<=1,[name,width,theme,'overflow',overflow].join(' '));
-    if(evidence&&width!==320)await page.screenshot({path:join(evidence,name+'-'+width+'-'+(theme==='暗色'?'dark':'light')+'.png')});
+    if(evidence&&(width!==320||name==='focus'))await page.screenshot({path:join(evidence,name+'-'+width+'-'+(theme==='暗色'?'dark':'light')+'.png')});
    }
   }
   await page.setViewportSize({width:1440,height:930});
@@ -179,22 +181,91 @@ try{
  }
  assert.equal((await visitor.request.get(note)).status(),404);
  await visitor.close();
+ const lone=randomUUID();
+ await assetStore(db).create(owner,'skill',contentFrom('skill',{title:'相似工作流',topic:'office',body:'无引用',summary:'示例'}),'private',true,lone);
  await page.goto(origin+'/discover?view=relations&scope=mine');
- await page.locator('svg[data-network] g[aria-label="竞品分析工作流"]').click();
- const throughCenter=await page.locator('svg[data-network] line:not(.direct)').evaluateAll(lines=>lines.some(l=>{
-  const {clientWidth:w,clientHeight:h}=l.ownerSVGElement;
-  return Math.hypot(l.x1.baseVal.value+l.x2.baseVal.value-w,l.y1.baseVal.value+l.y2.baseVal.value-h)<24;
- }));
- assert.ok(!throughCenter,'a relationship between the two other nodes must not cross the selected node');
+ await page.locator('#discovery[data-ready=true]').waitFor();
+ assert.equal(await page.locator('#relations-view').count(),0);
+ assert.equal(new URL(page.url()).searchParams.get('view'),'graph');
+ const inspector=page.locator('#inspector'),sky=page.locator('#universe');
+ const star=key=>page.locator('[data-star="'+key+'"]');
+ const neighbor=key=>inspector.locator('[data-neighbor="'+key+'"]');
+ await btn('放大星图').click();
+ await page.waitForFunction(()=>document.querySelector('#zoom-value').value==='125%');
+ await star(id).press('Enter');
+ await neighbor(target).waitFor();
+ assert.equal(await sky.getAttribute('data-rotating'),'false');
+ // Every line must touch the selected asset. Both directions collapse into one
+ // star; a similar asset is a recommendation only, never another connection.
+ assert.equal(await sky.getAttribute('data-neighbors'),'1');
+ assert.equal(await neighbor(target).count(),1);
+ assert.match(await inspector.innerText(),/调用/);
+ assert.match(await inspector.innerText(),/相似工作流/);
+ assert.ok((await inspector.getByRole('link',{name:'第一轮访谈记录'}).first().getAttribute('href')).includes(privateId));
  await help.focus();
  await page.locator('[role=tooltip]',{hasText:'A 运行时执行 B'}).waitFor();
  await page.keyboard.press('Escape');
- await check('network');
+ await guide.waitFor({state:'hidden'});assert.ok(await inspector.isVisible());
+ await check('focus');
+ await page.setViewportSize({width:390,height:840});
+ await help.tap();
+ await guide.waitFor();
+ assert.ok(await guide.evaluate(el=>{
+  const {left,top,width}=el.getBoundingClientRect();
+  return el.contains(document.elementFromPoint(left+width/2,top+10));
+ }),'guide must not be clipped by the bottom sheet');
+ await page.keyboard.press('Escape');
+ await page.locator('.focus-stars button').tap();
+ await neighbor(id).waitFor();
+ await btn('上一步').tap();
+ await neighbor(target).waitFor();
+ await btn('全景').tap();
+ await inspector.waitFor({state:'hidden'});
+ assert.equal(await sky.getAttribute('data-rotating'),'false');
+ assert.equal(await page.locator('#zoom-value').evaluate(el=>el.value),'125%');
+ await page.setViewportSize({width:1440,height:930});
+ await btn('继续旋转').click();
+ await page.route('**/discovery-focus/**',route=>route.fulfill({status:503}),{times:1});
+ await star(lone).press('Enter');
+ await btn('重试').click();
+ await inspector.getByText('暂无可见关联').waitFor();
+ await page.keyboard.press('Escape');
+ assert.equal(await sky.getAttribute('data-rotating'),'true');
+ let release,started;
+ const block=new Promise(resolve=>{release=resolve;}),pending=new Promise(resolve=>{started=resolve;});
+ await page.route('**/discovery-focus/**',async route=>{
+  const response=await route.fetch();started();await block;await route.fulfill({response});
+ },{times:1});
+ await star(id).press('Enter');
+ await pending;
  await page.locator('#search-input').fill('原始证据');
  await page.locator('#search-input').press('Enter');
  await page.locator('#status',{hasText:'1 条'}).waitFor();
+ release();
+ await inspector.waitFor({state:'hidden'});
  await page.locator('#list-view').click();
  await page.locator('#asset-list',{hasText:'竞品分析工作流'}).waitFor();
+ await btn('在星图定位').click();
+ await inspector.getByText('暂无可见关联').waitFor();
+ assert.equal(new URL(page.url()).searchParams.get('q'),'原始证据');
+ await page.keyboard.press('Escape');
+ // One more page of real neighbors, including a cycle back through a
+ // document. No unrelated recommendation may count towards the page.
+ for(let i=0;i<12;i++){
+  const key=randomUUID();
+  await assetStore(db).create(owner,'skill',contentFrom('skill',{title:'关联示例 '+i,topic:'office',body:'说明',summary:'示例'}),'private',true,key);
+  await db.query("INSERT INTO asset_links(owner_id,src,dst,kind) VALUES($1,$2,$3,'ref')",[owner,'a:'+id,'a:'+key]);
+ }
+ await page.goto(origin+'/knowledge/graph?mine=1');
+ await star(id).press('Enter');
+ await btn('加载更多').click();
+ await page.waitForFunction(()=>document.querySelector('#universe').dataset.neighbors==='13');
+ assert.equal(await inspector.locator('[data-neighbor]').count(),13);
+ assert.equal(await btn('加载更多').count(),0);
+ await neighbor(target).click();
+ await neighbor(id).click();
+ await btn('加载更多').waitFor();
+ assert.equal(await inspector.getAttribute('data-asset'),id);
  await db.query(`WITH docs AS (
   INSERT INTO asset_documents(id,asset_id,title)
   SELECT gen_random_uuid(),$1,'分页目标'||i FROM generate_series(1,301) i RETURNING id

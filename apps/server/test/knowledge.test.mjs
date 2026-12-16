@@ -157,6 +157,72 @@ test('manual relationships are independent, opt-in and restricted to live endpoi
  await assetStore(db).removePublic(b.id,y.id,1,'delete','private');
  assert.equal((await graph(a)).edges.length,0);
 });
+test('focus folds authorized document sources, keeps both directions and never includes a self-loop or second hop',async t=>{
+ const {owner:a,other:b,guest,db}=await fixture(t);
+ const {id}=await a.asset('售后助手'),tool=(await b.asset('退款查询')).id,extra=(await b.asset('退款导出')).id;
+ const url='/discovery-focus/'+id;
+ const doc=await a.make(id,'操作指南','',{shared:'1',bodyHtml:'<a href="/assets/'+tool+'">查询</a><a href="/assets/'+id+'">本页</a>'});
+ const privateParent=await a.make(id,'仅内部');
+ const privateDoc=await a.make(id,'秘密文档',privateParent,{shared:'1',bodyHtml:'<a href="/assets/'+tool+'">查询</a>'});
+ assert.equal((await a.post(id,'link',{kind:'calls',to:'a:'+tool,shared:'1'})).statusCode,303);
+ assert.equal((await b.post(tool,'link',{kind:'depends',to:'a:'+id,shared:'1'})).statusCode,303);
+ assert.equal((await b.post(tool,'link',{kind:'ref',to:'a:'+extra,shared:'1'})).statusCode,303);
+ const response=await guest.get(url);
+ assert.equal(response.statusCode,200);
+ assert.ok(!response.body.includes(privateDoc)&&!response.body.includes('秘密文档'));
+ const {groups,similar}=response.json();
+ assert.deepEqual(groups.map(g=>g.id),[tool]);
+ assert.deepEqual(groups[0].edges.map(e=>e.direction+':'+e.kind).sort(),['in:depends','out:calls','out:inline']);
+ const edge=groups[0].edges.find(e=>e.kind==='inline');
+ assert.equal(edge.source,'操作指南');assert.equal(edge.href,docURL(id,doc));
+ assert.deepEqual(similar.map(g=>[g.id,g.reason]),[[extra,'同主题']]);
+ assert.ok((await a.get(url)).body.includes(privateDoc));
+ assert.deepEqual((await a.get(url+'?scope=mine')).json().groups,[]);
+ assert.equal((await guest.get(url+'?type=Tool')).statusCode,404);
+ assert.equal((await guest.get(url+'?q='+encodeURIComponent('秘密文档'))).statusCode,404);
+ assert.equal((await a.post(id,'save',{document:doc,version:'1',title:'不再共享'})).statusCode,303);
+ assert.ok(!(await guest.get(url)).body.includes(doc));
+ await assetStore(db).removePublic(b.id,tool,1,'withdraw','private');
+ const revoked=await guest.get(url);
+ assert.deepEqual(revoked.json().groups,[]);
+ assert.ok(!revoked.body.includes(tool)&&!revoked.body.includes('退款查询'));
+ assert.equal((await guest.get('/discovery-focus/'+tool)).statusCode,404);
+});
+test('focus applies full discovery filters before independently paging neighbors beyond 300 assets',async t=>{
+ const {owner:a,guest,db}=await fixture(t);
+ const {id}=await a.asset('A 目标'),far=(await a.asset('Z 目标')).id,near=(await a.asset('B 目标')).id,other=(await a.asset('C 排除')).id;
+ for(const to of [far,near,other])assert.equal((await a.post(id,'link',{kind:'depends',to:'a:'+to,shared:'1'})).statusCode,303);
+ await db.query(`WITH fill AS (
+  INSERT INTO assets(id,owner_id,type,working_revision_id,published_revision_id,working_status)
+  SELECT gen_random_uuid(),$1,'skill',rev,rev,'private' FROM (SELECT gen_random_uuid() rev FROM generate_series(1,300)) f
+  RETURNING id,working_revision_id
+ ) INSERT INTO asset_revisions(id,asset_id,content)
+ SELECT working_revision_id,id,'{"title":"M 目标","topic":"office","tags":""}'::jsonb FROM fill`,[a.id]);
+ const query='?sort=title&type=Skill&q='+encodeURIComponent('目标');
+ const list=(await guest.get('/discovery-data'+query)).json();
+ assert.equal(list.items.length,300);assert.ok(!list.items.some(x=>x.id===far));
+ const url='/discovery-focus/'+id+query+'&limit=1';
+ const first=await guest.get(url);
+ assert.equal(first.statusCode,200);
+ const {groups,next_cursor}=first.json();
+ assert.equal(groups.length,1);assert.ok(next_cursor);
+ const second=(await guest.get(url+'&cursor='+encodeURIComponent(next_cursor))).json();
+ assert.equal(second.next_cursor,null);
+ assert.deepEqual([...groups,...second.groups].map(g=>g.id).sort(),[near,far].sort());
+ assert.equal((await guest.get(url+'&cursor=not-valid')).statusCode,400);
+ assert.equal((await guest.get(url+'&tag=no-match')).statusCode,404);
+});
+test('old graph addresses retain search and scope without preloading the network',async t=>{
+ const {owner:a}=await fixture(t);
+ await a.asset('ABC');
+ const old=await a.get('/knowledge/graph?mine=1&q=ABC&type=Skill&tag=abc');
+ const dest=new URL(old.headers.location,origin);
+ assert.equal(dest.pathname,'/discover');
+ assert.deepEqual(Object.fromEntries(dest.searchParams),{view:'graph',scope:'mine',q:'ABC',type:'Skill',tag:'abc'});
+ const html=await a.get('/discover?view=relations&scope=mine&q=ABC');
+ assert.equal(html.statusCode,200);
+ assert.doesNotMatch(html.body,/relations-(view|panel)|"network":/);
+});
 test('copied owner URLs, aliases and literal Markdown cannot publish private references',async t=>{
  const {owner:a,guest,other:b,db}=await fixture(t);
  const {id}=await a.asset('未公开目标',false);

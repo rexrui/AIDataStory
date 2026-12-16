@@ -1,6 +1,6 @@
 import {hydrate as resolveRefs,normalizeRefs,prepareBody,referenceLimit} from './knowledge/store.js';
 import {picker} from './knowledge/views.js';
-import {network} from './knowledge/network.js';
+import {focus,network} from './knowledge/network.js';
 import {knowledge,connections} from './knowledge/routes.js';
 import {cleanUploads,documents,draftFor,draftToken,draftLinks,resolveFiles,attached,sendImage,historical,historyView} from './assets/documents.js';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
@@ -19,7 +19,7 @@ import { fileList,contentFrom, field as assetField, isType, uuid, validate, type
 import { attachmentFor, locateAttachment, diskAttachments, parseAssetForm, type AttachmentStorage } from './assets/files.js';
 import { assetDetail, assetList, assetPreview, editor } from './assets/views.js';
 import { prototypeDiscovery, discoveryData, registerPrototypeAssets } from './assets/prototype.js';
-import { BadQuery, changeTopic, choices, discover, filters, readTopics } from './discovery/store.js';
+import { BadQuery, changeTopic, choices, discover, filters, readTopics, type Access } from './discovery/store.js';
 import { topicManager } from './discovery/topic-views.js';
 import { community } from './community/routes.js';
 import { machine, machineError } from './machine/routes.js';
@@ -97,22 +97,37 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   });
   app.get('/galaxy.js',async(_req,reply)=>marketingDir?reply.type('text/javascript').send(await readFile(join(marketingDir,'galaxy.js'))):reply.code(404).send());
   registerPrototypeAssets(app);
-  async function discoveryResult(req:FastifyRequest,actor:Awaited<ReturnType<typeof store.actor>>){
+  async function discoveryQuery(req:FastifyRequest,actor:Awaited<ReturnType<typeof store.actor>>,focused=false){
     const raw=req.query as Record<string,string>, all=await readTopics(db);
     const mine=raw.scope==='mine',following=raw.feed==='following',mixed=!!actor&&!following;
     if(mixed)all.push({id:'__unassigned',name:'未分类',slot:20});
     const [label,sub='']=(typeof raw.type==='string'?raw.type:'').split(':');
     const type=({'Prompt':'prompt','Skill':'skill','Tool':'tool','Agent':'agent','AI App':'ai_app'} as Record<string,string>)[label]??'';
     const subtype=({'MCP Server':'mcp_server',API:'api',CLI:'cli','插件':'plugin','其他':'other'} as Record<string,string>)[sub]??'';
-    const f=filters({q:raw.q,type,subtype,tag:raw.tag,topic_id:all.find(t=>t.name===raw.topic)?.id,sort:raw.sort==='title'?'title':raw.sort==='updated'?'updated':'recommended',cursor:raw.cursor},300,300);
+    const f=filters({q:raw.q,type,subtype,tag:raw.tag,topic_id:all.find(t=>t.name===raw.topic)?.id,sort:raw.sort==='title'?'title':raw.sort==='updated'?'updated':'recommended',cursor:raw.cursor,limit:focused?raw.limit:undefined},focused?50:300,focused?12:300);
     if(following&&!actor||mine&&(!mixed||following))throw new BadQuery();
     const canRecover=mixed&&actor?.role==='admin',onlyDeleted=canRecover&&raw.deleted==='1';
-    const found=await discover(db,f,{mine,viewer:mixed?actor?.id:undefined,following:following?actor?.id:undefined,interests:actor?.interests,deleted:canRecover?(onlyDeleted?'only':'include'):undefined},postOrigins);
-    const graph=raw.view==='relations'?await network(db,mixed?actor!.id:null,{assets:found.items.map(item=>item.id)}):undefined;
-    return {...found,topics:all,mixed,canRecover,onlyDeleted,mine,network:graph};
+    const access:Access={mine,viewer:mixed?actor?.id:undefined,following:following?actor?.id:undefined,interests:actor?.interests,deleted:canRecover?(onlyDeleted?'only':'include'):undefined};
+    return {f,access,topics:all,mixed,canRecover,onlyDeleted,mine};
   }
+  async function discoveryResult(req:FastifyRequest,actor:Awaited<ReturnType<typeof store.actor>>){
+    const {f,access,...meta}=await discoveryQuery(req,actor);
+    return {...await discover(db,f,access,postOrigins),...meta};
+  }
+  app.get('/discovery-focus/:id',async(req,reply)=>{
+    const {id}=req.params as {id:string};
+    try{
+      const {f,access}=await discoveryQuery(req,(await context(req)).actor,true);
+      const result=uuid.test(id)&&await focus(db,id,f,access,postOrigins);
+      return result||reply.code(404).send({error:'NOT_FOUND'});
+    }catch(error){if(error instanceof BadQuery)return reply.code(400).send({error:'INVALID_QUERY'});throw error;}
+  });
   app.get('/discovery-data',async(req,reply)=>{
-    try{const found=await discoveryResult(req,(await context(req)).actor);return {...found,items:discoveryData(found.items)};}
+    try{
+      const {actor}=await context(req),found=await discoveryResult(req,actor);
+      const graph=(req.query as {view?:string}).view==='relations'?await network(db,found.mixed?actor!.id:null,{assets:found.items.map(item=>item.id)}):undefined;
+      return {...found,items:discoveryData(found.items),network:graph};
+    }
     catch(error){if(error instanceof BadQuery)return reply.code(400).send({error:'INVALID_QUERY'});throw error;}
   });
   app.get('/discover',async(req,reply)=>{
@@ -125,7 +140,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const fallback=`<ul class="asset-list">${found.items.map(a=>`<li><a href="${a.mine||a.visibility==='deleted'?'/workspace/':'/assets/'}${a.id}${a.visibility==='deleted'?'?read=1':''}">${esc(a.content.title||'未命名资产')}</a>${a.visibility==='deleted'?' · 已删除':''}</li>`).join('')}</ul>`;
     const restored=(req.query as {restored?:string}).restored;
     const notice=found.canRecover&&['draft','private','public'].includes(restored??'')?`<p class="atlas-recovery-notice" role="status">资产已恢复为${restored==='public'?'公开':restored==='private'?'私有':'草稿'}，原所有者不变。</p>`:'';
-    const markup=(await prototypeDiscovery(discoveryData(found.items),found.mixed?fallback:assetList(rows,false),found.topics,found.total,found.next_cursor,found.mixed,found.canRecover,found.onlyDeleted,found.network)).replace('<div class="contextbar">',tabs+notice+'<div class="contextbar">');
+    const markup=(await prototypeDiscovery(discoveryData(found.items),found.mixed?fallback:assetList(rows,false),found.topics,found.total,found.next_cursor,found.mixed,found.canRecover,found.onlyDeleted)).replace('<div class="contextbar">',tabs+notice+'<div class="contextbar">');
     return send(reply,page('发现',markup,actor,csrf,'<script type="module" src="/product-discovery.mjs"></script>','discovery'));
   });
   for(const kind of ['register','login'] as const) {

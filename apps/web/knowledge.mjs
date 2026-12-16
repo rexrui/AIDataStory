@@ -4,17 +4,25 @@ const guide={
  derived:['衍生','A 在 B 的基础上改写'],alternative:['替代','A 可代替 B 使用'],
  collaborates:['协作','A 与 B 配合完成任务']
 };
-const labels=Object.fromEntries(Object.entries(guide).map(([k,[name]])=>[k,name]));
+export const labels=Object.fromEntries(Object.entries(guide).map(([k,[name]])=>[k,name]));
 labels.inline='正文引用';
 
 function setupHelp(){
  const button=document.querySelector('[data-relation-help]');
  if(!button)return;
  const tip=document.getElementById(button.getAttribute('aria-controls'));
+ // The inspector is independently scrollable. Float its shared guide in
+ // the top layer so the bottom sheet cannot clip it on a phone.
+ const inspector=button.closest('#inspector');
+ if(inspector)tip.popover='manual';
  const place=()=>{
-  const {top,bottom}=button.closest('header').getBoundingClientRect();
+  const {top,bottom,right}=button.closest('header').getBoundingClientRect();
   const below=innerHeight-bottom,above=below<tip.scrollHeight+10&&top>below;
-  tip.classList.toggle('above',above);
+  if(inspector){
+   tip.style.left=Math.max(8,right-tip.offsetWidth)+'px';
+   tip.style.top=above?'auto':bottom+'px';
+   tip.style.bottom=above?innerHeight-top+'px':'auto';
+  }else tip.classList.toggle('above',above);
   tip.style.maxHeight=Math.max(0,(above?top:below)-8)+'px';
  };
  let timer;
@@ -22,12 +30,16 @@ function setupHelp(){
   clearTimeout(timer);
   tip.hidden=!open;button.setAttribute('aria-expanded',String(open));
   if(open){
+   if(inspector&&!tip.matches(':popover-open'))tip.showPopover();
    place();
    window.addEventListener('resize',place);
    window.addEventListener('scroll',place);
+   inspector?.addEventListener('scroll',place);
   }else{
+   if(inspector&&tip.matches(':popover-open'))tip.hidePopover();
    window.removeEventListener('resize',place);
    window.removeEventListener('scroll',place);
+   inspector?.removeEventListener('scroll',place);
   }
  };
  const heading=document.createElement('strong');heading.textContent='方向：当前内容 A → 目标 B';
@@ -173,99 +185,3 @@ if(form)document.addEventListener('submit',async e=>{
  }catch{status.textContent='保存结果未确认，请检查网络及文档版本。';}
  finally{button.disabled=false;}
 });
-
-let observer;
-export function drawRelations({nodes,edges,truncated}){
- observer?.disconnect();
- const svg=document.querySelector('[data-network]'),aside=document.querySelector('[data-node]');
- svg.replaceChildren();aside.replaceChildren();
- const kinds={agent:'Agent',tool:'Tool',skill:'Skill',prompt:'Prompt',ai_app:'AI App',document:'子文档'};
- for(const n of nodes)n.label=kinds[n.kind];
- const byKey=new Map(nodes.map(n=>[n.key,n]));
- const counts=new Map();
- for(const {src,dst} of edges)for(const key of [src,dst])counts.set(key,(counts.get(key)||0)+1);
- nodes.sort((a,b)=>(counts.get(b.key)||0)-(counts.get(a.key)||0));
- const el=(tag,text)=>{const x=document.createElement(tag);x.textContent=text;return x;};
- const shape=(tag,props,parent=svg)=>{
-  const x=document.createElementNS(svg.namespaceURI,tag);
-  for(const [key,value] of Object.entries(props))x.setAttribute(key,value);
-  parent.append(x);return x;
- };
- const detail=el('section',''),search=el('input',''),list=el('div','');
- list.className='kb-index';
- search.type='search';search.placeholder='定位节点';search.setAttribute('aria-label','定位节点');
- let active=nodes[0];
- const choice=(node,text)=>{
-  const b=el('button',text);b.onclick=()=>select(node);
-  b.setAttribute('aria-pressed',String(node===active));return b;
- };
- function index(){
-  list.replaceChildren(...nodes.filter(n=>n.title.toLowerCase().includes(search.value.trim().toLowerCase()))
-   .map(n=>choice(n,n.title)));
- }
- function select(node){
-  active=node;
-  const link=el('a','打开'+node.label+' ↗');
-  link.href=node.href;link.className='kb-primary';
-  const connections=edges.filter(e=>e.src===node.key||e.dst===node.key);
-  detail.replaceChildren(el('small',node.label+' / '+connections.length+' 条关系'),el('h1',node.title),link);
-  const adjacent=el('div','');adjacent.className='kb-neighbors';
-  for(const edge of connections){
-   const out=edge.src===node.key,other=byKey.get(out?edge.dst:edge.src);
-   adjacent.append(choice(other,(out?'→ ':'← ')+labels[edge.kind]+' · '+other.title));
-  }
-  if(!connections.length)adjacent.append(el('p','此节点尚未建立关系。'));
-  detail.append(adjacent);index();draw();
- }
- function draw(){
-  const w=svg.clientWidth,h=svg.clientHeight,x=w/2,y=h/2;
-  const related=new Set(edges.filter(e=>[e.src,e.dst].includes(active.key)).map(e=>e.src===active.key?e.dst:e.src));
-  const compact=w<600,cap=compact?20:68;
-  const ordered=nodes.filter(n=>n!==active).sort((a,b)=>Number(related.has(b.key))-Number(related.has(a.key))).slice(0,cap);
-  const points=new Map([[active.key,{x,y}]]);
-  svg.replaceChildren();
-  const limit=Math.min(compact?5:8,ordered.length);
-  const dx=Math.max(w*.31,w/2-94),dy=h*.37;
-  const rings=ordered.length>limit?[.6,1]:[.88];
-  for(const r of rings)shape('ellipse',{cx:x,cy:y,rx:dx*r,ry:dy*r,class:'kb-orbit'});
-  ordered.forEach((n,i)=>{
-   const first=i<limit;
-   // With only two satellites a diameter would draw their edge straight
-   // through the selected node. Offset them into a triangle instead.
-   const angle=ordered.length===2?(i?5:1)*Math.PI/6:
-    2*Math.PI*(first?i/limit:(i-limit)/(ordered.length-limit))-(first?Math.PI/2:1.28);
-   const radius=first?rings[0]:1;
-   points.set(n.key,{x:x+dx*radius*Math.cos(angle),y:y+dy*radius*Math.sin(angle)});
-  });
-  for(const edge of edges){
-   const a=points.get(edge.src),b=points.get(edge.dst);
-   if(a&&b)shape('line',{x1:a.x,y1:a.y,x2:b.x,y2:b.y,class:([edge.src,edge.dst].includes(active.key)?'direct ':'')+edge.kind});
-  }
-  const boxes=[];
-  for(const [key,p] of points){
-   const n=byKey.get(key),main=n===active,near=related.has(key),r=main?12:near?7:5;
-   const g=shape('g',{transform:'translate('+p.x+' '+p.y+')',role:'button',tabindex:'0','aria-label':n.title,class:main?'center':near?'near':'outer'});
-   shape('title',{},g).textContent=n.label+' · '+n.title;
-   shape('circle',{r:Math.max(16,r*2),class:'halo'},g);
-   shape('circle',{r},g);
-   const max=compact?7:14;
-   const label=shape('text',{y:r+22,'text-anchor':'middle'},g);
-   label.textContent=n.title.length>max?n.title.slice(0,max)+'…':n.title;
-   const half=label.getComputedTextLength()/2+5;
-   const cx=Math.min(w-half,Math.max(p.x,half)),cy=p.y+r+18;
-   label.setAttribute('x',cx-p.x);
-   if(boxes.some(b=>Math.abs(b.cx-cx)<b.half+half&&Math.abs(b.cy-cy)<22))label.remove();
-   else boxes.push({cx,cy,half});
-   g.onclick=()=>select(n);
-   g.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();select(n);svg.querySelector('.center').focus();}};
-  }
- }
- if(active){
-  aside.append(detail,search,list);search.oninput=index;
-  document.querySelector('[data-graph-status]').textContent='选择节点查看关系 · 虚线表示包含'+(truncated?' · 仅展示前 300 条关系':'');
-  select(active);
-  observer=new ResizeObserver(draw);observer.observe(svg);
- }else{
-  document.querySelector('[data-graph-status]').textContent='当前筛选下没有可见节点。';
- }
-}

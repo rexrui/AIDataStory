@@ -6,7 +6,7 @@ import {docURL} from './search.js';
 import type {Network} from './network.js';
 
 export const picker=`<dialog class="kb-picker" aria-label="选择引用"><header><strong>选择文档或资产</strong><button type="button" aria-label="关闭选择" data-close>×</button></header><input type="search" aria-label="查找引用" placeholder="按名称查找" maxlength="120"><div data-options></div></dialog>`;
-const help=`<button type="button" data-relation-help aria-label="查看关系含义与方向" aria-expanded="false" aria-controls="relation-guide">?</button><div hidden id="relation-guide" role="tooltip"></div>`;
+export const help=`<button type="button" data-relation-help aria-label="查看关系含义与方向" aria-expanded="false" aria-controls="relation-guide">?</button><div hidden id="relation-guide" role="tooltip"></div>`;
 const options=Object.entries(labels).map(([k,v])=>`<option value="${k}">${v}</option>`).join('');
 const hidden=(f:Record<string,string>)=>Object.entries(f).map(([k,v])=>`<input type="hidden" name="${k}" value="${esc(v)}">`).join('');
 const endpoint=(id:string)=>'/workspace/'+id+'/knowledge';
@@ -41,7 +41,6 @@ export function panel(id:string,rows:Entry[],net:Network,csrf:string,doc='',file
  ${lines||csrf?`<section><header><h2>关系与反向链接</h2>${help}</header>${pages}${manual?.edges.map(line).join('')||''}${net.truncated?'<small>'+(manual?'正文引用及反向链接':'关系')+'仅展示前 300 条</small>':''}${lines}${add}</section>`:''}
  ${indexing}<span data-knowledge-state role="status"></span></div>`;
 }
-export const chart=`<section id="relations-panel" class="kb-chart" hidden><header><div><strong>关系图谱</strong> ${help}</div><small data-graph-status></small></header><div class="kb-map"><svg data-network role="group" aria-label="资产关系图"></svg><aside data-node></aside></div></section>`;
 
 type DocumentBody={body:string;bodyHtml?:string};
 export function documentPage(id:string,rows:Entry[],csrf:string,assetTitle:string,editing:boolean,n?:Entry,data?:DocumentBody,parent=''){
