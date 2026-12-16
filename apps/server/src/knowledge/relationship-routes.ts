@@ -29,7 +29,12 @@ async function revoke(db:Db,{owner,asset}:Context,all:boolean){
  const where=' WHERE owner_id=$1'+(all?'':' AND asset_id=$2');
  await db.query('DELETE FROM relationship_previews'+where,args);
  await db.query("UPDATE relationship_jobs SET state='cancelled',lease_until=NULL"+where+" AND state IN ('queued','running')",args);
- if(all)await db.query("DELETE FROM relationship_suggestions WHERE owner_id=$1 AND state='pending'",args);
+ if(all){
+  await db.query(`UPDATE relationship_jobs j SET state='cancelled' WHERE owner_id=$1 AND state='done'
+   AND EXISTS (SELECT 1 FROM relationship_suggestions s WHERE s.owner_id=j.owner_id
+    AND s.asset_id=j.asset_id AND s.scope=j.scope AND s.state='pending')`,args);
+  await db.query("DELETE FROM relationship_suggestions WHERE owner_id=$1 AND state='pending'",args);
+ }
 }
 
 async function write(db:Db,ctx:Context,form:Form,configured:boolean){
@@ -65,7 +70,7 @@ async function write(db:Db,ctx:Context,form:Form,configured:boolean){
   const grant=await db.query(`DELETE FROM relationship_previews WHERE owner_id=$1 AND asset_id=$2 AND scope=$3
    AND token=$4 AND fingerprint=$5 AND expires>clock_timestamp() RETURNING token`,[owner,asset,scope,token,view.hash]);
   if(!grant.rows.length)return stale();
-  await enqueue(db,ctx,scope,view.revision,view.hash);
+  await enqueue(db,ctx,scope,{...view,automatic:false});
  }else return fail(400,'操作无效。');
  return {ok:true};
 }

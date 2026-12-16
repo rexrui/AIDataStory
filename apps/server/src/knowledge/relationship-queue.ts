@@ -7,14 +7,17 @@ import {fingerprint,material,projection,type Context} from './relationship-sourc
 // Serialize only short DB phases. A model request holds neither a connection
 // nor an advisory lock; revocation is always possible while it is running.
 export const exclusive=<T>(db:Db,fn:(tx:Db)=>Promise<T>)=>db.serialized?db.serialized('relationship-ai',fn):fn(db);
-export async function enqueue(db:Db,{owner,asset}:Context,scope:string,revision:string,hash:string,automatic=false){
+type Submission={revision:string;hash:string}&({automatic:true}|{automatic:false;resultHash:string});
+export async function enqueue(db:Db,{owner,asset}:Context,scope:string,submission:Submission){
+ const {revision,hash,automatic}=submission;
  await db.query(`INSERT INTO relationship_jobs AS j(owner_id,asset_id,scope,id,revision,fingerprint,automatic,state)
  VALUES($1,$2,$3,$4,$5,$6,$7,'queued') ON CONFLICT(owner_id,asset_id,scope) DO UPDATE SET
  id=excluded.id,revision=excluded.revision,fingerprint=excluded.fingerprint,automatic=excluded.automatic,
  state='queued',queued_at=now(),lease_until=NULL
- WHERE j.revision<>excluded.revision OR j.state IN ('cancelled','failed','skipped')
- OR (j.state='done' AND NOT excluded.automatic AND j.fingerprint<>excluded.fingerprint)`,
- [owner,asset,scope,randomUUID(),revision,hash,automatic]);
+ WHERE j.state IN ('cancelled','failed','skipped')
+ OR (j.revision<>excluded.revision AND (excluded.automatic OR j.state<>'done'))
+ OR (j.state='done' AND NOT excluded.automatic AND j.fingerprint<>$8)`,
+ [owner,asset,scope,randomUUID(),revision,hash,automatic,automatic?null:submission.resultHash]);
 }
 
 export async function published(db:Db,ctx:Context,previous?:string|null){
@@ -32,11 +35,11 @@ export async function published(db:Db,ctx:Context,previous?:string|null){
   if(row.prior&&material(row.prior)===hash){
    await tx.query(`UPDATE relationship_suggestions SET revision=$3 WHERE owner_id=$1 AND asset_id=$2 AND
     scope='public' AND state='pending' AND revision=$4`,[owner,asset,row.revision,previous]);
-   await tx.query(`UPDATE relationship_jobs SET revision=$3 WHERE owner_id=$1 AND asset_id=$2 AND automatic AND state='queued' AND fingerprint=$4`,
+   await tx.query(`UPDATE relationship_jobs SET revision=$3 WHERE owner_id=$1 AND asset_id=$2 AND automatic AND state IN ('queued','running') AND fingerprint=$4`,
     [owner,asset,row.revision,hash]);
    return;
   }
-  if(row.enabled)await enqueue(tx,ctx,'public',row.revision,hash,true);
+  if(row.enabled)await enqueue(tx,ctx,'public',{revision:row.revision,hash,automatic:true});
  });
 }
 
@@ -50,7 +53,8 @@ async function claim(db:Db){
 }
 async function current(db:Db,job:Job){
  const view=await projection(db,job,job.scope);
- if(!view||view.revision!==job.revision||!job.automatic&&view.hash!==job.fingerprint)return;
+ if(!view)return;
+ if(job.automatic?view.materialHash!==job.fingerprint:view.revision!==job.revision||view.hash!==job.fingerprint)return;
  const check=await db.query(`SELECT j.id FROM relationship_jobs j LEFT JOIN relationship_settings s ON s.owner_id=j.owner_id
   WHERE j.id=$1 AND j.state='running' AND j.lease_until>clock_timestamp() AND (NOT automatic OR s.enabled)`,[job.id]);
  if(check.rows.length)return view;
@@ -82,10 +86,11 @@ export async function processRelationshipJob(db:Db,options:RelationshipAI,origin
   const output=await request(options,view.input,shutdown);
   await exclusive(db,async tx=>{
    const fresh=await current(tx,job);
-   if(!fresh||fresh.hash!==view.hash)return finish(tx,job,'cancelled');
+   if(!fresh||fresh.resultHash!==view.resultHash)return finish(tx,job,'cancelled');
    const seen=new Set<number>();
    for(const p of output){
-    const pair=fresh.pairs[p.candidate-1];
+    // Validate the exact quote that was sent, not a reformatted equivalent.
+    const pair=view.pairs[p.candidate-1];
     if(!pair||pair.kind!==p.kind||pair.evidence!==p.evidence||seen.has(p.candidate))continue;
     const {target}=pair;
     await tx.query(`INSERT INTO relationship_suggestions AS s
@@ -94,11 +99,11 @@ export async function processRelationshipJob(db:Db,options:RelationshipAI,origin
      ON CONFLICT(owner_id,asset_id,target,kind,fingerprint) DO UPDATE
      SET id=excluded.id,revision=excluded.revision,target_revision=excluded.target_revision,scope=excluded.scope
      WHERE s.state='pending' AND (s.revision<>excluded.revision OR s.target_revision<>excluded.target_revision)`,
-    [randomUUID(),job.owner,job.asset,target.id,job.scope,job.revision,target.revision,p.kind,fingerprint(p.evidence)]);
+    [randomUUID(),job.owner,job.asset,target.id,job.scope,fresh.revision,target.revision,p.kind,fingerprint(p.evidence)]);
     seen.add(p.candidate);
     if(seen.size===3)break;
    }
-   await tx.query("UPDATE relationship_jobs SET fingerprint=$2 WHERE id=$1",[job.id,fresh.hash]);
+   await tx.query("UPDATE relationship_jobs SET fingerprint=$2,revision=$3 WHERE id=$1",[job.id,fresh.resultHash,fresh.revision]);
    return finish(tx,job,'done');
   });
  }catch{await finish(db,job,'failed');}

@@ -15,9 +15,15 @@ function safe(text:string){
  const plain=text.normalize('NFKC');
  return /^[\p{Script=Han}a-zA-Z0-9 ,。、《》“”‘’()「」『』·-]+$/u.test(plain)
   && !/(?:密钥|口令|密码|秘钥|令牌|密令|凭证|签名|邮箱|邮件|手机|电话|联系|微信|钉钉|地址|账号|帐号|密文|授权码|验证码|token|password|passwd|secret|bearer|credential|authorization|signature|api[ -]?key|private[ -]?key|access[ -]?key|cookie|https?|www|sk-|AKIA|ignore|忽略.*指令|系统提示)/i.test(plain)
-  && !/(?:\d.*){5}|[a-z0-9-]{16}/i.test(plain);
+  && !/(?:安全码|动态码|提取码|访问码|邀请码|飞书|企微|钉号|手机号|电邮|pin|otp|passcode|qq|wechat|lark|feishu|telegram|whatsapp|email|phone|contact)/i.test(plain.replace(/[ -]/g,''))
+  && (plain.match(/\d/g)?.length??0)<4 && !/[a-z0-9-]{16}/i.test(plain);
 }
-const sentences=(text:string)=>text.split(/[。！？；;\r\n]/u).map(x=>x.trim()).filter(x=>x.length>=3&&x.length<=160&&safe(x));
+const uncertain=/不|无须|无需|没有|未|禁止|别|避免|取消|拒绝|被|可能|计划|假设|示例|是否|能否|可否|如何|为何|怎么|如果|假如|若|建议|考虑|尝试|拟|请|\b(?:not|never|might|maybe|avoid|without|do not|if|no|by|can|could|would|should)\b/i;
+// Keep question marks so safe() rejects the question. Screen the entire
+// sentence before reducing it to its final, potentially relevant clause.
+const sentences=(text:string)=>text.split(/[。！；;\r\n]|(?<=[?？])/u).map(x=>x.trim())
+ .filter(x=>x.length>=3&&x.length<=160&&safe(x)&&!uncertain.test(x))
+ .map(x=>x.split(/[,，]/u).at(-1)!.trim()).filter(x=>x.length>=3);
 type Kind=keyof typeof labels;
 const cues:Record<Kind,RegExp>={
  ref:/(?:引用|参考|参见|提及|refer to|references?)$/i,
@@ -35,11 +41,12 @@ function relation(text:string,title:string):Kind|undefined{
  if(pos<=0||text.indexOf(title,pos+title.length)!==-1)return;
  const before=text.slice(0,pos).replace(/[\s「《“]+$/u,'');
  const after=text.slice(pos+title.length).replace(/^[\s」》”]+/u,'');
- if(/不|无须|无需|没有|未|禁止|别|避免|取消|拒绝|不能|被|可能|计划|假设|示例|是否|建议|考虑|尝试|拟|请|不要|\b(?:not|never|might|maybe|avoid|without|do not|if|no|by)\b/i.test(before))return;
- if(/^[A-Za-z0-9]/.test(after))return;
  for(const [kind,re] of Object.entries(cues)){
   if(!re.test(before))continue;
-  if(kind==='collaborates'&&/[与和]$/.test(before)&&!/^.{0,4}(?:协作|配合|合作)/u.test(after))continue;
+  // Chinese has no whitespace boundary: 退款查询器 is not 退款查询.
+  if(kind==='collaborates'&&/[与和]$/.test(before)){
+   if(!/^(?:共同|一起)?(?:协作|配合|合作)$/u.test(after))continue;
+  }else if(after)continue;
   return kind as Kind;
  }
 }
@@ -139,5 +146,11 @@ export async function projection(db:Db,ctx:Context,scope:string){
   excerpts:[...new Set(pairs.map(p=>p.evidence))],
   candidates:selected.map(({title,type,summary},i)=>({candidate:i+1,title,type,summary:summary&&summary.length<=100&&safe(summary)?summary:''}))
  };
- return {revision,input,pairs,hash:digest([revision,input,selected.map(t=>[t.id,t.revision])])};
+ // A one-time grant binds the exact revision and payload. Only public results
+ // can follow a format-only save, with the same ordered candidates and cues.
+ const hash=digest([revision,input,selected.map(t=>[t.id,t.revision])]);
+ const materialHash=scope==='public'?material(content):undefined;
+ const resultHash=materialHash?digest([materialHash,input.candidates,
+  pairs.map(p=>[p.target.id,p.target.revision,p.kind,fingerprint(p.evidence)])]):hash;
+ return {revision,input,pairs,hash,materialHash,resultHash};
 }

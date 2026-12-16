@@ -254,6 +254,38 @@ test('missing configuration does not block publishing or enable external request
  assert.equal((await call('enable')).statusCode,503);
 });
 
+test('short credentials, contacts and unrelated clauses are not sent in evidence or candidate summaries',async t=>{
+ const {b,ok,save,work,requests}=await fixture(t);
+ await b.make('发票查询','说明',true,{summary:'开票，PIN 1234'});
+ await b.make('订单查询','说明',true,{summary:'订单，飞书号 wangli'});
+ await ok('enable');
+ for(const body of ['调用退款查询，PIN 1234','调用退款查询，飞书号 wangli','ＰＩＮ １２３４ 调用退款查询','飞书号 wangli 调用退款查询']){
+  await save(body);await work();
+ }
+ await save('无关记录，调用发票查询。调用订单查询。');
+ await work();
+ assert.equal(requests.length,1);
+ assert.deepEqual(requests[0].excerpts.sort(),['调用发票查询','调用订单查询']);
+ assert.deepEqual(requests[0].candidates.map(c=>c.summary),['','']);
+});
+
+test('questions, negations and longer Chinese names do not establish calls',async t=>{
+ const {ok,save,work,requests,status,state}=await fixture(t);
+ await ok('enable');
+ state.model=input=>[{...valid,evidence:input.excerpts[0]}];
+ const invalid=['能否调用退款查询？','调用退款查询？','调用退款查询?','能否调用退款查询','调用退款查询吗',
+  '调用退款查询不可行','调用退款查询，已取消','调用退款查询器','调用退款查询系统','如果调用退款查询'];
+ const previews=[];
+ for(const body of invalid){
+  await save(body);await work();
+  if((await status()).pending.length)previews.push(body);
+ }
+ assert.deepEqual(previews,[]);
+ assert.equal(requests.length,0);
+ await save('受理退款时调用《退款查询》。');await work();
+ assert.equal((await status()).pending.length,1);
+});
+
 test('manually creating the proposed edge dismisses it even if later unlinked',async t=>{
  const {a,target,url,queue,work,status}=await fixture(t);
  await queue();await work();
@@ -273,6 +305,57 @@ test('a finished automatic job cannot be billed twice; pending evidence survives
  assert.equal(requests.length,1);
  await save(evidence+'。其他内容。','publish',{tags:'乙,甲'});
  assert.equal((await status()).pending.length,1);
+ await queue();await work();
+ assert.equal(requests.length,1,'format-only save must not invalidate completed analysis');
+ await save('受理退款时 调用 退款查询。其他内容。');
+ await queue();await work();
+ assert.equal(requests.length,1,'spacing alone is not new evidence');
+});
+
+test('format-only saves during automatic analysis use the latest equivalent evidence exactly once',async t=>{
+ const {ok,save,queue,work,state,requests,status}=await fixture(t);
+ const entered=Promise.withResolvers(),ready=Promise.withResolvers();
+ state.model=()=>{entered.resolve();return ready.promise;};
+ await ok('enable');
+ await save(evidence+'。其他内容。');
+ const task=work();await entered.promise;
+ const reformatted='受理退款时 调用 退款查询';
+ await save(reformatted+'。其他内容。');
+ ready.resolve([valid]);await task;
+ assert.equal((await status()).status,'done');
+ assert.deepEqual((await status()).pending.map(item=>item.evidence),[reformatted]);
+ await queue();await work();
+ assert.equal(requests.length,1);
+});
+
+test('format-only saves cannot mask a changed candidate during automatic analysis',async t=>{
+ const {b,db,target,ok,save,work,state,status}=await fixture(t);
+ const entered=Promise.withResolvers(),ready=Promise.withResolvers();
+ state.model=()=>{entered.resolve();return ready.promise;};
+ await ok('enable');
+ await save(evidence+'。其他内容。');
+ const task=work();await entered.promise;
+ await save(evidence+'。其他内容。','publish',{tags:'甲'});
+ await assetStore(db).update(b.id,target,1,contentFrom('skill',{title:'退款查询',topic:'office',summary:'说明',body:'新版说明'}),'private',true);
+ ready.resolve([valid]);await task;
+ assert.equal((await status()).status,'cancelled');
+ assert.equal((await db.query('SELECT * FROM relationship_suggestions')).rows.length,0);
+});
+
+test('disabling removes pending suggestions but fresh consent can reanalyze the same version',async t=>{
+ const {ok,call,queue,work,requests,status}=await fixture(t);
+ await ok('enable');await queue();await work();
+ const [first]=(await status()).pending;
+ const {token}=await ok('preview',{scope:'public'});
+ await ok('disable');await ok('enable');await work();
+ assert.deepEqual((await status()).pending,[]);
+ assert.equal(requests.length,1);
+ assert.equal((await call('analyze',{scope:'public',token,authorize:'1'})).statusCode,409);
+ await queue();await work();
+ assert.equal(requests.length,2);
+ const [second]=(await status()).pending;
+ assert.notEqual(second.id,first.id);
+ assert.equal(second.evidence,first.evidence);
 });
 
 test('ten public candidates, three results at most, no retries after an expired lease',async t=>{
