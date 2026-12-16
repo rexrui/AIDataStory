@@ -8,6 +8,7 @@ import { esc, page } from '../identity/views.js';
 import { field, uuid } from '../assets/model.js';
 import type { AttachmentStorage } from '../assets/files.js';
 import { BadQuery, discover, filters, readItem, type Item } from '../discovery/store.js';
+import { prepareBody } from '../knowledge/store.js';
 
 type Session={actor?:Profile;csrf:string};
 const csrfHTML=(v:string)=>`<input type="hidden" name="csrf" value="${esc(v)}">`;
@@ -24,7 +25,7 @@ export function manifest(a:Item,all=false,mine=false){
  const entries=keys.flatMap(k=>{const value=c[k as keyof typeof c];return typeof value==='string'&&value?[[k,value]]:[];});
  return {schema_version:1,asset_id:a.id,revision_id:a.revision,type:a.type,title:c.title,summary:c.summary,topic:a.topic_name??c.topic,tags:c.tags.split(/[,，、]/).map(t=>t.trim()).filter(Boolean),source:c.source,license:c.license,compatibility:'',updated_at:a.updated,payload:Object.fromEntries(entries),files:fileList(c).filter(f=>mine||f.access!=='private').slice(0,all?10:1).map(({id,name,size})=>({id,name,size})),links:[]};
 }
-export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>Promise<Session>,files?:AttachmentStorage){
+export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>Promise<Session>,files:AttachmentStorage|undefined,origins:ReadonlySet<string>){
  const buckets=new Map<string,{count:number;expires:number}>();
  function limit(key:string,max:number){
   const now=Date.now();if(buckets.size>=2048)for(const [k,v] of buckets)if(v.expires<=now)buckets.delete(k);
@@ -52,7 +53,7 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
  }
  app.get(listPath,async(req,reply)=>{
   const scope=await access(req,reply);if(!scope)return;
-  try{const result=await discover(db,filters(req.query),scope);return {items:result.items.map(a=>{const {payload,files,links,...summary}=manifest(a);return summary;}),total:result.total,next_cursor:result.next_cursor};}
+  try{const result=await discover(db,filters(req.query),scope,origins);return {items:result.items.map(a=>{const {payload,files,links,...summary}=manifest(a);return summary;}),total:result.total,next_cursor:result.next_cursor};}
   catch(error){if(error instanceof BadQuery)return machineError(req,reply,'INVALID_ARGUMENT');throw error;}
  });
  for(const route of [listPath+'/:id',revisionPath,revisionPath+'/files/:file'])app.get(route,async(req,reply)=>{
@@ -65,7 +66,8 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
     if(meta.access==='private'&&!scope.owner)return machineError(req,reply,'ASSET_NOT_FOUND');
     return files.download(reply,meta,()=>machineError(req,reply,'ASSET_NOT_FOUND'));
   }
-  return manifest(a,req.headers['x-ads-files']==='all',Boolean(scope.owner));
+  const {content}=prepareBody(a.content,origins);
+  return manifest({...a,content},req.headers['x-ads-files']==='all',Boolean(scope.owner));
  });
  app.get('/settings/tokens',async(req,reply)=>{
   const {actor,csrf}=await context(req);if(!actor)return reply.redirect('/login');

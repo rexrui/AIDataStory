@@ -1,5 +1,7 @@
 # Knowledge P3–P5 Implementation Plan
 
+> 历史发布记录。现行方案和升级步骤见[资产原生知识 P3～P5](2026-12-16-asset-knowledge.md)，勿将以下旧流程用于新版初始化。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 私有知识库、权限安全的关系和正文/附件搜索。

@@ -5,19 +5,33 @@ import TurndownService from 'turndown';
 const markdownLimit=40000,htmlLimit=120000;
 const lengthNotice='Markdown 长度最多 4 万字符，转换后的正文最多 12 万字符。';
 const idPattern=/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
-function safeLink(href,personal=false){
- if(personal&&/^\/knowledge\/(?:asset\/)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(href))return true;
+export function referencePath(href){
+ if(!href)return;
+ let path=href;
+ if(/^https?:\/\//i.test(href)){
+  if(!URL.canParse(href))return;
+  const url=new URL(href);
+  if(url.origin!==globalThis.location?.origin)return;
+  path=url.pathname;
+ }
+ const [base,scope,id,docs,doc,...rest]=path.split(/[?#]/,1)[0].replace(/\/$/,'').split('/');
+ if(base!==''||!['assets','workspace'].includes(scope)||!idPattern.test(id)||rest.length)return;
+ if(docs!==undefined&&(docs!=='docs'||!idPattern.test(doc)))return;
+ return ('/assets/'+id+(doc?'/docs/'+doc:'')).toLowerCase();
+}
+function safeLink(href){
+ if(referencePath(href))return true;
  try{
   const url=new URL(href);
   return ['https:','http:','mailto:'].includes(url.protocol)&&!url.username&&!url.password;
  }catch{return false;}
 }
-function rendererFor(personal){
+function rendererFor(){
 const md=new MarkdownIt({html:false});
-md.validateLink=href=>safeLink(href,personal)||/^#image-[a-f\d-]+$/i.test(href);
+md.validateLink=href=>safeLink(href)||/^#image-[a-f\d-]+$/i.test(href);
 md.renderer.rules.link_open=(tokens,i,options,env,renderer)=>{
  const token=tokens[i];
- if(!safeLink(token.attrGet('href'),personal))return '<a>';
+ if(!safeLink(token.attrGet('href')))return '<a>';
  token.attrSet('target','_blank');
  token.attrSet('rel','noopener noreferrer');
  return renderer.renderToken(tokens,i,options);
@@ -37,19 +51,44 @@ md.renderer.rules.image=(tokens,i,options,{images,preview,remaining})=>{
 };
 return md;
 }
-const assetMarkdown=rendererFor(false),noteMarkdown=rendererFor(true);
-export function toHTML(markdown,images,preview=false,personal=false){
- return (personal?noteMarkdown:assetMarkdown).render(markdown,{images,preview});
+const markdownRenderer=rendererFor();
+// Ask the Markdown parser whether a link inserted here really is a link.
+// An unfinished inline code span is still plain text until its closing ticks.
+function acceptsReference(value,end){
+ const before=value.slice(0,end-2);
+ if(before.endsWith('!'))return false;
+ let ticks=0;
+ for(const [run] of before.slice(before.lastIndexOf('\n\n')+1).matchAll(/(?<!\\)\x60+/g)){
+  if(!ticks)ticks=run.length;
+  else if(ticks===run.length)ticks=0;
+ }
+ if(ticks)return false;
+ const probe='/assets/'+crypto.randomUUID();
+ const tokens=markdownRenderer.parse(before+'[引用]('+probe+')'+value.slice(end),{});
+ return tokens.some(t=>t.children?.some(c=>c.type==='link_open'&&c.attrGet('href')===probe));
 }
-function prepareDraft(value,images,personal){
+function unsafeReference(token){
+ const raw=/(?:^|[^\w.])\/(?:assets|workspace)\/[\da-f-]{36}/i;
+ if(token.type==='inline')return token.children.some(unsafeReference);
+ if(token.type==='image'&&referencePath(token.attrGet('src')))return true;
+ const origin=globalThis.location?.origin;
+ return raw.test(origin?token.content.replaceAll(origin,''):token.content);
+}
+export function toHTML(markdown,images,preview=false){
+ return markdownRenderer.render(markdown,{images,preview});
+}
+function prepareDraft(value,images){
  if(value.length>markdownLimit)return;
  // Count actual image tokens: a reference inside a code block restores nothing.
  const remaining=new Map(Array.from(images,([ref,image])=>[ref,image.count]));
- const html=(personal?noteMarkdown:assetMarkdown).render(value,{images,remaining});
+ const env={images,remaining};
+ const tokens=markdownRenderer.parse(value,env);
+ if(tokens.some(unsafeReference))return {invalidReference:true};
+ const html=markdownRenderer.renderer.render(tokens,markdownRenderer.options,env);
  if(html.length<=htmlLimit)return {html,missing:remaining.size>0};
 }
 
-export function draftFromHTML(html,personal=false){
+export function draftFromHTML(html){
  const images=new Map();
  let lossy=false;
  const service=new TurndownService({
@@ -63,8 +102,12 @@ export function draftFromHTML(html,personal=false){
  service.escape=text=>escape(text).replace(/[&~<]/g,ch=>'\\'+ch);
  service.addRule('strike',{filter:['s','del'],replacement:text=>'~~'+text+'~~'});
  service.addRule('invalid-link',{
-  filter:node=>node.nodeName==='A'&&!safeLink(node.getAttribute('href'),personal),
+  filter:node=>node.nodeName==='A'&&!safeLink(node.getAttribute('href')),
   replacement(text){lossy=true;return text;}
+ });
+ service.addRule('asset-reference',{
+  filter:node=>node.nodeName==='A'&&!!referencePath(node.getAttribute('href')),
+  replacement:(text,node)=>'['+text+']('+referencePath(node.getAttribute('href'))+')'
  });
  service.addRule('image',{filter:'img',replacement(_,node){
   const id=node.getAttribute('data-file'),size=node.getAttribute('data-size')||'100';
@@ -103,11 +146,20 @@ export function mountMarkdown({editor,toolbar,form,button}){
  document.body.append(dialog);
  const source=dialog.querySelector('textarea'),preview=dialog.querySelector('article'),notice=dialog.querySelector('p');
  source.maxLength=markdownLimit;
+ source.oninput=()=>{
+  const end=source.selectionStart;
+  if(source.value.slice(end-2,end)!=='[['||!acceptsReference(source.value,end))return;
+  document.dispatchEvent(new CustomEvent('knowledge-pick',{detail:hit=>{
+   const title=hit.title.replace(/[\\[\]_*\x60~<>]/g,ch=>'\\'+ch);
+   source.setRangeText('['+title+']('+hit.href+')',end-2,end,'end');
+   source.focus();
+  }}));
+ };
  let draft;
  const switchView=editing=>{
   source.hidden=!editing;preview.hidden=editing;
   toggle.textContent=editing?'预览':'编辑';toggle.setAttribute('aria-label',toggle.textContent);
-  if(!editing)preview.innerHTML=toHTML(source.value,draft.images,true,personal);
+  if(!editing)preview.innerHTML=toHTML(source.value,draft.images,true);
   else source.focus();
  };
  const toggle=button('预览','预览',()=>switchView(source.hidden));
@@ -124,7 +176,7 @@ export function mountMarkdown({editor,toolbar,form,button}){
   try{
    const value=await f.text();
    if(value.includes('\0'))throw Error();
-   if(!prepareDraft(value,draft.images,personal)){notice.textContent=lengthNotice;return;}
+   if(!prepareDraft(value,draft.images)){notice.textContent=lengthNotice;return;}
    if(source.value!==draft.markdown&&!confirm('替换窗口中的 Markdown？'))return;
    source.value=value;switchView(true);note();
   }catch{notice.textContent='请检查文件编码与长度。';}
@@ -140,8 +192,9 @@ export function mountMarkdown({editor,toolbar,form,button}){
   setTimeout(()=>URL.revokeObjectURL(a.href),1000);
  }),button('应用到正文','应用到正文',()=>{
   if(source.value!==draft.markdown){
-   const result=prepareDraft(source.value,draft.images,personal);
+   const result=prepareDraft(source.value,draft.images);
    if(!result){notice.textContent=lengthNotice;return;}
+   if(result.invalidReference){notice.textContent='引用不能作为代码、图片或纯文本应用，请恢复链接或移除引用。';return;}
    const warning=(result.missing?'原有图片引用缺失或无效，应用后会丢失图片。':'')+(draft.lossy?'部分原有格式会改变。':'');
    if(warning&&!confirm(warning+'仍要应用？'))return;
    editor.commands.setContent(result.html);
@@ -149,7 +202,7 @@ export function mountMarkdown({editor,toolbar,form,button}){
   dialog.close();editor.commands.focus();
  }));
  const open=button('Markdown','Markdown',()=>{
-  draft=draftFromHTML(editor.getHTML(),personal);
+  draft=draftFromHTML(editor.getHTML());
   source.value=draft.markdown;note();dialog.showModal();switchView(true);
  });
  toolbar.insertBefore(open,toolbar.children[1]);

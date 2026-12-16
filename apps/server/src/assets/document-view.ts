@@ -3,7 +3,7 @@ import type {Asset} from './store.js';
 import {esc} from '../identity/views.js';
 import {renderBody} from './rich-content.js';
 
-export function documentDetail(type:AssetType,c:Content,fileUrl:string|undefined,a:Asset|undefined,back:string,topic:string,previewId?:string){
+export function documentDetail(type:AssetType,c:Content,fileUrl:string|undefined,a:Asset|undefined,back:string,topic:string,previewId?:string,knowledge=''){
  const metadata:Array<[string,string]>=[['目标',c.goal],['适用人群',c.audience],['工作流程',c.workflow],['能力边界',c.bounds],['工具类型',Object.hasOwn(subtypes,c.subtype)?subtypes[c.subtype as keyof typeof subtypes]:''],['权限说明',c.permissions],['依赖',c.dependencies],['风险提示',c.risks]];
  const details=metadata.filter(([,v])=>v);
  const list=fileList(c),file=list[0];
@@ -41,6 +41,7 @@ export function documentDetail(type:AssetType,c:Content,fileUrl:string|undefined
    ${hasBody?'<a href="#document-body">资产正文</a>':''}
    ${details.map(([name],i)=>`<a href="#document-section-${i}">${esc(name)}</a>`).join('')}
    ${file?'<a href="#document-attachment">附件与材料</a>':''}
+   ${knowledge?'<a href="#asset-knowledge">子文档与关系</a>':''}
    ${properties?'<a href="#document-properties">标签与来源</a>':''}
   </nav></aside>
   <div class="document-paper">
@@ -59,6 +60,7 @@ export function documentDetail(type:AssetType,c:Content,fileUrl:string|undefined
    ${hasBody?`<section id="document-body" class="document-section"><div class="document-prose" data-document-body>${body}</div></section>`:!details.length&&!file&&!link?'<p class="document-empty">还没有正文。</p>':''}
    ${details.map(([name,value],i)=>`<section id="document-section-${i}" class="document-section"><h2>${esc(name)}</h2><div class="document-text">${esc(value)}</div></section>`).join('')}
    ${attachment}
+   ${knowledge}
    ${properties?`<section id="document-properties" class="document-section document-properties"><h2>标签与来源</h2><div class="document-tags">${tags.map(t=>`<span>${esc(t)}</span>`).join('')}</div>${c.source?`<p>来源　${source}</p>`:''}</section>`:''}
   </div>
  </div></article><script type="module" src="/document-reader.mjs"></script>`;

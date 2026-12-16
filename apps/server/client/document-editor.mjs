@@ -1,6 +1,8 @@
-import {mountMarkdown} from './markdown-desk.mjs';
+import {mountMarkdown,referencePath} from './markdown-desk.mjs';
 import {documentImage,mountTools} from './document-tools.mjs';
 import {Editor} from '@tiptap/core';
+import {Plugin} from '@tiptap/pm/state';
+import {AddMarkStep,RemoveMarkStep} from '@tiptap/pm/transform';
 import StarterKit from '@tiptap/starter-kit';
 import {TableKit} from '@tiptap/extension-table';
 import Placeholder from '@tiptap/extension-placeholder';
@@ -12,7 +14,23 @@ const button=(label,text,fn)=>{const b=document.createElement('button');b.type='
 let editor,source,htmlInput,plainMode=false,internal=false,dirty=false;
 const note=form?.hasAttribute('data-note');
 const save=form?.querySelector('.kb-primary')||form?.querySelector('button[name=action][value=save]')||document.querySelector('button[form="studio-edit"][value=save],button[form="studio-edit"][value=restore]');
-const state=form?.querySelector('[data-note-state]')||document.createElement('span');state.className='document-save-state';state.setAttribute('role','status');state.textContent=note?'仅自己可见 · 手动保存':'未修改';
+const state=form?.querySelector('[data-note-state]')||document.createElement('span');state.className='document-save-state';state.setAttribute('role','status');state.textContent=note?'手动保存':'未修改';
+// Code blocks strip marks; inline code and replacement links exclude them.
+// Reject the entire formatting transaction (toolbar, input rule or shortcut).
+// Deleting/replacing the text itself is still an ordinary edit.
+function protectsReferences(tr){
+ const destructive=tr.steps.some((step,i)=>{
+  if(step instanceof RemoveMarkStep)return step.mark.type.name==='link'&&referencePath(step.mark.attrs.href);
+  if(!(step instanceof AddMarkStep)||!step.mark.type.excludes(tr.doc.type.schema.marks.link))return false;
+  let strips=false;
+  tr.docs[i].nodesBetween(step.from,step.to,node=>{
+   if(node.marks.some(m=>m.type.name==='link'&&referencePath(m.attrs.href)&&!m.eq(step.mark)))strips=true;
+  });
+  return strips;
+ });
+ if(destructive)state.textContent='已保留引用。请先删除整条引用，再更改格式或链接。';
+ return !destructive;
+}
 document.querySelector('.editor-toolbar > p')?.replaceChildren(state);
 function markDirty(){if(dirty)return;dirty=true;state.textContent='有未保存修改';state.dataset.dirty='true';if(save&&!note)save.title='保存本次修改；不会改变已选择的资产状态';}
 if(form){
@@ -75,7 +93,7 @@ if(root&&form){
  const toolbar=document.createElement('div');toolbar.className='rich-toolbar';toolbar.setAttribute('role','toolbar');toolbar.setAttribute('aria-label','正文格式');
  const canvas=document.createElement('div');canvas.className='rich-editor-canvas';
  const footer=document.createElement('div');footer.className='rich-footer';
- const count=document.createElement('span');const mode=document.createElement('span');mode.textContent='富文本 · 输入 / 插入内容';footer.append(mode,count);
+ const count=document.createElement('span');const mode=document.createElement('span');mode.textContent='输入 / 插入内容 · [[ 引用';footer.append(mode,count);
  shell.append(toolbar,canvas,footer);source.after(shell);source.hidden=true;source.dataset.richActive='true';source.labels?.[0]?.setAttribute('for','document-editor');
  source.setAttribute('aria-label',label+'（纯文本）');
  htmlInput=document.createElement('input');htmlInput.type='hidden';htmlInput.name='bodyHtml';form.append(htmlInput);
@@ -172,13 +190,15 @@ if(root&&form){
  const sync=()=>{if(internal||!editor)return;internal=true;source.value=editor.getText({blockSeparator:'\n'});htmlInput.value=editor.getHTML();count.textContent=source.value.length.toLocaleString()+' / 40,000 字';source.dispatchEvent(new Event('input',{bubbles:true}));internal=false;};
  const update=()=>{heading.value=String([1,2,3].find(level=>editor.isActive('heading',{level}))||0);for(const [b,active]of controls)b.setAttribute('aria-pressed',String(editor.isActive(active)));tableTools.hidden=!editor.isActive('table');};
  editor=new Editor({element:canvas,injectCSS:false,extensions:[...(note?[]:[documentImage(form)]),StarterKit.configure({heading:{levels:[1,2,3]},link:{openOnClick:false}}),TableKit.configure({table:{resizable:false}}),Placeholder.configure({placeholder:note?'输入 / 插入内容，输入 [[ 引用文档或资产…':'写下资产的用法、场景或步骤，输入 / 插入内容…'})],content:initial||plainHTML(source.value),editorProps:{attributes:{id:'document-editor',role:'textbox','aria-label':label,'aria-multiline':'true',class:'document-prose'},handleKeyDown:(_view,e)=>slashKey(e)},onUpdate:()=>{sync();update();suggest();},onSelectionUpdate:()=>{update();if(!slash.hidden)suggest();},onBlur:()=>setTimeout(hideSlash,180)});
+ editor.registerPlugin(new Plugin({filterTransaction:protectsReferences}));
  editor.on('update',scheduleOutline);
- if(note){
+ {
   const pick=trigger=>{
+   if(editor.isActive('codeBlock')||editor.isActive('code'))return;
    const {from,to}=editor.state.selection;
    document.dispatchEvent(new CustomEvent('knowledge-pick',{detail:hit=>{
     editor.chain().focus().insertContentAt({from:from-trigger,to},[
-     {type:'text',text:hit.title,marks:[{type:'link',attrs:{href:(hit.key.startsWith('a:')?'/knowledge/asset/':'/knowledge/')+hit.key.slice(2)}}]},
+     {type:'text',text:hit.title,marks:[{type:'link',attrs:{href:hit.href}}]},
      {type:'text',text:' ',marks:[]}
     ]).run();
    }}));
@@ -186,17 +206,34 @@ if(root&&form){
   toolbar.append(button('引用文档或资产','[[ 引用',()=>pick(0)));
   editor.on('update',()=>{
    const {$from,empty}=editor.state.selection;
-   if(empty&&!editor.isActive('codeBlock')&&$from.parentOffset>=2&&$from.parent.textBetween($from.parentOffset-2,$from.parentOffset)==='[[')pick(2);
+   if(empty&&$from.parentOffset>=2&&$from.parent.textBetween($from.parentOffset-2,$from.parentOffset)==='[[')pick(2);
   });
  }
  drawOutline();
- if(note&&initial)source.value=editor.getText({blockSeparator:'\n'});
+ if(initial&&initial.includes('/assets/'))source.value=editor.getText({blockSeparator:'\n'});
  htmlInput.value=initial||editor.getHTML();count.textContent=source.value.length.toLocaleString()+' / 40,000 字';update();
  const richHint=mode.textContent;
+ // Plain editing must never turn an authorized link label into public prose.
+ // Only this local table can turn an unchanged marker back into a link.
+ const plainLinks=new Map();
+ function plainValue(){
+  plainLinks.clear();
+  const original=editor.getText({blockSeparator:'\n'});
+  let next=0;
+  return editor.getText({blockSeparator:'\n',textSerializers:{text:({node})=>{
+   const href=referencePath(node.marks.find(m=>m.type.name==='link')?.attrs.href);
+   if(!href)return node.text;
+   let marker;
+   do{marker='⟦引用 '+(++next)+'⟧';}while(original.includes(marker));
+   plainLinks.set(marker,'<a href="'+escape(href)+'">'+escape(node.text)+'</a>');
+   return marker;
+  }}});
+ }
+ const restoreLinks=()=>plainHTML(source.value).replace(/⟦引用 \d+⟧/g,token=>plainLinks.get(token)||token);
  let baseline=source.value;
  source.addEventListener('input',()=>{
   if(internal)return;
-  if(plainMode)htmlInput.value=source.value===baseline?editor.getHTML():'';
+  if(plainMode)htmlInput.value=source.value===baseline?editor.getHTML():plainLinks.size?restoreLinks():'';
   else{
    internal=true;
    editor.commands.setContent(plainHTML(source.value),{emitUpdate:false});
@@ -213,14 +250,15 @@ if(root&&form){
   canvas.hidden=plainMode;
   toolbar.querySelectorAll('button,select').forEach(n=>{if(n!==toggle)n.disabled=plainMode;});
   if(plainMode){
+   source.value=plainValue();
    baseline=source.value;
    tableTools.hidden=true;hideSlash();
-   mode.textContent='修改纯文本将清除正文格式';
+   mode.textContent='修改纯文本将清除正文格式'+(plainLinks.size?'，保留编号标记可保留引用':'');
    toggle.textContent='富文本';toggle.setAttribute('aria-label','切换富文本编辑');
    source.focus();
   }else{
    if(source.value!==baseline){
-    editor.commands.setContent(plainHTML(source.value),{emitUpdate:false});
+    editor.commands.setContent(restoreLinks(),{emitUpdate:false});
     htmlInput.value=editor.getHTML();
    }
    pruneImages();
@@ -232,20 +270,31 @@ if(root&&form){
  toolbar.append(toggle);
  mountMarkdown({editor,toolbar,form,button});
  form.addEventListener('submit',e=>{
-  if(note&&htmlInput.value){
+  if(e.defaultPrevented)return;
+  if(/\/(?:assets|workspace)\/|\[\[/.test(htmlInput.value||source.value)){
    // Dynamic labels (especially escaped text) do not count toward stored
    // document size. Only the server-authorized destination is persisted.
    const draft=document.createElement('template');
-   draft.innerHTML=htmlInput.value;
+   draft.innerHTML=htmlInput.value||plainHTML(source.value);
+   let count=0;
    for(const a of draft.content.querySelectorAll('a[href]')){
-    const href=a.getAttribute('href');
-    if(!/^\/knowledge\/(?:asset\/)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(href))continue;
+    const href=referencePath(a.getAttribute('href'));
+    if(!href)continue;
+    count++;
     const ref=document.createElement('a');
     ref.setAttribute('href',href);ref.textContent='引用';a.replaceWith(ref);
    }
-   htmlInput.value=draft.innerHTML;
+   const text=document.createTreeWalker(draft.content,NodeFilter.SHOW_TEXT);
+   while(text.nextNode()){
+    if(!text.currentNode.parentElement?.closest('code,pre,a'))count+=(text.currentNode.data.match(/\[\[[^\[\]\n]{1,120}\]\]/g)||[]).length;
+   }
+   if(count>50){
+    e.preventDefault();window.__documentSubmitting=false;
+    state.textContent='每篇正文最多插入 50 个引用，请精简后重试。';state.dataset.dirty='true';return;
+   }
+   if(htmlInput.value)htmlInput.value=draft.innerHTML;
   }
-  if(((!note||!htmlInput.value)&&source.value.length>40000)||htmlInput.value.length>120000){e.preventDefault();state.textContent='正文过长，请精简后再保存';state.dataset.dirty='true';if(!plainMode)editor.commands.focus();else source.focus();}else{window.__documentSubmitting=true;}});
+  if((!htmlInput.value&&source.value.length>40000)||htmlInput.value.length>120000){e.preventDefault();state.textContent='正文过长，请精简后再保存';state.dataset.dirty='true';if(!plainMode)editor.commands.focus();else source.focus();}else{window.__documentSubmitting=true;}});
  const pruneImages=note?()=>{}:mountTools({editor,toolbar,form,button,state,isPlain:()=>plainMode,setClean:()=>{dirty=false;}});
 }
 addEventListener('pageshow',()=>{window.__documentSubmitting=false;});

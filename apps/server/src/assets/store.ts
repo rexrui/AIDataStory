@@ -1,3 +1,4 @@
+import {legacyHits,normalizeRefs} from '../knowledge/store.js';
 import {assetMatches} from '../knowledge/search.js';
 import { randomUUID } from 'node:crypto';
 import type { Db } from '../db.js';
@@ -5,7 +6,7 @@ import type { AssetType, Content } from './model.js';
 
 export type Asset={id:string;type:AssetType;version:number;working_status:'draft'|'private';working_revision_id:string;published_revision_id:string|null;hidden_at:string|null;deleted_at?:string|null;content:Content;author?:string;owner?:string;updated?:string;topic_name?:string|null};
 const projection='a.id,a.type,a.version,a.working_status,a.working_revision_id,a.published_revision_id,a.hidden_at,r.content';
-export function assetStore(db:Db){
+export function assetStore(db:Db,origins?:ReadonlySet<string>){
   return {
     async deleted(id:string){
       return (await db.query<Asset>(`SELECT ${projection},a.owner_id AS owner,u.nickname AS author,t.name AS topic_name,to_char(a.deleted_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS deleted_at
@@ -14,11 +15,16 @@ export function assetStore(db:Db){
     },
     async owned(owner:string,id?:string,filter:{q:string;status:string;type?:string;sort?:string;includeDeleted?:boolean}={q:'',status:''}){
       const order=filter.sort==='name'?"lower(r.content->>'title'),a.id":filter.sort==='old'?'a.updated_at ASC,a.id':'a.updated_at DESC,a.id';
-      return (await db.query<Asset>(`SELECT ${projection},a.deleted_at,to_char(a.updated_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS updated FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id AND r.asset_id=a.id
-        WHERE a.owner_id=$1 AND (a.deleted_at IS NULL OR $5::boolean) AND ($2::uuid IS NULL OR a.id=$2)
-        AND NOT EXISTS (SELECT 1 FROM unnest($3::text[]) word WHERE NOT ${assetMatches('word','a.owner_id=$1')})
+      const where=`FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id AND r.asset_id=a.id
+        WHERE a.owner_id=$1 AND (a.deleted_at IS NULL OR $3::boolean) AND ($2::uuid IS NULL OR a.id=$2)
         AND ($4::text='' OR CASE WHEN a.deleted_at IS NOT NULL THEN 'deleted' WHEN a.hidden_at IS NOT NULL THEN 'hidden' WHEN a.published_revision_id IS NOT NULL THEN 'public' ELSE a.working_status END=$4)
-        AND ($6::text='' OR a.type=$6) ORDER BY ${order} LIMIT 100`,[owner,id??null,filter.q.toLowerCase().split(/\s+/).filter(Boolean),filter.status,Boolean(filter.includeDeleted),filter.type||''])).rows;
+        AND ($5::text='' OR a.type=$5)`;
+      const args=[owner,id??null,Boolean(filter.includeDeleted),filter.status,filter.type||''];
+      const words=filter.q.toLowerCase().split(/\s+/).filter(Boolean);
+      const hits=await legacyHits(db,where,args,words,origins);
+      return (await db.query<Asset>(`SELECT ${projection},a.deleted_at,to_char(a.updated_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS updated ${where}
+        AND NOT EXISTS (SELECT 1 FROM unnest($6::text[]) word WHERE NOT ${assetMatches('word','a.owner_id=$1','$7')})
+        ORDER BY ${order} LIMIT 100`,[...args,words,hits])).rows;
     },
     async visible(id?:string){
       return (await db.query<Asset>(`SELECT ${projection},a.owner_id AS owner,u.nickname AS author,t.name AS topic_name,to_char(r.created_at,'YYYY-MM-DD') AS updated FROM assets a JOIN asset_revisions r ON r.id=a.published_revision_id AND r.asset_id=a.id JOIN users u ON u.id=a.owner_id LEFT JOIN topics t ON t.id=a.published_topic_id
@@ -26,6 +32,7 @@ export function assetStore(db:Db){
     },
     async create(owner:string,type:AssetType,content:Content,status:string,publish:boolean,id:string=randomUUID()){
       const rev=randomUUID();
+      content=await normalizeRefs(db,owner,content);
       await db.query(`WITH a AS (INSERT INTO assets(id,owner_id,type,working_revision_id,published_revision_id,working_status,published_topic_id)
         VALUES($1,$2,$3,$4,CASE WHEN $5::boolean THEN $4::uuid ELSE NULL END,$6,CASE WHEN $5 THEN $7::jsonb->>'topic' ELSE NULL END) RETURNING id),
         r AS (INSERT INTO asset_revisions(id,asset_id,content) SELECT $4,id,$7::jsonb FROM a RETURNING id,asset_id)
@@ -34,6 +41,7 @@ export function assetStore(db:Db){
     },
     async update(actor:string,id:string,expected:number,content:Content,status:string,publish:boolean,unpublish=false,restore=false){
       const rev=randomUUID();
+      content=await normalizeRefs(db,actor,content);
       const result=await db.query(`WITH a AS (UPDATE assets SET working_revision_id=$4,
         published_revision_id=CASE WHEN $5::boolean THEN $4::uuid WHEN $9::boolean THEN NULL ELSE published_revision_id END,
         published_topic_id=CASE WHEN $5 THEN $7::jsonb->>'topic' WHEN $9 THEN NULL ELSE published_topic_id END,
