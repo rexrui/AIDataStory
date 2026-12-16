@@ -7,7 +7,11 @@ import {hydrate,labels} from './store.js';
 export const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const normalize=(text:string)=>text.normalize('NFKC').replace(/[\s\p{P}]/gu,'').toLowerCase();
 export const fingerprint=(text:string)=>digest(normalize(text));
-export const material=(c:Content)=>digest([c.body,c.workflow,c.dependencies,c.summary,...c.refs??[]].map(s=>normalize(s||'')));
+// Public saves must preserve sentence boundaries and questions, even when
+// spacing, display quotes and trailing sentence separators are immaterial.
+const splitSentences=(text:string)=>text.split(/[。！；;\r\n]|(?<=[?？])/u);
+export const material=(c:Content)=>digest([c.body,c.workflow,c.dependencies,c.summary,...c.refs??[]].map(s=>
+ splitSentences(s||'').map(t=>t.normalize('NFKC').replace(/[\s「」《》“”]/gu,'').toLowerCase()).filter(Boolean)));
 
 // Fail closed: use short, plain sentences only. No addresses, raw link
 // destinations, contact details, code, long identifiers or credential fields.
@@ -21,7 +25,7 @@ function safe(text:string){
 const uncertain=/不|无须|无需|没有|未|禁止|别|避免|取消|拒绝|被|可能|计划|假设|示例|是否|能否|可否|如何|为何|怎么|如果|假如|若|建议|考虑|尝试|拟|请|\b(?:not|never|might|maybe|avoid|without|do not|if|no|by|can|could|would|should)\b/i;
 // Keep question marks so safe() rejects the question. Screen the entire
 // sentence before reducing it to its final, potentially relevant clause.
-const sentences=(text:string)=>text.split(/[。！；;\r\n]|(?<=[?？])/u).map(x=>x.trim())
+const sentences=(text:string)=>splitSentences(text).map(x=>x.trim())
  .filter(x=>x.length>=3&&x.length<=160&&safe(x)&&!uncertain.test(x))
  .map(x=>x.split(/[,，]/u).at(-1)!.trim()).filter(x=>x.length>=3);
 type Kind=keyof typeof labels;
@@ -34,6 +38,10 @@ const cues:Record<Kind,RegExp>={
  alternative:/(?:替代|代替|取代|replaces?)$/i,
  collaborates:/(?:和|与|配合|works? with|collaborates? with)$/i
 };
+// A plain-looking prefix or summary can still contain an access code.
+// Allow only fixed context phrases; never include arbitrary extra words.
+const knownContext=/^(?:在?(?:文件|附件|文档|正文|流程)(?:内|中)|(?:受理|办理|处理|提交|发起)(?:退款|售后|订单|申请)时|本(?:工具|助手|流程|文档)|(?:this|the) (?:tool|assistant|workflow|document))?$/iu;
+const briefSummary=(text:string)=>/^(?:使用|操作|功能|部署|安装|接口|流程|工具)?(?:说明|指南|介绍|文档)$/u.test(text)?text:'';
 // A mention or topic match alone proves nothing. Tie a positive, outbound
 // verb to this exact object; reject negative, hypothetical and inverse uses.
 function relation(text:string,title:string):Kind|undefined{
@@ -42,7 +50,8 @@ function relation(text:string,title:string):Kind|undefined{
  const before=text.slice(0,pos).replace(/[\s「《“]+$/u,'');
  const after=text.slice(pos+title.length).replace(/^[\s」》”]+/u,'');
  for(const [kind,re] of Object.entries(cues)){
-  if(!re.test(before))continue;
+  const cue=re.exec(before);
+  if(!cue||!knownContext.test(before.slice(0,cue.index).trim()))continue;
   // Chinese has no whitespace boundary: 退款查询器 is not 退款查询.
   if(kind==='collaborates'&&/[与和]$/.test(before)){
    if(!/^(?:共同|一起)?(?:协作|配合|合作)$/u.test(after))continue;
@@ -144,7 +153,7 @@ export async function projection(db:Db,ctx:Context,scope:string){
  }
  const input:ModelInput={
   excerpts:[...new Set(pairs.map(p=>p.evidence))],
-  candidates:selected.map(({title,type,summary},i)=>({candidate:i+1,title,type,summary:summary&&summary.length<=100&&safe(summary)?summary:''}))
+  candidates:selected.map(({title,type,summary},i)=>({candidate:i+1,title,type,summary:briefSummary(summary)}))
  };
  // A one-time grant binds the exact revision and payload. Only public results
  // can follow a format-only save, with the same ordered candidates and cues.
