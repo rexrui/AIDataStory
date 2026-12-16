@@ -1,0 +1,290 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {createApp} from '../dist/app.js';
+import {openDb} from '../dist/db.js';
+import {contentFrom} from '../dist/assets/model.js';
+import {assetStore} from '../dist/assets/store.js';
+
+const origin='https://relationships.test';
+const evidence='受理退款时调用退款查询';
+const valid={candidate:1,kind:'calls',evidence};
+
+test('Ark adapter sends the previewed payload and refuses redirects or non-JSON responses',async()=>{
+ const {relationshipArk}=await import('../dist/knowledge/relationship-model.js');
+ assert.equal(relationshipArk({}),undefined);
+ assert.equal(relationshipArk({ARK_API_KEY:'mock',ADS_RELATIONSHIP_AI:'0'}),undefined);
+ const input={excerpts:[evidence],candidates:[{candidate:1,title:'退款查询',type:'tool',summary:'说明'}]};
+ let answer=JSON.stringify([valid]);
+ const {transport}=relationshipArk({ARK_API_KEY:'mock'},async(url,options)=>{
+  assert.equal(url,'https://ark.cn-beijing.volces.com/api/v3/responses');
+  assert.equal(options.redirect,'error');
+  const body=JSON.parse(options.body);
+  assert.deepEqual(JSON.parse(body.input[1].content),input);
+  assert.ok(!options.body.includes('mock'));
+  return Response.json({output:[{content:[{type:'output_text',text:answer}]}]});
+ });
+ const signal=AbortSignal.timeout(2000);
+ assert.deepEqual(await transport(input,signal),[valid]);
+ answer='invalid';
+ await assert.rejects(()=>transport(input,signal));
+});
+
+async function fixture(t,configured=true){
+ const db=await openDb({dataDir:'memory://'});
+ const requests=[];
+ const options={intervalMs:0,timeoutMs:500,transport:async(input,signal)=>{
+  requests.push(input);
+  return state.model(input,signal);
+ }};
+ const state={model:()=>[valid]};
+ const app=createApp(db,{origin,relationshipAI:configured?options:undefined});
+ t.after(async()=>{await app.close();await db.close();});
+ async function account(nickname){
+  const result=await app.inject({url:'/register',method:'POST',headers:{origin,'content-type':'application/x-www-form-urlencoded'},
+   payload:new URLSearchParams({email:nickname+'@example.test',password:randomUUID(),nickname}).toString()});
+  const cookie=result.headers['set-cookie'].split(';')[0];
+  const get=url=>app.inject({url,headers:{cookie}});
+  const csrf=(await get('/workspace/new')).body.match(/name="csrf" value="([^"]+)"/)[1];
+  const post=(url,data)=>app.inject({url,headers:{cookie,origin},method:'POST',payload:{csrf,...data}});
+  const id=(await db.query('SELECT id FROM users WHERE nickname=$1',[nickname])).rows[0].id;
+  const make=(title,body,publish=true,extra={})=>assetStore(db).create(id,'skill',{
+   ...contentFrom('skill',{title,body,summary:'说明',topic:'office'}),...extra
+  },'private',publish);
+  return {id,make,get,post};
+ }
+ const a=await account('owner'),b=await account('other');
+ const target=await b.make('退款查询','候选正文不外发');
+ const asset=await a.make('售后助手',evidence);
+ const url='/workspace/'+asset,endpoint=url+'/relationship-ai';
+ const call=(action,data={})=>a.post(endpoint,{action,...data});
+ const ok=async(action,data)=>{
+  const response=await call(action,data);
+  assert.equal(response.statusCode,200,response.body.slice(-180));
+  return response.json();
+ };
+ const status=async()=>{
+  const r=await a.get(endpoint);
+  assert.equal(r.statusCode,200,'owner has private suggestion controls');
+  return r.json();
+ };
+ const save=async(body,action='publish',other={})=>{
+  const current=(await assetStore(db).owned(a.id,asset))[0];
+  const r=await a.post(url,{version:String(current.version),title:'售后助手',summary:'说明',topic:'office',action,body,...other});
+  assert.equal(r.statusCode,303,r.body.slice(-180));
+ };
+ const queue=async(scope='public')=>{
+  const {token}=await ok('preview',{scope});
+  assert.ok(token);
+  return ok('analyze',{token,scope,authorize:'1'});
+ };
+ const work=async()=> (await import('../dist/knowledge/relationship-queue.js')).processRelationshipJob(db,options);
+ const links=async()=>(await db.query('SELECT * FROM asset_links')).rows;
+ return {a,b,app,db,asset,target,url,endpoint,call,ok,status,save,queue,work,links,requests,state,options};
+}
+
+test('no opt-in, no job; enable applies only to material public saves, even with an inline reference',async t=>{
+ const {app,a,b,db,asset,target,url,endpoint,status,save,call,ok,work,requests,links}=await fixture(t);
+ await save('尚未授权，'+evidence);
+ assert.equal((await status()).enabled,false);
+ assert.equal((await app.inject({url:endpoint})).statusCode,403);
+ assert.equal((await b.get(endpoint)).statusCode,404);
+ assert.equal((await b.post(endpoint,{action:'enable'})).statusCode,404);
+ assert.equal((await call('enable',{csrf:'invalid'})).statusCode,403);
+ await work();assert.equal(requests.length,0);
+ await ok('enable');
+ await a.get(url);await work();assert.equal(requests.length,0);
+ await save('尚未授权，'+evidence);await work();assert.equal(requests.length,0);
+ await save('工作稿。'+evidence,'save-draft');await work();assert.equal(requests.length,0);
+ const body='受理退款时调用[[退款查询]]。';
+ await save(body,'publish',{tags:'甲,乙'});
+ await save(body,'publish',{tags:'乙,甲'});
+ await Promise.all([work(),work()]);
+ assert.equal(requests.length,1);
+ assert.deepEqual(requests[0].candidates,[{candidate:1,title:'退款查询',type:'skill',summary:'说明'}]);
+ assert.ok(requests[0].excerpts.includes(evidence));
+ const {pending}=await status();
+ assert.equal(pending.length,1);
+ assert.equal(pending[0].evidence,evidence);
+ assert.equal(pending[0].kind,'calls');
+ assert.equal(pending[0].target,target);
+ assert.deepEqual(await links(),[]);
+ for(const path of ['/assets/'+asset,'/discovery-focus/'+asset,'/api/v1/assets/'+asset]){
+  const r=await app.inject({url:path});assert.equal(r.statusCode,200);
+  assert.doesNotMatch(r.body,/待确认|data-pending-relations|"calls"/);
+  assert.ok(!r.body.includes(pending[0].id));
+ }
+ const {id}=pending[0];
+ assert.equal((await b.post(endpoint,{id,action:'confirm'})).statusCode,404);
+ assert.equal((await call('confirm',{id,csrf:'bad'})).statusCode,403);
+ assert.equal((await call('confirm',{id,kind:'forged'})).statusCode,400);
+ await ok('confirm',{id,shared:'1',target:asset});
+ await ok('confirm',{id});
+ const [confirmed]=await links();
+ assert.equal(confirmed.shared,false);
+ assert.equal(confirmed.src,'a:'+asset);
+ assert.equal(confirmed.dst,'a:'+target);
+ assert.equal(confirmed.kind,'calls');
+ const {groups}= (await a.get('/discovery-focus/'+asset)).json();
+ assert.equal(groups.length,1);
+ assert.deepEqual(groups[0].edges.map(e=>e.kind).sort(),['calls','inline']);
+ assert.equal((await status()).pending.length,0);
+ await save('流程已调整');assert.equal((await status()).review.length,1);
+ await ok('review',{id});assert.equal((await status()).review.length,0);
+ assert.equal((await links()).length,1);
+ assert.equal((await a.post(url+'/knowledge',{action:'unlink',to:'a:'+target,kind:'calls'})).statusCode,303);
+ await save(body);await work();await work();
+ assert.equal((await status()).pending.length,0);
+ assert.equal((await links()).length,0);
+ const rows=(await db.query('SELECT * FROM relationship_suggestions')).rows;
+ assert.ok(!JSON.stringify(rows).includes(evidence));
+});
+
+test('model cannot forge a target, direction, type, a quote or its meaning; ignored evidence survives reformatting',async t=>{
+ const {status,ok,work,queue,state,save,requests}=await fixture(t);
+ await save(evidence+'。退款查询只是一个示例。其他阶段调用工具。');
+ state.model=()=>[
+  {...valid,candidate:2},{...valid,kind:'unknown'},{...valid,evidence:'退款查询只是一个示例'},
+  {...valid,evidence:'其他阶段调用工具'},{...valid,evidence:'伪造调用退款查询'},
+  {...valid,direction:'in'},{...valid,kind:'depends'},valid,valid
+ ];
+ await queue();await queue();await work();await work();
+ assert.equal(requests.length,1);
+ const {pending}=await status();
+ assert.equal(pending.length,1);
+ assert.equal(pending[0].kind,'calls');
+ await ok('ignore',{id:pending[0].id});
+ await ok('enable');
+ await save(evidence,'publish',{tags:'一,二',bodyHtml:'<p>受理退款时 <strong>调用</strong> 退款查询。</p>'});
+ await work();assert.equal((await status()).pending.length,0);
+ assert.equal(requests.length,1,'ignored evidence excluded before dispatch');
+ await save('退款查询调用售后助手。不要调用退款查询。退款查询。调用其他工具并展示退款查询。');
+ await work();assert.equal(requests.length,1);
+});
+
+test('one-time consent binds a saved working excerpt, parsed attachment or document; no files, secrets or stale grants',async t=>{
+ const {app,a,db,asset,target,status,ok,call,work,requests}=await fixture(t);
+ const hidden=await a.make('私人目标','私密正文',false);
+ const file={id:randomUUID(),name:'原始文件名.txt',size:10,objectKey:'私有路径',access:'private'};
+ const body=[evidence,'调用[[私人目标]]','调用退款查询 hello@example.test','调用退款查询 138-0000-1234',
+  '调用退款查询 https://storage.example.test/a?Signature=SECRET','调用退款查询 token=123456','调用退款查询 sk-exampleexampleexample'].join('。');
+ await assetStore(db).update(a.id,asset,1,{...contentFrom('skill',{title:'工作稿',body}),attachment:file},'private',false);
+ await db.query('INSERT INTO knowledge_files VALUES($1,$2,$3,false)',[asset,file.id,'文件内调用退款查询。文件中的隐私']);
+ const doc=randomUUID();
+ await db.query('INSERT INTO asset_documents(id,asset_id,title,body) VALUES($1,$2,$3,$4)',[doc,asset,'计划','文档内调用退款查询']);
+ assert.equal((await status()).scopes.length,4);
+ await work();assert.equal(requests.length,0);
+ const scope='working';
+ assert.equal((await call('analyze',{scope,authorize:'1'})).statusCode,409);
+ const preview=await ok('preview',{scope});
+ assert.deepEqual(preview.input.excerpts,[evidence]);
+ const {token}=preview;
+ assert.equal((await call('analyze',{scope,token})).statusCode,403);
+ assert.equal((await call('analyze',{scope:'file:'+file.id,token,authorize:'1'})).statusCode,409);
+ await work();assert.equal(requests.length,0);
+ await ok('analyze',{scope,token,authorize:'1'});
+ await work();assert.deepEqual(requests,[preview.input]);
+ assert.equal((await call('analyze',{scope,token,authorize:'1'})).statusCode,409);
+ assert.equal((await call('preview',{scope:'file:'+randomUUID()})).statusCode,404);
+ const f=await ok('preview',{scope:'file:'+file.id});
+ assert.deepEqual(f.input.excerpts,['文件内调用退款查询']);
+ await ok('analyze',{scope:'file:'+file.id,token:f.token,authorize:'1'});
+ await work();assert.deepEqual(requests[1],f.input);
+ const d=await ok('preview',{scope:'doc:'+doc});
+ assert.deepEqual(d.input.excerpts,['文档内调用退款查询']);
+ await ok('analyze',{scope:'doc:'+doc,token:d.token,authorize:'1'});
+ await db.query('DELETE FROM asset_documents WHERE id=$1',[doc]);
+ await work();assert.equal(requests.length,2);
+ assert.doesNotMatch(JSON.stringify(requests),/原始文件名|私有|私人目标|计划|隐私|SECRET|example|token|0000/);
+ for(const id of [hidden,target,asset,file.id])assert.ok(!JSON.stringify(requests).includes(id));
+ assert.doesNotMatch((await app.inject({url:'/assets/'+asset})).body,/文件内|工作稿|原始文件名/);
+});
+
+test('withdrawals, target changes, cancel and disable invalidate queued jobs, in-flight writes and previews',async t=>{
+ const {db,asset,target,status,ok,call,queue,work,state,requests,save}=await fixture(t);
+ await ok('enable');await queue();await ok('cancel');
+ await work();assert.equal(requests.length,0);
+ const {token}=await ok('preview',{scope:'public'});
+ await ok('disable');await ok('enable');
+ assert.equal((await call('analyze',{scope:'public',token,authorize:'1'})).statusCode,409);
+ for(const change of ['disable','cancel','version','hidden']){
+  const entered=Promise.withResolvers(),ready=Promise.withResolvers();
+  state.model=()=>{entered.resolve();return ready.promise;};
+  await queue();
+  const task=work();await entered.promise;
+  await work(); // A busy lease cannot be claimed by another worker.
+  if(change==='version')await save(evidence+'。更新版本。');
+  else if(change==='hidden')await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[target]);
+  else {await ok(change);await ok('enable');}
+  ready.resolve([valid]);await task;
+  assert.deepEqual((await status()).pending,[]);
+  assert.equal((await db.query("SELECT * FROM relationship_suggestions WHERE state='pending'")).rows.length,0);
+ }
+ await db.query('UPDATE assets SET hidden_at=NULL WHERE id=$1',[target]);
+ state.model=()=>[valid];await queue();await work();
+ const [item]=(await status()).pending;
+ await db.query('UPDATE assets SET published_revision_id=NULL WHERE id=$1',[target]);
+ assert.deepEqual((await status()).pending,[]);
+ assert.equal((await call('confirm',{id:item.id})).statusCode,409);
+ await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[asset]);
+ assert.equal((await call('preview',{scope:'public'})).statusCode,404);
+});
+
+test('timeout and transport errors are retryable only by choice; confirmation preserves a pre-existing shared link',async t=>{
+ const {a,db,url,target,status,ok,queue,work,state,requests,links,options}=await fixture(t);
+ options.timeoutMs=30;state.model=()=>new Promise(()=>{});
+ await queue();await work();assert.equal((await status()).status,'failed');
+ await work();assert.equal(requests.length,1);
+ state.model=()=>{throw Error('private body')};
+ await queue();await work();assert.equal((await status()).status,'failed');
+ assert.ok(!JSON.stringify((await db.query('SELECT * FROM relationship_jobs')).rows).includes('private body'));
+ state.model=()=>[valid];
+ await queue();await work();
+ const [item]=(await status()).pending;
+ assert.equal((await a.post(url+'/knowledge',{action:'link',to:'a:'+target,kind:'depends',shared:'1'})).statusCode,303);
+ await ok('confirm',{id:item.id,kind:'depends'});
+ assert.equal((await links()).length,1);
+ assert.equal((await links())[0].shared,true);
+});
+
+test('missing configuration does not block publishing or enable external requests',async t=>{
+ const {save,status,call}=await fixture(t,false);
+ await save(evidence+'。');
+ assert.equal((await status()).configured,false);
+ assert.equal((await call('enable')).statusCode,503);
+});
+
+test('manually creating the proposed edge dismisses it even if later unlinked',async t=>{
+ const {a,target,url,queue,work,status}=await fixture(t);
+ await queue();await work();
+ assert.equal((await status()).pending.length,1);
+ for(const action of ['link','unlink']){
+  const response=await a.post(url+'/knowledge',{action,to:'a:'+target,kind:'calls'});
+  assert.equal(response.statusCode,303);
+  assert.equal((await status()).pending.length,0);
+ }
+});
+
+test('a finished automatic job cannot be billed twice; pending evidence survives a format-only save',async t=>{
+ const {ok,save,queue,work,requests,status}=await fixture(t);
+ await ok('enable');
+ await save(evidence+'。其他内容。');
+ await work();await queue();await work();
+ assert.equal(requests.length,1);
+ await save(evidence+'。其他内容。','publish',{tags:'乙,甲'});
+ assert.equal((await status()).pending.length,1);
+});
+
+test('ten public candidates, three results at most, no retries after an expired lease',async t=>{
+ const {b,state,save,queue,work,requests,status,db}=await fixture(t);
+ const names=Array.from('甲乙丙丁戊己庚辛壬癸子丑',n=>'售后工具'+n);
+ for(const name of names)await b.make(name,'说明');
+ await save(names.map(n=>'调用'+n).join('。'));
+ state.model=input=>input.candidates.map(c=>({candidate:c.candidate,kind:'calls',evidence:'调用'+c.title}));
+ await queue();
+ await db.query("UPDATE relationship_jobs SET state='running',lease_until=now()-interval '1 minute'");
+ await work();assert.equal((await status()).status,'failed');assert.equal(requests.length,0);
+ await queue();await work();
+ assert.equal(requests[0].candidates.length,10);
+ assert.equal((await status()).pending.length,3);
+});

@@ -64,7 +64,7 @@ export function relationPanel(k?:Knowledge){
  };
  return `<div class="kb kb-panel kb-relations" id="asset-knowledge" role="tabpanel" aria-labelledby="tab-relations" data-pane="relations" data-total="${net.total}">
   <header><h2>关联</h2>${help}<span role="status" data-knowledge-state></span></header>
-  ${add}${csrf?'<div data-pending-relations></div>':''}
+  ${add}${csrf?'<section data-pending-relations data-id="'+id+'" data-token="'+esc(csrf)+'" aria-label="AI 关系建议"></section>':''}
   ${net.groups.length?section(true)+section(false):'<small>暂无可见关联</small>'}${pages}</div>`;
 }
 type DocumentBody={body:string;bodyHtml?:string};

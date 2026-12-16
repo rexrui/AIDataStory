@@ -232,11 +232,18 @@ export async function mutate(db:Db,owner:string,asset:string,f:Form,origins?:Ori
   const ends=await matches(db,owner,[src,dst]);
   const a=ends.find(h=>h.key===src&&h.asset===asset),b=ends.find(h=>h.key===dst);
   if(!a?.mine||!b||fromRoot&&b.asset!==asset)return missing();
-  if(action==='unlink')await db.query('DELETE FROM asset_links WHERE owner_id=$1 AND src=$2 AND dst=$3 AND kind=$4',[owner,src,dst,kind]);
+  if(action==='unlink'){
+   await db.query('DELETE FROM asset_links WHERE owner_id=$1 AND src=$2 AND dst=$3 AND kind=$4',[owner,src,dst,kind]);
+  }
   else{
    if(shared&&(!a.published||!b.published))return fail(409,'只有两端均已公开才能共享关系。');
    await db.query(`INSERT INTO asset_links(owner_id,src,dst,kind,shared) VALUES($1,$2,$3,$4,$5)
     ON CONFLICT(src,dst,kind) DO UPDATE SET shared=excluded.shared`,[owner,src,dst,kind,shared]);
+  }
+  if(src===root.key&&dst.startsWith('a:')){
+   await db.query(`UPDATE relationship_suggestions SET state='ignored' WHERE owner_id=$1 AND asset_id=$2 AND target=$3
+    AND ((kind=$4 AND state='pending') OR ($5 AND chosen_kind=$4 AND state='confirmed'))`,
+    [owner,asset,dst.slice(2),kind,action==='unlink']);
   }
   return id&&value('root')!=='1'?docURL(asset,id):back;
  }

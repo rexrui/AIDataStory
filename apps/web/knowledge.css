@@ -90,6 +90,16 @@
 .kb-relations>.kb-line{margin:20px 0}
 .kb-relations>.kb-line select{flex:0 1 105px;min-width:88px}
 .kb-relations>.kb-line label{display:flex;align-items:center;gap:4px;font-size:13px}
+[data-pending-relations] .kb-line{margin:10px 0}
+[data-pending-relations] small{display:block}
+[data-pending-relations] small[role=status]:not(:empty){color:var(--ui-accent)}
+[data-pending-relations] blockquote{margin:9px 0;border-left:2px solid var(--ui-accent);padding-left:12px}
+[data-pending-relations] .ai-evidence select{flex:0 1 100px}
+.ai-settings,.ai-evidence,.ai-preview{padding:12px 0}
+.ai-settings,.ai-evidence{border-top:1px solid var(--ui-line)}
+.ai-settings small,.ai-preview small{margin:6px 0 12px}
+.ai-preview{padding:16px;background:var(--ui-soft);border-radius:8px}
+.ai-preview strong{display:block;margin:6px 0}
 @media(max-width:540px){
  .kb-tabs [role=tablist]{gap:4px}
  #main .kb-tabs :is(button,a){font-size:13px;padding:0 4px;gap:3px}

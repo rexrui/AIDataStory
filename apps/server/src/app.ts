@@ -3,6 +3,9 @@ import {resolveMaterials} from './assets/materials.js';
 import {picker} from './knowledge/views.js';
 import {focus,network} from './knowledge/network.js';
 import {knowledge,connections} from './knowledge/routes.js';
+import {relationshipRoutes} from './knowledge/relationship-routes.js';
+import {published} from './knowledge/relationship-queue.js';
+import type {RelationshipAI} from './knowledge/relationship-model.js';
 import {cleanUploads,documents,draftFor,draftToken,draftLinks,resolveFiles,attached,sendImage,historical,historyView} from './assets/documents.js';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import formbody from '@fastify/formbody';
@@ -32,7 +35,7 @@ type Form=Record<string,string|string[]>;
 const field=(form:Form,key:string)=>typeof form[key]==='string'?form[key]:'';
 const send=(reply:FastifyReply,body:string,code=200)=>reply.code(code).type('text/html; charset=utf-8').send(body);
 const emailPattern=/^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustProxy=false,attachmentDir,attachmentStorage,officePreviewDir}:{origin:string;additionalOrigins?:readonly string[];marketingDir?:string;trustProxy?:string|false;attachmentDir?:string;attachmentStorage?:AttachmentStorage;officePreviewDir?:string}) {
+export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustProxy=false,attachmentDir,attachmentStorage,officePreviewDir,relationshipAI}:{origin:string;additionalOrigins?:readonly string[];marketingDir?:string;trustProxy?:string|false;attachmentDir?:string;attachmentStorage?:AttachmentStorage;officePreviewDir?:string;relationshipAI?:RelationshipAI}) {
   const app=Fastify({bodyLimit:8192,logger:false,trustProxy,requestTimeout:15000});
   const postOrigins=new Set([origin,...additionalOrigins]);
   // The local preview is reachable through both exact loopback names.
@@ -69,6 +72,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   const hydrate:typeof resolveRefs=(conn,viewer,content,edit)=>resolveRefs(conn,viewer,content,edit,postOrigins);
   documents(app,db,files,context,postOrigins);
   knowledge(app,db,context,files,officePreviewDir,postOrigins);
+  relationshipRoutes(app,db,context,postOrigins,relationshipAI);
   assist(app,db,context);
   app.get('/studio-assist.mjs',async(_r,p)=>p.type('text/javascript').send(await readFile(new URL('../../web/studio-assist.mjs',import.meta.url))));
   const social=community(db,app,context,postOrigins);
@@ -86,7 +90,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   }
   accountRoutes(db,app,context,secure,ip=>{if(!allowAuth(ip))return null;hashes++;return ()=>{hashes--;};});
   app.get('/healthz',async()=>({status:'ok'}));
-  for(const file of ['knowledge.css','knowledge.mjs','atlas.css','atlas.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
+  for(const file of ['knowledge.css','knowledge.mjs','relationship-ai.mjs','atlas.css','atlas.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
   for(const file of ['document-editor.mjs','attachment-viewer.mjs','document-worker.mjs'])app.get('/'+file,async(_r,p)=>p.type('text/javascript').send(await readFile(new URL('../../web/vendor/'+file,import.meta.url))));
   for(const name of ['orbit','Agent','App','Prompt','Skill','Tool','draft','private','public'])app.get('/atlas-media/'+name+'.png',async(_r,p)=>p.type('image/png').send(await readFile(new URL('../../web/atlas-media/'+name+'.png',import.meta.url))));
   app.get('/identity.css',async(_req,reply)=>reply.type('text/css; charset=utf-8').send(await readFile(new URL('../../web/product-shell.css',import.meta.url))));
@@ -317,6 +321,10 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
         const feedback=req.headers.accept?.includes('text/html')?'?saved='+(publish?'published':status)+(unpublish?'&withdrawn=1':''):'';
         committed=await (db.serialized?db.serialized(assetId,save):save(db));
         if(!committed)return conflict();
+        if(publish&&relationshipAI&&!recovery){
+          await published(db,{owner:actor.id,asset:assetId},current?.published_revision_id)
+            .catch(()=>process.stderr.write('Relationship enqueue failed.\n'));
+        }
         return reply.redirect(recovery?'/discover?view=list&restored='+encodeURIComponent(publish?'public':status):'/workspace/'+assetId+feedback,303);
       } catch(error){if((error as {code?:string}).code==='23503')return render('主题已变更，请重新选择。',409);throw error;}
       finally {if(persisted&&!committed&&file&&files) await files.remove(file);}

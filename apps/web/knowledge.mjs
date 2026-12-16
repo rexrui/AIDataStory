@@ -1,3 +1,5 @@
+import {suggestions} from './relationship-ai.mjs';
+
 const guide={
  ref:['引用','A 提及 B，便于查阅'],depends:['依赖','没有 B，A 无法正常工作'],
  calls:['调用','A 运行时执行 B'],contains:['包含','B 是 A 的组成部分，不改变所有权'],
@@ -24,6 +26,7 @@ function activate(tab){
  }
  const form=document.querySelector('.doc-compose');
  if(form)form.hidden=tab.dataset.tab==='relations';
+ if(tab.dataset.tab==='relations')suggestions(document.querySelector('#asset-knowledge'),guide,refreshPanel);
 }
 if(tabs.length){
  const byHash=()=>tabs.find(t=>t.getAttribute('aria-controls')===location.hash.slice(1))||tabs[0];
@@ -173,6 +176,7 @@ async function refreshPanel(panel,url,options){
   const count=document.querySelector('[data-count="relations"]');
   if(count)count.textContent=fresh.dataset.total;
   fresh.querySelector('[data-knowledge-state]').textContent='已更新';
+  if(!fresh.hidden)suggestions(fresh,guide,refreshPanel);
  }catch{status.textContent='未能确认更新，请检查网络。';}
 }
 
