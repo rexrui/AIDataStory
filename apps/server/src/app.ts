@@ -273,8 +273,8 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       const removeAttachment=assetField(form,'removeAttachment')==='1';
       const refs=await resolveFiles(db,actor.id,assetId,type,form,current);
       if(!refs||upload&&form.fileRefs!==undefined)return send(reply,page('附件无效','<p>请检查附件数量和权限。</p>',actor,csrf),400);
-      const materials=recovery?current?.content.materials??[]:await resolveMaterials(db,actor.id,assetId,form.materials,current?.content.materials,postOrigins);
-      const {content,overflow}=prepareBody({...attached(contentFrom(type,form,undefined,action==='resume'||action==='preview'),file?[file]:refs),materials:materials??current?.content.materials},postOrigins);
+      const {materials,valid:materialsValid}=await resolveMaterials(db,actor.id,assetId,recovery?undefined:form.materials,current?.content.materials,postOrigins);
+      const {content,overflow}=prepareBody({...attached(contentFrom(type,form,undefined,action==='resume'||action==='preview'),file?[file]:refs),materials},postOrigins);
       const visibility=recovery&&!selected?'':selected==='public'?'public':status;
       const reselect=!!upload||assetField(form,'reselect')==='1';
       let normalized=content;
@@ -283,7 +283,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       if(overflow)return render(referenceLimit,400);
       try{normalized=await normalizeRefs(db,actor.id,content,postOrigins);}
       catch(e){if(e instanceof Error&&e.message===ambiguousReference)return render(ambiguousReference,400);throw e;}
-      if(!materials)return render('资料无效。请检查权限和地址，本站资产请使用「引用已有资产」。',400);
+      if(!materialsValid)return render('资料无效。请检查权限和地址，本站资产请使用「引用已有资产」。',400);
       if(action==='resume')return render('',200);
       if(upload&&!file) return render('附件类型、内容或大小不符合要求。',400);
       if(action==='restore'&&!selected)return render('请选择要恢复为草稿、私有还是公开。',400);

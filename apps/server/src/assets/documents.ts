@@ -154,8 +154,8 @@ export function documents(app:FastifyInstance,db:Db,storage:AttachmentStorage|un
    }
    const list=await resolveFiles(db,actor.id,id,type,form,current);
    if(!list)return p.code(400).send();
-   const materials=await resolveMaterials(db,actor.id,id,form.materials,current?.content.materials,origins);
-   if(!materials)return p.code(400).send();
+   const {materials,valid}=await resolveMaterials(db,actor.id,id,form.materials,current?.content.materials,origins);
+   if(!valid)return p.code(400).send();
    const content=await normalizeRefs(db,actor.id,{...attached(contentFrom(type,form,undefined,true),list),materials},origins);
    if(Object.entries(fields).some(([k,max])=>content[k as keyof typeof fields].length>max))return p.code(413).send();
    const visibility=['public','private'].includes(field(form,'visibility'))?form.visibility:'draft';

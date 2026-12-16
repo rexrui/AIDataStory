@@ -6,8 +6,9 @@ import {labels,lineage,type Entry} from './store.js';
 import {docURL} from './search.js';
 import type {Network} from './network.js';
 
-export const picker=`<dialog class="kb-picker" aria-label="选择引用"><header><strong>选择文档或资产</strong><button type="button" aria-label="关闭选择" data-close>×</button></header><input type="search" aria-label="查找引用" placeholder="按名称查找" maxlength="120"><div data-options></div></dialog>`;
-export const help=`<button type="button" data-relation-help aria-label="查看关系含义与方向" aria-expanded="false" aria-controls="relation-guide">?</button><div hidden id="relation-guide" role="tooltip"></div>`;
+const relationHelp=(id:string)=>`<button type="button" data-relation-help aria-label="查看关系含义与方向" aria-expanded="false" aria-controls="${id}" aria-describedby="${id}">?</button><div hidden id="${id}" class="relation-guide" role="tooltip"></div>`;
+export const help=relationHelp('relation-guide');
+export const picker=`<dialog class="kb-picker" aria-label="选择引用"><header><strong>选择文档或资产</strong>${relationHelp('picker-relation-guide')}<button type="button" aria-label="关闭选择" data-close>×</button></header><input type="search" aria-label="查找引用" placeholder="按名称查找" maxlength="120"><div data-options></div></dialog>`;
 const options=Object.entries(labels).map(([k,v])=>`<option value="${k}">${v}</option>`).join('');
 const hidden=(f:Record<string,string>)=>Object.entries(f).map(([k,v])=>`<input type="hidden" name="${k}" value="${esc(v)}">`).join('');
 const endpoint=(id:string)=>'/workspace/'+id+'/knowledge';

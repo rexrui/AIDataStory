@@ -124,7 +124,10 @@ try{
  await btn('添加资料').click();
  await page.getByText(/先保存草稿/).waitFor();
  assert.equal(await field('新附件可见性').inputValue(),'private');
- await page.locator('input[type=file]').setInputFiles({name:'notes.txt',mimeType:'text/plain',buffer:Buffer.from('private example')});
+ await page.locator('input[type=file]').setInputFiles([
+  {name:'notes.txt',mimeType:'text/plain',buffer:Buffer.from('private example')},
+  {name:'edits.txt',mimeType:'text/plain',buffer:Buffer.from('editor example')}
+ ]);
  await btn('保存资产').click();
  await page.waitForURL(/workspace\/[0-9a-f-]{36}/);
  const url=page.url().split('?')[0],pub=url.replace('/workspace/','/assets/');
@@ -138,11 +141,12 @@ try{
  await tab('资料').click();
  await page.locator('#document-attachment').getByText('notes.txt',{exact:true}).waitFor();
  await page.route('**/workspace/*/knowledge',route=>route.fulfill({status:503}),{times:1});
- await btn('解析附件').click();
+ const notes=page.locator('[data-file]',{hasText:'notes.txt'});
+ await notes.getByRole('button',{name:'解析附件'}).click();
  await btn('重试').click();
  await page.getByText('已可检索',{exact:true}).first().waitFor();
  await check('files');
- await page.getByRole('link',{name:'站内预览'}).click();
+ await notes.getByRole('link',{name:'站内预览'}).click();
  await page.getByText('private example',{exact:true}).waitFor();
  assert.equal((await visitor.request.get(page.url())).status(),404);
  assert.equal((await visitor.goto(pub)).status(),200);
@@ -153,6 +157,11 @@ try{
  await visitor.getByText('已复制正文。',{exact:true}).waitFor();
  assert.match(await visitor.evaluate(()=>navigator.clipboard.readText()),/提取关键证据/);
  await page.goto(url);
+ await tab('资料').click();
+ const edits=page.locator('[data-file]',{hasText:'edits.txt'});
+ await edits.getByRole('button',{name:'解析附件'}).click();
+ await edits.getByText('已可检索',{exact:true}).waitFor();
+ await tab('正文').click();
  await btn('Markdown').click();
  const desk=page.getByRole('dialog',{name:'Markdown'});
  const raw=desk.getByRole('textbox');
@@ -170,6 +179,9 @@ try{
  await page.locator('input[name=attachment]').setInputFiles({name:'sample.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3WQAAAAASUVORK5CYII=','base64')});
  assert.equal((await uploaded).status(),200);
  await tab('资料').click();
+ await btn('插入正文').waitFor();
+ assert.match(await edits.innerText(),/已可检索/,'index status survives file list redraw');
+ assert.equal(await edits.getByRole('button',{name:'重新解析'}).count(),1);
  assert.doesNotMatch(await page.locator('#document-attachment').innerText(),/0\.0 KiB/);
  await btn('插入正文').click();
  await page.locator('.ProseMirror img').waitFor();

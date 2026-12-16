@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {decodeHTML} from 'entities';
 import {openDb} from '../dist/db.js';
 import {createApp} from '../dist/app.js';
 import {assetStore} from '../dist/assets/store.js';
@@ -130,6 +131,32 @@ test('material validation rejects unsafe URLs and forged references; legacy edit
  assert.deepEqual((await assetStore(db).owned(a.id,id))[0].content.materials,[url]);
  const preview=await post(JSON.stringify([url]),'3','preview');
  assert.equal(preview.statusCode,200);assert.match(preview.body,/name="materials"/);
+});
+test('rejected mixed materials keep authorized edits, additions and removals in the form only',async t=>{
+ const {owner:a,other:b,db}=await fixture(t);
+ const {id}=await a.asset('资料编辑'),store=assetStore(db);
+ const withdrawn={kind:'asset',id:(await b.asset('撤回目标')).id,access:'follow'};
+ const added={kind:'asset',id:(await b.asset('有效目标')).id,access:'private'};
+ const url={kind:'url',name:'原手册',url:'https://docs.test/old',access:'follow'};
+ const saved=[url,withdrawn,{...url,name:'已移除',url:'https://docs.test/remove'}];
+ const post=(materials,version='2')=>a.send('/workspace/'+id,{action:'save-draft',version,title:'工作稿',materials:JSON.stringify(materials)});
+ assert.equal((await post(saved,'1')).statusCode,303);
+ assert.ok(await store.removePublic(b.id,withdrawn.id,1,'withdraw','private'));
+ const edited={...url,name:'新手册',url:'https://docs.test/new',access:'private'};
+ const extra={...url,name:'附录',url:'https://docs.test/appendix'};
+ const valid=[edited,added,extra];
+ for(const invalid of [{...withdrawn,title:'撤回目标'},{...url,name:'危险链接',url:'javascript:alert(1)'}]){
+  const response=await post([edited,invalid,{...added,title:'伪造标题'},extra]);
+  assert.equal(response.statusCode,400);
+  assert.ok(!response.body.includes(withdrawn.id));
+  assert.doesNotMatch(response.body,/撤回目标|危险链接|伪造标题/);
+  const input=response.body.match(/name="materials" value="([^"]+)"/)[1];
+  assert.deepEqual(JSON.parse(decodeHTML(input)),valid);
+  assert.match(response.body,/有效目标/);
+  assert.deepEqual((await store.owned(a.id,id))[0].content.materials,saved);
+ }
+ assert.equal((await post(valid)).statusCode,303);
+ assert.deepEqual((await store.owned(a.id,id))[0].content.materials,[...valid,withdrawn]);
 });
 test('ambiguous wiki titles keep the draft and request an explicit choice',async t=>{
  const {owner:a}=await fixture(t);

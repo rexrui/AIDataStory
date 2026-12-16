@@ -21,7 +21,8 @@ export function mountTools({editor,toolbar,form,button,state,isPlain,setClean}){
  const refs=hidden('fileRefs','[]');
  const section=form.querySelector('[data-file-list]');
  const saved=new Set(JSON.parse(form.dataset.saved));
- const indexed=JSON.parse(section.dataset.indexed);
+ const indexed=new Map(JSON.parse(section.dataset.indexed).map(item=>[item.file_id,item.truncated?'已部分解析':'已可检索']));
+ section.addEventListener('file-indexed',e=>indexed.set(e.target.dataset.file,e.detail));
  mountMaterials(form,button);
  const controls=document.createElement('div');
  controls.className='doc-file-list';
@@ -65,9 +66,9 @@ export function mountTools({editor,toolbar,form,button,state,isPlain,setClean}){
     const preview=document.createElement('a');preview.href='/workspace/'+docId+'/files/'+file.id+'/view';preview.target='_blank';preview.rel='noopener';preview.textContent='预览';row.append(preview);
     const download=document.createElement('a');download.href='/workspace/'+docId+'/files/'+file.id;download.textContent='下载';row.append(download);
     if(!form.hasAttribute('data-deleted')){
-     const parsed=indexed.find(item=>item.file_id===file.id);
+     const parsed=indexed.get(file.id);
      const info=document.createElement('small');info.dataset.indexStatus='';info.setAttribute('role','status');
-     info.textContent=parsed?(parsed.truncated?'已部分解析':'已可检索'):'未解析';
+     info.textContent=parsed||'未解析';
      const index=document.createElement('button');index.type='button';index.dataset.index=file.id;
      index.textContent=parsed?'重新解析':'解析附件';row.append(info,index);
     }

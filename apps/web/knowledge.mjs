@@ -68,44 +68,47 @@ document.addEventListener('click',async e=>{
  }catch{}
  const row=pane.querySelector('[data-file="'+file+'"]');
  if(!row)return;
- row.querySelector('[data-index-status]').textContent=message||states[state]||states.failed;
+ const status=message||states[state]||states.failed;
+ row.querySelector('[data-index-status]').textContent=status;
+ if(state==='ready')row.dispatchEvent(new CustomEvent('file-indexed',{bubbles:true,detail:status}));
  const action=row.querySelector('button[data-index]');
  action.disabled=false;action.textContent=state==='ready'?'重新解析':'重试';
 });
 
-function setupHelp(){
- const button=document.querySelector('[data-relation-help]');
- if(!button)return;
+function setupHelp(button){
  const tip=document.getElementById(button.getAttribute('aria-controls'));
- // The inspector is independently scrollable. Float its shared guide in
- // the top layer so the bottom sheet cannot clip it on a phone.
- const inspector=button.closest('#inspector');
- if(inspector)tip.popover='manual';
+ // The inspector and target picker scroll independently. Keep the guide
+ // in their top layer so neither the sheet nor the dialog can clip it.
+ const container=button.closest('#inspector,.kb-picker');
+ if(container)tip.popover='manual';
  const place=()=>{
   const {top,bottom,right}=button.closest('header').getBoundingClientRect();
   const below=innerHeight-bottom,above=below<tip.scrollHeight+10&&top>below;
-  if(inspector){
+  if(container){
    tip.style.left=Math.max(8,right-tip.offsetWidth)+'px';
    tip.style.top=above?'auto':bottom+'px';
    tip.style.bottom=above?innerHeight-top+'px':'auto';
   }else tip.classList.toggle('above',above);
   tip.style.maxHeight=Math.max(0,(above?top:below)-8)+'px';
  };
+ const resize=container&&new ResizeObserver(place);
  let timer;
  const show=open=>{
   clearTimeout(timer);
   tip.hidden=!open;button.setAttribute('aria-expanded',String(open));
   if(open){
-   if(inspector&&!tip.matches(':popover-open'))tip.showPopover();
+   if(container&&!tip.matches(':popover-open'))tip.showPopover();
    place();
    window.addEventListener('resize',place);
    window.addEventListener('scroll',place);
-   inspector?.addEventListener('scroll',place);
+   container?.addEventListener('scroll',place);
+   resize?.observe(container);
   }else{
-   if(inspector&&tip.matches(':popover-open'))tip.hidePopover();
+   if(container&&tip.matches(':popover-open'))tip.hidePopover();
    window.removeEventListener('resize',place);
    window.removeEventListener('scroll',place);
-   inspector?.removeEventListener('scroll',place);
+   container?.removeEventListener('scroll',place);
+   resize?.disconnect();
   }
  };
  const heading=document.createElement('strong');heading.textContent='方向：当前内容 A → 目标 B';
@@ -125,14 +128,15 @@ function setupHelp(){
  button.onblur=close;
  button.onclick=()=>{pinned=!pinned;show(pinned);};
 }
-setupHelp();
+document.querySelectorAll('[data-relation-help]').forEach(setupHelp);
+const openHelp=()=>document.querySelector('[data-relation-help][aria-expanded="true"]');
 document.addEventListener('keydown',e=>{
- if(e.key==='Escape'&&document.querySelector('#relation-guide:not([hidden])')){
-  document.querySelector('[data-relation-help]').onblur();e.preventDefault();
- }
+ if(e.key!=='Escape')return;
+ const button=openHelp();
+ if(button){button.onblur();e.preventDefault();}
 },true);
 document.addEventListener('pointerdown',e=>{
- if(!e.target.closest('[data-relation-help],#relation-guide'))document.querySelector('[data-relation-help]')?.onblur?.();
+ if(!e.target.closest('[data-relation-help],.relation-guide'))openHelp()?.onblur();
 });
 
 // Replace the relation panel only, leaving any open body and unsaved fields alone.
@@ -165,7 +169,7 @@ async function refreshPanel(panel,url,options){
   }
   panel.querySelector('[data-relation-help]')?.onblur?.();
   fresh.hidden=panel.hidden;
-  panel.replaceWith(fresh);setupHelp();
+  panel.replaceWith(fresh);fresh.querySelectorAll('[data-relation-help]').forEach(setupHelp);
   const count=document.querySelector('[data-count="relations"]');
   if(count)count.textContent=fresh.dataset.total;
   fresh.querySelector('[data-knowledge-state]').textContent='已更新';
@@ -175,6 +179,7 @@ async function refreshPanel(panel,url,options){
 const picker=document.querySelector('.kb-picker');
 if(picker){
  const query=picker.querySelector('input'),list=picker.querySelector('[data-options]');
+ const help=picker.querySelector('[data-relation-help]');
  let accept,timer,request,assetsOnly;
  function load(){
   clearTimeout(timer);
@@ -202,25 +207,26 @@ if(picker){
    }catch{if(!controller.signal.aborted)list.textContent='未能载入，请检查登录状态后重试。';}
   },140);
  }
- function show(fn,assets=false){
-  assetsOnly=assets;
-  picker.querySelector('strong').textContent=assets?'引用已有资产':'选择文档或资产';
+ function show(fn,mode){
+  assetsOnly=mode==='asset';
+  help.hidden=mode!=='relation';
+  picker.querySelector('strong').textContent=assetsOnly?'引用已有资产':'选择文档或资产';
   accept=fn;
   query.value='';picker.showModal();query.focus();load();
  }
  query.oninput=load;
  picker.querySelector('[data-close]').onclick=()=>picker.close();
- picker.onclose=()=>{clearTimeout(timer);request?.abort();};
+ picker.onclose=()=>{help.onblur();clearTimeout(timer);request?.abort();};
  document.addEventListener('click',e=>{
   const b=e.target.closest('[data-choose]');
   if(!b)return;
   show(hit=>{
    b.textContent=hit.title;b.form.elements.namedItem('to').value=hit.key;
    b.form.querySelector('.kb-primary').disabled=false;
-  });
+  },'relation');
  });
  document.addEventListener('knowledge-pick',e=>show(e.detail));
- document.addEventListener('material-pick',e=>show(e.detail,true));
+ document.addEventListener('material-pick',e=>show(e.detail,'asset'));
 }
 
 // Keep unsaved text on screen if the document was edited in another tab.

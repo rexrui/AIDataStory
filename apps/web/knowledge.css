@@ -10,11 +10,12 @@
 .kb-heading,.kb-picker header{justify-content:space-between}
 #main .kb-panel h2{font-size:17px;letter-spacing:0;margin:0}
 #main [data-relation-help]{min-height:26px;width:26px;height:26px;border-radius:50%;padding:0;font-weight:600}
-#relation-guide{position:absolute;z-index:8;left:0;top:100%;width:min(100%,365px);padding:16px 18px;border:1px solid var(--ui-line);background:var(--ui-panel);color:var(--ui-text);border-radius:10px;box-shadow:0 8px 25px #0002;overflow:auto}
-#relation-guide.above{top:auto;bottom:100%}
-#relation-guide[popover]{position:fixed;inset:auto;width:min(calc(100% - 16px),345px);margin:0;line-height:1.5}
-#relation-guide div{display:grid;grid-template-columns:42px 1fr;margin-top:6px;font-size:13px}
-#relation-guide b{color:var(--ui-accent)}
+#main [data-relation-help][hidden]{display:none}
+.relation-guide{position:absolute;z-index:8;left:0;top:100%;width:min(100%,365px);padding:16px 18px;border:1px solid var(--ui-line);background:var(--ui-panel);color:var(--ui-text);border-radius:10px;box-shadow:0 8px 25px #0002;overflow:auto}
+.relation-guide.above{top:auto;bottom:100%}
+.relation-guide[popover]{position:fixed;inset:auto;width:min(calc(100% - 16px),345px);margin:0;line-height:1.5;font-size:14px}
+.relation-guide div{display:grid;grid-template-columns:42px 1fr;margin-top:6px;font-size:13px}
+.relation-guide b{color:var(--ui-accent)}
 #main :is(.kb,.kb-picker) :is(button,a,summary):focus-visible{outline:2px solid var(--ui-accent);outline-offset:2px}
 #main :is(.kb-panel,.kb-picker) button:not(:disabled):hover{background:var(--ui-soft)}
 .kb :is(a,summary){color:var(--ui-accent);text-decoration:none;cursor:pointer}
@@ -42,6 +43,7 @@
 .kb-picker{width:min(92vw,470px);border:1px solid var(--ui-line);border-radius:16px;background:var(--ui-panel);padding:20px;box-shadow:0 20px 64px #0002}
 .kb-picker::backdrop{background:#11191566;backdrop-filter:blur(3px)}
 .kb-picker header{margin-bottom:12px;font-size:16px}
+.kb-picker [data-close]{margin-left:auto}
 .kb-picker [data-options]{max-height:46svh;min-height:100px;overflow:auto;margin-top:12px}
 .kb-picker [data-options] button{width:100%;border:none;justify-content:space-between;text-align:left;gap:12px;padding:10px}
 .kb-picker small{flex-shrink:0}
