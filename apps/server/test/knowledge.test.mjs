@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {decodeHTML} from 'entities';
 import {openDb} from '../dist/db.js';
 import {createApp} from '../dist/app.js';
 import {assetStore} from '../dist/assets/store.js';
@@ -44,6 +45,245 @@ async function fixture(t){
  }
  return {db,owner:await user('owner'),other:await user('other'),guest:{get:url=>app.inject({url})}};
 }
+test('versioned materials and body links share a neighbor, not a lifetime or audience',async t=>{
+ const {owner:a,other:b,guest,db}=await fixture(t);
+ const {id}=await a.asset('售后助手',true,[['说明书.txt','安装手册'],['private.txt','保密','private']]);
+ const target=(await b.asset('退款查询')).id,hidden=(await a.asset('内部工具',false)).id;
+ const guide=await a.make(id,'部署指南','',{shared:'1'});
+ await a.make(id,'安装步骤',guide,{shared:'1'});
+ await a.make(id,'隐藏说明');
+ const asset={kind:'asset',id:target,access:'follow'};
+ const url={kind:'url',name:'操作手册',url:'https://manual.test/a',access:'follow'};
+ const secret={kind:'url',name:'机密手册',url:'https://private.test/secret'};
+ const materials=[asset,url,secret,{...asset,id:hidden}];
+ const base={title:'售后助手',summary:'说明',topic:'office',body:'正文'};
+ const edit='/workspace/'+id,read='/assets/'+id,focus='/discovery-focus/'+id;
+ const write=(version,materials,action='publish',body=base.body)=>a.send(edit,{...base,version:String(version),action,body,materials:JSON.stringify(materials)});
+ const after=async who=>(await who.get(focus)).json().groups;
+ const row=async()=>(await assetStore(db).owned(a.id,id))[0];
+ assert.equal((await write(1,materials,'publish','[[退款查询]] [[退款查询]]')).statusCode,303);
+ const first=await row();
+ assert.deepEqual(first.content.materials,[asset,url,{...secret,access:'private'},materials[3]]);
+ assert.deepEqual(first.content.refs,['a:'+target]);
+ assert.equal((await a.post(id,'link',{kind:'calls',to:'a:'+target,shared:'1'})).statusCode,303);
+ const view=(await guest.get(read)).body;
+ assert.match(view,/操作手册/);
+ assert.match(view,/data-count="materials">5</);
+ assert.match(view,/data-count="relations">1</);
+ assert.doesNotMatch(view,/历史版本|添加资料|隐藏说明|private.txt/);
+ assert.match((await a.get(edit)).body,/data-count="materials">9</);
+ const [group]=await after(guest);
+ assert.deepEqual(group.edges.map(e=>e.kind).sort(),['calls','inline','material']);
+ assert.match((await guest.get('/assets/'+target)).body,/资料引用/);
+ for(const path of [read,focus,read+'/copy','/api/v1/assets/'+id,'/discovery-data?view=relations']){
+  const r=await guest.get(path);assert.equal(r.statusCode,200);
+  assert.ok(!r.body.includes(hidden)&&!/机密手册|private\.test|内部工具/.test(r.body),path);
+ }
+ const search=async(who,q)=>(await who.get('/discovery-data?q='+encodeURIComponent(q))).json().items.some(r=>r.id===id);
+ assert.equal(await search(guest,'操作手册'),true);
+ assert.equal(await search(guest,'机密手册'),false);
+ assert.equal(await search(a,'机密手册'),true);
+ assert.equal((await write(2,[asset,{...url,name:'草稿手册'}],'save-draft')).statusCode,303);
+ assert.match((await guest.get(read)).body,/操作手册/);
+ assert.doesNotMatch((await guest.get(read)).body,/草稿手册/);
+ assert.match((await a.get(edit)).body,/草稿手册/);
+ assert.deepEqual((await after(a))[0].edges.map(e=>e.kind).sort(),['calls','material']);
+ assert.equal((await write(3,[asset])).statusCode,303);
+ assert.deepEqual((await after(guest))[0].edges.map(e=>e.kind).sort(),['calls','material']);
+ assert.equal((await write(4,[])).statusCode,303);
+ assert.deepEqual((await after(guest))[0].edges.map(e=>e.kind),['calls']);
+ assert.equal((await a.post(id,'unlink',{kind:'calls',to:'a:'+target})).statusCode,303);
+ assert.deepEqual(await after(guest),[]);
+ const restore=await a.get(edit+'?revision='+first.working_revision_id);
+ assert.match(restore.body,/操作手册/);
+ assert.ok(restore.body.includes(target));
+ assert.doesNotMatch(restore.body,/access&quot;:&quot;follow/);
+ assert.doesNotMatch((await guest.get(read)).body,/操作手册/);
+ const snapshot=await a.send('/workspace/snapshot',{...base,type:'skill',docId:id,version:'5',materials:JSON.stringify([asset,secret])});
+ assert.equal(snapshot.statusCode,200);
+ assert.match((await a.get(edit+'?resume=1')).body,/机密手册/);
+ assert.deepEqual(await after(a),[]);
+ const store=assetStore(db),item=(await store.owned(b.id,target))[0];
+ await store.update(b.id,target,1,{...item.content,title:'退款新名'},'private',true);
+ for(const path of [edit+'?resume=1',edit+'/history'])assert.match((await a.get(path)).body,/退款新名/);
+ await store.removePublic(b.id,target,2,'withdraw','private');
+ const denied=await a.send('/workspace/snapshot',{...base,type:'skill',docId:id,version:'5',seq:snapshot.json().seq,materials:JSON.stringify([asset])});
+ assert.equal(denied.statusCode,400);
+ assert.ok(!denied.body.includes(target));
+ for(const path of [edit,edit+'?resume=1',edit+'/history',focus,read]){
+  const r=await a.get(path);assert.equal(r.statusCode,200);
+  assert.ok(!r.body.includes(target)&&!/退款新名|退款查询/.test(r.body),path);
+ }
+});
+test('hidden material recovery respects the selected version even after the target republishes',async t=>{
+ const {owner:a,other:b,guest,db}=await fixture(t),store=assetStore(db);
+ const snapshot='/workspace/snapshot';
+ for(const from of ['draft','history'])for(const keep of [false,true])for(const autosave of [false,true]){
+  await t.test([from,keep?'private':'removed',autosave?'autosave':'direct'].join(' '),async()=>{
+   const {id}=await a.asset('资料来源'),edit='/workspace/'+id;
+   const target=(await b.asset('撤回资料')).id;
+   const shared={kind:'asset',id:target,access:'follow'};
+   const expected=keep?[{...shared,access:'private'}]:[];
+   const row=async()=>(await store.owned(a.id,id))[0];
+   const original=await row();
+   if(from==='history'&&keep)await store.update(a.id,id,1,{...original.content,materials:[shared]},'private',true);
+   const previous=await row();
+   await store.update(a.id,id,previous.version,{...previous.content,title:'当前版',materials:[shared]},'private',true);
+   const base={docId:id,type:'skill',version:String((await row()).version),title:'资料来源',topic:'office',summary:'说明',body:'测试'};
+   if(from==='draft'){
+    const saved=await a.send(snapshot,{...base,materials:JSON.stringify(expected)});
+    assert.equal(saved.statusCode,200);
+   }
+   const other=(await store.owned(b.id,target))[0];
+   assert.ok(await store.removePublic(b.id,target,1,'withdraw','private'));
+   const fields=(res,status=200)=>{
+    assert.equal(res.statusCode,status);
+    assert.ok(!res.body.includes(target)&&!res.body.includes('撤回资料'));
+    const data=Object.fromEntries([...res.body.matchAll(/name="(seq|sourceRevision|materials)" value="([^"]*)"/g)].map(([,key,value])=>[key,decodeHTML(value)]));
+    assert.equal(data.materials,'[]');
+    assert.ok(data.seq);
+    if(from==='history')assert.equal(data.sourceRevision,previous.working_revision_id);
+    return {...base,...data};
+   };
+   let form=fields(await a.get(edit+(from==='draft'?'?resume=1':'?revision='+previous.working_revision_id)));
+   form=fields(await a.send(edit,{...form,action:'preview'}));
+   form=fields(await a.send(edit,{...form,action:'resume'}));
+   form=fields(await a.send(edit,{...form,action:'publish',title:''}),400);
+   if(autosave)for(let i=0;i<2;i++){
+    const res=await a.send(snapshot,form);
+    assert.equal(res.statusCode,200);
+    form.seq=res.json().seq;
+    const draft=(await db.query('SELECT content FROM document_drafts WHERE doc_id=$1',[id])).rows[0];
+    assert.deepEqual(draft.content.materials,expected);
+   }
+   assert.equal((await a.send(edit,{...form,action:'publish'})).statusCode,303);
+   assert.ok(await store.update(b.id,target,2,other.content,'private',true));
+   assert.deepEqual((await guest.get('/discovery-focus/'+id)).json().groups,[]);
+   assert.ok(!(await guest.get('/assets/'+id)).body.includes(target));
+   assert.deepEqual((await row()).content.materials,expected);
+  });
+ }
+});
+test('a historical material source must be a revision of the edited asset',async t=>{
+ const {owner:a,other:b,db}=await fixture(t);
+ const {id}=await a.asset('资料来源'),target=(await b.asset('无权载入')).id;
+ const sourceRevision=(await assetStore(db).owned(b.id,target))[0].working_revision_id;
+ for(const path of ['/workspace/snapshot','/workspace/'+id]){
+  const res=await a.send(path,{type:'skill',docId:id,version:'1',action:'save-draft',materials:'[]',sourceRevision});
+  assert.equal(res.statusCode,404);
+  assert.ok(!res.body.includes(sourceRevision));
+ }
+});
+test('material validation rejects unsafe URLs and forged references; legacy edits preserve existing entries',async t=>{
+ const {owner:a,other:b,db}=await fixture(t);
+ const {id}=await a.asset('资料来源');
+ const target=(await b.asset('内部资产',false)).id;
+ const post=(materials,version='1',action='save-draft')=>a.send('/workspace/'+id,{action,version,title:'材料',materials});
+ const url={kind:'url',name:'手册',url:'https://docs.test/manual',access:'private'};
+ for(const input of [[{kind:'asset',id:target}],[{kind:'asset',id}],[{...url,access:'public'}],[url,url],
+  ...['javascript:alert(1)','https://u:p@bad.test','//docs.test',origin+'/assets/'+target,'https://alias.test/workspace/'+target+'?read=1'].map(link=>[{...url,url:link}])]){
+  const r=await post(JSON.stringify(input));
+  assert.equal(r.statusCode,400);assert.ok(!r.body.includes(target));
+ }
+ assert.equal((await post(JSON.stringify([url]))).statusCode,303);
+ assert.equal((await post(undefined,'2')).statusCode,303);
+ assert.deepEqual((await assetStore(db).owned(a.id,id))[0].content.materials,[url]);
+ const preview=await post(JSON.stringify([url]),'3','preview');
+ assert.equal(preview.statusCode,200);assert.match(preview.body,/name="materials"/);
+});
+test('rejected mixed materials keep authorized edits, additions and removals in the form only',async t=>{
+ const {owner:a,other:b,db}=await fixture(t);
+ const {id}=await a.asset('资料编辑'),store=assetStore(db);
+ const withdrawn={kind:'asset',id:(await b.asset('撤回目标')).id,access:'follow'};
+ const added={kind:'asset',id:(await b.asset('有效目标')).id,access:'private'};
+ const url={kind:'url',name:'原手册',url:'https://docs.test/old',access:'follow'};
+ const saved=[url,withdrawn,{...url,name:'已移除',url:'https://docs.test/remove'}];
+ const post=(materials,version='2')=>a.send('/workspace/'+id,{action:'save-draft',version,title:'工作稿',materials:JSON.stringify(materials)});
+ assert.equal((await post(saved,'1')).statusCode,303);
+ assert.ok(await store.removePublic(b.id,withdrawn.id,1,'withdraw','private'));
+ const edited={...url,name:'新手册',url:'https://docs.test/new',access:'private'};
+ const extra={...url,name:'附录',url:'https://docs.test/appendix'};
+ const valid=[edited,added,extra];
+ for(const invalid of [{...withdrawn,title:'撤回目标'},{...url,name:'危险链接',url:'javascript:alert(1)'}]){
+  const response=await post([edited,invalid,{...added,title:'伪造标题'},extra]);
+  assert.equal(response.statusCode,400);
+  assert.ok(!response.body.includes(withdrawn.id));
+  assert.doesNotMatch(response.body,/撤回目标|危险链接|伪造标题/);
+  const input=response.body.match(/name="materials" value="([^"]+)"/)[1];
+  assert.deepEqual(JSON.parse(decodeHTML(input)),valid);
+  assert.match(response.body,/有效目标/);
+  assert.deepEqual((await store.owned(a.id,id))[0].content.materials,saved);
+ }
+ assert.equal((await post(valid)).statusCode,303);
+ assert.deepEqual((await store.owned(a.id,id))[0].content.materials,[...valid,withdrawn]);
+});
+test('ambiguous wiki titles keep the draft and request an explicit choice',async t=>{
+ const {owner:a}=await fixture(t);
+ const {id}=await a.asset('同名');
+ await a.asset('同名');
+ const r=await a.send('/workspace/'+id,{version:'1',action:'save-draft',body:'请参考 [[同名]]'});
+ assert.equal(r.statusCode,400);assert.match(r.body,/重名/);assert.match(r.body,/请参考/);
+});
+test('asset relations page beyond 300 incoming peers and prioritize the only outgoing control',async t=>{
+ const {owner:a,guest,db}=await fixture(t);
+ const {id}=await a.asset('关联中心'),out=(await a.asset('可解除')).id;
+ await db.query(`WITH peers AS (
+  INSERT INTO assets(id,owner_id,type,working_revision_id,published_revision_id,working_status)
+  SELECT gen_random_uuid(),$1,'skill',rev,rev,'private' FROM (SELECT gen_random_uuid() rev FROM generate_series(1,301)) f
+  RETURNING id,working_revision_id
+ ) INSERT INTO asset_revisions(id,asset_id,content)
+ SELECT working_revision_id,id,jsonb_build_object('title','反链示例','topic','office','refs',jsonb_build_array($2::text)) FROM peers`,[a.id,'a:'+id]);
+ assert.equal((await a.post(id,'link',{to:'a:'+out,kind:'depends'})).statusCode,303);
+ const first=await a.get('/workspace/'+id);
+ assert.match(first.body,/data-count="relations">302</);
+ assert.match(first.body,/解除/);
+ assert.match(first.body,/relationPage=2/);
+ const last=await guest.get('/assets/'+id+'?relationPage=11');
+ assert.match(last.body,/data-count="relations">301</);
+ assert.match(last.body,/relationPage=10/);
+ assert.equal((last.body.match(/反链示例/g)??[]).length,1);
+ assert.ok(!last.body.includes(out));
+});
+test('material references and search recheck the live target across hide, disable, delete and restore',async t=>{
+ const {owner:a,other:b,guest,db}=await fixture(t);
+ const {id}=await a.asset('协作指南'),target=(await b.asset('检索目标')).id;
+ const source='/workspace/'+id,materials=JSON.stringify([{kind:'asset',id:target,access:'follow'}]);
+ const update=version=>a.send(source,{version,action:'publish',materials,title:'协作指南',topic:'office',body:'说明',summary:'示例'});
+ assert.equal((await update('1')).statusCode,303);
+ const check=async live=>{
+  for(const who of [guest,a]){
+   for(const endpoint of ['/assets/','/discovery-focus/']){
+    const view=await who.get(endpoint+id);
+    assert.equal(view.statusCode,200);assert.equal(view.body.includes(target),live);
+    assert.equal(view.body.includes('检索目标'),live);
+   }
+   const search=await who.get('/discovery-data?q='+encodeURIComponent('协作指南 检索目标'));
+   assert.equal(search.json().total,live?1:0);
+  }
+ };
+ await check(true);
+ await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[target]);await check(false);
+ await db.query('UPDATE assets SET hidden_at=NULL WHERE id=$1',[target]);
+ await db.query('UPDATE users SET disabled_at=now() WHERE id=$1',[b.id]);await check(false);
+ await db.query('UPDATE users SET disabled_at=NULL WHERE id=$1',[b.id]);
+ const store=assetStore(db),row=(await store.owned(b.id,target))[0];
+ await store.removePublic(b.id,target,1,'delete','private');await check(false);
+ assert.equal((await update('2')).statusCode,400);
+ assert.ok(!await store.update(a.id,target,2,row.content,'private',true,false,true));
+ await db.query("UPDATE users SET role='admin' WHERE id=$1",[b.id]);
+ assert.ok(await store.update(b.id,target,2,row.content,'private',true,false,true));await check(true);
+});
+test('same-asset links remain manageable on document pages and never count as neighbors',async t=>{
+ const {owner:a}=await fixture(t);
+ const {id}=await a.asset('编写指南');
+ const doc=await a.make(id,'索引文档');
+ const edge={kind:'contains',to:'d:'+doc};
+ assert.equal((await a.post(id,'link',edge)).statusCode,303);
+ assert.match((await a.get('/workspace/'+id)).body,/data-count="relations">0</);
+ assert.match((await a.get(docURL(id,doc))).body,/解除/);
+ assert.equal((await a.post(id,'unlink',edge)).statusCode,303);
+ assert.doesNotMatch((await a.get(docURL(id,doc))).body,/解除/);
+});
 test('upgrade drops only empty legacy tables atomically and preserves attachments',async t=>{
  const db=await openDb({dataDir:'memory://'});
  t.after(()=>db.close());
@@ -156,6 +396,72 @@ test('manual relationships are independent, opt-in and restricted to live endpoi
  assert.doesNotMatch((await a.get('/workspace/'+id)).body,/目标工具/);
  await assetStore(db).removePublic(b.id,y.id,1,'delete','private');
  assert.equal((await graph(a)).edges.length,0);
+});
+test('focus folds authorized document sources, keeps both directions and never includes a self-loop or second hop',async t=>{
+ const {owner:a,other:b,guest,db}=await fixture(t);
+ const {id}=await a.asset('售后助手'),tool=(await b.asset('退款查询')).id,extra=(await b.asset('退款导出')).id;
+ const url='/discovery-focus/'+id;
+ const doc=await a.make(id,'操作指南','',{shared:'1',bodyHtml:'<a href="/assets/'+tool+'">查询</a><a href="/assets/'+id+'">本页</a>'});
+ const privateParent=await a.make(id,'仅内部');
+ const privateDoc=await a.make(id,'秘密文档',privateParent,{shared:'1',bodyHtml:'<a href="/assets/'+tool+'">查询</a>'});
+ assert.equal((await a.post(id,'link',{kind:'calls',to:'a:'+tool,shared:'1'})).statusCode,303);
+ assert.equal((await b.post(tool,'link',{kind:'depends',to:'a:'+id,shared:'1'})).statusCode,303);
+ assert.equal((await b.post(tool,'link',{kind:'ref',to:'a:'+extra,shared:'1'})).statusCode,303);
+ const response=await guest.get(url);
+ assert.equal(response.statusCode,200);
+ assert.ok(!response.body.includes(privateDoc)&&!response.body.includes('秘密文档'));
+ const {groups,similar}=response.json();
+ assert.deepEqual(groups.map(g=>g.id),[tool]);
+ assert.deepEqual(groups[0].edges.map(e=>e.direction+':'+e.kind).sort(),['in:depends','out:calls','out:inline']);
+ const edge=groups[0].edges.find(e=>e.kind==='inline');
+ assert.equal(edge.source,'操作指南');assert.equal(edge.href,docURL(id,doc));
+ assert.deepEqual(similar.map(g=>[g.id,g.reason]),[[extra,'同主题']]);
+ assert.ok((await a.get(url)).body.includes(privateDoc));
+ assert.deepEqual((await a.get(url+'?scope=mine')).json().groups,[]);
+ assert.equal((await guest.get(url+'?type=Tool')).statusCode,404);
+ assert.equal((await guest.get(url+'?q='+encodeURIComponent('秘密文档'))).statusCode,404);
+ assert.equal((await a.post(id,'save',{document:doc,version:'1',title:'不再共享'})).statusCode,303);
+ assert.ok(!(await guest.get(url)).body.includes(doc));
+ await assetStore(db).removePublic(b.id,tool,1,'withdraw','private');
+ const revoked=await guest.get(url);
+ assert.deepEqual(revoked.json().groups,[]);
+ assert.ok(!revoked.body.includes(tool)&&!revoked.body.includes('退款查询'));
+ assert.equal((await guest.get('/discovery-focus/'+tool)).statusCode,404);
+});
+test('focus applies full discovery filters before independently paging neighbors beyond 300 assets',async t=>{
+ const {owner:a,guest,db}=await fixture(t);
+ const {id}=await a.asset('A 目标'),far=(await a.asset('Z 目标')).id,near=(await a.asset('B 目标')).id,other=(await a.asset('C 排除')).id;
+ for(const to of [far,near,other])assert.equal((await a.post(id,'link',{kind:'depends',to:'a:'+to,shared:'1'})).statusCode,303);
+ await db.query(`WITH fill AS (
+  INSERT INTO assets(id,owner_id,type,working_revision_id,published_revision_id,working_status)
+  SELECT gen_random_uuid(),$1,'skill',rev,rev,'private' FROM (SELECT gen_random_uuid() rev FROM generate_series(1,300)) f
+  RETURNING id,working_revision_id
+ ) INSERT INTO asset_revisions(id,asset_id,content)
+ SELECT working_revision_id,id,'{"title":"M 目标","topic":"office","tags":""}'::jsonb FROM fill`,[a.id]);
+ const query='?sort=title&type=Skill&q='+encodeURIComponent('目标');
+ const list=(await guest.get('/discovery-data'+query)).json();
+ assert.equal(list.items.length,300);assert.ok(!list.items.some(x=>x.id===far));
+ const url='/discovery-focus/'+id+query+'&limit=1';
+ const first=await guest.get(url);
+ assert.equal(first.statusCode,200);
+ const {groups,next_cursor}=first.json();
+ assert.equal(groups.length,1);assert.ok(next_cursor);
+ const second=(await guest.get(url+'&cursor='+encodeURIComponent(next_cursor))).json();
+ assert.equal(second.next_cursor,null);
+ assert.deepEqual([...groups,...second.groups].map(g=>g.id).sort(),[near,far].sort());
+ assert.equal((await guest.get(url+'&cursor=not-valid')).statusCode,400);
+ assert.equal((await guest.get(url+'&tag=no-match')).statusCode,404);
+});
+test('old graph addresses retain search and scope without preloading the network',async t=>{
+ const {owner:a}=await fixture(t);
+ await a.asset('ABC');
+ const old=await a.get('/knowledge/graph?mine=1&q=ABC&type=Skill&tag=abc');
+ const dest=new URL(old.headers.location,origin);
+ assert.equal(dest.pathname,'/discover');
+ assert.deepEqual(Object.fromEntries(dest.searchParams),{view:'graph',scope:'mine',q:'ABC',type:'Skill',tag:'abc'});
+ const html=await a.get('/discover?view=relations&scope=mine&q=ABC');
+ assert.equal(html.statusCode,200);
+ assert.doesNotMatch(html.body,/relations-(view|panel)|"network":/);
 });
 test('copied owner URLs, aliases and literal Markdown cannot publish private references',async t=>{
  const {owner:a,guest,other:b,db}=await fixture(t);
@@ -344,6 +650,8 @@ test('over-limit references preserve the uncommitted editor for preview and save
 test('body and parsed attachments follow live revision and per-file visibility',async t=>{
  const {owner:a,other:b,guest,db}=await fixture(t);
  const {id,attachments}=await a.asset('检索资产',true,[['public.txt','已校验关键词'],['mine.md','私密关键词','private']]);
+ const fileRow=(await guest.get('/assets/'+id)).body;
+ assert.ok(fileRow.includes(attachments[0].size+' B')&&!fileRow.includes('0.0 KiB'),'small files report their byte size');
  const find=(who,q)=>who.get('/discovery-data?q='+encodeURIComponent(q));
  const found=async q=>(await guest.get('/discovery-data?q='+encodeURIComponent(q))).json().total;
  assert.equal(await found('正文测试'),1);

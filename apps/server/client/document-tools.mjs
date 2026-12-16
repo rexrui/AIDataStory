@@ -1,4 +1,5 @@
 import {Node} from '@tiptap/core';
+import {mountMaterials,updateCount,iconButton} from './materials.mjs';
 
 const imageName=/\.(?:png|jpe?g|webp)$/i;
 const media=(form,id)=>'/workspace/media/'+form.elements.docId.value+'/'+id;
@@ -18,7 +19,11 @@ export function mountTools({editor,toolbar,form,button,state,isPlain,setClean}){
  };
  const list=JSON.parse(form.dataset.files);
  const refs=hidden('fileRefs','[]');
- const section=form.querySelector('.attachment-section');
+ const section=form.querySelector('[data-file-list]');
+ const saved=new Set(JSON.parse(form.dataset.saved));
+ const indexed=new Map(JSON.parse(section.dataset.indexed).map(item=>[item.file_id,item.truncated?'已部分解析':'已可检索']));
+ section.addEventListener('file-indexed',e=>indexed.set(e.target.dataset.file,e.detail));
+ mountMaterials(form,button);
  const controls=document.createElement('div');
  controls.className='doc-file-list';
  const status=document.createElement('p');status.setAttribute('role','status');
@@ -27,9 +32,11 @@ export function mountTools({editor,toolbar,form,button,state,isPlain,setClean}){
    status.textContent='图片已在附件中，请切换到富文本后插入。';
    return;
   }
+  document.querySelector('[data-tab="body"]').click();
   editor.chain().focus().insertContent({type:'documentImage',attrs:{'data-file':file.id,'data-size':'100'}}).run();
  };
- const changed=()=>{refs.value=JSON.stringify(list.map(({id,access})=>({id,access})));refs.dispatchEvent(new Event('input',{bubbles:true}));};
+ const fileRefs=()=>JSON.stringify(list.map(({id,access})=>({id,access:access||'inherit'})));
+ const changed=()=>{refs.value=fileRefs();refs.dispatchEvent(new Event('input',{bubbles:true}));};
  const pruneImages=()=>{
   if(isPlain())return;
   const tr=editor.state.tr;
@@ -41,27 +48,38 @@ export function mountTools({editor,toolbar,form,button,state,isPlain,setClean}){
   if(tr.docChanged)editor.view.dispatch(tr);
  };
  const draw=()=>{
-  refs.value=JSON.stringify(list.map(({id,access})=>({id,access})));
+  refs.value=fileRefs();
   controls.replaceChildren();
   list.forEach((file,i)=>{
-   const row=document.createElement('div');row.className='doc-file-row';
+   const row=document.createElement('div');row.className='kb-item doc-file-row';row.dataset.file=file.id;
+   const kind=document.createElement('small');kind.textContent=file.name.split('.').pop().toUpperCase();
    const name=document.createElement('span');name.textContent=file.name;
-   const meta=document.createElement('small');meta.textContent=(file.size/1024).toFixed(1)+' KiB';
+   const meta=document.createElement('small');
+   meta.textContent=file.size<1024?file.size+' B':file.size<1048576?(file.size/1024).toFixed(1)+' KiB':(file.size/1048576).toFixed(2)+' MiB';
    name.append(meta);
    const access=document.createElement('select');access.setAttribute('aria-label',file.name+' 可见性');
    access.append(new Option('跟随资产','inherit'),new Option('仅自己','private'));
    access.value=file.access||'inherit';access.onchange=()=>{file.access=access.value;changed();};
-   row.append(name,access);
+   row.append(kind,name,access);
    if(imageName.test(file.name))row.append(button('插入正文','插入正文',()=>insert(file)));
-   if(file.saved){
+   if(saved.has(file.id)){
     const preview=document.createElement('a');preview.href='/workspace/'+docId+'/files/'+file.id+'/view';preview.target='_blank';preview.rel='noopener';preview.textContent='预览';row.append(preview);
+    const download=document.createElement('a');download.href='/workspace/'+docId+'/files/'+file.id;download.textContent='下载';row.append(download);
+    if(!form.hasAttribute('data-deleted')){
+     const parsed=indexed.get(file.id);
+     const info=document.createElement('small');info.dataset.indexStatus='';info.setAttribute('role','status');
+     info.textContent=parsed||'未解析';
+     const index=document.createElement('button');index.type='button';index.dataset.index=file.id;
+     index.textContent=parsed?'重新解析':'解析附件';row.append(info,index);
+    }
    }
-   row.append(button('移除 '+file.name,'移除',()=>{
+   row.append(iconButton(button,'移除',file.name,()=>{
     if(!confirm('从当前文档移除此文件和正文引用？历史版本仍保留。'))return;
     list.splice(i,1);pruneImages();draw();changed();
    }));
    controls.append(row);
   });
+  updateCount();
  };
  let busy=0,queue=Promise.resolve(),failed=false,queuedSubmit=false;
  const enqueue=(items,inline=false)=>{
@@ -85,16 +103,10 @@ export function mountTools({editor,toolbar,form,button,state,isPlain,setClean}){
    }).catch(e=>{failed=true;state.textContent='有附件未上传';status.textContent=e.message||'上传失败，请重试';}).finally(()=>{busy--;});
   }
  };
- if(section){
-  const picker=el.attachment;
-  const old=section.querySelector('.document-current-file');
-  if(old){
-   const saved=new Set(JSON.parse(form.dataset.saved));
-   list.forEach(f=>{f.saved=saved.has(f.id);});
-   old.remove();section.querySelector('.choice')?.remove();
-  }
+ section.replaceChildren(controls,status);
+ if(el.attachment){
+  const picker=el.attachment;picker.hidden=true;
   picker.onchange=()=>{enqueue(Array.from(picker.files));picker.value='';};
-  section.append(controls,status);
   const addImage=button('插入图片','图片',()=>{
    const input=document.createElement('input');input.type='file';input.accept='image/png,image/webp,image/jpeg';input.multiple=true;
    input.onchange=()=>enqueue(Array.from(input.files),true);input.click();

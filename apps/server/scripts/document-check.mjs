@@ -28,6 +28,7 @@ try{
  page.on('pageerror',e=>errors.push(e.message));
  const field=name=>page.getByLabel(name,{exact:true});
  const btn=name=>page.getByRole('button',{name,exact:true});
+ const tab=name=>page.getByRole('tab',{name:new RegExp('^'+name)});
  const check=async name=>{
   for(const width of [1440,390,320]){
    await page.setViewportSize({width,height:width===1440?930:840});
@@ -38,7 +39,7 @@ try{
     await auditContrast(page);
     const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);
     assert.ok(overflow<=1,[name,width,theme,'overflow',overflow].join(' '));
-    if(evidence&&width!==320)await page.screenshot({path:join(evidence,name+'-'+width+'-'+(theme==='暗色'?'dark':'light')+'.png')});
+    if(evidence)await page.screenshot({path:join(evidence,name+'-'+width+'-'+(theme==='暗色'?'dark':'light')+'.png')});
    }
   }
   await page.setViewportSize({width:1440,height:930});
@@ -119,8 +120,14 @@ try{
  await body.waitFor();
  assert.ok(await body.locator('h2').count()>=1);
  assert.equal(await field('资产状态').inputValue(),'private');
- await field('新附件可见性').selectOption('private');
- await page.locator('input[type=file]').setInputFiles({name:'notes.txt',mimeType:'text/plain',buffer:Buffer.from('private example')});
+ await tab('资料').click();
+ await btn('添加资料').click();
+ await page.getByText(/先保存草稿/).waitFor();
+ assert.equal(await field('新附件可见性').inputValue(),'private');
+ await page.locator('input[type=file]').setInputFiles([
+  {name:'notes.txt',mimeType:'text/plain',buffer:Buffer.from('private example')},
+  {name:'edits.txt',mimeType:'text/plain',buffer:Buffer.from('editor example')}
+ ]);
  await btn('保存资产').click();
  await page.waitForURL(/workspace\/[0-9a-f-]{36}/);
  const url=page.url().split('?')[0],pub=url.replace('/workspace/','/assets/');
@@ -131,8 +138,15 @@ try{
  await page.getByText('资产已公开，可通过公开版链接查看。',{exact:true}).waitFor();
  await check('edit');
  await page.goto(url+'?read=1');
+ await tab('资料').click();
  await page.locator('#document-attachment').getByText('notes.txt',{exact:true}).waitFor();
- await page.getByRole('link',{name:'站内预览'}).click();
+ await page.route('**/workspace/*/knowledge',route=>route.fulfill({status:503}),{times:1});
+ const notes=page.locator('[data-file]',{hasText:'notes.txt'});
+ await notes.getByRole('button',{name:'解析附件'}).click();
+ await btn('重试').click();
+ await page.getByText('已可检索',{exact:true}).first().waitFor();
+ await check('files');
+ await notes.getByRole('link',{name:'站内预览'}).click();
  await page.getByText('private example',{exact:true}).waitFor();
  assert.equal((await visitor.request.get(page.url())).status(),404);
  assert.equal((await visitor.goto(pub)).status(),200);
@@ -143,6 +157,11 @@ try{
  await visitor.getByText('已复制正文。',{exact:true}).waitFor();
  assert.match(await visitor.evaluate(()=>navigator.clipboard.readText()),/提取关键证据/);
  await page.goto(url);
+ await tab('资料').click();
+ const edits=page.locator('[data-file]',{hasText:'edits.txt'});
+ await edits.getByRole('button',{name:'解析附件'}).click();
+ await edits.getByText('已可检索',{exact:true}).waitFor();
+ await tab('正文').click();
  await btn('Markdown').click();
  const desk=page.getByRole('dialog',{name:'Markdown'});
  const raw=desk.getByRole('textbox');
@@ -159,6 +178,11 @@ try{
  const uploaded=page.waitForResponse(r=>r.url().endsWith('/workspace/upload'));
  await page.locator('input[name=attachment]').setInputFiles({name:'sample.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3WQAAAAASUVORK5CYII=','base64')});
  assert.equal((await uploaded).status(),200);
+ await tab('资料').click();
+ await btn('插入正文').waitFor();
+ assert.match(await edits.innerText(),/已可检索/,'index status survives file list redraw');
+ assert.equal(await edits.getByRole('button',{name:'重新解析'}).count(),1);
+ assert.doesNotMatch(await page.locator('#document-attachment').innerText(),/0\.0 KiB/);
  await btn('插入正文').click();
  await page.locator('.ProseMirror img').waitFor();
  await btn('缩放图片').click();
@@ -190,18 +214,25 @@ try{
  await check('read');
  await page.goto(url);
  await page.locator('.ProseMirror img').waitFor();
+ await tab('资料').click();
+ await btn('添加资料').click();
  await field('新附件可见性').selectOption('private');
+ await tab('正文').click();
  const pending=Promise.withResolvers();
  await page.route('**/workspace/upload',route=>pending.resolve(route),{times:1});
  const picker=page.waitForEvent('filechooser');
  await btn('插入图片').click();
  await (await picker).setFiles({name:'delayed.png',mimeType:'image/png',buffer:Buffer.from('89504e470d0a1a0a','hex')});
  const upload=await pending.promise;
+ await tab('资料').click();
+ await btn('添加资料').click();
  await field('新附件可见性').selectOption('inherit');
+ await tab('正文').click();
  await btn('切换纯文本编辑').click();
  const plain=page.locator('[data-rich-source]'),text='保留这段纯文本';
  await plain.fill(text);
  await upload.continue();
+ await tab('资料').click();
  await field('delayed.png 可见性').waitFor();
  assert.equal(await field('delayed.png 可见性').inputValue(),'private');
  assert.equal(await plain.inputValue(),text,'delayed inline insertion must not overwrite plain text');
@@ -210,6 +241,7 @@ try{
  page.once('dialog',dialog=>dialog.accept());
  await btn('移除 sample.png').click();
  assert.equal(await plain.inputValue(),text,'image removal must not overwrite plain text');
+ await tab('正文').click();
  await btn('切换富文本编辑').click();
  assert.equal(await body.innerText(),text);
  assert.equal(await body.locator('img').count(),0);
@@ -224,8 +256,10 @@ try{
  await page.waitForURL(url);
  await page.locator('.ProseMirror img').waitFor();
  await btn('切换纯文本编辑').click();
+ await tab('资料').click();
  page.once('dialog',dialog=>dialog.accept());
  await btn('移除 sample.png').click();
+ await tab('正文').click();
  await btn('切换富文本编辑').click();
  assert.equal(await body.locator('img').count(),0,'removed image stays removed after a no-op plain text toggle');
  assert.equal(await body.locator('h2').count(),1);

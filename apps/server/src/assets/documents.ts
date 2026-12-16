@@ -1,4 +1,5 @@
 import {hydrateMany,normalizeRefs} from '../knowledge/store.js';
+import {resolveMaterials} from './materials.js';
 import {renderedText} from './rich-content.js';
 import {randomUUID} from 'node:crypto';
 import type {FastifyInstance, FastifyRequest, FastifyReply} from 'fastify';
@@ -20,6 +21,9 @@ const stamp="to_char(updated_at AT TIME ZONE 'Asia/Shanghai','MM-DD HH24:MI') AS
 export async function draftFor(db:Db,owner:string,id:string){
  if(!uuid.test(id))return;
  return (await db.query<Draft>(`SELECT doc_id,seq::text,base_version,kind,content,visibility,${stamp} FROM document_drafts WHERE owner_id=$1 AND doc_id=$2`,[owner,id])).rows[0];
+}
+export function matchesDraft(draft:Draft|undefined,seq:string,base:number,type:AssetType){
+ return draft?draft.seq===seq&&draft.base_version===base&&draft.kind===type:seq==='0';
 }
 export async function draftLinks(db:Db,owner:string){
  const drafts=(await db.query<{doc_id:string;title:string;base_version:number;stamp:string}>(`SELECT doc_id,base_version,content->>'title' AS title,${stamp}
@@ -62,7 +66,10 @@ export async function resolveFiles(db:Db,owner:string,id:string,type:AssetType,f
  if(new Set(ids).size!==ids.length)return;
  const known=await knownFiles(db,owner,id,type,ids,current);
  if(ids.some(i=>!known.has(i)))return;
- return refs.map(r=>({...known.get(r.id)!,access:r.access==='private'?'private' as const:undefined}));
+ return refs.map(r=>{
+  const file=known.get(r.id)!;
+  return {...file,access:r.access==='inherit'?undefined:r.access==='private'?'private' as const:file.access};
+ });
 }
 export function attached(c:Content,list:Attachment[]){
  const images=new Set(list.filter(imageType).map(f=>f.id));
@@ -72,7 +79,16 @@ export function attached(c:Content,list:Attachment[]){
 export async function historical(db:Db,id:string,revision:string){
  if(!uuid.test(revision))return;
  const row=(await db.query<{content:Content}>('SELECT content FROM asset_revisions WHERE asset_id=$1 AND id=$2',[id,revision])).rows[0];
- if(row)return withFiles(row.content,fileList(row.content).map(f=>({...f,access:'private'})));
+ if(row)return withFiles({...row.content,materials:row.content.materials?.map(m=>({...m,access:'private'}))},fileList(row.content).map(f=>({...f,access:'private'})));
+}
+// Forms contain only visible items. Recover hidden ones from the same server-side
+// version the author is editing. A matched snapshot supersedes its history seed.
+export async function materialSource(db:Db,current:Asset|undefined,revision:unknown,draft?:Draft){
+ if(draft)return {prior:draft.content.materials};
+ if(revision===undefined)return {prior:current?.content.materials};
+ if(!current||current.deleted_at||typeof revision!=='string')return;
+ const old=await historical(db,current.id,revision);
+ if(old)return {prior:old.materials,revision};
 }
 const names:Record<keyof typeof fields,string>={
  title:'名称',summary:'用途',body:'正文',topic:'主题',tags:'标签',source:'来源',license:'许可',subtype:'工具类型',url:'入口',
@@ -86,17 +102,20 @@ export async function historyView(db:Db,current:Asset,offset:number,viewer:strin
  const page=rows.slice(0,10);
  const resolved=await hydrateMany(db,viewer,[current.content,...page.map(row=>row.content)],false,origins);
  const [working,...previous]=resolved.map(c=>c.bodyHtml?{...c,body:renderedText(c.bodyHtml)}:c);
- return `<section class="revision-list"><a href="${url}">← 编辑资产</a><h1>历史版本</h1><p>与当前保存版对照。载入后仍需手动保存，附件重新设为仅自己。</p>${page.map(({id,stamp},index)=>{
+ return `<section class="revision-list"><a href="${url}">← 编辑资产</a><h1>历史版本</h1><p>与当前保存版对照。载入后仍需手动保存，附件和引用资料重新设为仅自己。</p>${page.map(({id,stamp},index)=>{
  const c=previous[index];
  const isCurrent=id===current.working_revision_id;
  const changes=keys.filter(k=>(working[k]||'')!==(c[k]||'')||k==='body'&&working.bodyHtml!==c.bodyHtml);
  const filesChanged=JSON.stringify(safeMetadata(c))!==JSON.stringify(safeMetadata(current.content));
  const labels=changes.map(k=>names[k]);
  if(filesChanged)labels.push('附件');
+ const linksChanged=JSON.stringify(c.materials??[])!==JSON.stringify(working.materials??[]);
+ if(linksChanged)labels.push('资料');
  const display=(value:Content)=>{
   const chosen=labels.length?changes:keys.filter(k=>value[k]);
   const lines=chosen.map(k=>`<b>${names[k]}</b><pre>${esc(value[k]||'（空）')}</pre>`);
   if(filesChanged||!labels.length&&fileList(value).length)lines.push(`<b>附件</b><pre>${esc(fileList(value).map(f=>f.name+(f.access?' · 仅自己':' · 跟随资产')).join('\n')||'（无）')}</pre>`);
+  if(linksChanged||!labels.length&&value.materialViews?.length)lines.push(`<b>资料</b><pre>${esc(value.materialViews?.map(m=>m.title+' · '+m.href+(m.access==='private'?' · 仅自己':' · 跟随资产')).join('\n')||'（无）')}</pre>`);
   return lines.join('');
  };
  return `<details><summary>${stamp}　${esc(c.title||'未命名资产')}　<small>${isCurrent?'当前版':labels.length?'变更：'+labels.join('、'):'内容相同'}${current.published_revision_id===id?' · 公开版':''}</small></summary>
@@ -147,7 +166,13 @@ export function documents(app:FastifyInstance,db:Db,storage:AttachmentStorage|un
    }
    const list=await resolveFiles(db,actor.id,id,type,form,current);
    if(!list)return p.code(400).send();
-   const content=await normalizeRefs(db,actor.id,attached(contentFrom(type,form,undefined,true),list),origins);
+   const draft=seq==='0'?undefined:await draftFor(db,actor.id,id);
+   if(!matchesDraft(draft,seq,base,type))return p.code(409).send();
+   const source=await materialSource(db,current,form.sourceRevision,draft);
+   if(!source)return p.code(404).send();
+   const {materials,valid}=await resolveMaterials(db,actor.id,id,form.materials,source.prior,origins);
+   if(!valid)return p.code(400).send();
+   const content=await normalizeRefs(db,actor.id,{...attached(contentFrom(type,form,undefined,true),list),materials},origins);
    if(Object.entries(fields).some(([k,max])=>content[k as keyof typeof fields].length>max))return p.code(413).send();
    const visibility=['public','private'].includes(field(form,'visibility'))?form.visibility:'draft';
    const params=[actor.id,id,base,type,JSON.stringify(content),visibility,seq];

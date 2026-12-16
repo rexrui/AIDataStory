@@ -1,10 +1,10 @@
-import {drawRelations} from '/knowledge.mjs';
+import {mountFocus} from '/asset-focus.mjs';
 import { mountGraph } from '/asset-topology.mjs';
 import { buildCatalog } from '/prototype/src/data.mjs';
 import { atlasBounds, atlasTopics, customTopicSlot } from '/prototype/src/atlas.mjs';
 import { initialState } from '/prototype/src/state.mjs';
 import { enhanceSelect } from '/prototype/src/compact-select.mjs';
-import { listHTML, inspectorHTML } from '/prototype/src/views.mjs';
+import { listHTML } from '/prototype/src/views.mjs';
 import { reveal } from '/prototype/src/motion.mjs';
 
 const $=id=>document.getElementById(id);
@@ -12,7 +12,7 @@ const {themes:defaultThemes}=buildCatalog();
 const initial=JSON.parse($('discover-context').textContent);
 const buildThemes=topics=>topics.map(t=>({...defaultThemes.find(d=>d.id===t.id)??(t.id==='__unassigned'?{x:495,y:Math.max(635,...topics.filter(other=>other.slot>=5&&other.slot<20).map(other=>customTopicSlot(other.slot-5).y+140)),rx:116,ry:60,color:'#65758c',custom:true}:customTopicSlot(t.slot-5)),...t}));
 let themes=buildThemes(initial.topics),mixed=initial.mixed;
-let onlyDeleted=initial.onlyDeleted,network=initial.network;
+let onlyDeleted=initial.onlyDeleted;
 const types={prompt:'Prompt',skill:'Skill',tool:'Tool',agent:'Agent',ai_app:'AI App'};
 const subtypes={mcp_server:'MCP Server',api:'API',cli:'CLI',plugin:'插件',other:'其他'};
 function points(raw){
@@ -28,12 +28,22 @@ let raw=JSON.parse($('discover-data').textContent), assets=points(raw), total=in
 let preference;try{preference=localStorage.getItem('aidatastory-live-view');}catch{}
 let state=initialState(preference==='list'||(!preference&&matchMedia('(max-width:767px)').matches)?'list':'graph'), graph, limit=24,listScroll=0;
 const incoming=new URLSearchParams(location.search);
-if(['graph','list','relations'].includes(incoming.get('view')))state.view=incoming.get('view');
+if(['graph','list','relations'].includes(incoming.get('view')))state.view=incoming.get('view')==='list'?'list':'graph';
 state.query={text:(incoming.get('q')??'').slice(0,200),tag:(incoming.get('tag')??'').slice(0,80),type:'',subtype:'',topic:themes.some(t=>t.name===incoming.get('topic'))?incoming.get('topic'):''};
 const [type,subtype='']=(incoming.get('type')??'').split(':');
 if(Object.values(types).includes(type)){state.query.type=type;state.query.subtype=type==='Tool'&&Object.values(subtypes).includes(subtype)?subtype:'';}
 const typeSelect=$('asset-type'), sort=$('list-sort'), topic=$('topic-filter'), search=$('search-input'), tag=$('tag-filter');
 const resultsPanel=$('results'), live=$('status'), context=$('context');
+const lookup=id=>assets.find(a=>a.id===id);
+const inspector=$('inspector');
+const focus=mountFocus(inspector,{types,lookup,clean,onRevoked:()=>void load(),onUpdate:current=>{
+ state.selectedId=current?.center.id??null;
+ resultsPanel.classList.toggle('focused',!!current);
+ // Deleted assets have an inspector, but stay selected on the panorama.
+ const projection=current?.center.visibility==='deleted'?null:current;
+ document.querySelector('.map-caption').textContent=projection?'实线箭头：直接关联':'实线：主题归属 · 虚线：共同标签 · 微粒为装饰，不计入资产';
+ graph?.focus(projection);
+}});
 search.value=state.query.text;tag.value=state.query.tag;
 resultsPanel.setAttribute('aria-busy','false');
 const feedback=document.createElement('div');
@@ -61,7 +71,7 @@ function save(){
  }
 }
 function detail(id){
- const record=assets.find(a=>a.id===id);
+ const record=lookup(id)??(focus.center?.id===id?focus.center:null);
  const from=encodeURIComponent(location.pathname+location.search);
  if(record?.visibility==='deleted'||(record?.mine&&record.visibility!=='public'))return '/workspace/'+encodeURIComponent(id)+'?read=1&from='+from;
  return '/assets/'+encodeURIComponent(id)+'?from='+from;
@@ -94,10 +104,6 @@ function render({fit=false}={}){
  const map=state.view==='graph'&&(results.length>0||themesInView.length>0);
  $('discovery').classList.toggle('graph-mode',map);
  $('graph-panel').hidden=!map;
- const relations=state.view==='relations';
- $('relations-panel').hidden=!relations||!results.length;
- $('relations-view').setAttribute('aria-pressed',String(relations));
- if(relations&&network&&results.length)drawRelations(network);
  $('list-panel').hidden=state.view!=='list'||!results.length;
  $('empty-state').hidden=map||results.length>0;
  $('graph-view').setAttribute('aria-pressed',String(state.view==='graph'));
@@ -107,17 +113,11 @@ function render({fit=false}={}){
  showStatus();showFilters();
  topic.value=q.topic;typeSelect.value=q.type+(q.subtype?':'+q.subtype:'');typeControl.sync();sortControl.sync();topicControl.sync();
  const selected=results.find(a=>a.id===state.selectedId);
- const inspector=$('inspector'),previousSelection=inspector.dataset.asset;
- inspector.hidden=!map||!selected;
- if(selected&&map&&previousSelection!==selected.id){
-  inspector.innerHTML=clean(inspectorHTML(selected));inspector.dataset.asset=selected.id;
-  reveal(inspector,'inspector');
- }else if(!selected){inspector.replaceChildren();delete inspector.dataset.asset;}
  if(!map){graph?.destroy();graph=null;}
  if(map){
   const frame={assets:results,themes:themesInView,state,bounds:atlasBounds(visibleThemes),overview:!q.text&&!q.type&&!q.topic&&!q.tag};
   try{
-   if(!graph)graph=mountGraph($('universe'),{...frame,onSelect:id=>{state.selectedId=id;render();},onTopic:value=>change({topic:value}),onType:value=>change({type:value,subtype:''}),onCameraChange:camera=>{state.camera=camera;}});
+   if(!graph)graph=mountGraph($('universe'),{...frame,onSelect:item=>focus.select(item),onTopic:value=>change({topic:value}),onType:value=>change({type:value,subtype:''}),onCameraChange:camera=>{state.camera=camera;}});
    else graph.update(frame);
    if(fit)requestAnimationFrame(()=>graph?.fit());
   }catch{graph?.destroy();graph=null;setView('list');return;}
@@ -135,6 +135,7 @@ function render({fit=false}={}){
  }
 }
 async function load(append=false){
+ if(focus.center)focus.clear();
  request?.abort();const active=new AbortController();request=active;
  const query=new URLSearchParams(location.search);
  if(append&&next)query.set('cursor',next);
@@ -145,7 +146,7 @@ async function load(append=false){
   const data=await response.json();if(active.signal.aborted)return;
   if(!append)raw=[];
   raw=[...new Map([...raw,...data.items].map(a=>[a.id,a])).values()];
-  network=data.network;mixed=data.mixed;themes=buildThemes(data.topics);
+  mixed=data.mixed;themes=buildThemes(data.topics);
   if([...topic.options].slice(1).map(t=>t.value).join('\0')!==themes.map(t=>t.name).join('\0'))topic.replaceChildren(new Option('全部主题',''),...themes.map(t=>new Option(t.name,t.name)));
   assets=points(raw);total=data.total;next=data.next_cursor;loading=false;render({fit:!append});
  }catch{if(!active.signal.aborted){loading=false;failed=true;showStatus();}}
@@ -156,13 +157,14 @@ function change(patch){
  state.query={...state.query,...patch};state.selectedId=null;limit=24;save();void load();
 }
 function setView(view,id=null){
+ if(focus.center)focus.clear();
  if(state.view==='list')listScroll=window.scrollY;
  state.view=view;if(id)state.selectedId=id;
  try{localStorage.setItem('aidatastory-live-view',view);}catch{}
  save();
- if(view==='relations'&&!network){void load();return;}
  render();reveal($(view+'-panel'),'view');
- if(id)requestAnimationFrame(()=>view==='graph'?graph?.focus(id):$('row-'+id)?.scrollIntoView({block:'center'}));
+ if(id&&view==='graph'&&graph)focus.select(lookup(id));
+ else if(id)requestAnimationFrame(()=>$('row-'+id)?.scrollIntoView({block:'center'}));
  else if(view==='list')requestAnimationFrame(()=>window.scrollTo({top:listScroll,behavior:'instant'}));
 }
 const reset=()=>{
@@ -188,21 +190,24 @@ topic.onchange=()=>change({topic:topic.value,text:search.value.trim()});
 sort.onchange=()=>{limit=24;save();void load();};
 $('reset-query').onclick=reset;
 document.querySelector('[data-clear]').onclick=reset;
-$('graph-view').onclick=()=>setView('graph');$('relations-view').onclick=()=>setView('relations');$('list-view').onclick=()=>setView('list');
+$('graph-view').onclick=()=>setView('graph');$('list-view').onclick=()=>setView('list');
 $('more-results').onclick=()=>{limit+=24;if(limit>assets.length&&next)void load(true);else render();};
 $('more-points').onclick=()=>{if(next)void load(true);};
-$('zoom-in').onclick=()=>graph?.zoom(1.25);$('zoom-out').onclick=()=>graph?.zoom(.8);$('fit-view').onclick=()=>graph?.fit();
+function leaveFocus(){
+ const id=focus.center?.id;
+ focus.clear();
+ (document.querySelector('[data-star="'+id+'"]')??$('graph-view')).focus({preventScroll:true});
+}
+$('zoom-in').onclick=()=>graph?.zoom(1.25);$('zoom-out').onclick=()=>graph?.zoom(.8);$('fit-view').onclick=()=>focus.center?leaveFocus():graph?.fit();
 $('results').addEventListener('click',e=>{
  const button=e.target.closest('button');if(!button)return;
  if(button.dataset.detail)location.assign(detail(button.dataset.detail));
  else if(button.dataset.locate)setView('graph',button.dataset.locate);
  else if(button.dataset.showList)setView('list',button.dataset.showList);
- else if(button.hasAttribute('data-close-inspector')){state.selectedId=null;render();}
+ else if(button.hasAttribute('data-close-inspector'))leaveFocus();
 });
 document.addEventListener('keydown',e=>{
- if(e.key==='Escape'&&!$('inspector').hidden&&!document.querySelector(':popover-open')){
-  state.selectedId=null;render();$('graph-view').focus({preventScroll:true});
- }
+ if(e.key==='Escape'&&!e.defaultPrevented&&focus.center&&!document.querySelector(':popover-open'))leaveFocus();
 });
 window.addEventListener('pageshow',e=>{if(e.persisted)void load();});
 let hidden=false;document.addEventListener('visibilitychange',()=>{if(document.hidden)hidden=true;else if(hidden){hidden=false;void load();}});

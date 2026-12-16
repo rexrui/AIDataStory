@@ -71,7 +71,8 @@ try{
    await page.getByLabel('用途说明').fill('用来验收流程');
    await page.getByLabel('主题',{exact:true}).selectOption('knowledge');
    await page.getByLabel('资产状态').selectOption('private');
-   await page.getByRole('textbox',{name:'Prompt 正文',exact:true}).fill('验证正文 待补充');
+   const bodyEditor=page.getByRole('textbox',{name:'Prompt 正文',exact:true}).and(page.locator('[contenteditable="true"]'));
+   await bodyEditor.fill('验证正文 待补充');
    await page.getByRole('button',{name:'预览',exact:true}).click();
    await page.getByText('预览 · 未保存、未公开').waitFor();
    await page.getByText('拟设状态：私有 · 仅你可见').waitFor();
@@ -82,7 +83,7 @@ try{
    assert.equal(await page.getByLabel('用途说明').inputValue(),'用来验收流程');
    assert.equal(await page.getByLabel('主题',{exact:true}).inputValue(),'knowledge');
    assert.equal(await page.getByLabel('资产状态').inputValue(),'private');
-   assert.equal(await page.getByRole('textbox',{name:'Prompt 正文',exact:true}).innerText(),'验证正文 待补充');
+   assert.equal(await bodyEditor.innerText(),'验证正文 待补充');
    await page.getByLabel('资产状态').selectOption('draft');
   }
   await page.getByRole('button',{name:/保存资产|保存草稿/}).click();
@@ -181,18 +182,24 @@ try{
    await deleted.getByRole('button',{name:'查看资产',exact:true}).waitFor();
    assert.equal(await deleted.getByText('查看并恢复',{exact:true}).count(),0);
    if(process.env.ADS_STUDIO_EVIDENCE)await admin.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/recovery-list-'+width+'.png'});
+   let focusRequests=0;
+   admin.on('request',request=>{if(new URL(request.url()).pathname.startsWith('/discovery-focus/'))focusRequests++;});
    await deleted.getByRole('button',{name:'在星图定位'}).click();
    await admin.locator('#inspector').getByText('已删除',{exact:true}).waitFor();
    await admin.locator('#universe').scrollIntoViewIfNeeded();
-   // The new topology uses yellow for deleted assets; require a solid core.
-   await admin.waitForFunction(()=>{
-    const c=document.querySelector('#universe'),{width:w,height:h}=c;
-    if(w<20||h<20)return false;
-    const pixels=c.getContext('2d').getImageData(0,0,w,h).data;
-    const yellow=(x,y)=>{const i=(y*w+x)*4;return Math.abs(pixels[i]-231)<=3&&Math.abs(pixels[i+1]-219)<=3&&Math.abs(pixels[i+2]-147)<=3&&pixels[i+3]>=250;};
-    for(let y=2;y<h-2;y++)for(let x=2;x<w-2;x++)if(yellow(x,y)&&yellow(x-2,y)&&yellow(x+2,y)&&yellow(x,y-2)&&yellow(x,y+2))return true;
-    return false;
-   });
+   // Deleted stars keep a solid status-colored core in both themes.
+   for(const [theme,color] of [['亮色',[184,117,38]],['暗色',[231,219,147]]]){
+    await admin.getByRole('group',{name:'外观主题'}).getByRole('button',{name:theme,exact:true}).click();
+    await admin.waitForFunction(([r,g,b])=>{
+     const c=document.querySelector('#universe'),{width:w,height:h}=c;
+     if(w<20||h<20)return false;
+     const pixels=c.getContext('2d').getImageData(0,0,w,h).data;
+     const core=(x,y)=>{const i=(y*w+x)*4;return Math.abs(pixels[i]-r)<=3&&Math.abs(pixels[i+1]-g)<=3&&Math.abs(pixels[i+2]-b)<=3&&pixels[i+3]>=250;};
+     for(let y=2;y<h-2;y++)for(let x=2;x<w-2;x++)if(core(x,y)&&core(x-2,y)&&core(x+2,y)&&core(x,y-2)&&core(x,y+2))return true;
+     return false;
+    },color);
+   }
+   assert.equal(focusRequests,0,'deleted assets must not request relations');
    if(process.env.ADS_STUDIO_EVIDENCE&&width===1440)await admin.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/recovery-map.png'});
    await admin.locator('#inspector').getByRole('button',{name:'查看资产',exact:true}).click();
    await admin.getByRole('heading',{name:'场景演练'}).waitFor();
@@ -233,9 +240,15 @@ try{
    const tagRow=admin.locator('.tag-library details').filter({hasText:'标签验收'+width});
    await tagRow.locator('summary').click();
    const tagSearch=admin.getByLabel('搜索标签',{exact:true});
+   await tagSearch.fill('验收'+width);
+   assert.equal(await admin.locator('.tag-library details:visible').count(),1);
+   await tagRow.locator('summary').waitFor();
+   await tagSearch.fill('使用中');
+   assert.equal(await admin.locator('.tag-library details:visible').count(),0,'search by tag name, not status');
    await tagSearch.fill('没有这个标签999');
    await admin.getByText('未找到标签',{exact:true}).waitFor();
    await tagSearch.fill('');
+   await admin.getByText('未找到标签',{exact:true}).waitFor({state:'hidden'});
    await tagRow.getByRole('button',{name:'停用',exact:true}).click();
    await tagRow.locator('summary').getByText(/已停用/).waitFor();
    await admin.goto(origin+'/admin/topics');

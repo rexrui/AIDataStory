@@ -1,7 +1,8 @@
 import {randomUUID} from 'node:crypto';
 import {decodeHTML} from 'entities';
 import type {Db} from '../db.js';
-import {field,type Form} from '../assets/model.js';
+import {field,type Form,type Material} from '../assets/model.js';
+import {assetKeys,materialViews,storedItems} from '../assets/materials.js';
 import {cleanRich,richText,escapeText} from '../assets/rich-content.js';
 import {visible,docURL,href,descendants,legacyBody,legacyDoc,docVersion,matches,type Hit} from './search.js';
 
@@ -27,9 +28,10 @@ const refPattern=/\[\[([^\[\]\n]{1,120})\]\]/g;
 const anchor=/<a href="\/assets\/([0-9a-f-]{36})(?:\/docs\/([0-9a-f-]{36}))?"[^>]*>[\s\S]*?<\/a>/g;
 const keyFor=(asset:string,doc?:string)=>doc?'d:'+doc:'a:'+asset;
 const unavailable='[引用不可用]';
-type Body={body:string;bodyHtml?:string;refs?:string[]};
+type Body={body:string;bodyHtml?:string;refs?:string[];materials?:Material[]};
 type Origins=ReadonlySet<string>;
 export const referenceLimit='每篇正文最多插入 50 个引用。';
+export const ambiguousReference='存在重名引用，请输入 [[ 并从列表选择具体目标。';
 
 // The input is sanitized HTML. Never substitute inside tag attributes, an
 // existing link's label, or a literal wiki example in <code>/<pre>.
@@ -179,6 +181,7 @@ export async function normalizeRefs<T extends Body>(db:Db,owner:string,input:T,o
  });
  html=textParts(html,(part,code)=>code?part:part.replace(refPattern,(text,name)=>{
   const exact=hits.filter(h=>h.title===decodeHTML(name).trim());
+  if(exact.length>1)fail(400,ambiguousReference);
   return exact.length===1?canonical(exact[0]):text;
  }));
  return {...c,bodyHtml:html,body:richText(html),refs:[...refs]};
@@ -194,12 +197,17 @@ export async function hydrateMany<T extends Body>(db:Db,viewer:string|null,input
  const keys=new Set<string>();
  const prepared=inputs.map(input=>{
   const {content}=prepareBody(input,origins);
+  for(const key of assetKeys(content.materials??[]))keys.add(key);
   const html=content.bodyHtml?.includes('/assets/')?cleanRich(content.bodyHtml):'';
   for(const m of html.matchAll(anchor))keys.add(keyFor(m[1],m[2]));
   return {content,html};
  });
  const hits=new Map((await matches(db,viewer,[...keys])).map(h=>[h.key,h]));
  return prepared.map(({content,html})=>{
+  if(content.materials){
+   const views=materialViews(content.materials,hits,origins);
+   content={...content,materialViews:views,materials:storedItems(views)};
+  }
   if(!html)return content;
   const bodyHtml=html.replace(anchor,(_,asset,doc)=>{
    const hit=hits.get(keyFor(asset,doc));
@@ -217,18 +225,27 @@ export async function mutate(db:Db,owner:string,asset:string,f:Form,origins?:Ori
  if(!root?.mine)return missing();
  const back='/workspace/'+asset+'?read=1';
  if(action==='link'||action==='unlink'){
-  const src=id?'d:'+id:root.key,dst=value('to');
+  const dst=value('to');
+  const fromRoot=action==='unlink'&&value('fromRoot')==='1'&&dst==='d:'+id;
+  const src=id&&!fromRoot?'d:'+id:root.key;
   if(src===dst||!Object.hasOwn(labels,kind))return fail(400,'请选择不同的内容和有效关系。');
   const ends=await matches(db,owner,[src,dst]);
   const a=ends.find(h=>h.key===src&&h.asset===asset),b=ends.find(h=>h.key===dst);
-  if(!a?.mine||!b)return missing();
-  if(action==='unlink')await db.query('DELETE FROM asset_links WHERE owner_id=$1 AND src=$2 AND dst=$3 AND kind=$4',[owner,src,dst,kind]);
+  if(!a?.mine||!b||fromRoot&&b.asset!==asset)return missing();
+  if(action==='unlink'){
+   await db.query('DELETE FROM asset_links WHERE owner_id=$1 AND src=$2 AND dst=$3 AND kind=$4',[owner,src,dst,kind]);
+  }
   else{
    if(shared&&(!a.published||!b.published))return fail(409,'只有两端均已公开才能共享关系。');
    await db.query(`INSERT INTO asset_links(owner_id,src,dst,kind,shared) VALUES($1,$2,$3,$4,$5)
     ON CONFLICT(src,dst,kind) DO UPDATE SET shared=excluded.shared`,[owner,src,dst,kind,shared]);
   }
-  return id?docURL(asset,id):back;
+  if(src===root.key&&dst.startsWith('a:')){
+   await db.query(`UPDATE relationship_suggestions SET state='ignored' WHERE owner_id=$1 AND asset_id=$2 AND target=$3
+    AND ((kind=$4 AND state='pending') OR ($5 AND chosen_kind=$4 AND state='confirmed'))`,
+    [owner,asset,dst.slice(2),kind,action==='unlink']);
+  }
+  return id&&value('root')!=='1'?docURL(asset,id):back;
  }
  const rows=await tree(db,owner,asset),current=rows.find(n=>n.id===id);
  if(action!=='create'){

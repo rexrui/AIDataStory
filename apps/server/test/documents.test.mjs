@@ -125,7 +125,7 @@ test('multiple staged attachments, inline images, privacy, revocation and old cl
   assert.equal(response.statusCode,200);assert.doesNotMatch(response.body,/objectKey|sha256/);return response.json();
  };
  const a=await upload('alpha.png'),b=await upload('beta.png'),c=await upload('private.png');
- const fileRefs=JSON.stringify([{id:a.id},{id:b.id},{id:c.id,access:'private'}]);
+ const fileRefs=JSON.stringify([{id:a.id,access:'inherit'},{id:b.id,access:'inherit'},{id:c.id}]);
  const bodyHtml='<p>photo</p><img data-file="'+a.id+'" data-size="75"><img data-file="'+c.id+'"><img src="https://example.test/t.png">';
  assert.equal((await owner.post(url,{...data,fileRefs:JSON.stringify(Array(11).fill({id:a.id}))})).statusCode,400);
  assert.equal((await other.post('/workspace/new',{...data,docId:randomUUID(),version:'0',fileRefs})).statusCode,400);

@@ -96,7 +96,9 @@ html[data-theme] #discovery #asset-list .asset-row{background:var(--ui-panel)!im
 html[data-theme] #discovery #asset-list .asset-row:is(:hover,:focus-within,.selected){background:var(--ui-soft)!important}
 html[data-theme] #discovery :is(.asset-row h2,.asset-row h2 a,.list-heading h1,#inspector h2,.map-intro h1){color:var(--ui-text)!important}
 html[data-theme] #discovery :is(.asset-row-content>p,#inspector p,.row-meta,.map-caption,.map-intro p,.topology-hud){color:var(--ui-muted)!important}
-html[data-theme] #discovery #inspector :is(button,.asset-meta){color:var(--ui-text)!important;background:var(--ui-soft)!important}
+html[data-theme] #discovery #inspector button:not(.primary){color:var(--ui-text)!important;background:var(--ui-soft)!important}
+html[data-theme] #discovery #inspector .primary{color:var(--ui-on-accent)!important;background:var(--ui-accent)!important}
+html[data-theme] #discovery #inspector .asset-meta{color:var(--ui-muted)!important}
 html[data-theme] #discovery .asset-badges span{background:var(--ui-soft)!important;color:var(--ui-text)!important}
 html[data-theme] #discovery .asset-badges .public{background:var(--ui-chip)!important;color:var(--ui-chip-text)!important}
 html[data-theme] #discovery .graph-panel .topic-label{background:var(--ui-panel)!important;color:var(--ui-text)!important}

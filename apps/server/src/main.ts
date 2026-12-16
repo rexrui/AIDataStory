@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import { createApp } from './app.js';
 import { openDb } from './db.js';
 import { configuredTos } from './assets/tos.js';
+import {relationshipArk} from './knowledge/relationship-model.js';
 
 const port=Number(process.env.PORT??60937);
 if(!Number.isInteger(port)||port<1024||port>65535) throw new Error('Invalid PORT');
@@ -17,7 +18,7 @@ const additionalOrigins=(process.env.ADS_ADDITIONAL_ORIGINS??'').split(',').map(
 });
 const attachmentStorage=await configuredTos(process.env);
 const db=await openDb({databaseUrl:process.env.DATABASE_URL,dataDir:local?resolve(process.env.ADS_DATA_DIR??'.data/identity'):undefined,migrate:!production});
-const app=createApp(db,{origin:url.origin,additionalOrigins,marketingDir:process.env.ADS_MARKETING_DIR,trustProxy:process.env.ADS_TRUST_LOCAL_PROXY==='1'?'127.0.0.1':false,attachmentDir:local&&!production?resolve(process.env.ADS_ATTACHMENT_DIR??'.data/attachments'):undefined,attachmentStorage,officePreviewDir:process.env.ADS_PREVIEW_DIR});
+const app=createApp(db,{origin:url.origin,additionalOrigins,marketingDir:process.env.ADS_MARKETING_DIR,trustProxy:process.env.ADS_TRUST_LOCAL_PROXY==='1'?'127.0.0.1':false,attachmentDir:local&&!production?resolve(process.env.ADS_ATTACHMENT_DIR??'.data/attachments'):undefined,attachmentStorage,officePreviewDir:process.env.ADS_PREVIEW_DIR,relationshipAI:relationshipArk(process.env)});
 let closing=false;
 async function close(){if(closing)return;closing=true;try{await app.close();}finally{await db.close();}}
 process.once('SIGINT',()=>void close());process.once('SIGTERM',()=>void close());
