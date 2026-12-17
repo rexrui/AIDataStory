@@ -41,7 +41,9 @@ const focus=mountFocus(inspector,{types,lookup,clean,onRevoked:()=>void load(),o
  resultsPanel.classList.toggle('focused',!!current);
  // Deleted assets have an inspector, but stay selected on the panorama.
  const projection=current?.center.visibility==='deleted'?null:current;
- document.querySelector('.map-caption').textContent=projection?'实线箭头：直接关联':'实线：主题归属 · 虚线：共同标签 · 微粒为装饰，不计入资产';
+ document.querySelector('.map-caption').textContent=projection
+  ?(projection.groups.length?'箭头表示直接关联 · 选择相邻星点继续探索':'按 Esc 或选择「全景」返回星图')
+  :'实线：主题归属 · 虚线：共同标签 · 微粒为装饰，不计入资产';
  graph?.focus(projection);
 }});
 search.value=state.query.text;tag.value=state.query.tag;
