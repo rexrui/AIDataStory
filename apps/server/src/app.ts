@@ -86,6 +86,15 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       .catch(()=>process.stderr.write('Relationship enqueue failed.\n'));
   }
   machine(db,app,context,files,postOrigins,afterPublish);
+  for (const name of ['README.md','aidatastory.mjs']) {
+    app.get('/cli/'+name,async(_req,reply)=>{
+      const markdown=name.endsWith('.md');
+      reply.header('Cache-Control','no-cache').header('X-Content-Type-Options','nosniff');
+      if(!markdown)reply.header('Content-Disposition','attachment; filename="aidatastory.mjs"');
+      return reply.type(markdown?'text/markdown; charset=utf-8':'text/plain; charset=utf-8')
+        .send(await readFile(new URL('../../cli/'+name,import.meta.url),'utf8'));
+    });
+  }
   const cleanup=setInterval(()=>{if(files)void cleanUploads(db,files).catch(()=>process.stderr.write('Upload cleanup deferred.\\n'));void store.cleanup().catch(()=>process.stderr.write('Session cleanup failed.\n'));},3600_000);
   cleanup.unref(); app.addHook('onClose',async()=>clearInterval(cleanup));
   function allowAuth(ip:string) {

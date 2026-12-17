@@ -36,7 +36,7 @@ bash apps/server/start-dev.sh
 
 - `apps/server`：TypeScript + Fastify、迁移和测试。运行 `npm --prefix apps/server test`。
 - `apps/web`：应用样式和交互。编辑器与附件查看器由构建步骤生成。
-- `apps/marketing`：宣传首页构建；`apps/cli`：命令行客户端。
+- `apps/marketing`：宣传首页构建；[apps/cli](apps/cli/README.md)：面向 AI 工具的资产管理 CLI（[线上使用说明](https://iceblueai.com/cli/README.md)）。
 - `contracts`：接口与资产清单规范。
 - `outputs/aidatastory-*`：首页和发现页仍依赖的源文件，不能直接清理。
 - `ops/aidatastory`：Office 预览服务模板。生产运维记录、真实业务数据及私密配置不入库。
