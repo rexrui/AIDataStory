@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
 import pg from 'pg';
+import {compare,inspect,indexMissing} from '../dist/assets/duplicates.js';
 import {contentFrom,fields,uuid,validate} from '../dist/assets/model.js';
 
 export function prepareAgents(rows,topics){
@@ -41,11 +42,21 @@ export async function importAgents(db,rows,nickname){
  const matches=(await db.query(`SELECT count(*)::int AS n FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id AND r.asset_id=a.id
   WHERE a.owner_id=$1 AND a.type='agent' AND a.deleted_at IS NULL AND r.content->>'title'=ANY($2::text[])`,[owner,prepared.map(r=>r.content.title)])).rows[0].n;
  assert.equal(matches,0,'A same-name Agent already exists; no overwrite');
+ // The CLI entry point holds the table write lock for the entire batch.
+ let warnings=0;
+ for(const [i,row] of prepared.entries()){
+  const {matches}=await inspect(db,owner,'','agent',row.content,'import',0);
+  const within=prepared.slice(0,i).map(previous=>compare(row.content,previous.content,true)).filter(Boolean);
+  const hits=[...matches,...within];
+  if(hits.some(hit=>hit.level==='high'))throw new Error('Duplicate found; review individual assets before importing');
+  warnings+=hits.length;
+ }
  await db.query(`WITH data AS (SELECT * FROM jsonb_to_recordset($2::jsonb) AS d(id uuid,rev uuid,content jsonb)),
   a AS (INSERT INTO assets(id,owner_id,type,working_revision_id,working_status) SELECT id,$1,'agent',rev,'private' FROM data RETURNING id)
   INSERT INTO asset_revisions(id,asset_id,content) SELECT rev,d.id,content FROM data d JOIN a USING(id)`,[owner,JSON.stringify(prepared)]);
  assert.equal(await check(),3);
- return {inserted:3,ids};
+ await indexMissing(db);
+ return {inserted:3,ids,...(warnings?{warnings}:{})};
 }
 
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){

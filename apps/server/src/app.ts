@@ -27,6 +27,8 @@ import { BadQuery, changeTopic, choices, discover, filters, readTopics, type Acc
 import { topicManager } from './discovery/topic-views.js';
 import { community } from './community/routes.js';
 import { machine, machineError } from './machine/routes.js';
+import {inspect,ReviewUnavailable,type Review} from './assets/duplicates.js';
+import {decide,moderationPage,reviewPanel} from './assets/duplicate-panel.js';
 import {assist,checkSubmission} from './assets/assist.js';
 import {managementWrites} from './machine/management.js';
 import { accountRoutes } from './identity/account.js';
@@ -108,7 +110,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   }
   accountRoutes(db,app,context,secure,ip=>{if(!allowAuth(ip))return null;hashes++;return ()=>{hashes--;};});
   app.get('/healthz',async()=>({status:'ok'}));
-  for(const file of ['knowledge.css','knowledge.mjs','relationship-ai.mjs','atlas.css','atlas.mjs','tag-library.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
+  for(const file of ['duplicate-review.css','knowledge.css','knowledge.mjs','relationship-ai.mjs','atlas.css','atlas.mjs','tag-library.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
   for(const file of ['document-editor.mjs','attachment-viewer.mjs','document-worker.mjs'])app.get('/'+file,async(_r,p)=>p.type('text/javascript').send(await readFile(new URL('../../web/vendor/'+file,import.meta.url))));
   for(const name of ['orbit','Agent','App','Prompt','Skill','Tool','draft','private','public'])app.get('/atlas-media/'+name+'.png',async(_r,p)=>p.type('image/png').send(await readFile(new URL('../../web/atlas-media/'+name+'.png',import.meta.url))));
   app.get('/identity.css',async(_req,reply)=>reply.type('text/css; charset=utf-8').send(await readFile(new URL('../../web/product-shell.css',import.meta.url))));
@@ -153,14 +155,29 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     }
     catch(error){if(error instanceof BadQuery)return reply.code(400).send({error:'INVALID_QUERY'});throw error;}
   });
+  app.post('/admin/duplicates',async(req,reply)=>{
+    const {actor,csrf}=await context(req);
+    const form=(req.body??{}) as Form;
+    if(actor?.role!=='admin'||!equalHex(field(form,'csrf'),csrf))return reply.code(403).send();
+    const status=await decide(db,actor.id,form);
+    if(status===303)return reply.redirect('/discover?view=list&duplicates=1&done=1',303);
+    const message=status===409?'匹配或版本已变化，请刷新后重试。':'请核对处理权限、处理理由和确认选项。';
+    return send(reply,page('未执行处理',`<p>${message}</p><a href="/discover?view=list&duplicates=1">返回重复组</a>`,actor,csrf),status);
+  });
   app.get('/discover',async(req,reply)=>{
     const {actor,csrf}=await context(req);
+    const {duplicates,after='',done}=req.query as Form;
+    if(duplicates==='1'){
+      if(actor?.role!=='admin')return reply.code(403).send();
+      if(typeof after!=='string'||after&&!uuid.test(after))return reply.code(400).send();
+      return send(reply,page('疑似重复',await moderationPage(db,actor.id,csrf,after,done==='1'),actor,csrf));
+    }
     let found;
     try{found=await discoveryResult(req,actor);}catch(error){if(error instanceof BadQuery)return send(reply,page('筛选条件无效','<a href="/discover">清除筛选并返回发现</a>',actor,csrf),400);throw error;}
     reply.header('content-security-policy',"default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
     const rows=found.items.map(a=>({...a,version:0,working_status:'draft' as const,working_revision_id:a.revision,published_revision_id:a.revision,hidden_at:null}));
-    const tabs=actor?`<div class="feed-tabs"><a href="/discover" class="secondary"${found.mixed&&!found.mine?' aria-current="page"':''}>全部可见资产</a><a href="/discover?scope=mine" class="secondary"${found.mine?' aria-current="page"':''}>我的资产</a><a href="/discover?feed=following" class="secondary"${!found.mixed?' aria-current="page"':''}>关注动态</a></div>`:'';
-    const fallback=`<ul class="asset-list">${found.items.map(a=>`<li><a href="${a.mine||a.visibility==='deleted'?'/workspace/':'/assets/'}${a.id}${a.visibility==='deleted'?'?read=1':''}">${esc(a.content.title||'未命名资产')}</a>${a.visibility==='deleted'?' · 已删除':''}</li>`).join('')}</ul>`;
+    const tabs=actor?`<div class="feed-tabs"><a href="/discover" class="secondary"${found.mixed&&!found.mine?' aria-current="page"':''}>全部可见资产</a><a href="/discover?scope=mine" class="secondary"${found.mine?' aria-current="page"':''}>我的资产</a><a href="/discover?feed=following" class="secondary"${!found.mixed?' aria-current="page"':''}>关注动态</a>${actor.role==='admin'?'<a class="secondary" href="/discover?view=list&duplicates=1">疑似重复</a>':''}</div>`:'';
+    const fallback=`<ul class="asset-list">${found.items.map(a=>`<li><a href="${a.mine||a.visibility==='deleted'?'/workspace/':'/assets/'}${a.id}${a.visibility==='deleted'?'?read=1':''}">${esc(a.content.title||'未命名资产')}</a> · ${esc(a.topic_name||'未分类')}${a.visibility==='deleted'?' · 已删除':''}</li>`).join('')}</ul>`;
     const restored=(req.query as {restored?:string}).restored;
     const notice=found.canRecover&&['draft','private','public'].includes(restored??'')?`<p class="atlas-recovery-notice" role="status">资产已恢复为${restored==='public'?'公开':restored==='private'?'私有':'草稿'}，原所有者不变。</p>`:'';
     const markup=(await prototypeDiscovery(discoveryData(found.items),found.mixed?fallback:assetList(rows,false),found.topics,found.total,found.next_cursor,found.mixed,found.canRecover,found.onlyDeleted)).replace('<div class="contextbar">',tabs+notice+'<div class="contextbar">');
@@ -259,7 +276,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       const type=current?.type??assetField(form,'type');
       if(!isType(type)) return send(reply,page('请选择资产类型',''),400);
       const available=choices(await readTopics(db));
-      const action=assetField(form,'action')||(Object.hasOwn(form,'visibility')?'save':'save-draft');
+      const action=assetField(form,'action')||(current?.deleted_at&&assetField(form,'confirm_duplicate')?'restore':Object.hasOwn(form,'visibility')?'save':'save-draft');
       const recovery=Boolean(current?.deleted_at);
       if(action==='restore'&&!recovery)return notFound(reply);
       if(!(recovery?['restore','preview','resume']:['save','save-draft','preview','resume','publish','withdraw','delete']).includes(action)||(!current&&['withdraw','delete'].includes(action))) return send(reply,page('操作无效',''),400);
@@ -297,11 +314,12 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       if(!source)return notFound(reply);
       const {materials,valid:materialsValid}=await resolveMaterials(db,actor.id,assetId,recovery?undefined:form.materials,source.prior,postOrigins);
       const {content,overflow}=prepareBody({...attached(contentFrom(type,form,undefined,action==='resume'||action==='preview'),file?[file]:refs),materials},postOrigins);
-      const visibility=recovery&&!selected?'':selected==='public'?'public':status;
+      const visibility=recovery&&!selected?'':publish||selected==='public'?'public':status;
       const reselect=!!upload||assetField(form,'reselect')==='1';
       let normalized=content;
+      let review:Review={matches:[]};
       const draft=async()=>hydrate(db,actor.id,recovery?{...normalized,materials:undefined}:normalized,true);
-      const render=async(error:string,code:number)=>send(reply,page(current?'编辑资产':'新建资产',editor({type,content:await draft(),knowledge:current&&!recovery?await connections(db,current.id,actor.id,csrf):undefined,csrf,current,docId:assetId,seq,sourceRevision:source.revision,error,canUpload:!!files,reselect,removeAttachment,resumed:action==='resume',attachmentAccess:assetField(form,'attachmentAccess'),saveStatus:visibility,available}),actor,csrf),code);
+      const render=async(error:string,code:number)=>send(reply,page(current?'编辑资产':'新建资产',editor({type,review:reviewPanel(review),content:await draft(),knowledge:current&&!recovery?await connections(db,current.id,actor.id,csrf):undefined,csrf,current,docId:assetId,seq,sourceRevision:source.revision,error,canUpload:!!files,reselect,removeAttachment,resumed:action==='resume',attachmentAccess:assetField(form,'attachmentAccess'),saveStatus:visibility,available}),actor,csrf),code);
       if(overflow)return render(referenceLimit,400);
       try{normalized=await normalizeRefs(db,actor.id,content,postOrigins);}
       catch(e){if(e instanceof Error&&e.message===ambiguousReference)return render(ambiguousReference,400);throw e;}
@@ -315,9 +333,14 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       const submissionError=await checkSubmission(db,content,publish,current?.content);
       if(submissionError)return render(submissionError,400);
       if(current?.hidden_at&&publish) return render('已隐藏的资产不能直接重新公开。',409);
+      let committed=false,persisted=false;
       const save=async(conn:Db)=>{
         const latest=await draftFor(conn,actor.id,assetId);
         if(!recovery&&!matches(latest))return false;
+        review=await inspect(conn,actor.id,current?.id??'',type,normalized,
+          (recovery?'restore':current?'edit':'create')+':'+visibility,current?.version??0,assetField(form,'confirm_duplicate'),true);
+        if(review.confirmation)return false;
+        if(upload&&file&&files){await files.write(file,upload);persisted=true;}
         const writer=assetStore(conn,postOrigins);
         if(current){
           if(!await writer.update(actor.id,current.id,expected,content,status,publish,unpublish,recovery))return false;
@@ -325,18 +348,21 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
           if((await conn.query('SELECT id FROM assets WHERE id=$1',[assetId])).rows.length)return false;
           await writer.create(actor.id,type,content,status,publish,assetId);
         }
+        if(recovery)await conn.query(`INSERT INTO duplicate_decisions(id,actor,first_id,second_id,first_version,second_version,operation,target,reason)
+          VALUES ($1,$2,$3,$3,$4,$4,'restore',$3,$5)`,[randomUUID(),actor.id,assetId,expected,'管理员恢复资产：'+visibility]);
         if(!recovery&&latest)await conn.query('DELETE FROM document_drafts WHERE owner_id=$1 AND doc_id=$2 AND seq=$3',[actor.id,assetId,seq]);
         return true;
       };
-      let committed=false,persisted=false;
       try {
-        if(upload&&file&&files){await files.write(file,upload);persisted=true;}
         const feedback=req.headers.accept?.includes('text/html')?'?saved='+(publish?'published':status)+(unpublish?'&withdrawn=1':''):'';
         committed=await (db.serialized?db.serialized(assetId,save):save(db));
+        if(review.confirmation)return render('',409);
         if(!committed)return conflict();
         if(publish&&!recovery)await afterPublish(actor.id,assetId,current?.published_revision_id);
         return reply.redirect(recovery?'/discover?view=list&restored='+encodeURIComponent(publish?'public':status):'/workspace/'+assetId+feedback,303);
-      } catch(error){if((error as {code?:string}).code==='23503')return render('主题已变更，请重新选择。',409);throw error;}
+      } catch(error){
+        if(error instanceof ReviewUnavailable)return render('查重暂时不可用，内容未提交。请稍后重试。',503);
+        if((error as {code?:string}).code==='23503')return render('主题已变更，请重新选择。',409);throw error;}
       finally {if(persisted&&!committed&&file&&files) await files.remove(file);}
     } finally {if(multipartRequest) uploadSlots--;}
   }
@@ -422,7 +448,9 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     if(revision&&!old)return notFound(reply);
     const loaded=resume==='1'&&d?.base_version===current.version?d:undefined;
     const message=old?'已载入历史版本，尚未提交。请检查附件权限后再保存。':d&&d.base_version!==current.version?'当前版本已变更，请先核对恢复稿。':notice;
-    return send(reply,page('编辑资产',editor({type:current.type,content:await hydrate(db,actor.id,current.deleted_at?{...current.content,materials:undefined}:old??loaded?.content??current.content,true),knowledge:current.deleted_at?undefined:await connections(db,id,actor.id,csrf,{relationPage}),csrf,current,notice:message,seq:d?.seq,sourceRevision:old?revision:undefined,saveStatus:loaded?.visibility,pending:!!d&&!loaded,returning:!!loaded,resumed:!!loaded||!!old,canUpload:!!files,available:choices(await readTopics(db))}),actor,csrf));
+    const review=notice&&!old&&!loaded&&!current.deleted_at
+      ?await inspect(db,actor.id,id,current.type,current.content,'read',current.version).catch(()=>undefined):undefined;
+    return send(reply,page('编辑资产',editor({type:current.type,review:review?reviewPanel({matches:review.matches}):'',content:await hydrate(db,actor.id,current.deleted_at?{...current.content,materials:undefined}:old??loaded?.content??current.content,true),knowledge:current.deleted_at?undefined:await connections(db,id,actor.id,csrf,{relationPage}),csrf,current,notice:message,seq:d?.seq,sourceRevision:old?revision:undefined,saveStatus:loaded?.visibility,pending:!!d&&!loaded,returning:!!loaded,resumed:!!loaded||!!old,canUpload:!!files,available:choices(await readTopics(db))}),actor,csrf));
   });
   app.post<{Params:{id:string}}>('/workspace/:id',{bodyLimit:768*1024},(req,reply)=>writeAsset(req,reply,req.params.id));
   app.get('/workspace/:id/delete',async(req,reply)=>{

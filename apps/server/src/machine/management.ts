@@ -1,9 +1,11 @@
+import {inspect,ReviewUnavailable,duplicateGroups,type Review,type Match} from '../assets/duplicates.js';
 import {randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import type {Db} from '../db.js';
 import {checkSubmission,splitTags} from '../assets/assist.js';
 import {draftFor} from '../assets/documents.js';
 import {contentFrom,contentKeys,isType,subtypes,uuid,validate,type AssetType,type Content,type Form} from '../assets/model.js';
+import {normalizeRefs} from '../knowledge/store.js';
 import {assetStore,type Asset} from '../assets/store.js';
 import {BadQuery,choices,discover,filters,readTopics} from '../discovery/store.js';
 import {prepareBody} from '../knowledge/store.js';
@@ -21,7 +23,7 @@ const actions=['create','update','publish','withdraw','delete'] as const;
 type Action=typeof actions[number];
 const endpoint=(action:Action)=>action==='create'?listPath:listPath+'/:id/'+action;
 // The global Origin exception is keyed by the matched Fastify route, not the raw URL.
-export const managementWrites=new Set(actions.map(endpoint));
+export const managementWrites=new Set([...actions.map(endpoint),listPath+'/check']);
 
 function object(value:unknown):value is Form{
  return !!value&&typeof value==='object'&&!Array.isArray(value);
@@ -29,9 +31,9 @@ function object(value:unknown):value is Form{
 const only=(input:Form,allowed:string[])=>Object.keys(input).every(key=>allowed.includes(key));
 const validText=(value:unknown):value is string=>typeof value==='string'&&!/[\0\p{Cs}]/u.test(value);
 const statusOf=(a:Asset)=>a.published_revision_id?'public':a.working_status;
-function summary(a:{id:string;type:AssetType;version?:number;content:Content},status?:string){
+function summary(a:{id:string;type:AssetType;version?:number;content:Content;topic_name?:string|null},status?:string){
  const {title,summary,topic,tags}=a.content;
- return {asset_id:a.id,version:a.version,status,type:a.type,title,summary,topic,tags:splitTags(tags)};
+ return {asset_id:a.id,version:a.version,status,type:a.type,title,summary,topic,topic_name:a.topic_name??null,tags:splitTags(tags)};
 }
 
 async function visibleTags(db:Db,owner:string){
@@ -69,8 +71,10 @@ function changedContent(type:AssetType,input:Form,previous?:Content){
  return content;
 }
 
-type Outcome={asset_id:string;status:string;version:number}|{validation:string}|Failure;
-async function write(db:Db,origins:ReadonlySet<string>,owner:string,id:string,action:Action,body:Form):Promise<Outcome>{
+type Outcome={asset_id:string;status:string;version:number;warnings?:Match[]}|{validation:string}|Review|Failure;
+async function write(db:Db,origins:ReadonlySet<string>,owner:string,id:string,action:Action,payload:Form,preview=false):Promise<Outcome>{
+ const {confirm_duplicate:confirmation='',...body}=payload;
+ if(typeof confirmation!=='string'||(confirmation&&(preview||action==='delete'||action==='withdraw')))return 'INVALID_ARGUMENT';
  const store=assetStore(db,origins);
  let current:Asset|undefined;
  let type:AssetType,changes:Form;
@@ -106,11 +110,16 @@ async function write(db:Db,origins:ReadonlySet<string>,owner:string,id:string,ac
  const validation=validate(type,content,publish||status==='private',choices(await readTopics(db)))
   ||await checkSubmission(db,content,publish,current?.content);
  if(validation)return {validation};
+ const normalized=await normalizeRefs(db,owner,content,origins);
+ const review=await inspect(db,owner,current?.id??'',type,normalized,action+':'+status,current?.version??0,confirmation,!preview);
+ if(preview)return {matches:review.matches};
+ if(review.confirmation)return review;
  // assetStore normalizes body references for both create and update.
  if(current){
   if(!await store.update(owner,id,current.version,content,status,publish))return 'CONFLICT';
  }else await store.create(owner,type,content,status,false,id);
- return {asset_id:id,version:(current?.version??0)+1,status:publish?'public':status};
+ return {asset_id:id,version:(current?.version??0)+1,status:publish?'public':status,
+  ...(review.matches.length?{warnings:review.matches}:{})};
 }
 
 export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>,authorize:Authorize,reject:Reject,afterPublish:AfterPublish){
@@ -150,25 +159,44 @@ export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>
   return {...fields,...summary(asset,statusOf(asset))};
  });
 
- for(const action of actions)app.post(endpoint(action),{bodyLimit:256*1024},async(req,reply)=>{
+ app.get(prefix+'/duplicates',async(req,reply)=>{
   const token=await authorize(req,reply);
   if(!token)return;
-  if(action!=='create'&&action!=='update'&&!token[`can_${action}`])return reject(req,reply,'SCOPE_REQUIRED');
+  const q=req.query as Form;
+  const {cursor='',limit='20'}=q;
+  if(!only(q,['cursor','limit'])||!validText(cursor)||cursor&&!uuid.test(cursor)||!validText(limit)||!/^([1-9][0-9]?|100)$/.test(limit))
+   return reject(req,reply,'INVALID_ARGUMENT');
+  return duplicateGroups(db,token.user_id,false,cursor,Number(limit));
+ });
+
+ for(const command of [...actions,'check'] as const)app.post(command==='check'?listPath+'/check':endpoint(command),{bodyLimit:256*1024},async(req,reply)=>{
+  const token=await authorize(req,reply);
+  if(!token)return;
+  if(command!=='check'&&command!=='create'&&command!=='update'&&!token[`can_${command}`])return reject(req,reply,'SCOPE_REQUIRED');
   const body=req.body;
   if(req.headers['content-type']?.split(';')[0].trim().toLowerCase()!=='application/json'||!object(body)||Object.keys(req.query as Form).length)
    return reject(req,reply,'INVALID_ARGUMENT');
-  const id=action==='create'?randomUUID():(req.params as {id:string}).id;
+  const preview=command==='check';
+  const {asset_id,...fields}=body;
+  const action=command==='check'?(asset_id===undefined?'create':'update'):command;
+  const id=action==='create'?randomUUID():preview?asset_id:(req.params as {id:string}).id;
+  if(typeof id!=='string')return reject(req,reply,'INVALID_ARGUMENT');
   if(!uuid.test(id))return reject(req,reply,'INVALID_ARGUMENT');
-  const save=(conn:Db)=>write(conn,origins,token.user_id,id,action,body);
+  const save=(conn:Db)=>write(conn,origins,token.user_id,id,action,preview?fields:body,preview);
   try{
    // Share the web editor's per-document lock; a snapshot cannot land between
    // the pending-save check and the optimistic versioned write.
    const result=await (db.serialized?db.serialized(id,save):save(db));
    if(typeof result==='string')return reject(req,reply,result);
    if('validation' in result)return reject(req,reply,'INVALID_ARGUMENT',result.validation);
+   if('matches' in result&&result.confirmation)return reply.code(409).send({
+    error:{code:'DUPLICATE_CONFIRMATION_REQUIRED',message:'发现高度重复资产，请先对比再决定是否继续。'},
+    request_id:req.id,...result});
    if(action==='publish')await afterPublish(token.user_id,id);
    return result;
   }catch(error){
+   if(error instanceof ReviewUnavailable)return reply.code(503).send({
+    error:{code:'DUPLICATE_CHECK_UNAVAILABLE',message:'查重暂时不可用，未写入。请稍后重试。'},request_id:req.id});
    const e=error as {code?:string;knowledge?:boolean;statusCode?:number};
    if(e.code==='23503')return reject(req,reply,'CONFLICT');
    if(e.knowledge&&e.statusCode===400)return reject(req,reply,'INVALID_ARGUMENT');
