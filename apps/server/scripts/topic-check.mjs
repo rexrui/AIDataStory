@@ -1,0 +1,97 @@
+// Use the same local Chrome and evidence directory as constellation-check.mjs.
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {pathToFileURL} from 'node:url';
+import {createApp} from '../dist/app.js';
+import {assetStore} from '../dist/assets/store.js';
+import {contentFrom} from '../dist/assets/model.js';
+import {openDb} from '../dist/db.js';
+import {auditContrast} from './contrast-audit.mjs';
+
+const {chromium}=await import(process.env.ADS_PLAYWRIGHT_MODULE?pathToFileURL(process.env.ADS_PLAYWRIGHT_MODULE).href:'playwright');
+const db=await openDb({dataDir:'memory://'}),origin='http://127.0.0.1';
+const app=createApp(db,{origin}),browser=await chromium.launch({executablePath:process.env.ADS_CHROME});
+try{
+ const url=await app.listen({host:'127.0.0.1',port:0});
+ async function register(nickname,email){
+  const reg=await app.inject({method:'POST',url:'/register',headers:{origin,'content-type':'application/x-www-form-urlencoded'},
+   payload:new URLSearchParams({nickname,email,password:randomUUID()}).toString()});
+  assert.equal(reg.statusCode,303);
+  return {name:reg.cookies[0].name,value:reg.cookies[0].value,url};
+ }
+ const author=await register('示例','topics@example.test'),reader=await register('读者','reader@example.test');
+ const owner=(await db.query("SELECT id FROM users WHERE nickname='示例'")).rows[0].id;
+ await db.query("INSERT INTO follows(user_id,author_id) SELECT id,$1 FROM users WHERE nickname='读者'",[owner]);
+ const name='客户访谈与市场趋势的跨团队观察记录';
+ await db.query("UPDATE topics SET name=$1 WHERE id='office'",[name]);
+ const content=contentFrom('prompt',{title:'研究方法与原始资料索引 · '+'Research'.repeat(10),summary:'验证跨团队的访谈方法，归档反馈并注明样本局限。',topic:'office',body:'案例',tags:'调研,访谈'});
+ const id=await assetStore(db).create(owner,'prompt',content,'draft',true);
+ await db.query('INSERT INTO favorites(user_id,asset_id) VALUES($1,$2)',[owner,id]);
+ await assetStore(db).create(owner,'prompt',{...content,title:'下一次访谈',topic:''},'draft',false);
+ for(const width of [1440,390,320]){
+  const p=await browser.newPage({viewport:{width,height:width===320?700:850},reducedMotion:'reduce'});
+  p.setDefaultTimeout(4000);
+  const errors=[];p.on('pageerror',err=>errors.push(err.message));
+  // Simulate a stale cached asset referencing a topic absent from the catalog.
+  await p.route('**/discover?view=list',async route=>{
+   const response=await route.fetch();
+   await route.fulfill({response,body:(await response.text()).replace('"topic":"office"','"topic":"unknown"')});
+  },{times:1});
+  await p.goto(url+'/discover?view=list');
+  await p.locator('.row-meta').waitFor();
+  assert.match(await p.locator('.row-meta').innerText(),/未分类/);
+  await p.goto(url+'/discover?view=graph');
+  for(const theme of ['亮色','暗色']){
+   await p.getByRole('button',{name:theme,exact:true}).click();
+   await p.locator('.topic-label:visible').first().waitFor();
+   assert.equal(await p.locator('.topic-label:visible').count(),5);
+   await p.locator('#fit-view').click();
+   await p.locator('[data-topic="office"].topic-label').click({trial:true});
+   if(process.env.ADS_STUDIO_EVIDENCE)await p.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/five-'+width+'-'+theme+'.png'});
+  }
+  for(const theme of ['亮色','暗色']){
+   const check=async key=>{
+    assert.equal(await p.locator('html').getAttribute('data-theme'),theme==='亮色'?'light':'dark');
+    await auditContrast(p);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),key+' overflows');
+    if(process.env.ADS_STUDIO_EVIDENCE)await p.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/'+key+'-'+width+'-'+theme+'.png'});
+   };
+   await p.context().addCookies([reader]);
+   await p.goto(url+'/discover?view=list&feed=following');
+   await p.getByRole('button',{name:theme,exact:true}).click();
+   assert.equal(await p.locator('.row-meta .asset-topic').innerText(),name);
+   assert.match(await p.locator('.row-meta').innerText(),/示例/,'a real author named 示例 is not a sample badge');
+   await check('following');
+   await p.context().addCookies([author]);
+   await p.goto(url+'/discover?view=graph');
+   await p.getByRole('button',{name:theme,exact:true}).click();
+   await p.locator('.topic-label:visible').first().waitFor();
+   assert.equal(await p.locator('.topic-label').count(),6); // Five configured topics and an uncategorized draft.
+   await check('mixed');
+   await p.locator('#list-view').click();
+   assert.equal(await p.locator('#row-'+id+' .asset-topic').innerText(),name);
+   assert.ok(await p.locator('.row-meta').filter({hasText:'未分类'}).count());
+   await p.locator('#row-'+id).scrollIntoViewIfNeeded();
+   await check('discovery');
+   await p.locator('#row-'+id+' [data-locate]').click();
+   await p.locator('#inspector').waitFor();
+   await p.keyboard.press('Escape');
+   for(const [key,path] of [['workspace','/workspace'],['favorites','/favorites'],['author','/authors/'+owner]]){
+    await p.goto(url+path);
+    await p.getByRole('button',{name:theme,exact:true}).click();
+    await p.locator('.asset-topic').filter({hasText:name}).waitFor();
+    if(key==='workspace'){
+     const edit=p.locator('.atlas-edit').last();
+     await edit.evaluate(el=>el.scrollIntoView({block:'nearest'}));
+     assert.ok(await edit.evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+     }),'quick capture must not cover a scrolled-to action');
+    }
+    await check(key);
+   }
+  }
+  assert.deepEqual(errors,[]);await p.close();
+  console.log('Topic list checks passed: '+width);
+ }
+}finally{await browser.close();await app.close();await db.close();}

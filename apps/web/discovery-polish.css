@@ -34,18 +34,22 @@ body:has(#discovery) .compact-options button:is(:hover,:focus-visible,[aria-chec
 #discovery .list-heading .eyebrow{font:11px/1.4 ui-monospace,monospace;color:#d6b6a6;letter-spacing:.1em}
 #discovery .list-summary{font-size:13px;color:var(--d-muted);margin:6px 0 0}
 #discovery #asset-list{border-color:var(--d-line);background:var(--d-panel)}
-#discovery #asset-list .asset-row{background:var(--d-panel);border-color:var(--d-line);padding:18px 20px;grid-template-columns:40px minmax(0,1fr) auto;gap:16px;align-items:start}
+#discovery #asset-list .asset-row{background:var(--d-panel);border-color:var(--d-line);padding:14px 20px;grid-template-columns:40px minmax(0,1fr) auto;gap:16px;align-items:center}
 #discovery #asset-list .asset-row:is(:hover,:focus-within,.selected){background:#22292c}
 #discovery #asset-list .asset-row h2{font-size:16px;line-height:1.5;margin:0;color:var(--d-ink)}
-#discovery #asset-list .asset-row h2 a{color:inherit;text-decoration:none}
+#discovery #asset-list .asset-row h2{min-width:0;max-width:100%}
+#discovery #asset-list .asset-row h2 a{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:inherit;text-decoration:none}
+#discovery #asset-list .asset-row h2 a:focus-visible{white-space:normal;overflow-wrap:anywhere}
 #discovery #asset-list .asset-row h2 a:hover{text-decoration:underline;text-decoration-color:var(--d-accent)}
 #discovery #asset-list .asset-row-content>p{grid-column:1/-1;margin:7px 0 10px;color:#bdc5c5;font-size:14px;line-height:1.65;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-#discovery .row-meta{font-size:12px;color:#a4b0b2;gap:12px;margin:0}
+#discovery .row-meta{font-size:12px;color:var(--ui-muted);gap:4px 14px;align-items:center;overflow-wrap:anywhere;margin:0}
+#discovery .row-meta time{white-space:nowrap}
 #discovery .asset-badges span{background:#30383a;color:#dedbd0;border-color:#48504e}
 #discovery .asset-badges span.public{background:#283a32;color:#b7d8c3;border-color:#3c5347}
 #discovery .asset-badges .atlas-deleted{background:#433229;color:#efba98}
 #discovery #asset-list .asset-symbol{background:#d4d7ce;border-color:#b6bdb8;width:40px;height:40px;border-radius:10px}
-#discovery #asset-list .asset-row-tags{margin:0}
+#discovery #asset-list .asset-row-tags{margin:0;max-width:34vw;overflow-wrap:anywhere}
+#discovery #asset-list .asset-row-tags span{max-width:100%}
 #discovery .asset-row-tags span{font-size:11px;background:#283035;color:#b8c3c4;border:1px solid #3a454a}
 #discovery .row-actions{gap:6px}
 #discovery .row-actions button{min-height:34px;font-size:12px;border-radius:7px;padding:6px 12px}
@@ -54,12 +58,18 @@ body:has(#discovery) .compact-options button:is(:hover,:focus-visible,[aria-chec
 #discovery .empty-state{background:var(--d-bg);color:var(--d-ink)}
 @media(max-width:767px){
  #discovery .contextbar{padding-inline:16px;flex-wrap:wrap;gap:6px}
- #discovery #asset-list .asset-row{grid-template-columns:32px minmax(0,1fr);padding:16px 12px;gap:10px}
+ #discovery #asset-list .asset-row{grid-template-columns:32px minmax(0,1fr);padding:16px 12px;gap:10px;align-items:start}
  #discovery #asset-list .asset-symbol{width:32px;height:32px}
  #discovery .asset-row-content{display:flex;flex-direction:column;align-items:flex-start}
  #discovery .asset-row-content h2{order:-1}
  #discovery .asset-row-content .asset-badges{margin:5px 0 0}
- #discovery .list-heading h1{font-size:21px}
- #discovery .row-actions{grid-column:2;flex-direction:row}
- #discovery #asset-list .asset-row-tags{margin-top:7px}
+ #discovery .list-panel{padding-top:12px}
+ #discovery .list-heading{flex-direction:row;gap:6px;margin-bottom:12px;text-align:left}
+ #discovery .list-heading .eyebrow{display:none}
+ #discovery .list-heading h1{font-size:17px}
+ #discovery .list-summary{font-size:12px;overflow-wrap:anywhere}
+ #discovery .list-sort-wrap{flex:none}
+ #discovery .row-actions{grid-column:2;flex-direction:row;flex-wrap:wrap}
+ #discovery .row-actions button{min-height:40px}
+ #discovery #asset-list .asset-row-tags{order:1;max-width:100%;margin-top:7px}
 }

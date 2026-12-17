@@ -21,11 +21,11 @@ const particles=p=>p.locator('#universe').evaluate(c=>{
  for(let i=3;i<rgba.length;i+=4)if(rgba[i]>90)count++;
  return count;
 });
-async function verify(p){
+async function verify(p,expected){
  await settle(p);
  const {overlap,visible,overflow}=await p.evaluate(()=>{
   const panel=document.querySelector('#graph-panel').getBoundingClientRect();
-  const rects=[...document.querySelectorAll('.topic-label,.sky-name,.map-tools,.map-intro,.topology-legend,.topology-hud>span')]
+  const rects=[...document.querySelectorAll('.topic-label,.sky-name,.map-tools,.map-intro,.topology-legend,.topology-hud>span,.topic-index-toggle')]
    .filter(el=>getComputedStyle(el).visibility!=='hidden').map(el=>el.getBoundingClientRect()).filter(r=>r.width&&r.height);
   return {visible:rects.length,overflow:document.documentElement.scrollWidth>innerWidth||
    document.documentElement.scrollHeight>innerHeight+1||rects.some(r=>r.x<0||r.right>innerWidth+1||r.y<panel.y-1||r.bottom>panel.bottom+1),
@@ -34,6 +34,22 @@ async function verify(p){
  assert.ok(visible>=5);
  assert.ok(!overflow,'labels and controls must fit one screen');
  assert.ok(!overlap,'topic, asset and control labels cannot overlap');
+ if(expected){
+  const ids=await p.locator('.topic-label:visible').evaluateAll(els=>els.filter(el=>{
+   const r=el.getBoundingClientRect();
+   return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }).map(el=>el.dataset.topic));
+  if(ids.length<expected&&await p.locator('.topic-index-toggle').isVisible()){
+   await p.locator('.topic-index-toggle').click();
+   const menu=p.locator('.topic-index:visible');
+   await menu.waitFor();
+   const menuBox=await menu.boundingBox(),tools=await p.locator('.map-tools').boundingBox();
+   assert.ok(menuBox.y+menuBox.height<=tools.y,'topic index must clear the zoom controls');
+   ids.push(...await menu.locator('button').evaluateAll(els=>els.map(el=>el.dataset.topic)));
+   await p.keyboard.press('Escape');
+  }
+  assert.equal(new Set(ids).size,expected,'every topic must be visible or reachable from the index');
+ }
 }
 try{
  await app.listen({host:'127.0.0.1',port:0});
@@ -53,7 +69,7 @@ try{
   const snap=async key=>{if(process.env.ADS_STUDIO_EVIDENCE)await p.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/sky-'+width+'-'+key+'.png'});};
   for(const theme of ['亮色','暗色']){
    await p.getByRole('button',{name:theme,exact:true}).click();await settle(p);
-   await snap(theme);await verify(p);await auditContrast(p);
+   await snap(theme);await verify(p,7);await auditContrast(p);
   }
   assert.ok(await p.locator('.topology-legend').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'all five type shortcuts must fit without scrolling');
   const before=await particles(p);
@@ -80,7 +96,7 @@ try{
   }
   await p.mouse.up();
   assert.ok(await p.locator('#inspector').isHidden());
-  await p.locator('#fit-view').click();await verify(p);
+  await p.locator('#fit-view').click();await verify(p,7);
   if(width===390){
    const cdp=await p.context().newCDPSession(p);
    const touch=(type,d)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:d?[1,-1].map((sign,i)=>({x:195+sign*d,y:Math.round(box.y+box.height/2),id:i})):[]});
@@ -96,28 +112,50 @@ try{
    await p.keyboard.press('Escape');await settle(p);
    const first=p.locator('.topic-label').first();
    const position=await first.evaluate(el=>el.style.transform);
-   await p.waitForFunction(x=>document.querySelector('.topic-label').style.transform!==x,position);
+   await first.evaluate((el,initial)=>new Promise((resolve,reject)=>{
+    const until=performance.now()+4000;
+    const poll=()=>el.style.transform!==initial?resolve():performance.now()>until?reject(Error('Sky did not rotate')):requestAnimationFrame(poll);
+    poll();
+   }),position);
   }
   assert.deepEqual(errors,[]);await p.close();console.log('Sky interaction passed: '+width);
  }
  // A full topic catalog and long asset names must not make the map
  // or its controls wider than the display. Zoom must reveal more names.
- for(let slot=7;slot<20;slot++)await db.query('INSERT INTO topics VALUES($1,$2,$3)',['group'+slot,'自定义研究主题 '+slot,slot]);
+ const longName=slot=>'跨团队客户研究与市场趋势年度报告 '+slot;
+ for(let slot=7;slot<20;slot++)await db.query('INSERT INTO topics VALUES($1,$2,$3)',['group'+slot,longName(slot),slot]);
  for(let i=0;i<45;i++){
   const topic='group'+(7+i%13);
   await assetStore(db).create(owner,'skill',contentFrom('skill',{topic,title:'调研方法与原始资料索引 · Research document '+i,summary:'案例',body:'工作笔记'}),'draft',true);
  }
- for(const width of [1440,390]){
-  const p=await browser.newPage({viewport:{width,height:850},reducedMotion:'reduce'});
+ for(const width of [1440,390,320]){
+  const p=await browser.newPage({viewport:{width,height:width===320?700:850},reducedMotion:'reduce'});
+  p.setDefaultTimeout(4500);
   await p.goto('http://127.0.0.1:'+app.server.address().port+'/discover?view=graph');
   await p.locator('.topic-label:visible').first().waitFor();
-  await verify(p);assert.equal(await p.locator('.topic-label').count(),20);
+  for(const theme of ['亮色','暗色']){
+   await p.getByRole('button',{name:theme,exact:true}).click();
+   await verify(p,20);await auditContrast(p);
+   if(process.env.ADS_STUDIO_EVIDENCE)await p.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/dense-'+width+'-'+theme+'.png'});
+  }
+  await p.locator('#zoom-out').click();await verify(p,20);
+  await p.locator('#fit-view').click();
   await p.locator('#zoom-in').click();await verify(p);
   await p.locator('#zoom-in').click();await verify(p);
-  await p.locator('#fit-view').click();await verify(p);
-  await p.locator('.topic-label:visible').first().click();
-  await p.waitForFunction(()=>document.querySelectorAll('.topic-label').length===1);
-  await verify(p);
+  await p.locator('#fit-view').click();await verify(p,20);
+  if(width<500){
+   await p.locator('.topic-index-toggle').click();
+   if(process.env.ADS_STUDIO_EVIDENCE)await p.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/index-'+width+'.png'});
+   await p.locator('.topic-index button').last().click();
+   assert.equal(new URL(p.url()).searchParams.get('topic'),longName(19));
+  }else await p.locator('.topic-label:visible').first().click();
+  await p.locator('.topic-label').nth(1).waitFor({state:'detached'});
+  await p.locator('.topic-label').first().waitFor();
+  for(const theme of ['暗色','亮色']){
+   await p.getByRole('button',{name:theme,exact:true}).click();
+   await verify(p,1);
+   if(process.env.ADS_STUDIO_EVIDENCE)await p.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/one-'+width+'-'+theme+'.png'});
+  }
   await p.close();console.log('20 topics, zoom and filter passed: '+width);
  }
 }finally{await browser.close();await app.close();await db.close();}

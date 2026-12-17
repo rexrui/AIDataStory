@@ -96,6 +96,9 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   const pending=await post(unifiedPath,{...base,title:'未保存预览',visibility:'public',action:'preview',version:ver},owner);
   assert.equal(pending.statusCode,200);
   assert.match(pending.body,/拟设状态：公开/);
+  const resumedPublic=await post(unifiedPath,{...base,title:'未保存预览',visibility:'public',action:'resume',version:ver},owner);
+  assert.equal(resumedPublic.statusCode,200);
+  assert.match(resumedPublic.body,/<option value="public" selected>公开/);
   assert.doesNotMatch(pending.body,/<textarea|<select|id="studio-edit"|保存修改/);
   assert.equal((await get('/assets/'+unifiedId)).statusCode,404);
   assert.equal((await post(unifiedPath,{...base,title:'统一状态验收',visibility:'public',action:'save',version:ver},owner)).statusCode,303);

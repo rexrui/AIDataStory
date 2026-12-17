@@ -11,20 +11,28 @@ const $=id=>document.getElementById(id);
 const {themes:defaultThemes}=buildCatalog();
 const initial=JSON.parse($('discover-context').textContent);
 const buildThemes=topics=>topics.map(t=>({...defaultThemes.find(d=>d.id===t.id)??(t.id==='__unassigned'?{x:495,y:Math.max(635,...topics.filter(other=>other.slot>=5&&other.slot<20).map(other=>customTopicSlot(other.slot-5).y+140)),rx:116,ry:60,color:'#65758c',custom:true}:customTopicSlot(t.slot-5)),...t}));
-let themes=buildThemes(initial.topics),mixed=initial.mixed;
+function themesFor(topics,rows){
+ const known=new Set(topics.map(t=>t.id));
+ if(!known.has('__unassigned')&&rows.some(a=>!known.has(a.topic))){
+  return buildThemes([...topics,{id:'__unassigned',name:'未分类',slot:20}]);
+ }
+ return buildThemes(topics);
+}
+let raw=JSON.parse($('discover-data').textContent);
+let themes=themesFor(initial.topics,raw),mixed=initial.mixed;
 let onlyDeleted=initial.onlyDeleted;
 const types={prompt:'Prompt',skill:'Skill',tool:'Tool',agent:'Agent',ai_app:'AI App'};
 const subtypes={mcp_server:'MCP Server',api:'API',cli:'CLI',plugin:'插件',other:'其他'};
 function points(raw){
  const count=new Map();
  return raw.map(a=>{
- const theme=themes.find(t=>t.id===a.topic)??themes[0], i=count.get(theme.id)??0;
+ const theme=themes.find(t=>t.id===a.topic)??themes.find(t=>t.id==='__unassigned'), i=count.get(theme.id)??0;
  count.set(theme.id,i+1);
  const angle=i*2.399963,r=Math.sqrt((i+1)/(i+38)),x=theme.x+Math.cos(angle)*r*(theme.rx??150),y=theme.y+Math.sin(angle)*r*(theme.ry??67);
  return {x,y,color:theme.color,visibility:a.visibility??'public',mine:a.mine,id:a.id,type:types[a.type],subtype:subtypes[a.subtype]??'',title:a.title||'未命名资产',description:a.summary,author:a.author??'',updated:a.updated?.slice(0,10)??'',tags:[theme.name,...a.tags.split(/[,，、]/).map(t=>t.trim()).filter(Boolean)],topic:theme.name,featured:i===0};
  });
 }
-let raw=JSON.parse($('discover-data').textContent), assets=points(raw), total=initial.total,next=initial.next, request;
+let assets=points(raw), total=initial.total,next=initial.next, request;
 let preference;try{preference=localStorage.getItem('aidatastory-live-view');}catch{}
 let state=initialState(preference==='list'||(!preference&&matchMedia('(max-width:767px)').matches)?'list':'graph'), graph, limit=24,listScroll=0;
 const incoming=new URLSearchParams(location.search);
@@ -78,7 +86,7 @@ function detail(id){
  if(record?.visibility==='deleted'||(record?.mine&&record.visibility!=='public'))return '/workspace/'+encodeURIComponent(id)+'?read=1&from='+from;
  return '/assets/'+encodeURIComponent(id)+'?from='+from;
 }
-function clean(markup){return markup.replace(/href="#\/asset\/([a-f0-9-]+)"/g,(_,id)=>`href="${detail(id)}"`).replaceAll('<span>示例</span>','').replace('<p class="inspector-note">示例记录，不代表平台真实库存或可运行服务。</p>','').replace(/ style="--theme:(#[0-9a-f]{6})"/gi,' data-theme="$1"');}
+function clean(markup){return markup.replace(/href="#\/asset\/([a-f0-9-]+)"/g,(_,id)=>`href="${detail(id)}"`).replaceAll('<span class="public">公开</span><span>示例</span>','<span class="public">公开</span>').replace('<p class="inspector-note">示例记录，不代表平台真实库存或可运行服务。</p>','').replace(/ style="--theme:(#[0-9a-f]{6})"/gi,' data-theme="$1"');}
 function showStatus(){
  live.textContent=loading?'正在更新资产…':failed?'资产暂未更新':`${total} 条${onlyDeleted?'已删除':mixed?'可见':'公开'}资产${next?' · 当前载入 '+assets.length+' 条':''}`;
  resultsPanel.setAttribute('aria-busy',String(loading));
@@ -128,6 +136,12 @@ function render({fit=false}={}){
   if(selected)limit=Math.max(limit,results.indexOf(selected)+1);
   const visible=results.slice(0,limit);
   $('asset-list').innerHTML=clean(listHTML(visible,state.selectedId));
+  $('asset-list').querySelectorAll('.asset-row').forEach((row,i)=>{
+   row.querySelector('h2 a').title=visible[i].title;
+   const meta=row.querySelector('.row-meta'),topicName=meta.querySelector('span:nth-child(2)');
+   topicName.classList.add('asset-topic');
+   meta.prepend(topicName);
+  });
   $('asset-list').querySelectorAll('.asset-symbol').forEach((symbol,i)=>{
    const type=visible[i].type==='AI App'?'App':visible[i].type;
    if(!['Prompt','Skill','Tool','Agent','App'].includes(type))return;
@@ -148,7 +162,7 @@ async function load(append=false){
   const data=await response.json();if(active.signal.aborted)return;
   if(!append)raw=[];
   raw=[...new Map([...raw,...data.items].map(a=>[a.id,a])).values()];
-  mixed=data.mixed;themes=buildThemes(data.topics);
+  mixed=data.mixed;themes=themesFor(data.topics,raw);
   if([...topic.options].slice(1).map(t=>t.value).join('\0')!==themes.map(t=>t.name).join('\0'))topic.replaceChildren(new Option('全部主题',''),...themes.map(t=>new Option(t.name,t.name)));
   assets=points(raw);total=data.total;next=data.next_cursor;loading=false;render({fit:!append});
  }catch{if(!active.signal.aborted){loading=false;failed=true;showStatus();}}
