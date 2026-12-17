@@ -21,14 +21,15 @@ Linux 也可用 `sha256sum`。仓库内可直接用 `node apps/cli/aidatastory.m
 
 ### 工具登录
 
-1. 让用户在网页「我的资产 → CLI 授权」为**每个工具单独**签发凭证。默认只能查公开资产；要管理资产请勾选「管理本人资产」。新凭证只显示一次，7 天有效，可随时单独撤销。旧凭证不会自动升级。
+1. 让用户在网页「我的资产 → 更多工具 → CLI 授权」为**每个工具单独**签发凭证。默认只能查公开资产；要管理资产请勾选「管理本人资产」。新凭证只显示一次，7 天有效，可随时单独撤销。旧凭证不会自动升级。
 2. 在工具的秘密管理器中将凭证注入子进程的 `AIDATASTORY_TOKEN`，不要粘贴到对话、脚本、日志、命令行参数或 Git 中。无界面环境推荐同时设置 `ADS_NO_KEYCHAIN=1`，避免共用系统钥匙串。环境变量优先；注入后可直接调用 `whoami`，不必重复登录。
 3. 先核对用户、权限及有效期，再执行任务。检查不到所需授权时停止并告知用户，不要改用管理员账号或索要密码。
 
 ```sh
 export AIDATASTORY_URL=https://iceblueai.com
 export ADS_NO_KEYCHAIN=1
-# AIDATASTORY_TOKEN 由宿主注入。login 仅验证凭证并报告授权，不输出凭证本身。
+# AIDATASTORY_TOKEN 由宿主注入。设置 ADS_NO_KEYCHAIN=1 时 login 仅验证，不写入系统凭证库。
+# 否则 login 会尝试保存凭证，包括通过环境变量提供的凭证。
 node ./aidatastory.mjs login --json
 node ./aidatastory.mjs whoami --json
 node ./aidatastory.mjs topic list --json
