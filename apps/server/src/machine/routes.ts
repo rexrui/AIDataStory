@@ -95,19 +95,25 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
  });
  app.get('/settings/tokens',async(req,reply)=>{
   const {actor,csrf}=await context(req);if(!actor)return reply.redirect('/login');
-  const rows=(await db.query<Grants&{id:string;label:string;expires_at:Date;revoked_at:Date|null;last_used_at:Date|null}>(
-   `SELECT id,label,private_read,manage_assets,can_publish,can_withdraw,can_delete,expires_at,revoked_at,last_used_at
-    FROM machine_tokens WHERE user_id=$1 ORDER BY created_at DESC LIMIT 100`,[actor.id])).rows;
+  // Only bound the history: every usable credential must have a revoke button.
+  const rows=(await db.query<Grants&{id:string;label:string;active:boolean;expires_at:Date;revoked_at:Date|null;last_used_at:Date|null}>(
+   `WITH mine AS (
+      SELECT id,label,private_read,manage_assets,can_publish,can_withdraw,can_delete,created_at,expires_at,revoked_at,last_used_at,
+       revoked_at IS NULL AND expires_at>now() AS active FROM machine_tokens WHERE user_id=$1
+    )
+    SELECT * FROM mine WHERE active
+    UNION ALL (SELECT * FROM mine WHERE NOT active ORDER BY created_at DESC,id DESC LIMIT 100)
+    ORDER BY active DESC,created_at DESC,id DESC`,[actor.id])).rows;
   const choices=scopes.map(key=>`<label class="choice"><input type="checkbox" name="${key}" value="1">${permissions[key]}</label>`).join('');
   return reply.type('text/html').send(page('CLI 授权',`<p>默认仅读取公开资产，凭证 7 天到期，可随时撤销。<a href="/cli/README.md">CLI 使用说明</a></p>
-   <form class="wb-paper wb-editor fields" method="post">${csrfHTML(csrf)}
+   <form class="wb-paper wb-editor fields cli-permissions" method="post">${csrfHTML(csrf)}
     <label>名称 <input name="label" maxlength="60" required></label>
     <p>公开发布、撤回、删除需同时勾选「管理本人资产」。请仅授予必要权限。</p>
     ${choices}<button class="primary" name="action" value="issue">生成凭证</button>
    </form>
-   <div class="wb-list">${rows.map(t=>`<article class="wb-row"><div><strong>${esc(t.label)}</strong>
-    <p>${granted(t).map(k=>permissions[k]).join('、')||'仅公开'} · ${t.revoked_at?'已撤销':new Date(t.expires_at).toISOString()} · 最近使用：${t.last_used_at?new Date(t.last_used_at).toISOString():'未使用'}</p></div>
-    ${t.revoked_at?'':`<form method="post">${csrfHTML(csrf)}<input type="hidden" name="id" value="${t.id}"><button class="secondary" name="action" value="revoke">撤销</button></form>`}
+   <div class="wb-list cli-grants">${rows.map(t=>`<article class="wb-row"><div><strong>${esc(t.label)}</strong>
+    <p>${granted(t).map(k=>permissions[k]).join('、')||'仅公开'} · ${t.revoked_at?'已撤销':t.active?new Date(t.expires_at).toISOString():'已过期'} · 最近使用：${t.last_used_at?new Date(t.last_used_at).toISOString():'未使用'}</p></div>
+    ${!t.active?'':`<form method="post">${csrfHTML(csrf)}<input type="hidden" name="id" value="${t.id}"><button class="secondary" name="action" value="revoke">撤销</button></form>`}
    </article>`).join('')}</div>`,actor,csrf));
  });
  app.post('/settings/tokens',async(req,reply)=>{

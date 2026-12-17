@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {openDb} from '../dist/db.js';
 import {createApp} from '../dist/app.js';
+import {digest,randomToken} from '../dist/identity/security.js';
 
 const origin='http://127.0.0.1:60999', prefix='/api/v1/manage';
 const all=['manage_assets','can_publish','can_withdraw','can_delete'];
@@ -12,6 +13,14 @@ async function setup(t,options={}){
  const app=createApp(db,{origin,...options});
  t.after(async()=>{await app.close();await db.close();});
  const form=(url,data,cookie='')=>app.inject({url,method:'POST',headers:{origin,cookie,'content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams(data).toString()});
+ function client(token){
+  const headers={authorization:'Bearer '+token};
+  return {
+   headers,
+   get:path=>app.inject({url:prefix+path,headers}),
+   post:(path,payload)=>app.inject({method:'POST',url:prefix+path,headers,payload}),
+  };
+ }
  async function account(nickname){
   const reg=await form('/register',{nickname,email:nickname+'@example.test',password:'test-only'});
   assert.equal(reg.statusCode,303);
@@ -25,16 +34,11 @@ async function setup(t,options={}){
    assert.equal(res.statusCode,200);
    const token=res.body.match(/ads_[a-f0-9]{64}/)?.[0];
    assert.ok(token);
-   const headers={authorization:'Bearer '+token};
-   return {
-    headers,
-    get:path=>app.inject({url:prefix+path,headers}),
-    post:(path,payload)=>app.inject({method:'POST',url:prefix+path,headers,payload}),
-   };
+   return client(token);
   }
   return {id,cookie,settings,issue,web};
  }
- return {db,app,account,owner:await account('author')};
+ return {db,app,client,account,owner:await account('author')};
 }
 
 function error(res,status,code){
@@ -45,8 +49,11 @@ function error(res,status,code){
 }
 
 test('existing credentials identify the owner but grant no management permissions',async t=>{
- const {owner,app}=await setup(t);
- const legacy=await owner.issue(['private_read']);
+ const {owner,app,client,db}=await setup(t);
+ const token='ads_'+randomToken();
+ await db.query(`INSERT INTO machine_tokens(id,user_id,token_hash,label,private_read,expires_at)
+  VALUES(gen_random_uuid(),$1,$2,'legacy',true,now()+interval '7 days')`,[owner.id,digest(token)]);
+ const legacy=client(token);
  const me=await legacy.get('/whoami');
  assert.equal(me.statusCode,200);
  const {expires_at,...profile}=me.json();
@@ -56,12 +63,32 @@ test('existing credentials identify the owner but grant no management permission
  error(await legacy.post('/assets',prompt),403,'SCOPE_REQUIRED');
  assert.equal((await app.inject({url:'/api/v1/assets?scope=mine',headers:legacy.headers})).statusCode,200);
  const manager=await owner.issue();
- assert.deepEqual((await manager.get('/whoami')).json().scopes,all);
+ const issued=(await manager.get('/whoami')).json();
+ assert.deepEqual(issued.scopes,all);
+ assert.ok(Math.abs(Date.parse(issued.expires_at)-Date.now()-7*86400000)<60000);
  error(await app.inject({url:'/api/v1/assets?scope=mine',headers:manager.headers}),403,'SCOPE_REQUIRED');
  const html=(await owner.settings()).body;
  for(const scope of all)assert.ok(html.includes('name="'+scope+'" value="1"'));
  assert.match(html,/href="\/cli\/README.md"/);
  assert.doesNotMatch(html,/ads_[a-f0-9]{64}/);
+});
+
+test('all active credentials stay revocable even with over 100 newer credentials and a long history',async t=>{
+ const {owner,db}=await setup(t);
+ const active=await owner.issue();
+ const {id}=(await db.query("UPDATE machine_tokens SET created_at=now()-interval '1 day' RETURNING id")).rows[0];
+ await db.query(`INSERT INTO machine_tokens(id,user_id,token_hash,label,created_at,expires_at,revoked_at)
+  SELECT gen_random_uuid(),$1,gen_random_uuid()::text,'record-'||n,now()-n*interval '1 second',
+   CASE WHEN n<=105 AND n%2=0 THEN now()-interval '1 second' ELSE now()+interval '1 day' END,
+   CASE WHEN n<=105 AND n%2=1 THEN now() END FROM generate_series(1,206) n`,[owner.id]);
+ const html=(await owner.settings()).body;
+ assert.ok(html.includes('name="id" value="'+id+'"'),'the oldest active token needs a revoke form');
+ assert.equal(html.match(/value="revoke"/g).length,102);
+ assert.equal(html.match(/<strong>record-/g).length,201);
+ assert.ok(html.includes('<strong>record-1</strong>')&&!html.includes('<strong>record-105</strong>'));
+ assert.equal((await active.get('/whoami')).statusCode,200);
+ assert.equal((await owner.web('/settings/tokens',{action:'revoke',id})).statusCode,303);
+ error(await active.get('/whoami'),401,'INVALID_CREDENTIAL');
 });
 
 test('management requires a live bearer, not a cookie; only its JSON POST routes permit absent Origin',async t=>{
