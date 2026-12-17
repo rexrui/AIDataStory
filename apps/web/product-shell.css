@@ -1,4 +1,11 @@
 /* Adapter for server forms; prototype styles provide the shared visual system. */
+.workbench .cli-permissions.fields>label.choice{display:flex;align-items:flex-start;gap:10px;margin:0;line-height:1.55;cursor:pointer}
+.cli-permissions .choice input[type=checkbox]{flex:none;width:17px;height:17px;margin:2px 0;accent-color:var(--ui-accent)}
+.cli-permissions p{font-size:14px;margin:0;color:var(--ui-muted)}
+.cli-grants .wb-row{display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding-block:16px;border-bottom:1px solid var(--ui-line)}
+.cli-grants .wb-row>div{flex:1 1 260px;min-width:0;overflow-wrap:anywhere}
+.cli-grants .wb-row p{margin:4px 0 0;font-size:14px;color:var(--ui-muted)}
+#machine-token{box-sizing:border-box;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere;user-select:all;padding:16px;border-radius:10px;background:var(--ui-panel);border:1px solid var(--ui-line);font:15px/1.6 monospace}
 .header .real-identity{display:flex;align-items:center;gap:9px;white-space:nowrap;margin-left:auto;max-width:100%;min-width:0}
 .real-identity a{overflow:hidden;text-overflow:ellipsis}.real-identity a:hover{text-decoration:underline}.real-identity form{display:inline;margin:0}.real-identity button{border:0;background:none;padding:0;font:inherit;color:inherit}
 .workbench .fields{display:grid;gap:15px}.workbench .fields>label,.workbench .actions>label{display:grid;gap:5px;font-size:14px;font-weight:650}

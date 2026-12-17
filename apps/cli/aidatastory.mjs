@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
+import { createReadStream } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { basename, dirname, resolve, join } from 'node:path';
 import { mkdtemp, mkdir, writeFile, rename, rm, rmdir } from 'node:fs/promises';
@@ -33,31 +34,90 @@ async function fromStdin(){
  let result='';for await(const chunk of process.stdin){result+=chunk;if(result.length>512)fail(2,'凭证格式错误。');}
  return result.trim();
 }
-const commands='aidatastory search [关键词] | show <id> | pull <id> --out <目录> | export <id> --out <目录> | login | logout';
+const commands=`aidatastory [--url ORIGIN] [--json] <command>
+  login (stdin / AIDATASTORY_TOKEN) | whoami | logout
+  topic list | tag list
+  asset list [--status draft|private|public] [--type TYPE] [--query TEXT] [--limit N] [--cursor CURSOR]
+  asset get ID
+  asset create [--file JSON_FILE|-]
+  asset update ID --version N [--file JSON_FILE|-]
+  asset publish|withdraw|delete ID --version N --confirm
+  search [关键词] [--mine] [--type TYPE] [--subtype SUBTYPE] [--topic ID] [--limit N] [--cursor CURSOR]
+  show ID [--mine] | pull|export ID --out DIRECTORY [--revision UUID] [--mine]
+文档: https://iceblueai.com/cli/README.md`;
+const usage={
+ search:['type','subtype','topic','limit','cursor','mine'],show:['mine'],pull:['revision','out','mine'],export:['revision','out','mine'],
+ login:[],logout:[],whoami:[],'tag list':[],'topic list':[],
+ 'asset list':['status','type','query','limit','cursor'],'asset get':[],'asset create':['file'],
+ 'asset update':['file','version'],'asset publish':['version','confirm'],'asset withdraw':['version','confirm'],'asset delete':['version','confirm']
+};
+const errorNames={2:'INVALID_ARGUMENT',3:'INVALID_CREDENTIAL',4:'ASSET_NOT_FOUND',5:'SERVICE_ERROR',6:'FILE_ERROR',7:'VERSION_CONFLICT'};
+async function inputObject(file){
+ const stdin=!file||file==='-';
+ if(stdin&&process.stdin.isTTY)fail(2,'请从标准输入传入 JSON，或使用 --file。');
+ const pieces=[];
+ let bytes=0;
+ try{
+  const source=stdin?process.stdin:createReadStream(file);
+  for await(const part of source){
+   bytes+=part.length;
+   if(bytes>262144)fail(2,'JSON 输入超过 256 KiB。');
+   pieces.push(part);
+  }
+ }catch(e){if(e instanceof Failure)throw e;fail(6,'无法读取 JSON 文件。');}
+ let data;
+ try{data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(pieces)));}catch{fail(2,'请输入合法的 UTF-8 JSON。');}
+ if(!data||typeof data!=='object'||Array.isArray(data)||!Object.keys(data).length)fail(2,'请提供非空 JSON 对象。');
+ return data;
+}
 async function main(){
  let args;
- try{args=parseArgs({allowPositionals:true,options:{url:{type:'string'},type:{type:'string'},subtype:{type:'string'},topic:{type:'string'},limit:{type:'string'},cursor:{type:'string'},revision:{type:'string'},out:{type:'string'},mine:{type:'boolean'},json:{type:'boolean'},help:{type:'boolean'}}});}
- catch{fail(2,commands);}
- const [command,arg,...rest]=args.positionals,v=args.values;
- if(v.help){console.log(commands);return;}
- if(rest.length||!['search','show','pull','export','login','logout'].includes(command))fail(2,commands);
- if(arg&&['login','logout'].includes(command))fail(2,'不要把凭证作为命令行参数传入。');
- const allowed={search:['type','subtype','topic','limit','cursor','mine','json'],show:['mine','json'],pull:['revision','out','mine','json'],export:['revision','out','mine','json'],login:['json'],logout:['json']}[command];
- if(Object.keys(v).some(k=>k!=='url'&&!allowed.includes(k)))fail(2,commands);
+ const options=Object.fromEntries(['url','type','subtype','topic','limit','cursor','revision','out','query','status','file','version'].map(k=>[k,{type:'string'}]));
+ for(const k of ['mine','json','help','confirm'])options[k]={type:'boolean'};
+ try{args=parseArgs({allowPositionals:true,options,tokens:true});}catch{fail(2,commands);}
+ const v=args.values;
+ const names=args.tokens.filter(t=>t.kind==='option').map(t=>t.name);
+ if(names.length!==new Set(names).size)fail(2,'请勿重复传入参数。');
+ if(v.help){console.log(v.json?JSON.stringify({usage:commands}):commands);return;}
+ const [first,...parts]=args.positionals;
+ const group=['asset','topic','tag'].includes(first);
+ const command=group?first+' '+parts.shift():first;
+ const arg=parts[0];
+ if(!Object.hasOwn(usage,command)||parts.length>1||Object.keys(v).some(k=>!['url','json',...usage[command]].includes(k)))fail(2,commands);
+ const needsId=['show','pull','export','asset get','asset update','asset publish','asset withdraw','asset delete'].includes(command);
+ if(needsId&&!uuid.test(arg??''))fail(2,'资产 ID 格式错误。');
+ if(!needsId&&command!=='search'&&parts.length)fail(2,'不接受额外参数或命令行凭证。');
+ const manage=group||command==='whoami'||command==='login';
  let base;try{base=new URL(v.url??process.env.AIDATASTORY_URL??'http://127.0.0.1:60939');}catch{fail(2,'服务地址无效。');}
  if(base.username||base.password||base.pathname!=='/'||base.hash||base.search||!(base.protocol==='https:'||base.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(base.hostname)))fail(2,'非本地服务必须使用 HTTPS 地址。');
- const print=(result)=>console.log(JSON.stringify(result,null,v.json?0:2));
- const token=command==='login'?(process.env.AIDATASTORY_TOKEN??await fromStdin()):(process.env.AIDATASTORY_TOKEN??credential('read',base.origin));
+ if(v.url&&process.env.AIDATASTORY_TOKEN){
+  const pinned=process.env.AIDATASTORY_URL;
+  let endpoint;try{endpoint=new URL(pinned??'https://iceblueai.com').origin;}catch{fail(2,'环境变量中的服务地址无效。');}
+  if(base.origin!==endpoint&&(pinned||!['localhost','127.0.0.1','[::1]'].includes(base.hostname)))
+   fail(2,'不能将环境凭证发送到另一个站点，请在可信环境设置 AIDATASTORY_URL。');
+ }
+ const print=result=>console.log(JSON.stringify(result,null,v.json?0:2));
  if(command==='logout'){const cleared=Boolean(credential('delete',base.origin));print({local_credential_removed:cleared,environment_token:process.env.AIDATASTORY_TOKEN!==undefined});return;}
+ const token=command==='login'?(process.env.AIDATASTORY_TOKEN??await fromStdin()):(process.env.AIDATASTORY_TOKEN??(credential('read',base.origin)||undefined));
  if(token!==undefined&&!key.test(token))fail(3,'凭证格式错误。');
- if(command==='login'&&!token)fail(3,'缺少凭证。');
- const opts={redirect:'error',signal:undefined,headers:{'x-ads-files':'all',...(token?{authorization:'Bearer '+token}:{})}};
- const request=async(path,params={},binary=false)=>{
-  const url=new URL('/api/v1/assets'+path,base);
+ if(!token&&(command==='login'||manage||v.mine))fail(3,'缺少凭证，请先登录或设置 AIDATASTORY_TOKEN。');
+ const opts={redirect:'error',headers:{'x-ads-files':'all',...(token?{authorization:'Bearer '+token}:{})}};
+ const request=async(path,params={},binary=false,body)=>{
+  const url=new URL('/api/v1/'+(manage?'manage':'assets')+path,base);
   for(const [k,val] of Object.entries(params))if(val!==undefined)url.searchParams.set(k,val);
   if(v.mine)url.searchParams.set('scope','mine');
-  let r;try{r=await fetch(url,{...opts,signal:AbortSignal.timeout(15000)});}catch{fail(5,'无法连接资产服务。');}
-  if(!r.ok){const status=r.status;fail([401,403].includes(status)?3:status===404?4:status===400?2:5,'资产请求失败（HTTP '+status+'）。');}
+  const init=body?{...opts,method:'POST',headers:{...opts.headers,'content-type':'application/json'},body:JSON.stringify(body)}:opts;
+  let r;try{r=await fetch(url,{...init,signal:AbortSignal.timeout(15000)});}catch{fail(5,body?'无法确认写入结果，请查询后再决定是否重试。':'无法连接资产服务。');}
+  if(!r.ok){
+   const code=({400:2,401:3,403:3,404:4,409:7,413:2,422:2})[r.status]??5;
+   const result=await r.json().catch(()=>null);
+   const err=new Failure(code,'资产请求失败（HTTP '+r.status+'）。');
+   const e=result?.error;
+   if(typeof e?.code==='string'&&/^[A-Z_]{2,48}$/.test(e.code))err.kind=e.code;
+   if(typeof e?.message==='string'&&e.message.length<=256&&!/[\u0000-\u001f]|ads_[a-f0-9]{64}/i.test(e.message))err.message=e.message;
+   if(typeof result?.request_id==='string'&&/^[a-zA-Z0-9-]{1,50}$/.test(result.request_id))err.requestId=result.request_id;
+   throw err;
+  }
   try{
    if(!binary)return await r.json();
    const reader=r.body?.getReader();if(!reader)fail(5,'附件响应为空。');
@@ -65,9 +125,38 @@ async function main(){
    try{for(;;){const chunk=await reader.read();if(chunk.done)break;bytes+=chunk.value.length;if(bytes>5242880)fail(5,'附件超过本地安全上限。');chunks.push(chunk.value);}}
    finally{await reader.cancel().catch(()=>{});}
    return Buffer.concat(chunks);
-  }catch(e){if(e instanceof Failure)throw e;fail(5,'服务返回了无效响应。');}
+  }catch(e){if(e instanceof Failure)throw e;fail(5,body?'写入响应无效，请查询后再决定是否重试。':'服务返回了无效响应。');}
  };
- if(command==='login'){await request('',{limit:1});const stored=Boolean(credential('write',base.origin,token));print({authorized:true,stored,...(!stored?{hint:'凭证库不可用；后续调用请注入 AIDATASTORY_TOKEN。'}:{})});return;}
+ if(command==='login'){
+  const identity=await request('/whoami');
+  if(!identity?.user_id||!Array.isArray(identity.scopes))fail(5,'服务返回了无效身份。');
+  const stored=Boolean(credential('write',base.origin,token));
+  print({authorized:true,stored,scopes:identity.scopes,expires_at:identity.expires_at,
+   ...(!stored?{hint:'凭证库不可用；后续调用请注入 AIDATASTORY_TOKEN。'}:{})});
+  return;
+ }
+ if(manage){
+  if(command==='whoami'){print(await request('/whoami'));return;}
+  if(first==='topic'||first==='tag'){print(await request('/'+first+'s'));return;}
+  if(command==='asset list'){
+   print(await request('/assets',{q:v.query,type:v.type,status:v.status,limit:v.limit,cursor:v.cursor}));return;
+  }
+  const path='/assets'+(arg?'/'+arg:'');
+  if(command==='asset get'){print(await request(path));return;}
+  let payload;
+  if(command==='asset create')payload=await inputObject(v.file);
+  else{
+   const version=Number(v.version);
+   if(!/^[1-9]\d*$/.test(v.version??'')||!Number.isSafeInteger(version))fail(2,'需要 --version 正整数，请先使用 asset get。');
+   if(command==='asset update')payload={version,changes:await inputObject(v.file)};
+   else{
+    if(!v.confirm)fail(2,'操作需要显式确认，请核实当前资产后加 --confirm。');
+    payload={version,confirm:true};
+   }
+  }
+  const suffix=arg?'/'+command.slice('asset '.length):'';
+  print(await request(path+suffix,{},false,payload));return;
+ }
  if(command==='search'){print(await request('',{q:arg,type:v.type,subtype:v.subtype,topic_id:v.topic,limit:v.limit,cursor:v.cursor}));return;}
  if(!uuid.test(arg??'')||v.revision&&!uuid.test(v.revision))fail(2,'资产或修订 ID 格式错误。');
  if(command==='show'){print(await request('/'+arg));return;}
@@ -95,4 +184,9 @@ async function main(){
  }catch(e){if(e instanceof Failure)throw e;fail(6,'无法写入导出目录，或目录已存在。');}
  finally{if(stage)await rm(stage,{recursive:true,force:true});if(reserved)await rmdir(out).catch(()=>{});}
 }
-main().catch(e=>{console.error(e instanceof Failure?e.message:'命令执行失败。');process.exitCode=e instanceof Failure?e.code:5;});
+main().catch(e=>{
+ const code=e instanceof Failure?e.code:5;
+ const error={code:e.kind??errorNames[code],message:e instanceof Failure?e.message:'命令执行失败。'};
+ console.error(process.argv.includes('--json')?JSON.stringify({error,request_id:e.requestId}):error.message);
+ process.exitCode=code;
+});
