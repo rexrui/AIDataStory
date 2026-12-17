@@ -316,7 +316,8 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       if(!source)return notFound(reply);
       const {materials,valid:materialsValid}=await resolveMaterials(db,actor.id,assetId,recovery?undefined:form.materials,source.prior,postOrigins);
       const {content,overflow}=prepareBody({...attached(contentFrom(type,form,undefined,action==='resume'||action==='preview'),file?[file]:refs),materials},postOrigins);
-      const visibility=recovery&&!selected?'':publish?'public':status;
+      const previewPublic=(action==='preview'||action==='resume')&&selected==='public';
+      const visibility=recovery&&!selected?'':publish||previewPublic?'public':status;
       const reselect=!!upload||assetField(form,'reselect')==='1';
       let normalized=content;
       let review:Review={matches:[]};
