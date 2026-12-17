@@ -62,7 +62,10 @@ test('Node CLI over real HTTP: tool login, CRUD, consent, conflict and revocatio
   if(code)assert.ok(data.error.code&&data.error.message);
   return data;
  }
- assert.equal((await check(['login'],0,token,false)).authorized,true);
+ for (const login of [await check(['login'],0,token,false),await check(['login'])]){
+  assert.equal(login.authorized,true);
+  assert.equal(login.stored,false);
+ }
  const identity=await check(['whoami']);
  assert.equal(identity.nickname,'cli-test');
  assert.ok(identity.scopes.includes('manage_assets'));
@@ -105,7 +108,8 @@ test('Node CLI over real HTTP: tool login, CRUD, consent, conflict and revocatio
  assert.equal((await check([...action('delete',draft),'--confirm'])).status,'deleted');
  await check(['asset','get',id],4);
  assert.equal((await db.query('SELECT deleted_at IS NOT NULL AS deleted FROM assets WHERE id=$1',[id])).rows[0].deleted,true);
- await check(['logout']);
+ assert.deepEqual(await check(['logout']),{local_credential_removed:false,environment_token:true});
+ assert.equal((await check(['whoami'])).user_id,identity.user_id);
  await post('/settings/tokens',{action:'revoke',csrf,id:(await db.query('SELECT id FROM machine_tokens')).rows[0].id},cookie);
  await check(['whoami'],3);
 });
