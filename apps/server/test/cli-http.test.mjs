@@ -27,23 +27,33 @@ test('agent links serve the exact published guide and single-file CLI',async t=>
   if(name.endsWith('.md')){
    assert.match(res.headers['content-type'],/^text\/markdown/);
    assert.ok(res.body.includes(createHash('sha256').update(await readFile(entry)).digest('hex')));
-   for (const name of ['asset create','asset update','--confirm','whoami','AIDATASTORY_TOKEN'])assert.ok(res.body.includes(name));
+   for (const name of ['asset create','asset update','--confirm','whoami','AIDATASTORY_TOKEN',
+    'asset check','asset duplicates','--confirm-duplicate','DUPLICATE_CONFIRMATION_REQUIRED','topic_name','warnings','CONFLICT'])
+    assert.ok(res.body.includes(name),name);
   }else assert.match(res.headers['content-disposition'],/^attachment/);
  }
  assert.equal((await app.inject('/cli/package.json')).statusCode,404);
 });
 
-test('Node CLI over real HTTP: tool login, CRUD, consent, conflict and revocation',async t=>{
+async function cliSetup(t){
  const {db,app}=await setup(t);
  const post=(url,form,cookie='')=>app.inject({method:'POST',url,
   headers:{origin,cookie,'content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams(form).toString()});
  const res=await post('/register',{nickname:'cli-test',email:'cli@example.test',password:'test-only'});
  const cookie=res.headers['set-cookie'].split(';')[0];
  const csrf=(await app.inject({url:'/settings/tokens',headers:{cookie}})).body.match(/name="csrf" value="([a-f0-9]+)"/)[1];
- const issued=await post('/settings/tokens',{csrf,action:'issue',label:'automation',manage_assets:'1',can_publish:'1',can_withdraw:'1',can_delete:'1'},cookie);
- const token=issued.body.match(/ads_[a-f0-9]{64}/)?.[0];
- assert.ok(token);
  const url=await app.listen({host:'127.0.0.1',port:0});
+ const issue=async(label,scopes)=>{
+  const issued=await post('/settings/tokens',{csrf,action:'issue',label,...scopes},cookie);
+  const token=issued.body.match(/ads_[a-f0-9]{64}/)?.[0];
+  assert.ok(token);
+  return client(url,token);
+ };
+ const full=await issue('automation',{manage_assets:'1',can_publish:'1',can_withdraw:'1',can_delete:'1'});
+ return {...full,db,post,csrf,cookie,issue};
+}
+
+function client(url,token){
  const cli=(args,input='',envToken=true)=>new Promise((resolve,reject)=>{
   const proc=spawn(process.execPath,[entry,...args,'--json'],{env:{ADS_NO_KEYCHAIN:'1',AIDATASTORY_URL:url,...(envToken?{AIDATASTORY_TOKEN:token}:{})}});
   let out='',err='';
@@ -56,12 +66,17 @@ test('Node CLI over real HTTP: tool login, CRUD, consent, conflict and revocatio
  async function check(args,code=0,input='',envToken=true){
   const r=await cli(args,input,envToken);
   assert.ok(!(r.out+r.err).includes(token),'must never echo a token');
-  assert.equal(r.code,code,args.join(' ')+': '+r.err);
+  assert.equal(r.code,code,args.slice(0,2).join(' '));
   assert.equal(code?r.out:r.err,'');
   const data=JSON.parse(code?r.err:r.out);
   if(code)assert.ok(data.error.code&&data.error.message);
   return data;
  }
+ return {cli,check,token};
+}
+
+test('Node CLI over real HTTP: tool login, CRUD, consent, conflict and revocation',async t=>{
+ const {db,post,csrf,cookie,check,token}=await cliSetup(t);
  for (const login of [await check(['login'],0,token,false),await check(['login'])]){
   assert.equal(login.authorized,true);
   assert.equal(login.stored,false);
@@ -112,4 +127,84 @@ test('Node CLI over real HTTP: tool login, CRUD, consent, conflict and revocatio
  assert.equal((await check(['whoami'])).user_id,identity.user_id);
  await post('/settings/tokens',{action:'revoke',csrf,id:(await db.query('SELECT id FROM machine_tokens')).rows[0].id},cookie);
  await check(['whoami'],3);
+});
+
+test('Node CLI: check, explicit duplicate consent, warnings and paged review over real HTTP',async t=>{
+ const {cli,check,issue}=await cliSetup(t);
+ const prompt={type:'prompt',title:'会议提纲',topic:'office',summary:'分配议题',body:'根据会议笔记为每项待议事项生成议题、责任人、建议讨论时长和需要作出的决定。'};
+ const input=JSON.stringify(prompt);
+ const create=['asset','create'];
+ const original=await check(create,0,input);
+ const result=await cli(create,input);
+ assert.equal(result.code,8);
+ assert.equal(result.out,'');
+ const {error,request_id,matches,confirmation}=JSON.parse(result.err);
+ assert.equal(error.code,'DUPLICATE_CONFIRMATION_REQUIRED');
+ assert.ok(request_id&&confirmation);
+ assert.equal(matches[0].asset_id,original.asset_id);
+ assert.equal(matches[0].level,'high');
+ assert.ok(matches[0].reasons.length);
+ const preview=['asset','check'];
+ const groups=['asset','duplicates'];
+ const confirm=['--confirm-duplicate',confirmation];
+ const reader=await issue('reader',{private_read:'1'});
+ await reader.check(preview,3,input);
+ await reader.check(groups,3);
+ assert.deepEqual(await check(preview,0,input),{matches});
+ await check([...preview,'--version','1'],2,input);
+ await check([...preview,...confirm],2,input);
+ await check([...create,'--confirm-duplicate='],2,input);
+ await check([...groups,'--limit','101'],2);
+ await check([...groups,'--cursor','invalid'],2);
+ const temp=await mkdtemp(join(tmpdir(),'ads-check-'));
+ t.after(()=>rm(temp,{recursive:true,force:true}));
+ const file=join(temp,'prompt.json');
+ await writeFile(file,JSON.stringify({...prompt,confirm_duplicate:confirmation}));
+ await check([...create,'--file',file],2);
+ await writeFile(file,input);
+ assert.deepEqual(await check([...preview,'--file',file]),{matches});
+ const list=await check(['asset','list']);
+ assert.equal(list.items.length,1);
+ assert.equal(list.items[0].topic_name,'办公效率');
+ assert.equal(list.items[0].topic,'office');
+ const changed=JSON.stringify({...prompt,title:'另一份提纲'});
+ const mismatch=await check([...create,...confirm],8,changed);
+ assert.ok(mismatch.confirmation&&mismatch.confirmation!==confirmation);
+ const copy=await check([...create,...confirm],0,input);
+ const id=copy.asset_id;
+ assert.notEqual(id,original.asset_id);
+ assert.equal((await check([...create,...confirm],8,input)).matches.length,2);
+ assert.equal((await check(['asset','get',id])).topic_name,'办公效率');
+ const edit=['asset','update',id,'--version','1'];
+ const changes='{"title":"改名后仍重复"}';
+ await check([...preview,id],2,changes);
+ await check(preview,2,JSON.stringify({asset_id:id,version:1,changes:JSON.parse(changes)}));
+ await check([...preview,id,'--version','2'],7,changes);
+ const merged=await check([...preview,id,'--version','1'],0,changes);
+ assert.deepEqual(merged.matches.map(m=>m.asset_id),[original.asset_id]);
+ const editReview=await check([...edit,...confirm],8,changes);
+ const updated=await check([...edit,'--confirm-duplicate',editReview.confirmation],0,changes);
+ const publish=['asset','publish',id,'--version',String(updated.version)];
+ await check([...publish,...confirm],2);
+ const publication=await check([...publish,'--confirm',...confirm],8);
+ const consent=[...publish,'--confirm','--confirm-duplicate',publication.confirmation];
+ const manager=await issue('manager',{manage_assets:'1'});
+ await manager.check(consent,3);
+ assert.equal((await check(consent)).status,'public');
+ const lone=await check(create,0,'{"type":"skill","title":"单独资产","body":"短正文"}');
+ assert.equal((await check(['asset','get',lone.asset_id])).topic_name,null);
+ const found=[];
+ let cursor=null;
+ for(let i=0;i<3;i++){
+  const page=await check([...groups,'--limit','1',...(cursor?['--cursor',cursor]:[])]);
+  found.push(...page.items.map(item=>[item.asset_id,item.matches[0].asset_id]));
+  cursor=page.next_cursor;
+  if(i<2)assert.ok(cursor);
+ }
+ assert.equal(cursor,null);
+ assert.deepEqual(found,[[original.asset_id,id],[id,original.asset_id]].sort());
+ const soft=await check(create,0,'{"type":"skill","title":"单独资产"}');
+ assert.equal(soft.warnings[0].level,'name');
+ const possible=await check(create,0,'{"type":"skill","title":"另一项技能","body":"短正文"}');
+ assert.equal(possible.warnings[0].level,'possible');
 });

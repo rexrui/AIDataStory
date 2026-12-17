@@ -39,17 +39,22 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
   topic list | tag list
   asset list [--status draft|private|public] [--type TYPE] [--query TEXT] [--limit N] [--cursor CURSOR]
   asset get ID
-  asset create [--file JSON_FILE|-]
-  asset update ID --version N [--file JSON_FILE|-]
-  asset publish|withdraw|delete ID --version N --confirm
+  asset check [ID --version N] [--file JSON_FILE|-]
+  asset duplicates [--limit N] [--cursor CURSOR]
+  asset create [--file JSON_FILE|-] [--confirm-duplicate VALUE]
+  asset update ID --version N [--file JSON_FILE|-] [--confirm-duplicate VALUE]
+  asset publish ID --version N --confirm [--confirm-duplicate VALUE]
+  asset withdraw|delete ID --version N --confirm
   search [关键词] [--mine] [--type TYPE] [--subtype SUBTYPE] [--topic ID] [--limit N] [--cursor CURSOR]
   show ID [--mine] | pull|export ID --out DIRECTORY [--revision UUID] [--mine]
 文档: https://iceblueai.com/cli/README.md`;
 const usage={
  search:['type','subtype','topic','limit','cursor','mine'],show:['mine'],pull:['revision','out','mine'],export:['revision','out','mine'],
  login:[],logout:[],whoami:[],'tag list':[],'topic list':[],
- 'asset list':['status','type','query','limit','cursor'],'asset get':[],'asset create':['file'],
- 'asset update':['file','version'],'asset publish':['version','confirm'],'asset withdraw':['version','confirm'],'asset delete':['version','confirm']
+ 'asset list':['status','type','query','limit','cursor'],'asset get':[],
+ 'asset check':['file','version'],'asset duplicates':['limit','cursor'],
+ 'asset create':['file','confirm-duplicate'],'asset update':['file','version','confirm-duplicate'],
+ 'asset publish':['version','confirm','confirm-duplicate'],'asset withdraw':['version','confirm'],'asset delete':['version','confirm']
 };
 const errorNames={2:'INVALID_ARGUMENT',3:'INVALID_CREDENTIAL',4:'ASSET_NOT_FOUND',5:'SERVICE_ERROR',6:'FILE_ERROR',7:'VERSION_CONFLICT'};
 async function inputObject(file){
@@ -68,11 +73,13 @@ async function inputObject(file){
  let data;
  try{data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(pieces)));}catch{fail(2,'请输入合法的 UTF-8 JSON。');}
  if(!data||typeof data!=='object'||Array.isArray(data)||!Object.keys(data).length)fail(2,'请提供非空 JSON 对象。');
+ if(Object.hasOwn(data,'confirm_duplicate'))fail(2,'请在用户确认后显式传入 --confirm-duplicate，不能写入 JSON。');
+ if(Object.hasOwn(data,'asset_id'))fail(2,'请通过命令行指定资产 ID，不要写入 JSON。');
  return data;
 }
 async function main(){
  let args;
- const options=Object.fromEntries(['url','type','subtype','topic','limit','cursor','revision','out','query','status','file','version'].map(k=>[k,{type:'string'}]));
+ const options=Object.fromEntries(['url','type','subtype','topic','limit','cursor','revision','out','query','status','file','version','confirm-duplicate'].map(k=>[k,{type:'string'}]));
  for(const k of ['mine','json','help','confirm'])options[k]={type:'boolean'};
  try{args=parseArgs({allowPositionals:true,options,tokens:true});}catch{fail(2,commands);}
  const v=args.values;
@@ -84,7 +91,11 @@ async function main(){
  const command=group?first+' '+parts.shift():first;
  const arg=parts[0];
  if(!Object.hasOwn(usage,command)||parts.length>1||Object.keys(v).some(k=>!['url','json',...usage[command]].includes(k)))fail(2,commands);
- const needsId=['show','pull','export','asset get','asset update','asset publish','asset withdraw','asset delete'].includes(command);
+ const preview=command==='asset check';
+ const duplicate=v['confirm-duplicate'];
+ if(duplicate!==undefined&&!duplicate.trim())fail(2,'请提供有效的重复确认值。');
+ if(preview&&arg===undefined&&v.version!==undefined)fail(2,'编辑预检需要同时传入资产 ID 和 --version。');
+ const needsId=(preview&&arg!==undefined)||['show','pull','export','asset get','asset update','asset publish','asset withdraw','asset delete'].includes(command);
  if(needsId&&!uuid.test(arg??''))fail(2,'资产 ID 格式错误。');
  if(!needsId&&command!=='search'&&parts.length)fail(2,'不接受额外参数或命令行凭证。');
  const manage=group||command==='whoami'||command==='login';
@@ -107,7 +118,8 @@ async function main(){
   for(const [k,val] of Object.entries(params))if(val!==undefined)url.searchParams.set(k,val);
   if(v.mine)url.searchParams.set('scope','mine');
   const init=body?{...opts,method:'POST',headers:{...opts.headers,'content-type':'application/json'},body:JSON.stringify(body)}:opts;
-  let r;try{r=await fetch(url,{...init,signal:AbortSignal.timeout(15000)});}catch{fail(5,body?'无法确认写入结果，请查询后再决定是否重试。':'无法连接资产服务。');}
+  const writing=body&&!preview;
+  let r;try{r=await fetch(url,{...init,signal:AbortSignal.timeout(15000)});}catch{fail(5,writing?'无法确认写入结果，请查询后再决定是否重试。':'无法连接资产服务。');}
   if(!r.ok){
    const code=({400:2,401:3,403:3,404:4,409:7,413:2,422:2})[r.status]??5;
    const result=await r.json().catch(()=>null);
@@ -116,6 +128,10 @@ async function main(){
    if(typeof e?.code==='string'&&/^[A-Z_]{2,48}$/.test(e.code))err.kind=e.code;
    if(typeof e?.message==='string'&&e.message.length<=256&&!/[\u0000-\u001f]|ads_[a-f0-9]{64}/i.test(e.message))err.message=e.message;
    if(typeof result?.request_id==='string'&&/^[a-zA-Z0-9-]{1,50}$/.test(result.request_id))err.requestId=result.request_id;
+   if(r.status===409&&err.kind==='DUPLICATE_CONFIRMATION_REQUIRED'){
+    err.code=8;
+    err.review={matches:result.matches,confirmation:result.confirmation};
+   }
    throw err;
   }
   try{
@@ -125,7 +141,7 @@ async function main(){
    try{for(;;){const chunk=await reader.read();if(chunk.done)break;bytes+=chunk.value.length;if(bytes>5242880)fail(5,'附件超过本地安全上限。');chunks.push(chunk.value);}}
    finally{await reader.cancel().catch(()=>{});}
    return Buffer.concat(chunks);
-  }catch(e){if(e instanceof Failure)throw e;fail(5,body?'写入响应无效，请查询后再决定是否重试。':'服务返回了无效响应。');}
+  }catch(e){if(e instanceof Failure)throw e;fail(5,writing?'写入响应无效，请查询后再决定是否重试。':'服务返回了无效响应。');}
  };
  if(command==='login'){
   const identity=await request('/whoami');
@@ -141,19 +157,27 @@ async function main(){
   if(command==='asset list'){
    print(await request('/assets',{q:v.query,type:v.type,status:v.status,limit:v.limit,cursor:v.cursor}));return;
   }
+  if(command==='asset duplicates'){
+   print(await request('/duplicates',{limit:v.limit,cursor:v.cursor}));return;
+  }
   const path='/assets'+(arg?'/'+arg:'');
   if(command==='asset get'){print(await request(path));return;}
   let payload;
-  if(command==='asset create')payload=await inputObject(v.file);
+  if(command==='asset create'||(preview&&!arg))payload=await inputObject(v.file);
   else{
    const version=Number(v.version);
    if(!/^[1-9]\d*$/.test(v.version??'')||!Number.isSafeInteger(version))fail(2,'需要 --version 正整数，请先使用 asset get。');
-   if(command==='asset update')payload={version,changes:await inputObject(v.file)};
+   if(preview||command==='asset update')payload={version,changes:await inputObject(v.file)};
    else{
     if(!v.confirm)fail(2,'操作需要显式确认，请核实当前资产后加 --confirm。');
     payload={version,confirm:true};
    }
   }
+  if(preview){
+   if(arg)payload.asset_id=arg;
+   print(await request('/assets/check',{},false,payload));return;
+  }
+  if(duplicate)payload.confirm_duplicate=duplicate;
   const suffix=arg?'/'+command.slice('asset '.length):'';
   print(await request(path+suffix,{},false,payload));return;
  }
@@ -187,6 +211,7 @@ async function main(){
 main().catch(e=>{
  const code=e instanceof Failure?e.code:5;
  const error={code:e.kind??errorNames[code],message:e instanceof Failure?e.message:'命令执行失败。'};
- console.error(process.argv.includes('--json')?JSON.stringify({error,request_id:e.requestId}):error.message);
+ const json=process.argv.includes('--json');
+ console.error(json||e.review?JSON.stringify({error,request_id:e.requestId,...e.review},null,json?0:2):error.message);
  process.exitCode=code;
 });
