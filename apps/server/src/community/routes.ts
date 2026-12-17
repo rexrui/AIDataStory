@@ -5,6 +5,7 @@ import type { Profile } from '../identity/store.js';
 import { equalHex } from '../identity/security.js';
 import { esc, page } from '../identity/views.js';
 import { field, uuid, types } from '../assets/model.js';
+import { topicLabel } from '../assets/workspace.js';
 import { readItem } from '../discovery/store.js';
 import { prepareBody } from '../knowledge/store.js';
 
@@ -16,7 +17,15 @@ const button=(name:string,value:string,label:string)=>`<button class="secondary"
 const send=(reply:FastifyReply,title:string,body:string,{actor,csrf}:Session,code=200)=>reply.code(code).type('text/html; charset=utf-8').send(page(title,body,actor,csrf));
 const form=(req:FastifyRequest)=>(req.body??{}) as Record<string,unknown>;
 const empty='<p class="wb-note">暂无可见记录。</p>';
-const assetsHTML=(rows:{id:string;type:keyof typeof types;title:string}[])=>rows.length?rows.map(a=>`<article class="wb-row"><h2><a href="/assets/${a.id}">${esc(a.title)}</a></h2><span class="wb-pill">${types[a.type]}</span></article>`).join(''):empty;
+type AssetRow={id:string;type:keyof typeof types;title:string;summary:string;topic_name:string|null;author:string;updated:string};
+const publicFields=`a.id,a.type,r.content->>'title' AS title,r.content->>'summary' AS summary,t.name AS topic_name,
+ u.nickname AS author,to_char(r.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD') AS updated`;
+const publicJoins=`JOIN asset_revisions r ON r.id=a.published_revision_id AND r.asset_id=a.id
+ JOIN users u ON u.id=a.owner_id AND u.disabled_at IS NULL LEFT JOIN topics t ON t.id=r.content->>'topic'`;
+const assetsHTML=(rows:AssetRow[])=>rows.length?rows.map(a=>`<article class="wb-row community-asset">
+ <div><h2><a href="/assets/${a.id}" title="${esc(a.title)}">${esc(a.title)}</a></h2>
+ <p>${esc(a.summary||'')}</p><div class="asset-byline">${topicLabel(a.topic_name)}<span>${esc(a.author)}</span><time>${esc(a.updated)}</time></div></div>
+ <span class="wb-pill">${types[a.type]}</span></article>`).join(''):empty;
 export function community(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>Promise<Session>,origins:ReadonlySet<string>){
  const getId=(req:FastifyRequest)=>(req.params as {id:string}).id;
  const signed=(s:Session,f:ReturnType<typeof form>)=>s.actor&&equalHex(field(f,'csrf'),s.csrf);
@@ -26,7 +35,7 @@ export function community(db:Db,app:FastifyInstance,context:(req:FastifyRequest)
   if(!uuid.test(id))return absent(reply,s);
   const person=(await db.query<{nickname:string;bio:string;followed:boolean}>('SELECT nickname,bio,EXISTS(SELECT 1 FROM follows WHERE user_id=$2 AND author_id=users.id) AS followed FROM users WHERE id=$1 AND disabled_at IS NULL',[id,s.actor?.id??null])).rows[0];
   if(!person)return absent(reply,s);
-  const rows=(await db.query<{id:string;type:keyof typeof types;title:string}>(`SELECT a.id,a.type,r.content->>'title' AS title FROM assets a JOIN asset_revisions r ON r.id=a.published_revision_id WHERE ${publicWhere} AND a.owner_id=$1 ORDER BY r.created_at DESC LIMIT 100`,[id])).rows;
+  const rows=(await db.query<AssetRow>(`SELECT ${publicFields} FROM assets a ${publicJoins} WHERE ${publicWhere} AND a.owner_id=$1 ORDER BY r.created_at DESC LIMIT 100`,[id])).rows;
   return send(reply,person.nickname,`<p class="wb-lead">${esc(person.bio)}</p>${s.actor&&s.actor.id!==id?`<form method="post" action="/authors/${id}/follow">${token(s.csrf)}${button('action',person.followed?'remove':'add',person.followed?'取消关注':'关注作者')}</form>`:''}<section class="wb-paper wb-list"><h2>公开资产</h2>${assetsHTML(rows)}</section>`,s);
  });
  app.post('/authors/:id/follow',async(req,reply)=>{
@@ -39,13 +48,15 @@ export function community(db:Db,app:FastifyInstance,context:(req:FastifyRequest)
  });
  app.get('/favorites',async(req,reply)=>{
   const s=await context(req);if(!s.actor)return reply.redirect('/login');
-  const rows=(await db.query<{id:string;type:keyof typeof types;title:string}>(`SELECT a.id,a.type,r.content->>'title' AS title FROM favorites f JOIN assets a ON a.id=f.asset_id JOIN asset_revisions r ON r.id=a.published_revision_id WHERE f.user_id=$1 AND ${publicWhere} ORDER BY f.created_at DESC LIMIT 100`,[s.actor.id])).rows;
+  const rows=(await db.query<AssetRow>(`SELECT ${publicFields} FROM favorites f JOIN assets a ON a.id=f.asset_id ${publicJoins} WHERE f.user_id=$1 AND ${publicWhere} ORDER BY f.created_at DESC LIMIT 100`,[s.actor.id])).rows;
   return send(reply,'我的收藏',`<section class="wb-paper wb-list">${assetsHTML(rows)}</section>`,s);
  });
  app.get('/moderation-notices',async(req,reply)=>{
   const s=await context(req);if(!s.actor)return reply.redirect('/login');
-  const rows=(await db.query<{asset_id:string;decision:string}>(`SELECT r.asset_id,r.decision FROM reports r JOIN assets a ON a.id=r.asset_id WHERE a.owner_id=$1 AND r.status='hidden' AND a.deleted_at IS NULL ORDER BY r.created_at DESC LIMIT 100`,[s.actor.id])).rows;
-  return send(reply,'治理结果',rows.map(r=>`<p><a href="/workspace/${r.asset_id}">资产已下架</a> · ${esc(r.decision)}</p>`).join('')||empty,s);
+  const rows=(await db.query<{asset_id:string;decision:string;title:string;topic_name:string|null}>(`SELECT r.asset_id,r.decision,rev.content->>'title' AS title,t.name AS topic_name FROM reports r JOIN assets a ON a.id=r.asset_id
+ JOIN asset_revisions rev ON rev.id=a.working_revision_id AND rev.asset_id=a.id
+ LEFT JOIN topics t ON t.id=rev.content->>'topic' WHERE a.owner_id=$1 AND r.status='hidden' AND a.deleted_at IS NULL ORDER BY r.created_at DESC LIMIT 100`,[s.actor.id])).rows;
+  return send(reply,'治理结果',rows.map(r=>`<article class="wb-row community-asset"><div><h2><a href="/workspace/${r.asset_id}">${esc(r.title||'未命名资产')}</a></h2><div class="asset-byline">${topicLabel(r.topic_name)}<span>资产已下架</span></div><p>${esc(r.decision)}</p></div></article>`).join('')||empty,s);
  });
  app.post('/assets/:id/social',async(req,reply)=>{
   const s=await context(req),f=form(req),id=getId(req),action=field(f,'action');
@@ -80,9 +91,10 @@ export function community(db:Db,app:FastifyInstance,context:(req:FastifyRequest)
  });
  app.get('/admin/reports',async(req,reply)=>{
   const s=await context(req);if(s.actor?.role!=='admin')return reply.code(403).send();
-  const rows=(await db.query<{id:string;asset_id:string;reason:keyof typeof reasons;note:string;title:string|null}>(`SELECT r.id,r.asset_id,r.reason,r.note,rev.content->>'title' AS title FROM reports r JOIN assets a ON a.id=r.asset_id
- LEFT JOIN asset_revisions rev ON rev.id=a.published_revision_id AND ${publicWhere} WHERE r.status='open' ORDER BY r.created_at LIMIT 100`)).rows;
-  const body=rows.map(r=>`<section class="wb-paper wb-editor"><h2>${r.title?`<a href="/assets/${r.asset_id}">${esc(r.title)}</a>`:'资产不再公开'}</h2><p>${esc(reasons[r.reason]??r.reason)}：${esc(r.note)}</p><form class="fields" action="/admin/reports/${r.id}" method="post">${token(s.csrf)}<label>处置原因 <input name="decision" maxlength="300" required></label><div class="actions">${r.title?button('action','hide','下架公开资产'):''}${button('action','dismiss','驳回举报')}</div></form></section>`).join('')||empty;
+  const rows=(await db.query<{id:string;asset_id:string;reason:keyof typeof reasons;note:string;title:string|null;topic_name:string|null}>(`SELECT r.id,r.asset_id,r.reason,r.note,rev.content->>'title' AS title,t.name AS topic_name FROM reports r JOIN assets a ON a.id=r.asset_id
+ LEFT JOIN asset_revisions rev ON rev.id=a.published_revision_id AND rev.asset_id=a.id AND ${publicWhere}
+ LEFT JOIN topics t ON t.id=rev.content->>'topic' WHERE r.status='open' ORDER BY r.created_at LIMIT 100`)).rows;
+  const body=rows.map(r=>`<section class="wb-paper wb-editor"><h2>${r.title?`<a href="/assets/${r.asset_id}">${esc(r.title)}</a>`:'资产不再公开'}</h2>${r.title?topicLabel(r.topic_name):''}<p>${esc(reasons[r.reason]??r.reason)}：${esc(r.note)}</p><form class="fields" action="/admin/reports/${r.id}" method="post">${token(s.csrf)}<label>处置原因 <input name="decision" maxlength="300" required></label><div class="actions">${r.title?button('action','hide','下架公开资产'):''}${button('action','dismiss','驳回举报')}</div></form></section>`).join('')||empty;
   return reply.type('text/html; charset=utf-8').send(page('举报审核',body,s.actor,s.csrf,'','reports'));
  });
  app.post('/admin/reports/:id',async(req,reply)=>{

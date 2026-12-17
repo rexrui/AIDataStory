@@ -12,7 +12,12 @@ export function mountGraph(canvas,{assets,themes,state,onSelect,onTopic,onType,o
  gr.addColorStop(0,'rgba(255,197,150,.65)');gr.addColorStop(.15,'rgba(255,123,88,.24)');gr.addColorStop(1,'rgba(255,100,65,0)');
  gc.fillStyle=gr;gc.fillRect(0,0,64,64);
  const hud=document.createElement('div');hud.className='topology-hud';
- const heading=document.createElement('span'),count=document.createElement('span');
+ const heading=document.createElement('span'),count=document.createElement('button');
+ const indexMenu=document.createElement('div');
+ indexMenu.id='sky-topic-index';indexMenu.className='topic-index';indexMenu.popover='auto';
+ indexMenu.setAttribute('role','group');indexMenu.setAttribute('aria-label','定位主题');
+ count.type='button';count.className='topic-index-toggle';count.popoverTargetElement=indexMenu;
+ host.append(indexMenu);
  const intro=host.querySelector('.map-intro');
  heading.textContent='ASSET UNIVERSE';hud.append(count);intro.prepend(heading);host.append(hud);
  const legend=document.createElement('div');legend.className='topology-legend';
@@ -67,7 +72,7 @@ export function mountGraph(canvas,{assets,themes,state,onSelect,onTopic,onType,o
  function rebuild(){
   const triggers=new Map(items.map((item,i)=>[item.id,starKey(item,i)]));
   keys.replaceChildren(...triggers.values());
-  nodes=[];edges=[];tagLinks=[];cloud=[];threads=[];labels.replaceChildren();
+  nodes=[];edges=[];tagLinks=[];cloud=[];threads=[];labels.replaceChildren();indexMenu.replaceChildren();
   let seed=42;const rand=()=>{seed=(seed*1664525+1013904223)>>>0;return seed/4294967296;};
   // One open spiral in depth. Rotate around the line of sight, not only
   // around the vertical axis: a thin sheet would turn edge-on twice a turn.
@@ -79,7 +84,10 @@ export function mountGraph(canvas,{assets,themes,state,onSelect,onTopic,onType,o
   for(const t of group){
    const index=nodes.length;nodes.push({...t,kind:'topic',title:t.name});
    const members=items.filter(a=>a.topic===t.name);
-   const b=button(t.name,()=>onTopic(t.name),'topic-label');
+   const pick=()=>{indexMenu.hidePopover();onTopic(t.name);};
+   const link=button(t.name,pick);link.dataset.topic=t.id;indexMenu.append(link);
+   const b=button('',pick,'topic-label');
+   const name=document.createElement('span');name.textContent=t.name;b.append(name);
    const total=document.createElement('small');total.textContent=members.length;
    b.title=t.name;b.dataset.topic=t.id;b.append(total);labels.append(b);nodes[index].label=b;
    // Decorative filaments are atmosphere, not additional asset records or click targets.
@@ -109,6 +117,7 @@ export function mountGraph(canvas,{assets,themes,state,onSelect,onTopic,onType,o
   for(const bucket of buckets.values())for(let i=1;i<bucket.length;i++){const a=bucket[i-1],b=bucket[i],key=a+':'+b;if(!pairs.has(key)&&tagLinks.length<1800){pairs.add(key);tagLinks.push([a,b]);}}
   extent=Math.max(138,...group.map(t=>Math.hypot(t.x,t.y)+radius*.79));
   count.textContent=items.length+' 条资产 · '+group.length+' 个主题';
+  count.setAttribute('aria-label',count.textContent+'，打开主题索引');
   hover=null;onLabel=false;measure=true;syncTypes();
   schedule();
  }
@@ -131,8 +140,18 @@ export function mountGraph(canvas,{assets,themes,state,onSelect,onTopic,onType,o
  // Share a collision map across both layers. Measure DOM only on layout
  // changes, never between transform writes while the sky is spinning.
  const tools=host.querySelector('.map-tools'),caption=host.querySelector('.map-caption');
+ function positionIndex(){
+  const r=host.getBoundingClientRect(),top=hud.getBoundingClientRect().top;
+  const y=w<768?legend.getBoundingClientRect().bottom+5:top;
+  indexMenu.style.top=y+'px';
+  indexMenu.style.left=(w<768?r.left+10:hud.getBoundingClientRect().right+8)+'px';
+  indexMenu.style.maxHeight=Math.max(0,tools.getBoundingClientRect().top-y-8)+'px';
+ }
+ indexMenu.addEventListener('beforetoggle',e=>{if(e.newState==='open')positionIndex();});
  let obstacles=[],measure=true;
  function measureLabels(){
+  for(const n of nodes)if(n.kind==='topic')n.label.classList.remove('compact');
+  if(indexMenu.matches(':popover-open'))positionIndex();
   const bounds=host.getBoundingClientRect();
   obstacles=[intro,hud,tools,caption].map(el=>{
    const r=el.getBoundingClientRect();
@@ -140,37 +159,74 @@ export function mountGraph(canvas,{assets,themes,state,onSelect,onTopic,onType,o
   }).filter(r=>r.w&&r.h);
   for(const n of nodes){
    n.width=n.label.offsetWidth;n.height=n.label.offsetHeight;
+   if(n.kind==='topic'){
+    const name=n.label.firstChild,total=n.label.lastChild;
+    const gap=parseFloat(getComputedStyle(n.label).columnGap);
+    n.compactWidth=Math.min(n.width,n.width-total.offsetWidth-gap+name.scrollWidth-name.offsetWidth);
+    n.truncated=name.scrollWidth>name.offsetWidth;
+   }
   }
   measure=false;
  }
- function layoutLabels(){
+ const directions=[[1,0],[-1,0],[0,1],[0,-1],[1,1],[-1,1],[1,-1],[-1,-1]];
+ const topicSteps=[[false,13],[true,13],[true,37],[true,66],[true,98]],assetSteps=[[false,13]];
+ function layoutLabels(ink){
   if(measure)measureLabels();
   const used=obstacles.slice(),active=hover||document.activeElement?.dataset.star||s.selectedId;
-  const order=nodes.map((n,i)=>({n,i,priority:n.id===active?0:n.kind==='topic'?1:n.featured?2:3}))
+  const order=nodes.map((n,i)=>({n,i,priority:n.kind==='topic'?0:n.id===active?1:n.featured?2:3}))
    .sort((a,b)=>a.priority-b.priority);
-  const occupied=({x,y,w:width,h:height})=>x<5||y<4||x+width>w-5||y+height>h-4||
-   used.some(r=>x<r.x+r.w+4&&x+width+4>r.x&&y<r.y+r.h+3&&y+height+3>r.y);
-  // Reserve each main star so the label of its neighbor cannot cover it.
+  const overlaps=({x,y,w:width,h:height},rects)=>
+   rects.some(r=>x<r.x+r.w+4&&x+width+4>r.x&&y<r.y+r.h+3&&y+height+3>r.y);
+  // Place topics before reserving space for asset names. The generous
+  // pointer hit radius is deliberately independent of the text layout.
+  const dot=p=>({x:p.x-5,y:p.y-5,w:10,h:10});
+  const stars=[];
   for(const {i,priority} of order){
-   const p=points[i];
-   if(priority<3||items.length<=24)used.push({x:p.x-6,y:p.y-6,w:12,h:12});
+   if(!priority)used.push(dot(points[i]));
+   else if(priority<3||items.length<=24)stars.push(dot(points[i]));
   }
   let budget=Math.min(85,Math.ceil((w<600?5:18)*zoom**1.6));
+  let placingTopics=true;
   for(const {n,i,priority} of order){
    const topic=n.kind==='topic',el=n.label,p=points[i];
+   if(placingTopics&&!topic){used.push(...stars);placingTopics=false;}
    let place=null;
    if((priority<2||budget>0)&&(priority<3||items.length<=20||zoom>=1.23)
       &&p.x>0&&p.x<w&&p.y>0&&p.y<h){
-    const width=n.width,height=n.height;
-    const options=[[13,-height/2],[-13-width,-height/2],[-width/2,13],[-width/2,-height-13],
-     [12,10],[-width-12,10],[12,-height-10],[-width-12,-height-10]];
-    for(const [x,y] of options){
-     const rect={x:Math.round(p.x+x),y:Math.round(p.y+y),w:width,h:height};
-     if(occupied(rect))continue;
-     place=rect;used.push(rect);break;
+    const height=n.height;
+    let fallback=null;
+    function trySlot({compact,offset,side}){
+     const width=compact?n.compactWidth:n.width;
+     const [dx,dy]=directions[side];
+     const rect={x:Math.round(p.x+dx*offset+(dx-1)*width/2),y:Math.round(p.y+dy*offset+(dy-1)*height/2),w:width,h:height};
+     if(rect.x<5||rect.y<4||rect.x+width>w-5||rect.y+height>h-4||overlaps(rect,used))return;
+     rect.slot={compact,offset,side};
+     // Avoid covering a dot when another nearby slot fits. A dot alone
+     // must never force its topic off the sky.
+     if(topic&&overlaps(rect,stars))fallback??=rect;
+     else place=rect;
+    }
+    if(n.labelSlot)trySlot(n.labelSlot);
+    if(!place){
+     for(const [compact,offset] of topic?topicSteps:assetSteps){
+      if(!compact&&n.truncated)continue;
+      for(let side=0;side<8&&!place;side++)trySlot({compact,offset,side});
+      if(place||fallback&&compact)break;
+     }
+    }
+    place??=fallback;
+    if(place){n.labelSlot=place.slot;used.push(place);}
+   }
+   if(topic){
+    el.style.visibility=place?'':'hidden';
+    el.classList.toggle('compact',!!place&&n.labelSlot.compact);
+    if(place&&n.labelSlot.offset>13){
+     ctx.strokeStyle=ink;ctx.globalAlpha=.6;ctx.lineWidth=1;
+     ctx.beginPath();ctx.moveTo(p.x,p.y);
+     ctx.lineTo(Math.max(place.x,Math.min(p.x,place.x+place.w)),Math.max(place.y,Math.min(p.y,place.y+place.h)));
+     ctx.stroke();ctx.globalAlpha=1;
     }
    }
-   if(topic)el.style.visibility=place?'':'hidden';
    else el.classList.toggle('sky-name',!!place);
    if(place){
     if(!topic)budget--;
@@ -295,7 +351,7 @@ export function mountGraph(canvas,{assets,themes,state,onSelect,onTopic,onType,o
     ctx.fillStyle=light?'#fff':'#151b1f';ctx.beginPath();ctx.arc(p.x,p.y,1.3,0,Math.PI*2);ctx.fill();
    }
   }
-  layoutLabels();
+  layoutLabels(ink);
   host.querySelector('#zoom-value').value=Math.round(zoom*100)+'%';
   if(!paused&&!drag&&!hover&&!onLabel)schedule();
  }
@@ -365,5 +421,5 @@ export function mountGraph(canvas,{assets,themes,state,onSelect,onTopic,onType,o
  for(const el of [hud,intro,tools,caption])layout.observe(el);
  const io=new IntersectionObserver(([e])=>{visible=e.isIntersecting;if(visible)schedule();else{cancelAnimationFrame(frame);frame=0;}});io.observe(canvas);
  rebuild();
- return{update(next){const changed=items!==next.assets||topics!==next.themes;items=next.assets;topics=next.themes;s=next.state;if(changed)rebuild();else schedule();},fit(){rx=-.12;ry=.22;roll=0;setZoom(1);},zoom(f){setZoom(zoom*f);},focus,destroy(){abort.abort();resize.disconnect();layout.disconnect();io.disconnect();cancelAnimationFrame(frame);labels.replaceChildren();hud.remove();heading.remove();pause.remove();keys.remove();layer.remove();onCameraChange({rx,ry,roll,zoom,paused});}};
+ return{update(next){const changed=items!==next.assets||topics!==next.themes;items=next.assets;topics=next.themes;s=next.state;if(changed)rebuild();else schedule();},fit(){rx=-.12;ry=.22;roll=0;for(const n of nodes)n.labelSlot=null;setZoom(1);},zoom(f){setZoom(zoom*f);},focus,destroy(){abort.abort();resize.disconnect();layout.disconnect();io.disconnect();cancelAnimationFrame(frame);labels.replaceChildren();hud.remove();indexMenu.remove();heading.remove();pause.remove();keys.remove();layer.remove();onCameraChange({rx,ry,roll,zoom,paused});}};
 }
