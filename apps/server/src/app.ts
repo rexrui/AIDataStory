@@ -27,7 +27,8 @@ import { BadQuery, changeTopic, choices, discover, filters, readTopics, type Acc
 import { topicManager } from './discovery/topic-views.js';
 import { community } from './community/routes.js';
 import { machine, machineError } from './machine/routes.js';
-import {assist,splitTags} from './assets/assist.js';
+import {assist,checkSubmission} from './assets/assist.js';
+import {managementWrites} from './machine/management.js';
 import { accountRoutes } from './identity/account.js';
 import {attachmentPreviews,documentCsp} from './assets/preview-routes.js';
 
@@ -54,6 +55,10 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   app.addHook('onRequest',async (req,reply)=>{
     reply.headers({'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'same-origin','content-security-policy':"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"});
     if(req.url.startsWith('/workspace')||req.url.startsWith('/assets/')&&req.url.includes('/docs/'))reply.header('content-security-policy',"default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    if(req.method==='POST'&&managementWrites.has(req.routeOptions.url??'')){
+      if(req.headers.origin!==undefined&&!postOrigins.has(req.headers.origin))return machineError(req,reply,'INVALID_ORIGIN');
+      return;
+    }
     if(req.url.startsWith('/api/v1/')&&!['GET','HEAD'].includes(req.method))return machineError(req,reply,'ASSET_NOT_FOUND');
     if(req.method==='POST' && (!req.headers.origin || !postOrigins.has(req.headers.origin))) return send(reply,page('请求来源不符','<p>请重新打开本站登录页后再提交。</p><a href="/login">返回登录</a>'),403);
   });
@@ -76,7 +81,11 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   assist(app,db,context);
   app.get('/studio-assist.mjs',async(_r,p)=>p.type('text/javascript').send(await readFile(new URL('../../web/studio-assist.mjs',import.meta.url))));
   const social=community(db,app,context,postOrigins);
-  machine(db,app,context,files,postOrigins);
+  async function afterPublish(owner:string,asset:string,previous?:string|null){
+    if(relationshipAI)await published(db,{owner,asset},previous)
+      .catch(()=>process.stderr.write('Relationship enqueue failed.\n'));
+  }
+  machine(db,app,context,files,postOrigins,afterPublish);
   const cleanup=setInterval(()=>{if(files)void cleanUploads(db,files).catch(()=>process.stderr.write('Upload cleanup deferred.\\n'));void store.cleanup().catch(()=>process.stderr.write('Session cleanup failed.\n'));},3600_000);
   cleanup.unref(); app.addHook('onClose',async()=>clearInterval(cleanup));
   function allowAuth(ip:string) {
@@ -294,13 +303,8 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       const error=action==='preview'?'':validate(type,content,publish||(!selected&&status==='private'),available);
       if(error) return render(error,400);
       if(action==='preview') return send(reply,page('资产预览',assetPreview({type,content:await draft(),csrf,current,available,visibility,removeAttachment,reselect,values:{...form,sourceRevision:source.revision}}),actor,csrf),200);
-      if(publish&&[...Object.values(content),JSON.stringify(materials.filter(m=>m.access==='follow'))].some(v=>typeof v==='string'&&/(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_|github_pat_|sk-[A-Za-z0-9]{8})[A-Za-z0-9_-]{16,}|\bAKIA[A-Z0-9]{16}\b)/.test(v)))return render('检测到疑似私钥或访问凭证，请移除敏感内容后再公开。',400);
-      if(content.tags){const names=splitTags(content.tags),prev=splitTags(current?.content.tags||'').map(x=>x.toLowerCase());
-        if(names.some(x=>x.length>40))return render('每个标签最多 40 个字符。',400);
-        const known=(await db.query<{key:string,name:string,active:boolean}>('SELECT key,name,active FROM editor_tags WHERE key=ANY($1::text[])',[names.map(x=>x.toLowerCase())])).rows;
-        if(names.some(n=>known.some(t=>t.key===n.toLowerCase()&&!t.active)&&!prev.includes(n.toLowerCase())))return render('该标签已停用，请重新选择。',400);
-        content.tags=names.map(n=>known.find(t=>t.key===n.toLowerCase())?.name||n).join(', ');
-      }
+      const submissionError=await checkSubmission(db,content,publish,current?.content);
+      if(submissionError)return render(submissionError,400);
       if(current?.hidden_at&&publish) return render('已隐藏的资产不能直接重新公开。',409);
       const save=async(conn:Db)=>{
         const latest=await draftFor(conn,actor.id,assetId);
@@ -321,10 +325,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
         const feedback=req.headers.accept?.includes('text/html')?'?saved='+(publish?'published':status)+(unpublish?'&withdrawn=1':''):'';
         committed=await (db.serialized?db.serialized(assetId,save):save(db));
         if(!committed)return conflict();
-        if(publish&&relationshipAI&&!recovery){
-          await published(db,{owner:actor.id,asset:assetId},current?.published_revision_id)
-            .catch(()=>process.stderr.write('Relationship enqueue failed.\n'));
-        }
+        if(publish&&!recovery)await afterPublish(actor.id,assetId,current?.published_revision_id);
         return reply.redirect(recovery?'/discover?view=list&restored='+encodeURIComponent(publish?'public':status):'/workspace/'+assetId+feedback,303);
       } catch(error){if((error as {code?:string}).code==='23503')return render('主题已变更，请重新选择。',409);throw error;}
       finally {if(persisted&&!committed&&file&&files) await files.remove(file);}

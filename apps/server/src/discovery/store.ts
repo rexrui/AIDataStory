@@ -16,7 +16,7 @@ export async function changeTopic(db:Db,action:string,id:string,name:string){
   WHERE a.published_topic_id=t.id OR r.content->>'topic'=t.id) RETURNING t.id`,[id])).rows.length>0;
  return false;
 }
-export type Item={id:string;revision:string;owner:string;type:AssetType;content:Content;author:string;updated:string;topic_name:string|null;key:string;total:number;visibility?:'public'|'private'|'draft'|'hidden'|'deleted';mine?:boolean};
+export type Item={id:string;revision:string;owner:string;type:AssetType;content:Content;author:string;updated:string;topic_name:string|null;key:string;total:number;visibility?:'public'|'private'|'draft'|'hidden'|'deleted';mine?:boolean;version?:number};
 type Filters={q:string;type:string;subtype:string;topic:string;tag:string;sort:string;limit:number;cursor:string};
 export class BadQuery extends Error{}
 export function filters(raw:unknown,max=100,defaultLimit=20):Filters{
@@ -26,8 +26,14 @@ export function filters(raw:unknown,max=100,defaultLimit=20):Filters{
  if(q.length>200||q.split(/\s+/).length>12||type&&!isType(type)||subtype&&(!Object.hasOwn(subtypes,subtype)||type&&type!=='tool')||topic.length>64||tag.length>80||!['updated','title','recommended'].includes(sort)||!Number.isInteger(limit)||limit<1||limit>max||cursor.length>1200)throw new BadQuery();
  return {q,type,subtype,topic,tag,sort,limit,cursor};
 }
-export type Access={mine?:boolean;owner?:string;viewer?:string;following?:string;interests?:string[];deleted?:'include'|'only'};
-const parts=(access:Access)=>access.viewer?{
+export type Access={mine?:boolean;owner?:string;viewer?:string;following?:string;interests?:string[];deleted?:'include'|'only';managementStatus?:string};
+const parts=(access:Access)=>access.owner&&access.managementStatus!==undefined?{
+ rev:'a.working_revision_id',
+ scope:"a.owner_id=$1::uuid"+(access.managementStatus==='public'?' AND a.published_revision_id IS NOT NULL':
+   access.managementStatus==='draft'?" AND a.published_revision_id IS NULL AND a.working_status='draft'":
+   access.managementStatus==='private'?" AND a.published_revision_id IS NULL AND a.working_status='private'":''),
+ projection:",a.version,CASE WHEN a.published_revision_id IS NOT NULL THEN 'public' ELSE a.working_status END AS visibility",
+}:access.viewer?{
  rev:`CASE WHEN a.owner_id=$1::uuid ${access.deleted?'OR a.deleted_at IS NOT NULL':''} THEN a.working_revision_id ELSE a.published_revision_id END`,
  scope:access.mine?'a.owner_id=$1::uuid':`(a.owner_id=$1::uuid OR a.hidden_at IS NULL ${access.deleted?'OR a.deleted_at IS NOT NULL':''})`,
  projection:", (a.owner_id=$1::uuid) AS mine, CASE WHEN a.deleted_at IS NOT NULL THEN 'deleted' WHEN a.hidden_at IS NOT NULL THEN 'hidden' WHEN a.owner_id<>$1::uuid OR a.published_revision_id=a.working_revision_id THEN 'public' ELSE a.working_status END AS visibility",

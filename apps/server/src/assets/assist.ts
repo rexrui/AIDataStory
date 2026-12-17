@@ -3,12 +3,24 @@ import type {Db} from '../db.js';
 import type {Profile} from '../identity/store.js';
 import {esc,page} from '../identity/views.js';
 import {equalHex} from '../identity/security.js';
-import {fields,isType,contentFrom,subtypes} from './model.js';
+import {fields,isType,contentFrom,subtypes,type Content} from './model.js';
 import {readTopics} from '../discovery/store.js';
 export const arkEndpoint='https://ark.cn-beijing.volces.com/api/v3/responses';
 export const arkModel='doubao-seed-2-1-lite-260915';
 export const tagName=(v:string)=>v.trim().replace(/\s+/gu,' ');
 export const splitTags=(v:string)=>[...new Map(v.split(/[,，、]/).map(tagName).filter(Boolean).map(s=>[s.toLowerCase(),s])).values()];
+// Apply the same publication guard and tag policy to browser and machine writes.
+export async function checkSubmission(db:Db,content:Content,publish:boolean,previous?:Content){
+ const materials=content.materials??[];
+ if(publish&&[...Object.values(content),JSON.stringify(materials.filter(m=>m.access==='follow'))].some(v=>typeof v==='string'&&/(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\bads_[a-fA-F0-9]{64}|\b(?:gh[pousr]_|github_pat_|sk-[A-Za-z0-9]{8})[A-Za-z0-9_-]{16,}|\bAKIA[A-Z0-9]{16}\b)/.test(v)))return '检测到疑似私钥或访问凭证，请移除敏感内容后再公开。';
+ if(content.tags){const names=splitTags(content.tags),prev=splitTags(previous?.tags||'').map(x=>x.toLowerCase());
+   if(names.some(x=>x.length>40))return '每个标签最多 40 个字符。';
+   const known=(await db.query<{key:string,name:string,active:boolean}>('SELECT key,name,active FROM editor_tags WHERE key=ANY($1::text[])',[names.map(x=>x.toLowerCase())])).rows;
+   if(names.some(n=>known.some(t=>t.key===n.toLowerCase()&&!t.active)&&!prev.includes(n.toLowerCase())))return '该标签已停用，请重新选择。';
+   content.tags=names.map(n=>known.find(t=>t.key===n.toLowerCase())?.name||n).join(', ');
+ }
+ return '';
+}
 const valid=(s:string)=>!!s&&s.length<=40&&!/[,，、\p{Cc}]/u.test(s);
 export function assist(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Promise<{actor?:Profile|null,csrf:string}>){
  const rates=new Map<string,number[]>();let pending=0;

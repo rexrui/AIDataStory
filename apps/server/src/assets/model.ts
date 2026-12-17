@@ -17,10 +17,14 @@ export function withFiles(c:Content,list:Attachment[]):Content {
 }
 export type Form=Record<string,unknown>;
 export const field=(form:Form,key:string)=>typeof form[key]==='string'?form[key].trim():'';
-export function contentFrom(type:AssetType,form:Form,attachment?:Attachment,preserveEditorText=false):Content {
+export function contentKeys(type:AssetType){
   const common=['title','summary','topic','tags','source','license','releaseNote'];
   const specific={prompt:['body'],skill:['body'],tool:['subtype','url','permissions','dependencies','risks','body'],agent:['goal','bounds','url','body','audience','dependencies','workflow'],ai_app:['audience','url','body']}[type];
-  const values=Object.fromEntries(Object.keys(fields).map(k=>[k,common.includes(k)||specific.includes(k)?(preserveEditorText&&typeof form[k]==='string'?form[k]:field(form,k)):''])) as unknown as Content;
+  return [...common,...specific] as (keyof typeof fields)[];
+}
+export function contentFrom(type:AssetType,form:Form,attachment?:Attachment,preserveEditorText=false):Content {
+  const allowed=new Set<string>(contentKeys(type));
+  const values=Object.fromEntries(Object.keys(fields).map(k=>[k,allowed.has(k)?(preserveEditorText&&typeof form[k]==='string'?form[k]:field(form,k)):''])) as unknown as Content;
   const html=typeof form.bodyHtml==='string'?cleanRich(form.bodyHtml):'';
   if(html){values.body=richText(html);values.bodyHtml=html;}
   return {...values,attachment};
