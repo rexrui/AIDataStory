@@ -276,7 +276,9 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       const type=current?.type??assetField(form,'type');
       if(!isType(type)) return send(reply,page('请选择资产类型',''),400);
       const available=choices(await readTopics(db));
-      const action=assetField(form,'action')||(current?.deleted_at&&assetField(form,'confirm_duplicate')?'restore':Object.hasOwn(form,'visibility')?'save':'save-draft');
+      const retry=assetField(form,'confirm_duplicate')?assetField(form,'duplicate_action'):'';
+      const action=assetField(form,'action')||(['save-draft','restore','publish','save'].includes(retry)?retry:
+        current?.deleted_at&&assetField(form,'confirm_duplicate')?'restore':Object.hasOwn(form,'visibility')?'save':'save-draft');
       const recovery=Boolean(current?.deleted_at);
       if(action==='restore'&&!recovery)return notFound(reply);
       if(!(recovery?['restore','preview','resume']:['save','save-draft','preview','resume','publish','withdraw','delete']).includes(action)||(!current&&['withdraw','delete'].includes(action))) return send(reply,page('操作无效',''),400);
@@ -314,12 +316,12 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       if(!source)return notFound(reply);
       const {materials,valid:materialsValid}=await resolveMaterials(db,actor.id,assetId,recovery?undefined:form.materials,source.prior,postOrigins);
       const {content,overflow}=prepareBody({...attached(contentFrom(type,form,undefined,action==='resume'||action==='preview'),file?[file]:refs),materials},postOrigins);
-      const visibility=recovery&&!selected?'':publish||selected==='public'?'public':status;
+      const visibility=recovery&&!selected?'':publish?'public':status;
       const reselect=!!upload||assetField(form,'reselect')==='1';
       let normalized=content;
       let review:Review={matches:[]};
       const draft=async()=>hydrate(db,actor.id,recovery?{...normalized,materials:undefined}:normalized,true);
-      const render=async(error:string,code:number)=>send(reply,page(current?'编辑资产':'新建资产',editor({type,review:reviewPanel(review),content:await draft(),knowledge:current&&!recovery?await connections(db,current.id,actor.id,csrf):undefined,csrf,current,docId:assetId,seq,sourceRevision:source.revision,error,canUpload:!!files,reselect,removeAttachment,resumed:action==='resume',attachmentAccess:assetField(form,'attachmentAccess'),saveStatus:visibility,available}),actor,csrf),code);
+      const render=async(error:string,code:number)=>send(reply,page(current?'编辑资产':'新建资产',editor({type,review:reviewPanel(review,action),content:await draft(),knowledge:current&&!recovery?await connections(db,current.id,actor.id,csrf):undefined,csrf,current,docId:assetId,seq,sourceRevision:source.revision,error,canUpload:!!files,reselect,removeAttachment,resumed:action==='resume',attachmentAccess:assetField(form,'attachmentAccess'),saveStatus:visibility,available}),actor,csrf),code);
       if(overflow)return render(referenceLimit,400);
       try{normalized=await normalizeRefs(db,actor.id,content,postOrigins);}
       catch(e){if(e instanceof Error&&e.message===ambiguousReference)return render(ambiguousReference,400);throw e;}
@@ -338,7 +340,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
         const latest=await draftFor(conn,actor.id,assetId);
         if(!recovery&&!matches(latest))return false;
         review=await inspect(conn,current?.owner??actor.id,current?.id??'',type,normalized,
-          (recovery?'restore':current?'edit':'create')+':'+visibility,current?.version??0,assetField(form,'confirm_duplicate'),true,actor.id,docId||current?.id||'');
+          [action,visibility,publish,unpublish].join(':'),current?.version??0,assetField(form,'confirm_duplicate'),true,actor.id,docId||current?.id||'');
         if(review.confirmation)return false;
         if(upload&&file&&files){await files.write(file,upload);persisted=true;}
         const writer=assetStore(conn,postOrigins);
@@ -348,8 +350,8 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
           if((await conn.query('SELECT id FROM assets WHERE id=$1',[assetId])).rows.length)return false;
           await writer.create(actor.id,type,content,status,publish,assetId);
         }
-        if(recovery)await conn.query(`INSERT INTO duplicate_decisions(id,actor,first_id,second_id,first_version,second_version,operation,target,reason)
-          VALUES ($1,$2,$3,$3,$4,$4,'restore',$3,$5)`,[randomUUID(),actor.id,assetId,expected,'管理员恢复资产：'+visibility]);
+        if(recovery)await conn.query(`INSERT INTO duplicate_decisions(id,actor,first_id,second_id,first_version,second_version,operation,target,reason,first_revision,second_revision)
+          SELECT $1,$2,id,id,$4,$4,'restore',id,$5,$6,working_revision_id FROM assets WHERE id=$3`,[randomUUID(),actor.id,assetId,expected,'管理员恢复资产：'+visibility,current!.working_revision_id]);
         if(!recovery&&latest)await conn.query('DELETE FROM document_drafts WHERE owner_id=$1 AND doc_id=$2 AND seq=$3',[actor.id,assetId,seq]);
         return true;
       };

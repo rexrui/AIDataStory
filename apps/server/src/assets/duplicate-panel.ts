@@ -5,12 +5,12 @@ import {types,uuid,type Form,type AssetType,type Content} from './model.js';
 import {draftFor} from './documents.js';
 import {compare,duplicateGroups,type Review} from './duplicates.js';
 
-export function reviewPanel(review:Review){
+export function reviewPanel(review:Review,action='save'){
  if(!review.matches.length)return '';
  const high=review.confirmation;
  return `<section class="dup-panel" role="${high?'alert':'status'}" aria-label="查重结果">
   <header><strong>${high?'发现高度重复资产 · 尚未保存':review.matches.every(m=>m.level==='name')?'存在同名资产':'发现疑似重复资产'}（${review.matches.length}）</strong>
-  ${high?`<button type="submit" class="secondary" form="studio-edit" name="confirm_duplicate" value="${esc(high)}">仍然保存</button>`:''}</header>
+  ${high?`<input form="studio-edit" type="hidden" name="duplicate_action" value="${esc(action)}"><button type="submit" class="secondary" form="studio-edit" name="confirm_duplicate" value="${esc(high)}">仍然保存</button>`:''}</header>
   ${high?'<p>请先核对内容。继续保存不会合并或覆盖匹配项。</p>':''}
   <div class="dup-scroll">${review.matches.map(m=>`<details><summary>${esc(m.title)} · ${types[m.type]}${m.primary===m.asset_id?' · 推荐主资产':''}　<small>${m.reasons.join('、')}</small></summary>
    <p>${esc(m.topic_name||'未分类')} · ${esc(m.author)}　${m.href?`<a href="${esc(m.href)}" target="_blank" rel="noopener">${m.mine?'编辑已有资产':'查看与收藏'} ↗</a>`:''}</p>
@@ -29,6 +29,7 @@ export async function moderationPage(db:Db,user:string,csrf:string,cursor:string
  </div>`;
  const decisions=(a:Item,b:Item['matches'][number])=>`<form class="dup-form" method="post" action="/admin/duplicates">
   <input type="hidden" name="csrf" value="${esc(csrf)}">
+  <input type="hidden" name="lr" value="${a.revision_id}"><input type="hidden" name="rr" value="${b.revision_id}">
   <input type="hidden" name="left" value="${a.asset_id}"><input type="hidden" name="lv" value="${a.version}">
   <input type="hidden" name="right" value="${b.asset_id}"><input type="hidden" name="rv" value="${b.version}">
   <select aria-label="处理对象" name="target">${[a,b].map((r,i)=>`<option value="${r.asset_id}">${i?'B':'A'} · ${esc(r.title)}</option>`).join('')}</select>
@@ -52,29 +53,31 @@ export async function moderationPage(db:Db,user:string,csrf:string,cursor:string
 export async function decide(db:Db,actor:string,form:Form){
  const {left,right,op,target=left,confirm}=form;
  const reason=typeof form.reason==='string'?form.reason.trim():'';
+ if([form.lr,form.rr].some(v=>v!==undefined&&(typeof v!=='string'||!uuid.test(v))))return 400;
  if(typeof left!=='string'||typeof right!=='string'||!uuid.test(left)||!uuid.test(right)||left>=right||
     (target!==left&&target!==right)||typeof op!=='string'||!['primary','ignore','hide','delete'].includes(op)||
     !reason||reason.length>200||confirm!=='1')return 400;
- type Doc={id:string;version:number;owner_id:string;published_revision_id:string|null;working_revision_id:string;content:Content;type:AssetType};
+ type Doc={revision:string;id:string;version:number;owner_id:string;published_revision_id:string|null;working_revision_id:string;content:Content;type:AssetType};
  const run=async(tx:Db)=>{
-  const {rows}=await tx.query<Doc>(`SELECT a.*,r.content FROM assets a
-   JOIN asset_revisions r ON r.id=a.working_revision_id AND r.asset_id=a.id
+  const {rows}=await tx.query<Doc>(`SELECT a.*,r.id AS revision,r.content FROM assets a
+   JOIN asset_revisions r ON r.id IN (a.working_revision_id,a.published_revision_id) AND r.asset_id=a.id
+    AND r.id=COALESCE(CASE WHEN a.id=$1 THEN $3::uuid ELSE $4::uuid END,a.working_revision_id)
    JOIN users u ON u.id=a.owner_id WHERE a.id IN ($1,$2)
-   AND a.deleted_at IS NULL AND a.hidden_at IS NULL AND u.disabled_at IS NULL ORDER BY a.id FOR UPDATE OF a`,[left,right]);
+   AND a.deleted_at IS NULL AND a.hidden_at IS NULL AND u.disabled_at IS NULL ORDER BY a.id FOR UPDATE OF a`,[left,right,form.lr??null,form.rr??null]);
   if(rows.length!==2||rows[0].version!==Number(form.lv)||rows[1].version!==Number(form.rv)||
      !compare(rows[0].content,rows[1].content,true))return 409;
   const doc=rows[target===left?0:1];
   if(op==='delete'&&doc.owner_id!==actor)return 403;
   if(op==='delete'&&await draftFor(tx,actor,target))return 409;
-  if(op==='hide'&&doc.published_revision_id!==doc.working_revision_id)return 409;
+  if(op==='hide'&&doc.published_revision_id!==doc.revision)return 409;
   if(op==='hide'||op==='delete'){
    await tx.query(`UPDATE assets SET published_revision_id=NULL,published_topic_id=NULL,
      ${op==='hide'?'hidden_at':'deleted_at'}=now(),version=version+1,updated_at=now() WHERE id=$1`,[target]);
    await tx.query('INSERT INTO asset_events(id,asset_id,revision_id,kind) VALUES ($1,$2,$3,$4)',
-    [randomUUID(),target,doc.working_revision_id,op==='hide'?'withdraw':'delete']);
+    [randomUUID(),target,doc.revision,op==='hide'?'withdraw':'delete']);
   }
-  await tx.query(`INSERT INTO duplicate_decisions(id,actor,first_id,second_id,first_version,second_version,operation,target,reason)
-   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,[randomUUID(),actor,left,right,rows[0].version,rows[1].version,op,target,reason]);
+  await tx.query(`INSERT INTO duplicate_decisions(id,actor,first_id,second_id,first_version,second_version,operation,target,reason,first_revision,second_revision)
+   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,[randomUUID(),actor,left,right,rows[0].version,rows[1].version,op,target,reason,rows[0].revision,rows[1].revision]);
   return 303;
  };
  if(!db.serialized)throw Error('Transaction required');

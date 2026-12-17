@@ -157,6 +157,35 @@ test('administrator restoring another owner checks that owner without disclosing
  assert.match(retry.body,/原作者副本/);
  assert.doesNotMatch(retry.body,/禁止披露的摘要|管理员副本/);
 });
+test('confirming a working copy keeps the older public revision online and separately reviewable',async t=>{
+ const {db,a,b}=await setup(t);
+ await db.query("UPDATE users SET role='admin' WHERE id=$1",[b.id]);
+ const store=assetStore(db);
+ const id=await store.create(a.id,'prompt',contentFrom('prompt',prompt),'draft',true);
+ const pub=(await store.owned(a.id,id))[0].published_revision_id;
+ const other=await store.create(b.id,'prompt',contentFrom('prompt',prompt),'draft',true);
+ const fresh={...prompt,title:'另一份独立草稿',body:'本次试验需要另行记录实验数据并提供研究证据和分析结论。'.repeat(3)};
+ await store.create(a.id,'prompt',contentFrom('prompt',fresh),'draft',false);
+ const path='/workspace/'+id;
+ const res=await a.web(path,{...fresh,version:1,action:'save-draft'});
+ assert.equal(res.statusCode,409);
+ const confirm_duplicate=res.body.match(/name="confirm_duplicate" value="([^"]+)"/)[1];
+ assert.match(res.body,/name="duplicate_action" value="save-draft"/);
+ const form={...fresh,version:1,confirm_duplicate,duplicate_action:'save-draft',visibility:'draft'};
+ assert.equal((await a.web(path,{...form,action:'save'})).statusCode,409);
+ assert.equal((await a.web(path,form)).statusCode,303);
+ assert.equal((await store.owned(a.id,id))[0].published_revision_id,pub);
+ const page=await b.read('/discover?view=list&duplicates=1');
+ assert.ok(page.body.includes(pub));
+ const [left,right]=[id,other].sort();
+ const pub2=(await store.owned(b.id,other))[0].published_revision_id;
+ const decision={left,right,lv:left===id?2:1,rv:right===id?2:1,lr:left===id?pub:pub2,rr:right===id?pub:pub2,
+  op:'hide',target:id,confirm:'1',reason:'该发布版本已失效'};
+ assert.equal((await b.web('/admin/duplicates',{...decision,lr:crypto.randomUUID()})).statusCode,409);
+ assert.equal((await b.web('/admin/duplicates',decision)).statusCode,303);
+ assert.equal((await store.owned(a.id,id))[0].content.title,fresh.title);
+ assert.equal((await store.owned(a.id,id))[0].published_revision_id,null);
+});
 test('temporary index failure blocks writes, retains web input and permits withdrawal',async t=>{
  const {db,a}=await setup(t);
  const id=await assetStore(db).create(a.id,'prompt',contentFrom('prompt',prompt),'draft',true);

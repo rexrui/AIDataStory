@@ -9,6 +9,8 @@ CREATE TABLE IF NOT EXISTS duplicate_decisions (
  actor uuid NOT NULL REFERENCES users(id),
  first_id uuid NOT NULL,
  second_id uuid NOT NULL,
+ first_revision uuid NOT NULL,
+ second_revision uuid NOT NULL,
  first_version integer NOT NULL,
  second_version integer NOT NULL,
  operation text NOT NULL CHECK(operation IN ('ignore','primary','hide','delete','restore')),

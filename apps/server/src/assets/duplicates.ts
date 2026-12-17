@@ -90,25 +90,28 @@ const live='a.deleted_at IS NULL AND a.hidden_at IS NULL AND u.disabled_at IS NU
 function info(r:Row,user:string,admin:boolean){
  const own=r.owner===user;
  return {asset_id:r.id,type:r.type,title:r.content.title||'未命名资产',topic_name:r.topic_name,author:r.author,status:r.status,
-  mine:own,...(admin?{version:r.version}:{}),...(own||r.visible?{summary:r.content.summary,href:(own?'/workspace/':'/assets/')+r.id}:{})};
+  mine:own,...(admin?{version:r.version,revision_id:r.revision}:{}),...(own||r.visible?{summary:r.content.summary,href:(own?'/workspace/':'/assets/')+r.id}:{})};
 }
-async function candidates(db:Db,owner:string,id:string,c:Content,version:number,admin=false,viewer=owner){
+async function candidates(db:Db,owner:string,id:string,c:Content,version:number,admin=false,viewer=owner,revision?:string){
  const terms=keys(c);
  if(!terms.length)return [];
  const result=await db.query<Row&{decision?:string;target?:string}>(`SELECT ${projection},d.operation AS decision,d.target
   FROM duplicate_index i JOIN asset_revisions r ON r.id=i.revision
-  JOIN assets a ON a.id=r.asset_id AND r.id=CASE WHEN a.owner_id=$1 OR $5 THEN a.working_revision_id ELSE a.published_revision_id END
+  JOIN assets a ON a.id=r.asset_id AND (r.id=CASE WHEN a.owner_id=$1 OR $5 THEN a.working_revision_id ELSE a.published_revision_id END
+   OR ($5 AND r.id=a.published_revision_id))
   ${join}
   LEFT JOIN LATERAL (
     SELECT operation,target FROM duplicate_decisions
     WHERE first_id=least(a.id,$2::uuid) AND second_id=greatest(a.id,$2::uuid)
      AND first_version=CASE WHEN a.id<$2 THEN a.version ELSE $3 END
      AND second_version=CASE WHEN a.id<$2 THEN $3 ELSE a.version END
-     AND (a.owner_id=$1 OR $5 OR a.working_revision_id=r.id)
+     AND (CASE WHEN a.id<$2 THEN first_revision ELSE second_revision END)=r.id
+     AND (CASE WHEN a.id<$2 THEN second_revision ELSE first_revision END)=
+       COALESCE($6::uuid,(SELECT working_revision_id FROM assets WHERE id=$2))
      AND operation IN ('ignore','primary') ORDER BY created_at DESC LIMIT 1
   ) d ON true
   WHERE ${live} AND i.keys && $4::text[] AND a.id IS DISTINCT FROM $2::uuid
-   AND d.operation IS DISTINCT FROM 'ignore' ORDER BY a.id`,[owner,id||null,version,terms,admin]);
+   AND d.operation IS DISTINCT FROM 'ignore' ORDER BY a.id,r.id`,[owner,id||null,version,terms,admin,revision??null]);
  return result.rows.flatMap(row=>{
   const match=compare(c,row.content,admin||row.owner===owner);
   return match?[{...info(row,viewer,admin),...match,primary:row.target??null,revision:row.revision}]:[];
@@ -161,15 +164,20 @@ export async function duplicateGroups(db:Db,user:string,admin:boolean,cursor='',
  let after=cursor;
  // Page by scanned assets, not by offset. An empty results page can still
  // have a continuation when duplicate groups are sparse.
- const page=await db.query<Row>(`SELECT ${projection} FROM assets a
-  JOIN asset_revisions r ON r.id=a.working_revision_id AND r.asset_id=a.id ${join}
+ const page=await db.query<Row>(`WITH scope AS (
+  SELECT a.* FROM assets a JOIN users u ON u.id=a.owner_id
   WHERE ${live} AND (a.owner_id=$1 OR $2) AND ($3::uuid IS NULL OR a.id>$3)
-  ORDER BY a.id LIMIT $4`,[user,admin,cursor||null,limit+1]);
- for(const row of page.rows.slice(0,limit)){
+  ORDER BY a.id LIMIT $4)
+  SELECT ${projection} FROM scope a
+  JOIN asset_revisions r ON (r.id=a.working_revision_id OR ($2 AND r.id=a.published_revision_id)) AND r.asset_id=a.id ${join}
+  ORDER BY a.id,r.id`,[user,admin,cursor||null,limit+1]);
+ const extra=[...new Set(page.rows.map(row=>row.id))][limit];
+ for(const row of page.rows){
+  if(row.id===extra)break;
   after=row.id;
-  const matches=(await candidates(db,user,row.id,row.content,row.version,admin))
+  const matches=(await candidates(db,user,row.id,row.content,row.version,admin,user,row.revision))
    .filter(m=>!admin||m.asset_id>row.id).map(present);
   if(matches.length)items.push({...info(row,user,admin),matches});
  }
- return {items,next_cursor:page.rows.length>limit?after:null};
+ return {items,next_cursor:extra?after:null};
 }
