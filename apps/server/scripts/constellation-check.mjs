@@ -112,7 +112,11 @@ try{
    await p.keyboard.press('Escape');await settle(p);
    const first=p.locator('.topic-label').first();
    const position=await first.evaluate(el=>el.style.transform);
-   await p.waitForFunction(x=>document.querySelector('.topic-label').style.transform!==x,position);
+   await first.evaluate((el,initial)=>new Promise((resolve,reject)=>{
+    const until=performance.now()+4000;
+    const poll=()=>el.style.transform!==initial?resolve():performance.now()>until?reject(Error('Sky did not rotate')):requestAnimationFrame(poll);
+    poll();
+   }),position);
   }
   assert.deepEqual(errors,[]);await p.close();console.log('Sky interaction passed: '+width);
  }
@@ -145,7 +149,8 @@ try{
    await p.locator('.topic-index button').last().click();
    assert.equal(new URL(p.url()).searchParams.get('topic'),longName(19));
   }else await p.locator('.topic-label:visible').first().click();
-  await p.waitForFunction(()=>document.querySelectorAll('.topic-label').length===1);
+  await p.locator('.topic-label').nth(1).waitFor({state:'detached'});
+  await p.locator('.topic-label').first().waitFor();
   for(const theme of ['暗色','亮色']){
    await p.getByRole('button',{name:theme,exact:true}).click();
    await verify(p,1);

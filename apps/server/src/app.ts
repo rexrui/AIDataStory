@@ -337,8 +337,8 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       const save=async(conn:Db)=>{
         const latest=await draftFor(conn,actor.id,assetId);
         if(!recovery&&!matches(latest))return false;
-        review=await inspect(conn,actor.id,current?.id??'',type,normalized,
-          (recovery?'restore':current?'edit':'create')+':'+visibility,current?.version??0,assetField(form,'confirm_duplicate'),true);
+        review=await inspect(conn,current?.owner??actor.id,current?.id??'',type,normalized,
+          (recovery?'restore':current?'edit':'create')+':'+visibility,current?.version??0,assetField(form,'confirm_duplicate'),true,actor.id,docId||current?.id||'');
         if(review.confirmation)return false;
         if(upload&&file&&files){await files.write(file,upload);persisted=true;}
         const writer=assetStore(conn,postOrigins);

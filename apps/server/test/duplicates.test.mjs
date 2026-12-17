@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import pg from 'pg';
 import {openDb} from '../dist/db.js';
 import {createApp} from '../dist/app.js';
 import {assetStore} from '../dist/assets/store.js';
@@ -7,7 +8,18 @@ import {contentFrom} from '../dist/assets/model.js';
 const origin='http://127.0.0.1:60999';
 const prompt={type:'prompt',topic:'office',title:'会议',summary:'归纳要点',body:'这是用于生成业务会议纪要和核对后续行动项的测试指令。'.repeat(3)};
 async function setup(t){
- const db=await openDb({dataDir:'memory://'});
+ let databaseUrl;
+ if(process.env.ADS_TEST_DATABASE_URL){
+  const url=new URL(process.env.ADS_TEST_DATABASE_URL);
+  assert.ok(['localhost','127.0.0.1'].includes(url.hostname)&&url.pathname==='/ads_test');
+  const admin=new pg.Pool({connectionString:url.href,max:1});
+  const schema='dup_'+crypto.randomUUID().replaceAll('-','');
+  await admin.query('CREATE SCHEMA '+schema);
+  url.searchParams.set('options','-c search_path='+schema);
+  databaseUrl=url.href;
+  t.after(async()=>{try{await admin.query('DROP SCHEMA '+schema+' CASCADE')}finally{await admin.end()}});
+ }
+ const db=await openDb({databaseUrl,dataDir:'memory://'});
  const app=createApp(db,{origin});
  t.after(async()=>{await app.close();await db.close()});
  async function user(nickname){
@@ -48,13 +60,14 @@ test('authorised candidates, repeat confirmation bound to input, independent pub
 });
 test('web retains form and shows evidence, admin only can adjudicate, ignored pairs expire on version change',async t=>{
  const {db,a,b}=await setup(t);
- const data={...prompt,visibility:'draft',action:'save'};
- const first=await a.web('/workspace/new',data);
+ const data={...prompt,visibility:'draft',action:'save',docId:crypto.randomUUID()};
+ const first=await a.web('/workspace/new',{...data,docId:crypto.randomUUID()});
  assert.equal(first.statusCode,303);
  const repeated=await a.web('/workspace/new',data);
  assert.equal(repeated.statusCode,409);
  assert.match(repeated.body,/正文一致/);
  const confirmation=repeated.body.match(/name="confirm_duplicate" value="([^"]+)"/)[1];
+ assert.equal((await a.web('/workspace/new',{...data,docId:crypto.randomUUID(),confirm_duplicate:confirmation})).statusCode,409);
  assert.equal((await a.web('/workspace/new',{...data,confirm_duplicate:confirmation})).statusCode,303);
  const path='/discover?view=list&duplicates=1';
  assert.equal((await a.read(path)).statusCode,403);
@@ -65,6 +78,8 @@ test('web retains form and shows evidence, admin only can adjudicate, ignored pa
  const [left,right]=(await db.query('SELECT id FROM assets ORDER BY id')).rows;
  const decision={left:left.id,right:right.id,lv:1,rv:1,op:'ignore',reason:'不同场景'};
  assert.equal((await a.web('/admin/duplicates',decision)).statusCode,403);
+ assert.equal((await b.web('/admin/duplicates',decision)).statusCode,400);
+ decision.confirm='1';
  assert.equal((await b.web('/admin/duplicates',decision)).statusCode,303);
  assert.equal((await a.api('duplicates')).json().items.length,0);
  await db.query('UPDATE assets SET version=version+1 WHERE id=$1',[left.id]);
@@ -129,9 +144,23 @@ test('cross-type evidence, moderation safeguards, restore confirmation and audit
  assert.deepEqual((await db.query('SELECT operation FROM duplicate_decisions ORDER BY created_at')).rows.map(r=>r.operation),['primary','delete','restore','hide']);
  assert.equal((await b.api('duplicates')).json().items.length,0);
 });
+test('administrator restoring another owner checks that owner without disclosing private content',async t=>{
+ const {db,a,b}=await setup(t);
+ await db.query("UPDATE users SET role='admin' WHERE id=$1",[b.id]);
+ const store=assetStore(db);
+ const id=await store.create(a.id,'prompt',contentFrom('prompt',prompt),'draft',false);
+ await store.removePublic(a.id,id,1,'delete','draft');
+ await store.create(a.id,'prompt',contentFrom('prompt',{...prompt,title:'原作者副本',summary:'禁止披露的摘要'}),'private',false);
+ await store.create(b.id,'prompt',contentFrom('prompt',{...prompt,title:'管理员副本'}),'draft',false);
+ const retry=await b.web('/workspace/'+id,{...prompt,version:2,visibility:'draft',action:'restore'});
+ assert.equal(retry.statusCode,409);
+ assert.match(retry.body,/原作者副本/);
+ assert.doesNotMatch(retry.body,/禁止披露的摘要|管理员副本/);
+});
 test('temporary index failure blocks writes, retains web input and permits withdrawal',async t=>{
  const {db,a}=await setup(t);
  const id=await assetStore(db).create(a.id,'prompt',contentFrom('prompt',prompt),'draft',true);
+ assert.match((await a.read('/workspace/'+id)).body,/name="action" value="withdraw"/);
  await db.query('ALTER TABLE duplicate_index RENAME TO unavailable');
  const fail=await a.web('/workspace/new',{...prompt,visibility:'draft',action:'save'});
  assert.equal(fail.statusCode,503);

@@ -36,7 +36,7 @@ export async function moderationPage(db:Db,user:string,csrf:string,cursor:string
   ${a.status==='public'||b.status==='public'?'<option value="hide">隐藏公开资产</option>':''}
   ${a.mine||b.mine?'<option value="delete">移入已删除（仅本人）</option>':''}</select>
   <input name="reason" maxlength="200" required placeholder="填写处理理由" aria-label="处理理由">
-  <label><input type="checkbox" name="confirm" value="1"> 确认隐藏或删除</label>
+  <label><input type="checkbox" name="confirm" value="1" required> 确认本次处理</label>
   <button class="primary">提交处理</button>
  </form>`;
  return `<section class="dup-admin"><nav><a href="/discover?view=list">← 全部可见资产</a>　<a href="/discover?view=list&deleted=1">已删除与恢复</a></nav>
@@ -54,7 +54,7 @@ export async function decide(db:Db,actor:string,form:Form){
  const reason=typeof form.reason==='string'?form.reason.trim():'';
  if(typeof left!=='string'||typeof right!=='string'||!uuid.test(left)||!uuid.test(right)||left>=right||
     (target!==left&&target!==right)||typeof op!=='string'||!['primary','ignore','hide','delete'].includes(op)||
-    !reason||reason.length>200||(['hide','delete'].includes(op)&&confirm!=='1'))return 400;
+    !reason||reason.length>200||confirm!=='1')return 400;
  type Doc={id:string;version:number;owner_id:string;published_revision_id:string|null;working_revision_id:string;content:Content;type:AssetType};
  const run=async(tx:Db)=>{
   const {rows}=await tx.query<Doc>(`SELECT a.*,r.content FROM assets a

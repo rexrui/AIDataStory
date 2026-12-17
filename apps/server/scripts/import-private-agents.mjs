@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
 import pg from 'pg';
-import {compare,inspect,indexMissing} from '../dist/assets/duplicates.js';
+import {compare,inspect,indexMissing,lockEvidence} from '../dist/assets/duplicates.js';
 import {contentFrom,fields,uuid,validate} from '../dist/assets/model.js';
 
 export function prepareAgents(rows,topics){
@@ -42,7 +42,8 @@ export async function importAgents(db,rows,nickname){
  const matches=(await db.query(`SELECT count(*)::int AS n FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id AND r.asset_id=a.id
   WHERE a.owner_id=$1 AND a.type='agent' AND a.deleted_at IS NULL AND r.content->>'title'=ANY($2::text[])`,[owner,prepared.map(r=>r.content.title)])).rows[0].n;
  assert.equal(matches,0,'A same-name Agent already exists; no overwrite');
- // The CLI entry point holds the table write lock for the entire batch.
+ // Lock the entire batch in the same order as interactive writes, then recheck.
+ await lockEvidence(db,prepared.map(row=>row.content));
  let warnings=0;
  for(const [i,row] of prepared.entries()){
   const {matches}=await inspect(db,owner,'','agent',row.content,'import',0);
@@ -68,7 +69,7 @@ if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
   const client=new pg.Client({host:'/var/run/postgresql',database:'aidatastory',user:'postgres'});
   await client.connect();
   try{
-   await client.query("BEGIN; SET LOCAL lock_timeout='3s'; LOCK TABLE users,assets IN SHARE ROW EXCLUSIVE MODE");
+   await client.query("BEGIN; SET LOCAL lock_timeout='3s'; LOCK TABLE users IN SHARE MODE");
    const result=await importAgents(client,input,process.argv[3]);
    await client.query('COMMIT');
    console.log(JSON.stringify(result));

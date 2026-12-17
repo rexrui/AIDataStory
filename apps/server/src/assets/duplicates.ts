@@ -92,7 +92,7 @@ function info(r:Row,user:string,admin:boolean){
  return {asset_id:r.id,type:r.type,title:r.content.title||'未命名资产',topic_name:r.topic_name,author:r.author,status:r.status,
   mine:own,...(admin?{version:r.version}:{}),...(own||r.visible?{summary:r.content.summary,href:(own?'/workspace/':'/assets/')+r.id}:{})};
 }
-async function candidates(db:Db,owner:string,id:string,c:Content,version:number,admin=false){
+async function candidates(db:Db,owner:string,id:string,c:Content,version:number,admin=false,viewer=owner){
  const terms=keys(c);
  if(!terms.length)return [];
  const result=await db.query<Row&{decision?:string;target?:string}>(`SELECT ${projection},d.operation AS decision,d.target
@@ -111,7 +111,7 @@ async function candidates(db:Db,owner:string,id:string,c:Content,version:number,
    AND d.operation IS DISTINCT FROM 'ignore' ORDER BY a.id`,[owner,id||null,version,terms,admin]);
  return result.rows.flatMap(row=>{
   const match=compare(c,row.content,admin||row.owner===owner);
-  return match?[{...info(row,owner,admin),...match,primary:row.target??null,revision:row.revision}]:[];
+  return match?[{...info(row,viewer,admin),...match,primary:row.target??null,revision:row.revision}]:[];
  }).sort((a,b)=>rank[a.level]-rank[b.level]);
 }
 const rank={high:0,possible:1,name:2};
@@ -121,16 +121,16 @@ const present=({revision,...match}:Match&{revision:string})=>match;
 
 // Lock before scanning so even a concurrent create using a different UUID
 // observes the first commit. All callers doing writes run in a transaction.
-export async function inspect(db:Db,owner:string,id:string,type:AssetType,content:Content,action:string,version:number,confirm='',write=false):Promise<Review>{
+export async function lockEvidence(db:Db,batch:Content[]){
+ const strong=batch.flatMap(c=>[...files(c),...urls(c).exact,...(long(body(c))?[body(c)]:[])]);
+ for(const key of [...new Set(strong.map(digest))].sort())
+  await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",['dup:'+key]);
+}
+
+export async function inspect(db:Db,owner:string,id:string,type:AssetType,content:Content,action:string,version:number,confirm='',write=false,actor=owner,docId=id):Promise<Review>{
  let rows;
  try{
-  if(write){
-   // A stable order prevents cycles when two submissions share several keys.
-   const strong=[...files(content),...urls(content).exact];
-   if(long(body(content)))strong.push(body(content));
-   for(const key of [...new Set(strong.map(digest))].sort())
-    await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",['dup:'+key]);
-  }
+  if(write)await lockEvidence(db,[content]);
   await indexMissing(db);
   // Decisions apply only to the exact saved versions, never to a new edit.
   let reviewedVersion=version;
@@ -139,12 +139,12 @@ export async function inspect(db:Db,owner:string,id:string,type:AssetType,conten
      WHERE a.id=$1 AND r.content=$2::jsonb`,[id,JSON.stringify(content)]);
    if(!same.rows.length)reviewedVersion=0;
   }
-  rows=await candidates(db,owner,id,content,reviewedVersion);
+  rows=await candidates(db,owner,id,content,reviewedVersion,false,actor);
  }catch{throw new ReviewUnavailable();}
  const matches=rows.map(present);
  if(!rows.some(r=>r.level==='high'))return {matches};
  const stable={...content,attachment:undefined,attachments:fileList(content).map(({name,size,sha256,access})=>({name,size,sha256,access}))};
- const fingerprint=digest(JSON.stringify([owner,id,type,action,version,stable,rows.map(r=>[r.asset_id,r.revision,r.level,r.reasons])]));
+ const fingerprint=digest(JSON.stringify([actor,owner,id,docId,type,action,version,stable,rows.map(r=>[r.asset_id,r.revision,r.level,r.reasons])]));
  const sign=(expires:number)=>createHmac('sha256',secret).update(fingerprint+':'+expires).digest('hex');
  const now=Date.now();
  if(/^\d{13}\.[0-9a-f]{64}$/.test(confirm)){

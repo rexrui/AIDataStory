@@ -103,6 +103,7 @@ export function editor({type,content:c,review='',knowledge,csrf,current,docId=cu
      <h2>资产属性</h2>
      <label class="editor-status"><span id="label-save-status">资产状态</span><select name="visibility" aria-labelledby="label-save-status" aria-describedby="visibility-hint">${recovery?'<option value="">已删除 · 选择恢复状态</option>':''}<option value="draft"${saveStatus==='draft'?' selected':''}>草稿</option><option value="private"${saveStatus==='private'?' selected':''}>私有</option><option value="public"${saveStatus==='public'?' selected':''}${current?.hidden_at?' disabled':''}>公开</option></select></label>
      <p id="visibility-hint" class="editor-field-hint">${current?.published_revision_id?'改为草稿或私有并保存时，旧公开链接会立即下架。':'草稿和私有仅自己可见。选择公开并保存后，访客可见。'}</p>
+     ${current?.published_revision_id?'<details class="withdraw-only"><summary>只撤回公开版本</summary><p>将已保存版本转为草稿，不提交本次修改。</p><button type="submit" class="secondary" name="action" value="withdraw" formnovalidate>立即撤回</button></details>':''}
      ${select('topic','主题',available)}
      ${input('tags','标签')}${input('source','来源（选填）')}
     </aside>
