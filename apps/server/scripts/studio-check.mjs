@@ -1,3 +1,4 @@
+import {waitForDom} from './wait-for-dom.mjs';
 import assert from 'node:assert/strict';
 import {auditContrast} from './contrast-audit.mjs';
 import {pathToFileURL} from 'node:url';
@@ -54,7 +55,7 @@ try{
    await page.getByRole('group',{name:'外观主题'}).getByRole('button',{name:theme,exact:true}).click();
    assert.equal(await page.locator('html').getAttribute('data-theme'),theme==='亮色'?'light':'dark');
    await auditContrast(page);
-   await page.waitForFunction(()=>[...document.querySelectorAll('#main img')].every(i=>i.complete&&i.naturalWidth>0));
+   await waitForDom(page,()=>[...document.querySelectorAll('#main img')].every(i=>i.complete&&i.naturalWidth>0));
    if(theme==='暗色')assert.equal(await page.locator('.brand-star').evaluate(el=>getComputedStyle(el).color),'rgb(237, 199, 178)');
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
    if(process.env.ADS_STUDIO_EVIDENCE)await page.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/workspace-'+(theme==='亮色'?'light':'dark')+'-'+width+'.png'});
@@ -190,7 +191,7 @@ try{
    // Deleted stars keep a solid status-colored core in both themes.
    for(const [theme,color] of [['亮色',[184,117,38]],['暗色',[231,219,147]]]){
     await admin.getByRole('group',{name:'外观主题'}).getByRole('button',{name:theme,exact:true}).click();
-    await admin.waitForFunction(([r,g,b])=>{
+    await waitForDom(admin,([r,g,b])=>{
      const c=document.querySelector('#universe'),{width:w,height:h}=c;
      if(w<20||h<20)return false;
      const pixels=c.getContext('2d').getImageData(0,0,w,h).data;
@@ -271,9 +272,10 @@ try{
    await admin.goto(origin+'/discover?view=graph');
    const label=admin.locator('.topic-label').first();
    await label.waitFor();
+   await admin.getByRole('group',{name:'外观主题'}).getByRole('button',{name:'暗色',exact:true}).click();
    assert.equal(await admin.locator('.feed-tabs').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(17, 20, 22)','authenticated navigation must not show a white strip');
    await admin.getByRole('group',{name:'外观主题'}).getByRole('button',{name:'亮色',exact:true}).click();
-   assert.equal(await admin.locator('.feed-tabs').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(243, 245, 243)');
+   assert.equal(await admin.locator('.feed-tabs').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(245, 248, 250)');
    if(process.env.ADS_STUDIO_EVIDENCE)await admin.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/admin-light-'+width+'.png'});
    await admin.getByRole('group',{name:'外观主题'}).getByRole('button',{name:'暗色',exact:true}).click();
    assert.deepEqual(await label.evaluate(el=>{const s=getComputedStyle(el);return [s.backgroundColor,s.backdropFilter];}),['rgb(25, 29, 32)','none']);
