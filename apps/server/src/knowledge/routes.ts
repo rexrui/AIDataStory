@@ -1,3 +1,4 @@
+import {smallFileBytes} from '../assets/file-limits.js';
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
 import type {Db} from '../db.js';
 import {assetStore} from '../assets/store.js';
@@ -38,6 +39,7 @@ export function knowledge(app:FastifyInstance,db:Db,context:Context,files?:Attac
   const file=row&&fileList(row.content).find(f=>f.id===fid);
   if(!file)return fail(404,'附件不存在。');
   const back='/workspace/'+id+'?read=1&index=';
+  if(file.size>smallFileBytes)return back+'unsupported';
   if(!files)return back+'failed';
   const now=Date.now();
   for(const [key,times] of recent)if(times.at(-1)!<now-60000)recent.delete(key);

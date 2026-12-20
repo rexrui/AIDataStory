@@ -1,3 +1,4 @@
+import {smallFileBytes} from './file-limits.js';
 import {esc} from '../identity/views.js';
 import type {Knowledge} from '../knowledge/views.js';
 import {lineage} from '../knowledge/store.js';
@@ -41,7 +42,7 @@ function menu(k?:Knowledge,edit?:Edit){
   ${edit?.upload?`<div class="kb-upload">
    <label>新附件可见性<select name="attachmentAccess" aria-label="新附件可见性"><option value="private">仅自己</option><option value="inherit"${edit.access==='inherit'?' selected':''}>跟随资产</option></select></label>
    <input aria-label="上传附件" name="attachment" type="file" multiple accept=".pdf,.ppt,.pptx,.doc,.docx,.xls,.xlsx,.md,.txt,.json,.png,.jpg,.jpeg,.webp${edit.type==='skill'?',.zip':''}">
-   <small>最多 10 个文件，每个 5 MiB。支持 PDF、Office、图片和文本；仅预览原件。</small></div>`:''}
+   <small>最多 10 个文件，每个最多 100 MiB。支持 PDF、Office、图片和文本；仅预览原件。</small></div>`:''}
  </div>`;
 }
 export function materialPane(c:Content,k?:Knowledge,edit?:Edit,filePrefix?:string){
@@ -56,7 +57,7 @@ export function materialPane(c:Content,k?:Knowledge,edit?:Edit,filePrefix?:strin
   return `<div class="kb-item" data-file="${esc(f.id)}"><small>${esc(f.name.split('.').pop()?.toUpperCase()||'文件')}</small>
    <div><strong>${esc(f.name)}</strong><small>${size}${k?.csrf?' · '+(f.access?'仅自己':'跟随资产'):''}</small></div>
    ${url?`<a href="${url}/view">站内预览</a><a href="${url}">下载原件 ↓</a>`:'<small>保存后可预览与下载</small>'}
-   ${k?.csrf?`<small role="status" data-index-status>${item?item.truncated?'已部分解析':'已可检索':'未解析'}</small><button type="button" data-index="${esc(f.id)}">${item?'重新解析':'解析附件'}</button>`:''}
+   ${k?.csrf?f.size>smallFileBytes?'<small>超过 5 MiB，不解析全文</small>':`<small role="status" data-index-status>${item?item.truncated?'已部分解析':'已可检索':'未解析'}</small><button type="button" data-index="${esc(f.id)}">${item?'重新解析':'解析附件'}</button>`:''}
   </div>`;
  }).join('');
  const rows=links.map(l=>`<div class="kb-item"><small>${esc(l.type)}</small><div><a target="_blank" rel="noopener noreferrer" href="${esc(l.href)}">${esc(l.title)}</a></div>${k?.csrf?`<small>${l.access==='private'?'仅自己':'跟随资产'}</small>`:''}</div>`).join('');

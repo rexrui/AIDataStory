@@ -1,3 +1,5 @@
+import {uploadSlices} from './upload-slices.js';
+import {reserveTransfer,smallFileBytes} from './file-limits.js';
 import {hydrateMany,normalizeRefs} from '../knowledge/store.js';
 import {resolveMaterials} from './materials.js';
 import {renderedText} from './rich-content.js';
@@ -40,7 +42,7 @@ export function imageType(file:Attachment){
 }
 export async function sendImage(reply:FastifyReply,storage:AttachmentStorage,file?:Attachment){
  if(!file||!imageType(file))return reply.code(404).send();
- return reply.type(imageType(file)).send(await storage.read(file));
+ return reply.type(imageType(file)).send(storage.stream&&file.size>smallFileBytes?await storage.stream(file):await storage.read(file));
 }
 // Only authenticated records supply object keys and file names, never submitted JSON.
 async function knownFiles(db:Db,owner:string,id:string,type:AssetType,ids:string[],current?:Asset){
@@ -137,12 +139,28 @@ export function documents(app:FastifyInstance,db:Db,storage:AttachmentStorage|un
   if(!rows.rows.length)return p.code(409).send();
   return form.returnToEditor==='1'?p.redirect('/workspace/'+id,303):{ok:true};
  });
+ // Tickets are independent of the file id. Never disclose a usable file
+ // reference before the private object has been committed.
+ type Job={owner:string;percent:number;result?:Pick<Attachment,'id'|'name'|'size'>;failed?:boolean};
+ const jobs=new Map<string,Job>();
+ app.get('/workspace/upload/:ticket',async(req,p)=>{
+  const {actor}=await context(req);
+  const job=jobs.get((req.params as {ticket:string}).ticket);
+  if(!actor||!job||actor.id!==job.owner)return p.code(404).send();
+  if(job.failed)return p.code(502).send();
+  if(job.result)return job.result;
+  return p.code(202).send({percent:job.percent});
+ });
+ const slices=uploadSlices();
+ app.addHook('onClose',async()=>slices.clear());
  let slots=0;
  for(const action of ['upload','snapshot'])app.post('/workspace/'+action,{bodyLimit:768*1024},async(req,p)=>{
   const {actor,csrf}=await context(req);
   if(!actor)return p.code(403).send();
   if((action==='upload')!==req.isMultipart())return p.code(415).send();
   if(action==='upload'&&slots>=2)return p.code(429).send();
+  let release=reserveTransfer(action==='upload'?Number(req.headers['content-length']):0);
+  let background=false;
   if(action==='upload')slots++;
   try{
    const {form,upload}=await parseAssetForm(req);
@@ -153,14 +171,39 @@ export function documents(app:FastifyInstance,db:Db,storage:AttachmentStorage|un
    if(!current&&(base|| (await db.query('SELECT id FROM assets WHERE id=$1',[id])).rows.length))return p.code(404).send();
    if(current&&(current.type!==type||current.version!==base))return p.code(409).send();
    if(action==='upload'){
-    const meta=upload&&attachmentFor(type,upload);
-    if(!storage||!upload||!meta)return p.code(400).send();
+    if(!storage||!upload)return p.code(400).send();
     const topic=field(form,'topic');
     if(topic&&!(await readTopics(db)).some(t=>t.id===topic))return p.code(400).send();
+    if(form.sliceTotal!==undefined){
+     const key=JSON.stringify([actor.id,id,type,base,topic,upload.name]);
+     const piece=slices.append(key,field(form,'sliceTicket'),Number(form.sliceTotal),Number(form.sliceOffset),upload.bytes);
+     if(!piece.bytes)return piece;
+     upload.bytes=piece.bytes;release=piece.release;
+    }
+    const meta=attachmentFor(type,upload);
+    if(!meta)return p.code(400).send();
     const file=locateAttachment(meta,topic,type,id,upload.bytes,true);
     const inserted=await db.query(`INSERT INTO document_uploads(id,owner_id,doc_id,kind,metadata)
      SELECT $1,$2,$3,$4,$5 WHERE (SELECT count(*) FROM document_uploads WHERE owner_id=$2 AND touched_at>now()-interval '24 hours')<60 RETURNING id`,[file.id,actor.id,id,type,JSON.stringify(file)]);
     if(!inserted.rows.length)return p.code(429).send();
+    if(upload.bytes.length>smallFileBytes&&(form.sliceTotal!==undefined||req.headers.prefer==='respond-async')){
+     const ticket=randomUUID(),job:Job={owner:actor.id,percent:0};
+     jobs.set(ticket,job);
+     background=true;
+     void (async()=>{
+      try{
+       await storage.write(file,upload,fraction=>{job.percent=Math.min(99,Math.floor(fraction*100));});
+       job.result=meta;
+      }catch{
+       job.failed=true;
+       await db.query('DELETE FROM document_uploads WHERE id=$1',[file.id]).catch(()=>{});
+      }finally{
+       release();slots--;
+       setTimeout(()=>jobs.delete(ticket),30*60000).unref();
+      }
+     })();
+     return p.code(202).send({ticket});
+    }
     try{await storage.write(file,upload);}catch(err){await db.query('DELETE FROM document_uploads WHERE id=$1',[file.id]);throw err;}
     return meta;
    }
@@ -189,7 +232,7 @@ export function documents(app:FastifyInstance,db:Db,storage:AttachmentStorage|un
    };
    const saved=await (db.serialized?db.serialized(id,write):write(db));
    return saved??p.code(409).send();
-  }finally{if(action==='upload')slots--;}
+  }finally{if(!background){release();if(action==='upload')slots--;}}
  });
  app.get('/workspace/media/:id/:fileId',async(req,p)=>{
   const {actor}=await context(req),{id,fileId}=req.params as Record<string,string>;

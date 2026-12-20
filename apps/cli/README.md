@@ -12,7 +12,7 @@
 export AIDATASTORY_URL=https://iceblueai.com
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
 shasum -a 256 aidatastory.mjs
-# SHA-256: 90105efab5acd0b2fbc34686bab803de405c05ea09a5e0b842457f0c3bc932c3
+# SHA-256: 46556f555eaddaf5cd3f7111907496449b870804d23ebed3eacecd2bee5b8353
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 ```
@@ -149,7 +149,11 @@ node ./aidatastory.mjs asset publish "$ID" --version "$VERSION" --confirm --conf
 
 - `search [关键词] [--type TYPE] [--subtype SUBTYPE] [--topic ID] [--limit N] [--cursor CURSOR]` 搜索公开内容。
 - `show ID` 查看当前可读版本。与管理命令的 version 不同，只读版本标识是 revision_id。
-- `pull ID --out 新目录` 下载 manifest.json 和允许读取的附件；`export ID --out 新目录` 还会写出可用正文 content.txt。可传 `--revision UUID`，目录须不存在，父目录须已存在。
+- `pull ID --out 新目录` 下载 manifest.json 和允许读取的附件；`export ID --out 新目录` 还会写出可用正文 content.txt。可传 `--revision UUID`，目录须不存在，父目录须已存在。单个附件上限 100 MiB，最多 10 个，按顺序下载，每个最多等待 30 分钟。长度与清单不符时退出码为 5，不保留半份导出。旧版 CLI 有 5 MiB 限制，请重新下载并核对上方摘要。附件上传仍使用网页编辑器。
+
+```sh
+node ./aidatastory.mjs pull "$ASSET_ID" --revision "$REVISION_ID" --out ./asset-with-files --json
+```
 - 上述命令可加 `--mine` 读取本人的非草稿资产，需要 private_read。读取公开内容不需要此参数。
 
 ## 自动化返回值与故障处理

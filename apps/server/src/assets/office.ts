@@ -8,7 +8,7 @@ export const officeExtensions = ['ppt', 'pptx', 'doc', 'docx', 'xls', 'xlsx'] as
 type Extension = typeof officeExtensions[number];
 const mainParts = { pptx: 'ppt/presentation.xml', docx: 'word/document.xml', xlsx: 'xl/workbook.xml' } as const;
 const oleSignature = Buffer.from('d0cf11e0a1b11ae1', 'hex');
-const maxSource = 5 * 1024 * 1024;
+import {maxFileBytes as maxSource,MiB} from './file-limits.js';
 const maxUnpacked = 64 * 1024 * 1024;
 const maxPdf = 25 * 1024 * 1024;
 const maxEntries = 4096;
@@ -69,7 +69,7 @@ function validPackage(bytes: Buffer, required: string): boolean {
     const next = offset + 46 + nameSize + extras + comment;
     const mode = (bytes.readUInt32LE(offset + 38) >>> 16) & 0xf000;
     unpacked += size;
-    if (!nameSize || next > end || local + 30 > start || unpacked > maxUnpacked || bytes.readUInt16LE(offset + 34) !== 0) return false;
+    if (!nameSize || next > end || local + 30 > start || unpacked > Math.max(maxUnpacked,bytes.length+32*MiB) || bytes.readUInt16LE(offset + 34) !== 0) return false;
     // Allow UTF-8, data descriptors and the deflate level hints, not encrypted,
     // ZIP64, patched, or other unsupported representations.
     if ((method !== 0 && method !== 8) || flags & ~(method === 8 ? 0x80e : 0x808) || (method === 0 && packed !== size)) return false;
