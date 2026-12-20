@@ -37,6 +37,10 @@ try{
  assert.deepEqual(await body.locator('h1').allInnerTexts(),['第一段','中间']);
  await select('中间','中间',0);await style.selectOption('0');
  assert.deepEqual(await body.locator('h1').allInnerTexts(),['第一段']);
+ await select('第一段','中间');
+ assert.equal(await style.inputValue(),'mixed');
+ await style.selectOption('0');
+ assert.equal(await body.locator('h1').count(),0);
  await page.getByRole('button',{name:'Markdown',exact:true}).click();
  await page.locator('.md-desk textarea').fill('开始\n中间\n末尾');
  await page.getByRole('button',{name:'应用到正文'}).click();
