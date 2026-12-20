@@ -302,6 +302,11 @@ body:has(.studio-editor.is-focused)>.header{display:none}
 #main .revision-list h1{font-size:clamp(24px,3vw,32px);margin:12px 0 0}
 #main .doc-recover{overflow-wrap:anywhere}
 /* Keep format controls close to the selection without changing line measure. */
+#main [data-file-list] progress{width:100%;height:6px;accent-color:var(--doc-accent)}
+#main [data-file-list] [role=status]{overflow-wrap:anywhere}
+#main .upload-error{display:flex;align-items:center;gap:8px;background:var(--doc-soft);border-radius:8px;padding:10px;font-size:13px}
+#main .upload-error span{flex:1;min-width:0;overflow-wrap:anywhere}
+#main .upload-error button{color:var(--doc-accent);background:var(--doc-paper);padding:5px 10px;border:1px solid var(--doc-line);border-radius:6px;cursor:pointer}
 #main .withdraw-only summary{color:var(--doc-accent)}
 .line-tools:not([hidden]){display:flex;align-items:center;gap:2px;position:fixed;z-index:60;max-width:calc(100vw - 12px);overflow:auto;padding:4px;background:var(--doc-paper);border:1px solid var(--doc-line);border-radius:10px;box-shadow:0 3px 8px #162d2714,0 10px 30px #162d2724}
 .line-tools button{display:grid;place-items:center;flex:none;min-width:34px;height:34px;padding:0 7px;font-family:inherit;font-size:13px;font-weight:600;background:transparent;color:var(--doc-ink);border:0;border-radius:6px;cursor:pointer}

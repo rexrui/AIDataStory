@@ -18,8 +18,26 @@ test('attachment path is generated from validated identities and carries checksu
  assert.match(result.sha256,/^[\da-f]{64}$/);assert.equal(result.access,'private');
  assert.throws(()=>files.locateAttachment(file,'../escape','agent','bad',pdf));
 });
+test('100 MiB is inclusive across PDF, text and legacy Office',()=>{
+ const bytes=Buffer.alloc(100*1024*1024,'x');
+ for(const [name,signature]of [['ok.txt','text'],['ok.pdf','%PDF-'],['ok.ppt',Buffer.from('d0cf11e0a1b11ae1','hex')]]){
+  Buffer.from(signature).copy(bytes);
+  assert.equal(attachmentFor('agent',{name,bytes})?.size,bytes.length,name);
+ }
+});
+test('large JSON validation checks structure without expanding the file into objects',()=>{
+ const bytes=Buffer.alloc(6*1024*1024,32);
+ for(const [sample,ok] of [
+  ['{"a":[null,true,false,-1.23E+3,{},[],"文本"]}',true],
+  ['[0,]',false],['{}[]',false],['{"x":01}',false],['"bad\\x"',false],['[1e]',false],
+  ['['.repeat(600)+']'.repeat(600),false]
+ ]){
+  bytes.fill(32);bytes.write(sample);
+  assert.equal(Boolean(attachmentFor('tool',{name:'data.json',bytes})),ok,sample.slice(0,50));
+ }
+});
 test('rejects spoofed PDF, executable, invalid text and oversized PDF',()=>{
- for(const upload of [{name:'fake.pdf',bytes:Buffer.from('not PDF')},{name:'run.exe',bytes:pdf},{name:'bad.json',bytes:Buffer.from('{')},{name:'large.pdf',bytes:Buffer.concat([pdf,Buffer.alloc(5*1024*1024)])}])assert.equal(attachmentFor('agent',upload),null);
+ for(const upload of [{name:'fake.pdf',bytes:Buffer.from('not PDF')},{name:'run.exe',bytes:pdf},{name:'bad.json',bytes:Buffer.from('{')},{name:'large.pdf',bytes:Buffer.concat([pdf,Buffer.alloc(100*1024*1024)])}])assert.equal(attachmentFor('agent',upload),null);
 });
 test('Skill ZIP is stored without extraction; other types reject ZIP',()=>{
  const zip={name:'skill.zip',bytes:Buffer.from('504b0506000000000000000000000000000000000000','hex')};

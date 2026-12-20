@@ -1,3 +1,4 @@
+import {maxFileBytes,reserveTransfer} from './assets/file-limits.js';
 import {hydrate as resolveRefs,normalizeRefs,prepareBody,referenceLimit,ambiguousReference} from './knowledge/store.js';
 import {resolveMaterials} from './assets/materials.js';
 import {picker} from './knowledge/views.js';
@@ -53,7 +54,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   const attempts=new Map<string,{count:number;until:number}>();
   let hashes=0;
   app.register(formbody);
-  app.register(multipart,{limits:{fileSize:5*1024*1024,files:1}});
+  app.register(multipart,{limits:{fileSize:maxFileBytes,files:1}});
   app.addHook('onRequest',async (req,reply)=>{
     reply.headers({'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'same-origin','content-security-policy':"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"});
     if(req.url.startsWith('/workspace')||req.url.startsWith('/assets/')&&req.url.includes('/docs/'))reply.header('content-security-policy',"default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
@@ -269,6 +270,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     if(id&&!current) return notFound(reply);
     const multipartRequest=req.isMultipart();
     if(multipartRequest && (!files||uploadSlots>=2)) return reply.code(files?429:415).send();
+    const release=reserveTransfer(multipartRequest?Number(req.headers['content-length']):0);
     if(multipartRequest) uploadSlots++;
     try {
       const {form,upload}=await parseAssetForm(req);
@@ -367,7 +369,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
         if(error instanceof ReviewUnavailable)return render('查重暂时不可用，内容未提交。请稍后重试。',503);
         if((error as {code?:string}).code==='23503')return render('主题已变更，请重新选择。',409);throw error;}
       finally {if(persisted&&!committed&&file&&files) await files.remove(file);}
-    } finally {if(multipartRequest) uploadSlots--;}
+    } finally {release();if(multipartRequest) uploadSlots--;}
   }
 
   app.get('/workspace',async(req,reply)=>{

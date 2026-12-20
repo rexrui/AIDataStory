@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 
 class Failure extends Error{constructor(code,message){super(message);this.code=code;}}
 const fail=(code,message)=>{throw new Failure(code,message);};
+const maxFileBytes=100*1024*1024;
 const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const key=/^ads_[a-f0-9]{64}$/;
 const service='AIDataStory CLI';
@@ -119,7 +120,7 @@ async function main(){
   if(v.mine)url.searchParams.set('scope','mine');
   const init=body?{...opts,method:'POST',headers:{...opts.headers,'content-type':'application/json'},body:JSON.stringify(body)}:opts;
   const writing=body&&!preview;
-  let r;try{r=await fetch(url,{...init,signal:AbortSignal.timeout(15000)});}catch{fail(5,writing?'无法确认写入结果，请查询后再决定是否重试。':'无法连接资产服务。');}
+  let r;try{r=await fetch(url,{...init,signal:AbortSignal.timeout(binary?600000:15000)});}catch{fail(5,writing?'无法确认写入结果，请查询后再决定是否重试。':'无法连接资产服务。');}
   if(!r.ok){
    const code=({400:2,401:3,403:3,404:4,409:7,413:2,422:2})[r.status]??5;
    const result=await r.json().catch(()=>null);
@@ -137,10 +138,11 @@ async function main(){
   try{
    if(!binary)return await r.json();
    const reader=r.body?.getReader();if(!reader)fail(5,'附件响应为空。');
-   let bytes=0;const chunks=[];
-   try{for(;;){const chunk=await reader.read();if(chunk.done)break;bytes+=chunk.value.length;if(bytes>5242880)fail(5,'附件超过本地安全上限。');chunks.push(chunk.value);}}
+   let bytes=0;const output=Buffer.allocUnsafe(binary);
+   try{for(;;){const chunk=await reader.read();if(chunk.done)break;if(bytes+chunk.value.length>binary)fail(5,'附件长度超出清单。');output.set(chunk.value,bytes);bytes+=chunk.value.length;}}
    finally{await reader.cancel().catch(()=>{});}
-   return Buffer.concat(chunks);
+   if(bytes!==binary)fail(5,'附件长度不匹配。');
+   return output;
   }catch(e){if(e instanceof Failure)throw e;fail(5,writing?'写入响应无效，请查询后再决定是否重试。':'服务返回了无效响应。');}
  };
  if(command==='login'){
@@ -195,8 +197,8 @@ async function main(){
   if(a.asset_id!==arg||a.revision_id!==rev||!Array.isArray(a.files)||a.files.length>10)fail(5,'资产清单格式无效。');
   await writeFile(join(stage,'manifest.json'),JSON.stringify(a,null,2)+'\n',{mode:0o600});
   for(const file of a.files){
-   if(!uuid.test(file.id??'')||!Number.isInteger(file.size)||file.size<1||file.size>5242880)fail(5,'附件清单无效。');
-   const bytes=await request(route+'/files/'+file.id,{},true);if(bytes.length!==file.size)fail(5,'附件长度不匹配。');
+   if(!uuid.test(file.id??'')||!Number.isInteger(file.size)||file.size<1||file.size>maxFileBytes)fail(5,'附件清单无效。');
+   const bytes=await request(route+'/files/'+file.id,{},file.size);
    await mkdir(join(stage,'files'),{mode:0o700,recursive:true});
    const name=basename(String(file.name??'').replace(/[\\/\x00-\x1f\x7f]/g,'_')).slice(0,120)||'attachment';
    await writeFile(join(stage,'files',file.id+'-'+name),bytes,{flag:'wx',mode:0o600});

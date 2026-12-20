@@ -5,9 +5,12 @@ import { randomUUID, createHash } from 'node:crypto';
 import { uuid, isType, type AssetType, type Attachment, type Form } from './model.js';
 import {officeUploadAllowed,officeExtensions} from './office.js';
 
-const MiB=1024*1024;
+import {isUtf8} from 'node:buffer';
+import {validLargeJson} from './json-file.js';
+import {maxFileBytes,smallFileBytes} from './file-limits.js';
 type Upload={name:string;bytes:Buffer};
 export interface AttachmentStorage{
+ stream?(file:Attachment):Promise<import('node:stream').Readable>;
  read(file:Attachment):Promise<Buffer>;
  write(file:Attachment,upload:Upload):Promise<void>;
  remove(file:Attachment):Promise<void>;
@@ -17,9 +20,22 @@ export async function parseAssetForm(req:FastifyRequest):Promise<{form:Form;uplo
   if(!req.isMultipart()) return {form:(req.body??{}) as Form};
   const form:Form=Object.create(null);
   let upload:Upload|undefined;
-  for await(const part of req.parts({limits:{fileSize:5*MiB,files:1,fields:36,fieldSize:192*1024,parts:37}})){
+  for await(const part of req.parts({limits:{fileSize:maxFileBytes,files:1,fields:36,fieldSize:192*1024,parts:37}})){
     if(part.type==='file') {
-      const bytes=await part.toBuffer();
+      // Avoid concatenating a second full copy. Chunked bodies grow on demand.
+      const length=Number(req.headers['content-length']);
+      let buffer=Buffer.allocUnsafe(Math.min(length||65536,maxFileBytes)),size=0;
+      for await(const chunk of part.file){
+        const next=size+chunk.length;
+        if(next>maxFileBytes)throw Object.assign(new Error('File too large'),{statusCode:413});
+        if(next>buffer.length){
+          const grown=Buffer.allocUnsafe(Math.min(Math.max(next,buffer.length*2),maxFileBytes));
+          buffer.copy(grown,0,0,size);buffer=grown;
+        }
+        chunk.copy(buffer,size);size=next;
+      }
+      if(part.file.truncated)throw Object.assign(new Error('File too large'),{statusCode:413});
+      const bytes=buffer.subarray(0,size);
       if(part.filename) upload={name:part.filename.replace(/^.*[\\/]/,'').replace(/[\x00-\x1f\x7f]/g,'_').slice(0,150),bytes};
     } else if(typeof part.value==='string' && !part.valueTruncated && !Object.hasOwn(form,part.fieldname)) form[part.fieldname]=part.value;
     else throw Object.assign(new Error('Invalid or duplicate form field'),{statusCode:400});
@@ -29,7 +45,7 @@ export async function parseAssetForm(req:FastifyRequest):Promise<{form:Form;uplo
 
 export function attachmentFor(type:AssetType,upload:Upload){
   const {name,bytes}=upload;
-  if(!bytes.length || !name || bytes.length>5*MiB) return null;
+  if(!bytes.length || !name || bytes.length>maxFileBytes) return null;
   const meta=()=>({id:randomUUID(),name,size:bytes.length});
   if(officeUploadAllowed(name,bytes))return meta();
   if(/\.pdf$/i.test(name)&&bytes.subarray(0,5).toString()==='%PDF-')return meta();
@@ -39,7 +55,10 @@ export function attachmentFor(type:AssetType,upload:Upload){
   const webp=bytes.subarray(0,4).toString()==='RIFF'&&bytes.subarray(8,12).toString()==='WEBP';
   if(((/\.png$/i.test(name)&&png)||(/\.jpe?g$/i.test(name)&&jpeg)||(/\.webp$/i.test(name)&&webp))) return meta();
   if(/\.(md|txt|json)$/i.test(name)){
-    try {const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);if(text.includes('\0')) return null;if(/\.json$/i.test(name)) JSON.parse(text);}
+    try {if(!isUtf8(bytes)||bytes.includes(0))return null;if(/\.json$/i.test(name)){
+      if(bytes.length<=smallFileBytes)JSON.parse(new TextDecoder().decode(bytes));
+      else if(!validLargeJson(bytes))return null;
+    }}
     catch {return null;}
     return {id:randomUUID(),name,size:bytes.length};
   }
@@ -68,4 +87,4 @@ export function attachmentResponse(reply:FastifyReply,file:Attachment){
  const name=encodeURIComponent(Buffer.from(file.name).toString('utf8')).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());
  return reply.header('content-disposition',`attachment; filename="asset-file"; filename*=UTF-8''${name}`).type('application/octet-stream');
 }
-export const diskAttachments=(dir:string):AttachmentStorage=>({read:async file=>{const handle=await open(join(dir,file.id),'r');try{const info=await handle.stat();if(!info.isFile()||info.size>5*MiB)throw Error('Invalid attachment');return await handle.readFile();}finally{await handle.close();}},write:(file,upload)=>persistFile(dir,file,upload),remove:file=>removeFile(dir,file),download:(reply,file,missing)=>sendFile(reply,dir,file,missing)});
+export const diskAttachments=(dir:string):AttachmentStorage=>({stream:async file=>(await open(join(dir,file.id),'r')).createReadStream(),read:async file=>{const handle=await open(join(dir,file.id),'r');try{const info=await handle.stat();if(!info.isFile()||info.size>maxFileBytes)throw Error('Invalid attachment');return await handle.readFile();}finally{await handle.close();}},write:(file,upload)=>persistFile(dir,file,upload),remove:file=>removeFile(dir,file),download:(reply,file,missing)=>sendFile(reply,dir,file,missing)});

@@ -1,3 +1,4 @@
+import {reserveTransfer,smallFileBytes} from './file-limits.js';
 import {hydrateMany,normalizeRefs} from '../knowledge/store.js';
 import {resolveMaterials} from './materials.js';
 import {renderedText} from './rich-content.js';
@@ -40,7 +41,7 @@ export function imageType(file:Attachment){
 }
 export async function sendImage(reply:FastifyReply,storage:AttachmentStorage,file?:Attachment){
  if(!file||!imageType(file))return reply.code(404).send();
- return reply.type(imageType(file)).send(await storage.read(file));
+ return reply.type(imageType(file)).send(storage.stream&&file.size>smallFileBytes?await storage.stream(file):await storage.read(file));
 }
 // Only authenticated records supply object keys and file names, never submitted JSON.
 async function knownFiles(db:Db,owner:string,id:string,type:AssetType,ids:string[],current?:Asset){
@@ -143,6 +144,7 @@ export function documents(app:FastifyInstance,db:Db,storage:AttachmentStorage|un
   if(!actor)return p.code(403).send();
   if((action==='upload')!==req.isMultipart())return p.code(415).send();
   if(action==='upload'&&slots>=2)return p.code(429).send();
+  const release=reserveTransfer(action==='upload'?Number(req.headers['content-length']):0);
   if(action==='upload')slots++;
   try{
    const {form,upload}=await parseAssetForm(req);
@@ -189,7 +191,7 @@ export function documents(app:FastifyInstance,db:Db,storage:AttachmentStorage|un
    };
    const saved=await (db.serialized?db.serialized(id,write):write(db));
    return saved??p.code(409).send();
-  }finally{if(action==='upload')slots--;}
+  }finally{release();if(action==='upload')slots--;}
  });
  app.get('/workspace/media/:id/:fileId',async(req,p)=>{
   const {actor}=await context(req),{id,fileId}=req.params as Record<string,string>;

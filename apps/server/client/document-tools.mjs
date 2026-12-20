@@ -65,7 +65,9 @@ export function mountTools({editor,toolbar,form,button,state,isPlain,setClean}){
    if(saved.has(file.id)){
     const preview=document.createElement('a');preview.href='/workspace/'+docId+'/files/'+file.id+'/view';preview.target='_blank';preview.rel='noopener';preview.textContent='预览';row.append(preview);
     const download=document.createElement('a');download.href='/workspace/'+docId+'/files/'+file.id;download.textContent='下载';row.append(download);
-    if(!form.hasAttribute('data-deleted')){
+    if(file.size>5*1024*1024){
+     const hint=document.createElement('small');hint.textContent='超过 5 MiB，不解析全文';row.append(hint);
+    }else if(!form.hasAttribute('data-deleted')){
      const parsed=indexed.get(file.id);
      const info=document.createElement('small');info.dataset.indexStatus='';info.setAttribute('role','status');
      info.textContent=parsed||'未解析';
@@ -81,29 +83,52 @@ export function mountTools({editor,toolbar,form,button,state,isPlain,setClean}){
   });
   updateCount();
  };
- let busy=0,queue=Promise.resolve(),failed=false,queuedSubmit=false;
- const enqueue=(items,inline=false)=>{
-  if(!items.length)return;
-  const access=el.attachmentAccess.value;
-  failed=false;
+ let busy=0,queue=Promise.resolve(),queuedSubmit=false;
+ const failures=document.createElement('div'),meter=document.createElement('progress');
+ meter.max=100;meter.hidden=true;meter.setAttribute('aria-label','上传进度');
+ function upload(data,name){
+  return new Promise((resolve,reject)=>{
+   const xhr=new XMLHttpRequest();
+   xhr.open('POST','/workspace/upload');
+   xhr.responseType='json';xhr.timeout=600000;
+   xhr.upload.onprogress=e=>{
+    if(!e.lengthComputable)return;
+    meter.value=Math.floor(e.loaded/e.total*100);
+    status.textContent=meter.value===100?'正在保存 '+name:'正在上传 '+name+' · '+meter.value+'%';
+   };
+   xhr.onerror=xhr.ontimeout=xhr.onabort=()=>reject(Error('网络中断或超时，请重试。'));
+   xhr.onload=()=>{
+    if(xhr.status===200&&xhr.response?.id)return resolve(xhr.response);
+    reject(Error(({413:'单个文件不能超过 100 MiB。',429:'当前上传繁忙，请稍后重试。',403:'请确认登录状态后重试。'})[xhr.status]||'上传失败，请检查文件格式后重试。'));
+   };
+   xhr.send(data);
+  });
+ }
+ const enqueue=(items,inline=false,access=el.attachmentAccess.value)=>{
   for(const f of items){
    busy++;
    queue=queue.then(async()=>{
-    if(list.length>=10||f.size>5242880||!f.size)throw Error('最多 10 个文件，每个不超过 5 MiB，不能上传空文件。');
+    if(list.length>=10||f.size>100*1024*1024||!f.size)throw Error('最多 10 个文件，每个不超过 100 MiB，不能上传空文件。');
     const data=new FormData();
     for(const key of ['csrf','docId','type','version','topic'])data.append(key,el[key]?.value||'');
     data.append('attachment',f,f.name);
+    meter.hidden=false;meter.value=0;
     status.textContent='正在上传 '+f.name+'…';
-    const res=await fetch('/workspace/upload',{method:'POST',body:data});
-    if(!res.ok)throw Error(res.status===429?'当前上传次数较多，请稍后再试。':'上传失败，请检查格式、大小和登录状态。');
-    const meta=await res.json();meta.access=access;
+    const meta=await upload(data,f.name);meta.access=access;
     list.push(meta);draw();changed();
-    if(!failed)status.textContent='已上传 '+list.length+' / 10 · 保存后附加到资产';
+    status.textContent='已上传 '+list.length+' / 10 · 保存后附加到资产';
     if(inline)insert(meta);
-   }).catch(e=>{failed=true;state.textContent='有附件未上传';status.textContent=e.message||'上传失败，请重试';}).finally(()=>{busy--;});
+   }).catch(e=>{
+    state.textContent='有附件未上传';status.textContent='';
+    const row=document.createElement('div');row.className='upload-error';row.setAttribute('role','alert');
+    const msg=document.createElement('span');msg.textContent=f.name+' · '+e.message;row.append(msg);
+    if(f.size&&f.size<=100*1024*1024)row.append(button('重试上传 '+f.name,'重试',()=>{row.remove();enqueue([f],inline,access);}));
+    row.append(button('忽略 '+f.name,'忽略',()=>{row.remove();if(!failures.childElementCount)state.textContent='已忽略失败的附件';}));
+    failures.append(row);
+   }).finally(()=>{busy--;meter.hidden=true;});
   }
  };
- section.replaceChildren(controls,status);
+ section.replaceChildren(controls,status,meter,failures);
  if(el.attachment){
   const picker=el.attachment;picker.hidden=true;
   picker.onchange=()=>{enqueue(Array.from(picker.files));picker.value='';};
@@ -177,13 +202,13 @@ export function mountTools({editor,toolbar,form,button,state,isPlain,setClean}){
    queuedSubmit=true;
    Promise.all([writing,queue]).then(()=>{
     queuedSubmit=false;
-    if(!failed)form.requestSubmit(e.submitter);
+    if(!failures.childElementCount)form.requestSubmit(e.submitter);
    });
    return;
   }
-  if(failed){
+  if(failures.childElementCount){
    e.preventDefault();window.__documentSubmitting=false;
-   if(confirm('部分文件上传失败。忽略失败的文件并继续？')){failed=false;form.requestSubmit(e.submitter);}
+   if(confirm('部分文件上传失败。忽略失败的文件并继续？')){failures.replaceChildren();form.requestSubmit(e.submitter);}
    return;
   }
   submitting=true;
