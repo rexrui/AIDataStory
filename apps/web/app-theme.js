@@ -19,7 +19,7 @@
  }
  restore();
  document.addEventListener('DOMContentLoaded',()=>{
-  const target=document.querySelector('.header .identity, .site-header .header-note');if(!target)return;
+  const target=document.querySelector('.header .identity');if(!target)return;
   const group=document.createElement('div');group.className='theme-switch';group.setAttribute('role','group');group.setAttribute('aria-label','外观主题');
   for(const [theme,name] of [['light','亮色'],['dark','暗色']]){
    const b=document.createElement('button');b.type='button';b.textContent=name;b.dataset.themeChoice=theme;b.title='切换为'+name;
