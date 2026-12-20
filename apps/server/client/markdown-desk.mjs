@@ -27,7 +27,7 @@ function safeLink(href){
  }catch{return false;}
 }
 function rendererFor(){
-const md=new MarkdownIt({html:false});
+const md=new MarkdownIt({html:false,breaks:true});
 md.validateLink=href=>safeLink(href)||/^#image-[a-f\d-]+$/i.test(href);
 md.renderer.rules.link_open=(tokens,i,options,env,renderer)=>{
  const token=tokens[i];

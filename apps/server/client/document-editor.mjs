@@ -1,5 +1,6 @@
 import {mountMarkdown,referencePath} from './markdown-desk.mjs';
 import {documentImage,mountTools} from './document-tools.mjs';
+import {formatLines,selectionTools} from './line-format.mjs';
 import {Editor} from '@tiptap/core';
 import {Plugin} from '@tiptap/pm/state';
 import {AddMarkStep,RemoveMarkStep} from '@tiptap/pm/transform';
@@ -9,7 +10,7 @@ import Placeholder from '@tiptap/extension-placeholder';
 
 const form=document.querySelector('#studio-edit');
 const escape=s=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const plainHTML=s=>'<p>'+escape(s).replace(/\n/g,'<br>')+'</p>';
+const plainHTML=s=>'<p>'+escape(s).replace(/\r\n?|\n/g,'</p><p>')+'</p>';
 const button=(label,text,fn)=>{const b=document.createElement('button');b.type='button';b.setAttribute('aria-label',label);b.title=label;b.textContent=text;b.addEventListener('mousedown',e=>e.preventDefault());b.addEventListener('click',fn);return b;};
 let editor,source,htmlInput,plainMode=false,internal=false,dirty=false;
 const note=form?.hasAttribute('data-note');
@@ -99,7 +100,8 @@ if(root&&form){
  htmlInput=document.createElement('input');htmlInput.type='hidden';htmlInput.name='bodyHtml';form.append(htmlInput);
  const heading=document.createElement('select');heading.setAttribute('aria-label','段落样式');
  for(const [value,text]of [['0','正文'],['1','标题 1'],['2','标题 2'],['3','标题 3']])heading.add(new Option(text,value));
- heading.addEventListener('change',()=>{const level=Number(heading.value);if(level)editor.chain().focus().setHeading({level}).run();else editor.chain().focus().setParagraph().run();});toolbar.append(heading);
+ heading.title='应用到选中的行或光标所在行';
+ heading.addEventListener('change',()=>{formatLines(editor,Number(heading.value));update();});toolbar.append(heading);
  const controls=[];
  const add=(name,glyph,command,active)=>{const b=button(name,glyph,()=>command(editor.chain().focus()).run());if(active)controls.push([b,active]);toolbar.append(b);return b;};
  const separator=()=>{const s=document.createElement('span');s.className='rich-separator';s.setAttribute('aria-hidden','true');toolbar.append(s);};
@@ -191,6 +193,7 @@ if(root&&form){
  const update=()=>{heading.value=String([1,2,3].find(level=>editor.isActive('heading',{level}))||0);for(const [b,active]of controls)b.setAttribute('aria-pressed',String(editor.isActive(active)));tableTools.hidden=!editor.isActive('table');};
  editor=new Editor({element:canvas,injectCSS:false,extensions:[...(note?[]:[documentImage(form)]),StarterKit.configure({heading:{levels:[1,2,3]},link:{openOnClick:false}}),TableKit.configure({table:{resizable:false}}),Placeholder.configure({placeholder:note?'输入 / 插入内容，输入 [[ 引用文档或资产…':'写下资产的用法、场景或步骤，输入 / 插入内容…'})],content:initial||plainHTML(source.value),editorProps:{attributes:{id:'document-editor',role:'textbox','aria-label':label,'aria-multiline':'true',class:'document-prose'},handleKeyDown:(_view,e)=>slashKey(e)},onUpdate:()=>{sync();update();suggest();},onSelectionUpdate:()=>{update();if(!slash.hidden)suggest();},onBlur:()=>setTimeout(hideSlash,180)});
  editor.registerPlugin(new Plugin({filterTransaction:protectsReferences}));
+ selectionTools(editor,toolbar,button);
  editor.on('update',scheduleOutline);
  {
   const pick=trigger=>{

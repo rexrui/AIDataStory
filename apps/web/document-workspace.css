@@ -301,3 +301,21 @@ body:has(.studio-editor.is-focused)>.header{display:none}
 #main .revision-list summary{line-height:1.8}
 #main .revision-list h1{font-size:clamp(24px,3vw,32px);margin:12px 0 0}
 #main .doc-recover{overflow-wrap:anywhere}
+/* Keep format controls close to the selection without changing line measure. */
+#main .withdraw-only summary{color:var(--doc-accent)}
+.line-tools:not([hidden]){display:flex;align-items:center;gap:2px;position:fixed;z-index:60;max-width:calc(100vw - 12px);overflow:auto;padding:4px;background:var(--doc-paper);border:1px solid var(--doc-line);border-radius:10px;box-shadow:0 3px 8px #162d2714,0 10px 30px #162d2724}
+.line-tools button{display:grid;place-items:center;flex:none;min-width:34px;height:34px;padding:0 7px;font-family:inherit;font-size:13px;font-weight:600;background:transparent;color:var(--doc-ink);border:0;border-radius:6px;cursor:pointer}
+.line-tools svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.line-tools button:is(:hover,:focus-visible,[aria-pressed=true]){background:var(--doc-soft);color:var(--doc-accent)}
+.line-tools button:nth-child(4){margin-left:5px}
+#main .doc-compose .rich-toolbar{background:var(--doc-paper);border-radius:9px;box-shadow:0 2px 5px #122d2310;padding:5px;scrollbar-width:thin}
+#main .doc-compose .rich-toolbar select{font-weight:600;background:var(--doc-soft)!important;color:var(--doc-accent)!important}
+#main .doc-compose .rich-editor-canvas:focus-within{padding-left:2px;margin-left:0;box-shadow:none}
+#main .rich-editor-canvas .tiptap{caret-color:var(--doc-accent);line-height:1.8}
+#main .tiptap :is(h1,h2,h3){line-height:1.42;letter-spacing:-.015em;margin:1.25em 0 .42em;scroll-margin-top:155px}
+#main .tiptap h1{font-size:1.65em}
+#main .tiptap h3{font-size:1.13em}
+#main .tiptap p{margin:.5em 0;scroll-margin-top:155px}
+#main .tiptap ::selection{background:color-mix(in srgb,var(--doc-accent) 24%,transparent)}
+#main .rich-footer{font-size:12px;align-items:baseline;flex-wrap:wrap}
+@media(max-width:650px){#main .doc-compose .rich-toolbar :is(button,select){min-height:36px!important}#main .rich-editor-canvas{padding-top:14px}}
