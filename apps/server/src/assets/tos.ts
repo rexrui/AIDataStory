@@ -8,7 +8,7 @@ export async function configuredTos(env:NodeJS.ProcessEnv):Promise<AttachmentSto
  if(!bucket||!region||!endpoint||!accessKeyId||!accessKeySecret)throw Error('TOS attachment storage is incompletely configured.');
  if(!/^[a-z0-9][a-z0-9.-]+\.volces\.com$/.test(endpoint))throw Error('Use a Volcengine TOS endpoint hostname.');
  const {TosClient,ACLType}=await import('@volcengine/tos-sdk');
- const client=new TosClient({region,endpoint,accessKeyId,accessKeySecret,stsToken,secure:true,requestTimeout:120000,connectionTimeout:3000});
+ const client=new TosClient({region,endpoint,accessKeyId,accessKeySecret,stsToken,secure:true,requestTimeout:1800000,maxRetryCount:0,connectionTimeout:3000});
  const key=(file:Parameters<AttachmentStorage['write']>[0])=>{
   if(!file.objectKey)return 'attachments/'+file.id;
   if(!/^assets\/[\w-]+\/(prompt|skill|tool|agent|ai_app)\/[\da-f-]{36}\/[\da-f-]{36}\/file\.[a-z0-9]+$/.test(file.objectKey))throw Error('Invalid attachment object key');
@@ -32,7 +32,17 @@ export async function configuredTos(env:NodeJS.ProcessEnv):Promise<AttachmentSto
    if(size!==file.size)throw Error('Incomplete attachment');
    return bytes;
   },
-  async write(file,upload){await client.putObject({bucket,key:key(file),body:upload.bytes,acl:ACLType.ACLPrivate,contentType:'application/octet-stream'});},
+  async write(file,upload,progress){
+   const {bytes}=upload;
+   function* chunks(){
+    for(let i=0;i<bytes.length;i+=65536){
+     yield bytes.subarray(i,i+65536);
+     progress?.(Math.min(1,(i+65536)/bytes.length));
+    }
+   }
+   await client.putObject({bucket,key:key(file),body:progress?Readable.from(chunks(),{objectMode:false}):bytes,
+    contentLength:bytes.length,acl:ACLType.ACLPrivate,contentType:'application/octet-stream'});
+  },
   async remove(file){try{await client.deleteObject({bucket,key:key(file)});}catch{process.stderr.write('An uncommitted attachment could not be cleaned up.\n');}},
   async download(reply,file,onMissing=()=>reply.code(404).send()){
    try{

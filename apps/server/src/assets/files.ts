@@ -12,7 +12,7 @@ type Upload={name:string;bytes:Buffer};
 export interface AttachmentStorage{
  stream?(file:Attachment):Promise<import('node:stream').Readable>;
  read(file:Attachment):Promise<Buffer>;
- write(file:Attachment,upload:Upload):Promise<void>;
+ write(file:Attachment,upload:Upload,progress?:(fraction:number)=>void):Promise<void>;
  remove(file:Attachment):Promise<void>;
  download(reply:FastifyReply,file:Attachment,onMissing?:()=>FastifyReply):Promise<FastifyReply>;
 }

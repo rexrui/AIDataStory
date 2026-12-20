@@ -11,5 +11,5 @@ location ~ "^/workspace/(?:upload|new|[a-f0-9-]{36})$" {
     proxy_set_header Authorization $ads_bearer_authorization;
     proxy_set_header Connection "";
     proxy_connect_timeout 3s;
-    proxy_read_timeout 150s;
+    proxy_read_timeout 1800s;
 }

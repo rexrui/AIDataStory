@@ -36,7 +36,14 @@ try{
  await choose(6*1024*1024);
  await page.getByRole('button',{name:'重试上传 demo.pdf'}).click();
  await page.getByText(/已上传 1/).waitFor();
+ const accepted=page.waitForResponse(r=>r.url().endsWith('/workspace/upload'));
+ const poll=page.waitForRequest(r=>r.url().startsWith(origin+'/workspace/upload/'));
  await choose(max);
+ const job=await accepted;
+ assert.equal(job.status(),202);
+ const statusURL=(await poll).url();
+ const guest=await browser.newPage();
+ assert.equal((await guest.request.get(statusURL)).status(),404);
  await page.getByText(/已上传 2/).waitFor();
  const params=await page.locator('#studio-edit').evaluate(f=>Object.fromEntries(['csrf','docId','version','type','topic'].map(k=>[k,f.elements[k]?.value||''])));
  const buffer=Buffer.alloc(max+1);buffer.write('%PDF-');
@@ -51,7 +58,6 @@ try{
   const res=await page.request.get(origin+path+suffix);
   assert.equal(res.status(),200);assert.equal((await res.body()).length,max);
  }
- const guest=await browser.newPage();
  assert.notEqual((await guest.request.get(origin+path+'/preview',{maxRedirects:0})).status(),200);
  console.log('Upload retry, 100 MiB, 100 MiB+1, save, private preview and download passed');
 }finally{await browser.close();await app.close();await db.close();await rm(dir,{recursive:true,force:true});}

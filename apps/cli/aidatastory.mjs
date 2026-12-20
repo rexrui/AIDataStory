@@ -120,7 +120,7 @@ async function main(){
   if(v.mine)url.searchParams.set('scope','mine');
   const init=body?{...opts,method:'POST',headers:{...opts.headers,'content-type':'application/json'},body:JSON.stringify(body)}:opts;
   const writing=body&&!preview;
-  let r;try{r=await fetch(url,{...init,signal:AbortSignal.timeout(binary?600000:15000)});}catch{fail(5,writing?'无法确认写入结果，请查询后再决定是否重试。':'无法连接资产服务。');}
+  let r;try{r=await fetch(url,{...init,signal:AbortSignal.timeout(binary?1800000:15000)});}catch{fail(5,writing?'无法确认写入结果，请查询后再决定是否重试。':'无法连接资产服务。');}
   if(!r.ok){
    const code=({400:2,401:3,403:3,404:4,409:7,413:2,422:2})[r.status]??5;
    const result=await r.json().catch(()=>null);

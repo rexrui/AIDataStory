@@ -86,10 +86,27 @@ export function mountTools({editor,toolbar,form,button,state,isPlain,setClean}){
  let busy=0,queue=Promise.resolve(),queuedSubmit=false;
  const failures=document.createElement('div'),meter=document.createElement('progress');
  meter.max=100;meter.hidden=true;meter.setAttribute('aria-label','上传进度');
+ window.addEventListener('beforeunload',e=>{if(busy){e.preventDefault();e.returnValue='';}});
+ async function waitForCloud(ticket,name){
+  let misses=0;
+  for(;;){
+   status.textContent='正在保存到云端 · '+name+' · '+meter.value+'% · 请勿关闭页面';
+   await new Promise(resolve=>setTimeout(resolve,misses?4000:2000));
+   let res;
+   try{res=await fetch('/workspace/upload/'+encodeURIComponent(ticket),{cache:'no-store',signal:AbortSignal.timeout(15000)});}
+   catch{if(++misses<=5)continue;throw Error('云端连接中断，请检查网络后重试。');}
+   if(!res.ok)throw Error('云端保存失败或会话已过期，请重试。');
+   const data=await res.json();misses=0;
+   if(res.status===200&&data.id)return data;
+   if(res.status!==202)throw Error('上传状态异常，请重试。');
+   meter.value=data.percent;
+  }
+ }
  function upload(data,name){
   return new Promise((resolve,reject)=>{
    const xhr=new XMLHttpRequest();
    xhr.open('POST','/workspace/upload');
+   xhr.setRequestHeader('Prefer','respond-async');
    xhr.responseType='json';xhr.timeout=600000;
    xhr.upload.onprogress=e=>{
     if(!e.lengthComputable)return;
@@ -98,6 +115,7 @@ export function mountTools({editor,toolbar,form,button,state,isPlain,setClean}){
    };
    xhr.onerror=xhr.ontimeout=xhr.onabort=()=>reject(Error('网络中断或超时，请重试。'));
    xhr.onload=()=>{
+    if(xhr.status===202&&xhr.response?.ticket){meter.value=0;return resolve(waitForCloud(xhr.response.ticket,name));}
     if(xhr.status===200&&xhr.response?.id)return resolve(xhr.response);
     reject(Error(({413:'单个文件不能超过 100 MiB。',429:'当前上传繁忙，请稍后重试。',403:'请确认登录状态后重试。'})[xhr.status]||'上传失败，请检查文件格式后重试。'));
    };
@@ -158,7 +176,7 @@ export function mountTools({editor,toolbar,form,button,state,isPlain,setClean}){
  const tell=message=>{state.textContent=message;state.dataset.dirty='true';};
  async function snapshot(){
   if(submitting||conflict||form.hasAttribute('data-deleted')||form.hasAttribute('data-pending'))return;
-  if(busy||writing){timer=setTimeout(snapshot,500);return;}
+  if(writing){timer=setTimeout(snapshot,500);return;}
   const current=epoch;
   const data=new FormData(form);data.delete('attachment');
   tell('正在保存恢复稿…');
