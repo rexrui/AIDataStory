@@ -1,9 +1,10 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#050a0e">
+  <meta name="theme-color" content="#f5f8fa">
+  <!-- appearance -->
   <meta name="description" content="AIDataStory · AI数生故事。记录、管理与分享 Prompt、Skill、Tool、Agent 与 AI App，让人和 AI 都能使用你积累的 AI 资产。">
   <meta property="og:title" content="AIDataStory · 让 AI 资产持续生长">
   <meta property="og:description" content="从 Prompt 到 AI App，记录、分享并复用属于你的 AI 资产。">
@@ -286,6 +287,31 @@
       .hero-copy[data-reveal] { transform: translateY(-46%); }
     }
     @media (prefers-reduced-motion: reduce) and (max-width: 900px) { .hero-copy[data-reveal] { transform: none; } }
+    .site-header .header-note{display:none}
+    .theme-switch{display:flex;flex-shrink:0;padding:3px;background:var(--bg-soft);border:1px solid var(--line);border-radius:9px}
+    .theme-switch button{border:0;font:550 12px var(--body);color:var(--subtle);background:none;padding:8px 11px;border-radius:6px;cursor:pointer}
+    .theme-switch [aria-pressed=true]{color:#102022;background:#edc7b2}
+    :root[data-theme=light]{color-scheme:light;--bg:#f5f8fa;--bg-soft:#fff;--ink:#162f3e;--subtle:#415e71;--muted:#506b79;--line:#cddde4;--blue:#125c86;--cyan:#087261;--warm:#a85016}
+    [data-theme=light] .site-header{background:linear-gradient(#f5f8fafc,#f5f8fa00)}
+    [data-theme=light] .scene canvas{mix-blend-mode:normal}
+    [data-theme=light] .scene::after{background:linear-gradient(90deg,#f5f8fa 1%,#f5f8facc 29%,transparent 63%)}
+    [data-theme=light] .brand-mark::before,[data-theme=light] .brand-mark::after{background:var(--cyan)}
+    [data-theme=light] :is(.main-nav a,.hero-description,.eyebrow,.hero-caption,.scroll-cue,.page-rail button,.section-foot,.section-count,.asset-tab,.asset-tab .tab-number,.asset-tab .tab-desc,.asset-card p,.asset-card-top,.asset-card-footer span,.asset-example-note,.flow-point span,.network-node span,.network-core small,.flow-status){color:var(--subtle)}
+    [data-theme=light] :is(.main-nav a.is-current,.main-nav a:hover,.text-action,.asset-tab[aria-selected=true],.asset-card-top strong,.asset-card-label,.network-core .core-spark,.flow-point b,.page-rail button.is-active){color:var(--cyan)}
+    [data-theme=light] .hero-subtitle{color:var(--ink)}
+    [data-theme=light] .gradient-ink{background:linear-gradient(100deg,#18618b,#067565);background-clip:text;color:transparent}
+    [data-theme=light] :is(.button-primary,.theme-switch [aria-pressed=true]){background:#126959;color:white;box-shadow:0 3px 9px #0b493d18}
+    [data-theme=light] .button-primary:hover{background:#0b5046}
+    [data-theme=light] .page-rail button.is-active::after{background:var(--cyan);box-shadow:none}
+    [data-theme=light] :is(.assets-screen,.flow-screen){background:radial-gradient(ellipse at 75% 48%,#dceef5,transparent 55%),var(--bg)}
+    [data-theme=light] :is(.asset-card,.network-core,.network-node){color:var(--ink);background:#ffffffed;border-color:var(--line);box-shadow:0 22px 55px #20435b12}
+    [data-theme=light] .network-lines path{stroke:#6399ab}
+    [data-theme=light] .asset-tab[aria-selected=true]{background:#e4f1ef}
+    @media(max-width:635px){
+     .site-header .main-nav{display:none}
+     .theme-switch{margin-left:auto}
+     [data-theme=light] .scene::after{background:linear-gradient(0deg,#f5f8fa 15%,#f5f8fae0 43%,transparent 82%)}
+    }
   </style>
 </head>
 <body>

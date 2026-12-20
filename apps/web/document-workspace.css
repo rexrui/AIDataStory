@@ -1,5 +1,5 @@
 /* Document workspace: quiet paper, compact chrome, readable content. */
-:root{--doc-paper:#fff;--doc-bg:#f6f7f5;--doc-ink:#252c2a;--doc-muted:#626c67;--doc-line:#dfe5df;--doc-soft:#edf1ed;--doc-accent:#34634f;--doc-code:#f0f3ee;--doc-shadow:0 6px 32px #24382b06}
+:root{--doc-paper:var(--ui-panel,#fff);--doc-bg:var(--ui-bg,#f5f8fa);--doc-ink:var(--ui-text,#162f3e);--doc-muted:var(--ui-muted,#506478);--doc-line:var(--ui-line,#dce5eb);--doc-soft:var(--ui-soft,#e6f2f0);--doc-accent:var(--ui-accent,#126959);--doc-code:#f1f6f9;--doc-shadow:0 6px 28px #16304708}
 :root[data-theme=dark]{--doc-paper:#191e20;--doc-bg:#121719;--doc-ink:#efeee8;--doc-muted:#b6c2bd;--doc-line:#3b4848;--doc-soft:#252e30;--doc-accent:#edc7b2;--doc-code:#111719;--doc-shadow:0 6px 32px #00000014}
 .document-reader [hidden],.rich-editor-shell [hidden],.document-edit-field [hidden],.attachment-viewer [hidden]{display:none!important}
 .document-reader,.document-edit-field,.attachment-viewer{color:var(--doc-ink);font-family:Inter,-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
@@ -158,7 +158,7 @@ body:has(.studio-editor.is-focused)>.header{display:none}
 @media(max-width:480px){.workbench:has(.document-reader),.detail-view:has(.document-reader){padding:18px 14px 40px}.document-title{margin-bottom:24px;padding-bottom:22px}.document-reader .document-title h1{font-size:27px}.document-summary{font-size:14px}.document-byline{gap:12px;font-size:11px}.document-paper{padding:20px 17px;border-radius:9px}.document-prose{font-size:14px}.document-prose h2{font-size:19px}.document-section{margin-bottom:28px}.document-file-card{gap:10px;padding:13px}.document-file-actions{width:100%;padding-left:0}.document-reading-top{font-size:11px}.attachment-viewer{padding:15px 12px 36px}.attachment-viewer-head{gap:10px}.attachment-viewer-tools{gap:5px}.attachment-pages{padding:14px 0}}
 @media(prefers-reduced-motion:no-preference){.document-reader a,.rich-toolbar button,.document-file-actions a{transition:background .15s,color .15s,border-color .15s}}
 /* Reader and editor share the same measure, ink and cues. */
-:root{--doc-pin:#c36a3b}
+:root{--doc-pin:var(--doc-accent)}
 :root[data-theme=dark]{--doc-pin:#f2a784}
 #main :is(.workbench,.detail-view):has(.document-reader){width:100%;max-width:1152px;padding:20px 32px 76px;margin:auto}
 #main .asset-reading:has(.document-reader){max-width:none;border:0!important;padding:0!important;background:transparent!important;box-shadow:none}
@@ -324,3 +324,18 @@ body:has(.studio-editor.is-focused)>.header{display:none}
 #main .tiptap ::selection{background:color-mix(in srgb,var(--doc-accent) 24%,transparent)}
 #main .rich-footer{font-size:12px;align-items:baseline;flex-wrap:wrap}
 @media(max-width:650px){#main .doc-compose .rich-toolbar :is(button,select){min-height:36px!important}#main .rich-editor-canvas{padding-top:14px}}
+
+/* The document stays white on the cool workspace; controls use the same ink as the library. */
+html[data-theme=light] #main .doc-compose :is(.document-paper,.doc-inspector){box-shadow:var(--doc-shadow);border-radius:14px}
+html[data-theme=light] #main .doc-compose .rich-toolbar{background:#f8fafc;box-shadow:none}
+html[data-theme=light] #main .doc-compose:has(.tiptap:focus) .rich-toolbar{border-color:#9dc9c1}
+html[data-theme=light] #main .doc-lead :is(#field-title,#field-summary)::placeholder{color:#657889;opacity:1}
+html[data-theme=light] #main .doc-inspector :is(select,input){border-color:#c5d3de!important}
+html[data-theme=light] #main .doc-types a[aria-current]{background:var(--doc-soft)!important;color:var(--doc-accent)!important;box-shadow:none;border-color:transparent}
+html[data-theme=light] #main .doc-command .studio-mark{color:var(--doc-accent)!important;background:var(--doc-soft)!important;border:0}
+@media(min-width:900px){
+ #main .doc-compose .rich-toolbar{gap:1px;flex-wrap:wrap}
+ html[data-theme=light] #main .studio-editor{--bar:58px}
+ html[data-theme=light] #main .doc-compose .document-paper{padding:32px clamp(24px,3vw,44px)}
+ html[data-theme=light] #main .doc-inspector{gap:16px;padding:22px}
+}
