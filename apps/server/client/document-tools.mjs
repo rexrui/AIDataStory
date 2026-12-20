@@ -102,7 +102,26 @@ export function mountTools({editor,toolbar,form,button,state,isPlain,setClean}){
    meter.value=data.percent;
   }
  }
- function upload(data,name){
+ async function upload(data,file){
+  if(file.size<=5*1024*1024){
+   data.set('attachment',file,file.name);
+   return sendPart(data,file,0,file.size);
+  }
+  const step=4*1024*1024;
+  data.set('sliceTotal',String(file.size));
+  for(let i=0;i<file.size;i+=step){
+   const chunk=file.slice(i,i+step);
+   data.set('attachment',chunk,file.name);
+   data.set('sliceOffset',String(i));
+   const result=await sendPart(data,file,i,chunk.size);
+   if(result.id&&i+chunk.size===file.size)return result;
+   if(!result.part||result.next!==i+chunk.size)throw Error('分片确认失败，请重试。');
+   data.set('sliceTicket',result.part);
+  }
+  throw Error('未收到文件保存确认，请重试。');
+ }
+ function sendPart(data,file,offset,length){
+  const name=file.name;
   return new Promise((resolve,reject)=>{
    const xhr=new XMLHttpRequest();
    xhr.open('POST','/workspace/upload');
@@ -110,13 +129,13 @@ export function mountTools({editor,toolbar,form,button,state,isPlain,setClean}){
    xhr.responseType='json';xhr.timeout=600000;
    xhr.upload.onprogress=e=>{
     if(!e.lengthComputable)return;
-    meter.value=Math.floor(e.loaded/e.total*100);
+    meter.value=Math.floor((offset+length*e.loaded/e.total)/file.size*100);
     status.textContent=meter.value===100?'正在保存 '+name:'正在上传 '+name+' · '+meter.value+'%';
    };
    xhr.onerror=xhr.ontimeout=xhr.onabort=()=>reject(Error('网络中断或超时，请重试。'));
    xhr.onload=()=>{
     if(xhr.status===202&&xhr.response?.ticket){meter.value=0;return resolve(waitForCloud(xhr.response.ticket,name));}
-    if(xhr.status===200&&xhr.response?.id)return resolve(xhr.response);
+    if(xhr.status===200&&(xhr.response?.id||xhr.response?.part))return resolve(xhr.response);
     reject(Error(({413:'单个文件不能超过 100 MiB。',429:'当前上传繁忙，请稍后重试。',403:'请确认登录状态后重试。'})[xhr.status]||'上传失败，请检查文件格式后重试。'));
    };
    xhr.send(data);
@@ -129,10 +148,9 @@ export function mountTools({editor,toolbar,form,button,state,isPlain,setClean}){
     if(list.length>=10||f.size>100*1024*1024||!f.size)throw Error('最多 10 个文件，每个不超过 100 MiB，不能上传空文件。');
     const data=new FormData();
     for(const key of ['csrf','docId','type','version','topic'])data.append(key,el[key]?.value||'');
-    data.append('attachment',f,f.name);
     meter.hidden=false;meter.value=0;
     status.textContent='正在上传 '+f.name+'…';
-    const meta=await upload(data,f.name);meta.access=access;
+    const meta=await upload(data,f);meta.access=access;
     list.push(meta);draw();changed();
     status.textContent='已上传 '+list.length+' / 10 · 保存后附加到资产';
     if(inline)insert(meta);

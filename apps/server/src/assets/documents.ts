@@ -1,3 +1,4 @@
+import {uploadSlices} from './upload-slices.js';
 import {reserveTransfer,smallFileBytes} from './file-limits.js';
 import {hydrateMany,normalizeRefs} from '../knowledge/store.js';
 import {resolveMaterials} from './materials.js';
@@ -150,13 +151,15 @@ export function documents(app:FastifyInstance,db:Db,storage:AttachmentStorage|un
   if(job.result)return job.result;
   return p.code(202).send({percent:job.percent});
  });
+ const slices=uploadSlices();
+ app.addHook('onClose',async()=>slices.clear());
  let slots=0;
  for(const action of ['upload','snapshot'])app.post('/workspace/'+action,{bodyLimit:768*1024},async(req,p)=>{
   const {actor,csrf}=await context(req);
   if(!actor)return p.code(403).send();
   if((action==='upload')!==req.isMultipart())return p.code(415).send();
   if(action==='upload'&&slots>=2)return p.code(429).send();
-  const release=reserveTransfer(action==='upload'?Number(req.headers['content-length']):0);
+  let release=reserveTransfer(action==='upload'?Number(req.headers['content-length']):0);
   let background=false;
   if(action==='upload')slots++;
   try{
@@ -168,15 +171,22 @@ export function documents(app:FastifyInstance,db:Db,storage:AttachmentStorage|un
    if(!current&&(base|| (await db.query('SELECT id FROM assets WHERE id=$1',[id])).rows.length))return p.code(404).send();
    if(current&&(current.type!==type||current.version!==base))return p.code(409).send();
    if(action==='upload'){
-    const meta=upload&&attachmentFor(type,upload);
-    if(!storage||!upload||!meta)return p.code(400).send();
+    if(!storage||!upload)return p.code(400).send();
     const topic=field(form,'topic');
     if(topic&&!(await readTopics(db)).some(t=>t.id===topic))return p.code(400).send();
+    if(form.sliceTotal!==undefined){
+     const key=JSON.stringify([actor.id,id,type,base,topic,upload.name]);
+     const piece=slices.append(key,field(form,'sliceTicket'),Number(form.sliceTotal),Number(form.sliceOffset),upload.bytes);
+     if(!piece.bytes)return piece;
+     upload.bytes=piece.bytes;release=piece.release;
+    }
+    const meta=attachmentFor(type,upload);
+    if(!meta)return p.code(400).send();
     const file=locateAttachment(meta,topic,type,id,upload.bytes,true);
     const inserted=await db.query(`INSERT INTO document_uploads(id,owner_id,doc_id,kind,metadata)
      SELECT $1,$2,$3,$4,$5 WHERE (SELECT count(*) FROM document_uploads WHERE owner_id=$2 AND touched_at>now()-interval '24 hours')<60 RETURNING id`,[file.id,actor.id,id,type,JSON.stringify(file)]);
     if(!inserted.rows.length)return p.code(429).send();
-    if(upload.bytes.length>smallFileBytes&&req.headers.prefer==='respond-async'){
+    if(upload.bytes.length>smallFileBytes&&(form.sliceTotal!==undefined||req.headers.prefer==='respond-async')){
      const ticket=randomUUID(),job:Job={owner:actor.id,percent:0};
      jobs.set(ticket,job);
      background=true;

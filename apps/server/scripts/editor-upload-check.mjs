@@ -36,11 +36,13 @@ try{
  await choose(6*1024*1024);
  await page.getByRole('button',{name:'重试上传 demo.pdf'}).click();
  await page.getByText(/已上传 1/).waitFor();
- const accepted=page.waitForResponse(r=>r.url().endsWith('/workspace/upload'));
+ let slices=0;
+ page.on('request',r=>{if(r.url().endsWith('/workspace/upload'))slices++;});
+ const accepted=page.waitForResponse(r=>r.url().endsWith('/workspace/upload')&&r.status()===202);
  const poll=page.waitForRequest(r=>r.url().startsWith(origin+'/workspace/upload/'));
  await choose(max);
  const job=await accepted;
- assert.equal(job.status(),202);
+ assert.equal(job.status(),202);assert.equal(slices,25);
  const statusURL=(await poll).url();
  const guest=await browser.newPage();
  assert.equal((await guest.request.get(statusURL)).status(),404);

@@ -26,7 +26,7 @@ ADS_MARKETING_DIR=.data/marketing npm start
 
 访客只读取当前公开版；附件读取复核当前权限。发现、互动治理与 [只读 CLI](../cli/README.md) 已接入。在专用本机数据库上加 `ADS_TEST_HTTP=1 ADS_TEST_PERF=1` 可跑真实 HTTP CLI 和 1,000 条资产负载用例。
 
-编辑器单文件上限 100 MiB（104857600 字节），每资产最多 10 个。浏览器上传超过 5 MiB 的文件时带 Prefer: respond-async，服务端返回 202 与临时 ticket，原账户 GET /workspace/upload/:ticket 查询进度，收到 200 后才能附加文件。等待期间可继续编辑，请勿关闭页面。任务状态仅保存在单实例内存中，完成后保留 30 分钟，服务重启或失败时请重试。较慢的公网存储链路可能需要十多分钟；大 JSON 的嵌套深度上限为 512。大文件与 Office 转换输入共用一个大传输名额；繁忙时请稍后重试。全文解析输入仍限 5 MiB，Office 转换结果仍限 25 MiB，无法预览的文件请下载原件。Nginx 在 HTTPS server 中引入 [上传专用 location](../../ops/aidatastory/upload-location.inc)，其他路径保持原限额。发布前备份原配置，执行 nginx -t 后再 reload；回退时同时移除新增 include。
+编辑器单文件上限 100 MiB（104857600 字节），每资产最多 10 个。浏览器上传超过 5 MiB 的文件时分成 4 MiB 的片，顺序上传，按账户、资产和临时票据验证。两分钟未继续则释放缓冲区，重试从头开始。最后一片校验成功后（或旧客户端带 Prefer: respond-async），服务端返回 202 与临时 ticket，原账户 GET /workspace/upload/:ticket 查询进度，收到 200 后才能附加文件。等待期间可继续编辑，请勿关闭页面。任务状态仅保存在单实例内存中，完成后保留 30 分钟，服务重启或失败时请重试。较慢的公网存储链路可能需要十多分钟；大 JSON 的嵌套深度上限为 512。大文件与 Office 转换输入共用一个大传输名额；繁忙时请稍后重试。全文解析输入仍限 5 MiB，Office 转换结果仍限 25 MiB，无法预览的文件请下载原件。Nginx 在 HTTPS server 中引入 [上传专用 location](../../ops/aidatastory/upload-location.inc)，其他路径保持原限额。发布前备份原配置，执行 nginx -t 后再 reload；回退时同时移除新增 include。
 
 私有 TOS 配置：`ADS_TOS_BUCKET`、`ADS_TOS_REGION`、`ADS_TOS_ENDPOINT`、`ADS_TOS_ACCESS_KEY`、`ADS_TOS_SECRET_KEY`，可选 `ADS_TOS_SESSION_TOKEN`。非开发环境不启用本地附件目录。2026-12-06 已完成 iceblueai 真实桶联调与服务器发布：五类资产共用附件字段，支持 PDF/MD/TXT/JSON/PNG/JPEG/WebP，Skill 另支持 ZIP；路径为 `assets/<topic>/<type>/<asset>/<attachment>/file.ext`。公开文件也通过应用授权下载；仅自己附件不随资产公开。详见[附件技术方案](../../docs/07-technical-architecture/03-五类资产字段与TOS附件方案.md)和[发布记录](../../docs/10-release-operations/11-TOS附件接入与品牌玩伴材料.md)。一次性恢复码在「个人设置 → 账号安全」生成。
 
