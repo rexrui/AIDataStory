@@ -29,7 +29,27 @@ try{
  const set=mode=>page.locator('[data-theme-choice='+mode+']').click();
  for(const width of [1440,1024,390,320]){
   await page.setViewportSize({width,height:900});
-  for(const [name,path]of Object.entries({home:'/',graph:'/discover?view=graph',list:'/discover?view=list',mine:'/workspace',editor:'/workspace/new?type=skill',edit:'/workspace/'+asset,settings:'/settings',topics:'/admin/topics',tags:'/admin/tags',reports:'/admin/reports'})){
+  const preference=()=>page.evaluate(()=>localStorage.getItem('aidatastory.manualTheme.v1'));
+  const home=async()=>{
+   const saved=await preference();
+   await page.goto(host+'/');
+   assert.equal(await theme(),'dark');
+   assert.equal(await page.locator('[data-theme-choice],.theme-switch').count(),0);
+   assert.equal(await preference(),saved);
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+   if(process.env.ADS_DOCUMENT_EVIDENCE)await page.screenshot({path:process.env.ADS_DOCUMENT_EVIDENCE+'/home-'+width+'-dark.png'});
+   await page.locator('.hero-actions .button-primary').click();
+   await page.locator('#discovery[data-ready=true]').waitFor();
+   assert.equal(await theme(),saved==='dark'?'dark':'light');
+  };
+  await page.goto(host+'/login');
+  await page.evaluate(()=>localStorage.removeItem('aidatastory.manualTheme.v1'));
+  await home();
+  await set('dark');
+  await home();
+  await set('light');
+  await home();
+  for(const [name,path]of Object.entries({graph:'/discover?view=graph',list:'/discover?view=list',mine:'/workspace',editor:'/workspace/new?type=skill',edit:'/workspace/'+asset,settings:'/settings',topics:'/admin/topics',tags:'/admin/tags',reports:'/admin/reports'})){
    await page.goto(host+path);
    if(path.startsWith('/discover'))await page.locator('#discovery[data-ready=true]').waitFor();
    if(name==='editor'||name==='edit')await page.locator('#document-editor').waitFor();

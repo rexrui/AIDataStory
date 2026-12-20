@@ -20,9 +20,7 @@ const registerHref = demo ? `${previewPath}#/register` : route(register);
 const original = await readFile(new URL('index.html', source), 'utf8');
 const actions = /<div class="hero-actions">[\s\S]*?<\/div>/g;
 if ([...original.matchAll(actions)].length !== 1) throw new Error('Expected exactly one approved hero action group.');
-// Share the app preference even in a standalone demo with no server routes.
-const theme = await readFile(new URL('../web/app-theme.js',import.meta.url),'utf8');
-const html = original.replace('<!-- appearance -->',()=>demo?`<script>${theme}</script>`:'<script src="/app-theme.js"></script>').replace(actions, () => `<div class="hero-actions"${demo ? ' aria-describedby="demo-route-note"' : ''}>
+const html = original.replace(actions, () => `<div class="hero-actions"${demo ? ' aria-describedby="demo-route-note"' : ''}>
           <a class="button-primary" href="${discoverHref}">进入资产宇宙 <span aria-hidden="true">↗</span></a>
           <a class="text-action" href="${registerHref}">${demo ? '注册体验（演示）' : '注册'} <span aria-hidden="true">→</span></a>
         </div>${demo ? '\n        <p id="demo-route-note" style="margin:10px 0 0;color:var(--subtle);font-size:12px">当前为本地预览，不创建真实账号。</p>' : ''}`);

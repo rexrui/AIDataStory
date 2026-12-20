@@ -36,6 +36,18 @@ test('deployment build accepts both explicit destinations and escapes query para
   assert.doesNotMatch(html, /注册体验（演示）/);
 });
 
+test('marketing always renders dark without the application preference or switcher', t => {
+  for (const env of [{}, { ADS_DISCOVER_URL: '/discover', ADS_REGISTER_URL: '/register' }]) {
+    const { run, out } = build(t, env);
+    assert.equal(run.status, 0, run.stderr);
+    const html = readFileSync(join(out, 'index.html'), 'utf8');
+    assert.ok(html.includes('data-theme="dark"'), 'the first paint must be dark');
+    assert.ok(html.includes('name="theme-color" content="#050a0e"'));
+    assert.doesNotMatch(html, /app-theme\.js|theme-switch|manualTheme|data-theme-choice/);
+    assert.doesNotMatch(source('galaxy.js'), /dataset\.theme|app-theme-change/);
+  }
+});
+
 test('rejects half-configured or executable deployment links', t => {
   assert.match(build(t, { ADS_DISCOVER_URL:'/discover' }).run.stderr, /both routes/i);
   assert.match(build(t, { ADS_DISCOVER_URL:'javascript:alert(1)', ADS_REGISTER_URL:'/register' }).run.stderr, /invalid route/i);
