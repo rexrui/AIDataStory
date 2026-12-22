@@ -1,4 +1,4 @@
-import {mountMarkdown,referencePath} from './markdown-desk.mjs';
+import {referencePath} from './reference-path.mjs';
 import {documentImage,mountTools} from './document-tools.mjs';
 import {formatLines,selectionTools} from './line-format.mjs';
 import {Editor} from '@tiptap/core';
@@ -53,7 +53,7 @@ if(form){
   properties.setAttribute('aria-expanded',String(!inspector.hidden));
   properties.textContent=narrow.matches?'资产属性 ↓':inspector.hidden?'展开属性':'收起属性';
  }
- focus.hidden=properties.hidden=false;
+ focus.disabled=properties.disabled=false;
  focus.onclick=()=>{focused=!focused;layout();};
  properties.onclick=()=>{
   focused=false;
@@ -69,11 +69,13 @@ if(form){
  });
  const summary=form.elements.summary;
  const resizeSummary=()=>{summary.style.height='auto';summary.style.height=summary.scrollHeight+4+'px';};
+ if(!CSS.supports('field-sizing','content')){
  summary.addEventListener('input',resizeSummary);
  let lastWidth=0;
  new ResizeObserver(([entry])=>{
   if(lastWidth!==entry.contentRect.width){lastWidth=entry.contentRect.width;resizeSummary();}
  }).observe(summary.parentElement);
+ }
  layout();
  const visibility=form.elements.visibility;
  const explain=()=>{
@@ -90,6 +92,10 @@ if(root&&form){
  const label=source.labels?.[0]?.textContent?.trim()||'资产正文';
  source.dataset.fieldLabel=label;
  const initial=root.querySelector('[data-rich-initial]')?.content.textContent||'';
+ const preview=root.querySelector('[data-editor-preview]');
+ const markdown=preview?.hasAttribute('data-markdown');
+ let originalMarkdown=markdown?source.value:undefined;
+ const display=markdown?preview.querySelector('.document-prose').innerHTML:initial;
  const shell=document.createElement('div');shell.className='rich-editor-shell';
  const toolbar=document.createElement('div');toolbar.className='rich-toolbar';toolbar.setAttribute('role','toolbar');toolbar.setAttribute('aria-label','正文格式');
  const canvas=document.createElement('div');canvas.className='rich-editor-canvas';
@@ -99,7 +105,7 @@ if(root&&form){
  source.setAttribute('aria-label',label+'（纯文本）');
  htmlInput=document.createElement('input');htmlInput.type='hidden';htmlInput.name='bodyHtml';form.append(htmlInput);
  const heading=document.createElement('select');heading.setAttribute('aria-label','段落样式');
- for(const [value,text]of [['0','正文'],['1','标题 1'],['2','标题 2'],['3','标题 3']])heading.add(new Option(text,value));
+ for(const [value,text]of [['0','正文'],['1','标题 1'],['2','标题 2'],['3','标题 3'],['4','标题 4'],['5','标题 5'],['6','标题 6']])heading.add(new Option(text,value));
  const mixed=new Option('混合样式','mixed');mixed.disabled=true;mixed.hidden=true;heading.add(mixed);
  heading.title='应用到选中的行或光标所在行';
  heading.addEventListener('change',()=>{formatLines(editor,Number(heading.value));update();});toolbar.append(heading);
@@ -171,7 +177,7 @@ if(root&&form){
  form.querySelector('#editor-01')?.append(outline);
  let outlineFrame;
  function drawOutline(){
-  const titles=plainMode?[]:[...canvas.querySelectorAll('h1,h2,h3')].filter(h=>h.textContent.trim());
+  const titles=plainMode?[]:[...canvas.querySelectorAll('h1,h2,h3,h4,h5,h6')].filter(h=>h.textContent.trim());
   outline.hidden=!titles.length;
   const title=document.createElement('h2');
   title.textContent='写作目录';
@@ -190,9 +196,9 @@ if(root&&form){
   cancelAnimationFrame(outlineFrame);
   outlineFrame=requestAnimationFrame(drawOutline);
  }
- const sync=()=>{if(internal||!editor)return;internal=true;source.value=editor.getText({blockSeparator:'\n'});htmlInput.value=editor.getHTML();count.textContent=source.value.length.toLocaleString()+' / 40,000 字';source.dispatchEvent(new Event('input',{bubbles:true}));internal=false;};
- const update=()=>{heading.value=String([1,2,3].find(level=>editor.isActive('heading',{level}))||(editor.state.selection.empty||editor.isActive('paragraph')?0:'mixed'));for(const [b,active]of controls)b.setAttribute('aria-pressed',String(editor.isActive(active)));tableTools.hidden=!editor.isActive('table');};
- editor=new Editor({element:canvas,injectCSS:false,extensions:[...(note?[]:[documentImage(form)]),StarterKit.configure({heading:{levels:[1,2,3]},link:{openOnClick:false}}),TableKit.configure({table:{resizable:false}}),Placeholder.configure({placeholder:note?'输入 / 插入内容，输入 [[ 引用文档或资产…':'写下资产的用法、场景或步骤，输入 / 插入内容…'})],content:initial||plainHTML(source.value),editorProps:{attributes:{id:'document-editor',role:'textbox','aria-label':label,'aria-multiline':'true',class:'document-prose'},handleKeyDown:(_view,e)=>slashKey(e)},onUpdate:()=>{sync();update();suggest();},onSelectionUpdate:()=>{update();if(!slash.hidden)suggest();},onBlur:()=>setTimeout(hideSlash,180)});
+ const sync=()=>{if(internal||!editor)return;originalMarkdown=undefined;internal=true;source.value=editor.getText({blockSeparator:'\n'});htmlInput.value=editor.getHTML();count.textContent=source.value.length.toLocaleString()+' / 40,000 字';source.dispatchEvent(new Event('input',{bubbles:true}));internal=false;};
+ const update=()=>{heading.value=String([1,2,3,4,5,6].find(level=>editor.isActive('heading',{level}))||(editor.state.selection.empty||editor.isActive('paragraph')?0:'mixed'));for(const [b,active]of controls)b.setAttribute('aria-pressed',String(editor.isActive(active)));tableTools.hidden=!editor.isActive('table');};
+ editor=new Editor({element:canvas,injectCSS:false,extensions:[...(note?[]:[documentImage(form)]),StarterKit.configure({heading:{levels:[1,2,3,4,5,6]},link:{openOnClick:false}}),TableKit.configure({table:{resizable:false}}),Placeholder.configure({placeholder:note?'输入 / 插入内容，输入 [[ 引用文档或资产…':'写下资产的用法、场景或步骤，输入 / 插入内容…'})],content:display||plainHTML(source.value),editorProps:{attributes:{id:'document-editor',role:'textbox','aria-label':label,'aria-multiline':'true',class:'document-prose'},handleKeyDown:(_view,e)=>slashKey(e)},onUpdate:()=>{sync();update();suggest();},onSelectionUpdate:()=>{update();if(!slash.hidden)suggest();},onBlur:()=>setTimeout(hideSlash,180)});
  editor.registerPlugin(new Plugin({filterTransaction:protectsReferences}));
  selectionTools(editor,toolbar,button);
  editor.on('update',scheduleOutline);
@@ -215,7 +221,8 @@ if(root&&form){
  }
  drawOutline();
  if(initial&&initial.includes('/assets/'))source.value=editor.getText({blockSeparator:'\n'});
- htmlInput.value=initial||editor.getHTML();count.textContent=source.value.length.toLocaleString()+' / 40,000 字';update();
+ // Formatting inferred for display is not a write. Keep the original body on metadata-only saves.
+ htmlInput.value=markdown?initial:initial||editor.getHTML();count.textContent=source.value.length.toLocaleString()+' / 40,000 字';update();
  const richHint=mode.textContent;
  // Plain editing must never turn an authorized link label into public prose.
  // Only this local table can turn an unchanged marker back into a link.
@@ -237,6 +244,7 @@ if(root&&form){
  let baseline=source.value;
  source.addEventListener('input',()=>{
   if(internal)return;
+  originalMarkdown=undefined;
   if(plainMode)htmlInput.value=source.value===baseline?editor.getHTML():plainLinks.size?restoreLinks():'';
   else{
    internal=true;
@@ -272,7 +280,24 @@ if(root&&form){
   }
  });
  toolbar.append(toggle);
- mountMarkdown({editor,toolbar,form,button});
+ // The Markdown import/export dialog is optional, not a prerequisite for typing.
+ const loadDesk=button('Markdown','Markdown',async()=>{
+  if(loadDesk.hasAttribute('aria-busy'))return;
+  loadDesk.setAttribute('aria-busy','true');
+  loadDesk.textContent='加载中…';
+  try{
+   const {mountMarkdown}=await import('./markdown-desk.mjs');
+   const open=mountMarkdown({editor,toolbar,form,button,getSource:()=>originalMarkdown});
+   loadDesk.remove();
+   if(plainMode)open.disabled=true;
+   else open.click();
+  }catch{
+   loadDesk.removeAttribute('aria-busy');
+   loadDesk.textContent='重试 Markdown';
+   state.textContent='Markdown 加载失败，可重试或继续编辑正文';
+  }
+ });
+ toolbar.insertBefore(loadDesk,toolbar.children[1]);
  form.addEventListener('submit',e=>{
   if(e.defaultPrevented)return;
   if(/\/(?:assets|workspace)\/|\[\[/.test(htmlInput.value||source.value)){
@@ -300,6 +325,8 @@ if(root&&form){
   }
   if((!htmlInput.value&&source.value.length>40000)||htmlInput.value.length>120000){e.preventDefault();state.textContent='正文过长，请精简后再保存';state.dataset.dirty='true';if(!plainMode)editor.commands.focus();else source.focus();}else{window.__documentSubmitting=true;}});
  const pruneImages=note?()=>{}:mountTools({editor,toolbar,form,button,state,isPlain:()=>plainMode,setClean:()=>{dirty=false;}});
+ preview?.remove();
+ delete document.documentElement.dataset.editorLoading;
 }
 addEventListener('pageshow',()=>{window.__documentSubmitting=false;});
 document.addEventListener('keydown',e=>{if(!e.isComposing&&!document.querySelector('dialog[open]')&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'&&form&&save){e.preventDefault();form.requestSubmit(save);}});

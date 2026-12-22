@@ -3,14 +3,15 @@ import type {Asset} from './store.js';
 import {tabs,materialPane} from './material-view.js';
 import {relationPanel,type Knowledge} from '../knowledge/views.js';
 import {esc} from '../identity/views.js';
-import {renderBody} from './rich-content.js';
+import {readingBody} from './rich-content.js';
 
 export function documentDetail(type:AssetType,c:Content,fileUrl:string|undefined,a:Asset|undefined,back:string,topic:string,previewId?:string,knowledge?:Knowledge){
  const metadata:Array<[string,string]>=[['目标',c.goal],['适用人群',c.audience],['工作流程',c.workflow],['能力边界',c.bounds],['工具类型',Object.hasOwn(subtypes,c.subtype)?subtypes[c.subtype as keyof typeof subtypes]:''],['权限说明',c.permissions],['依赖',c.dependencies],['风险提示',c.risks]];
  const details=metadata.filter(([,v])=>v);
  const list=fileList(c),file=list[0];
  const prefix=fileUrl?.slice(0,fileUrl.lastIndexOf('/')+1);
- const body=renderBody(c).replace(/<img\b[^>]*>/g,tag=>{
+ const {html,markdown}=readingBody(c);
+ const body=html.replace(/<img\b[^>]*>/g,tag=>{
   const id=tag.match(/data-file="([^"]+)"/)?.[1];
   if(!id||!list.some(f=>f.id===id))return '';
   if(previewId)return tag.replace('<img','<img alt="正文插图" src="/workspace/media/'+esc(previewId)+'/'+id+'"');
@@ -46,6 +47,7 @@ export function documentDetail(type:AssetType,c:Content,fileUrl:string|undefined
 
      ${link?`<a class="doc-action" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">打开外部入口 ↗</a>`:''}
      ${copy}
+     ${markdown&&!trackedCopy?'<template data-markdown-source>'+esc(markdown)+'</template>':''}
     </div><small ${trackedCopy?'data-copy-status':'data-document-copy-status'} role="status"></small>
    </header>
    ${navigation}

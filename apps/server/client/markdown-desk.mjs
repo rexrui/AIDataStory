@@ -1,56 +1,10 @@
-import MarkdownIt from 'markdown-it';
+import {referencePath,idPattern} from './reference-path.mjs';
+import {rendererFor,safeLink} from './markdown-renderer.mjs';
 import TurndownService from 'turndown';
 
 
 const markdownLimit=40000,htmlLimit=120000;
 const lengthNotice='Markdown 长度最多 4 万字符，转换后的正文最多 12 万字符。';
-const idPattern=/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
-export function referencePath(href){
- if(!href)return;
- let path=href;
- if(/^https?:\/\//i.test(href)){
-  if(!URL.canParse(href))return;
-  const url=new URL(href);
-  if(url.origin!==globalThis.location?.origin)return;
-  path=url.pathname;
- }
- const [base,scope,id,docs,doc,...rest]=path.split(/[?#]/,1)[0].replace(/\/$/,'').split('/');
- if(base!==''||!['assets','workspace'].includes(scope)||!idPattern.test(id)||rest.length)return;
- if(docs!==undefined&&(docs!=='docs'||!idPattern.test(doc)))return;
- return ('/assets/'+id+(doc?'/docs/'+doc:'')).toLowerCase();
-}
-function safeLink(href){
- if(referencePath(href))return true;
- try{
-  const url=new URL(href);
-  return ['https:','http:','mailto:'].includes(url.protocol)&&!url.username&&!url.password;
- }catch{return false;}
-}
-function rendererFor(){
-const md=new MarkdownIt({html:false,breaks:true});
-md.validateLink=href=>safeLink(href)||/^#image-[a-f\d-]+$/i.test(href);
-md.renderer.rules.link_open=(tokens,i,options,env,renderer)=>{
- const token=tokens[i];
- if(!safeLink(token.attrGet('href')))return '<a>';
- token.attrSet('target','_blank');
- token.attrSet('rel','noopener noreferrer');
- return renderer.renderToken(tokens,i,options);
-};
-// The Markdown carries a local reference only. Never load a URL from the draft itself.
-md.renderer.rules.image=(tokens,i,options,{images,preview,remaining})=>{
- const token=tokens[i],ref=token.attrGet('src'),image=images?.get(ref);
- if(!image)return md.utils.escapeHtml(token.content||'［图片未载入］');
- if(remaining?.has(ref)){
-  const count=remaining.get(ref);
-  if(count===1)remaining.delete(ref);
-  else remaining.set(ref,count-1);
- }
- const {id,size,src}=image;
- const path=preview&&src?' src="'+md.utils.escapeHtml(src)+'"':'';
- return '<img data-file="'+id+'" data-size="'+size+'" alt="正文图片"'+path+'>';
-};
-return md;
-}
 const markdownRenderer=rendererFor();
 // Ask the Markdown parser whether a link inserted here really is a link.
 // An unfinished inline code span is still plain text until its closing ticks.
@@ -138,7 +92,7 @@ export function draftFromHTML(html){
  const markdown=service.turndown(html);
  return {markdown,images,lossy};
 }
-export function mountMarkdown({editor,toolbar,form,button}){
+export function mountMarkdown({editor,toolbar,form,button,getSource}){
  const personal=form.hasAttribute('data-note');
  const dialog=document.createElement('dialog');
  dialog.className='md-desk';dialog.setAttribute('aria-label','Markdown');
@@ -202,7 +156,8 @@ export function mountMarkdown({editor,toolbar,form,button}){
   dialog.close();editor.commands.focus();
  }));
  const open=button('Markdown','Markdown',()=>{
-  draft=draftFromHTML(editor.getHTML());
+  const original=getSource?.();
+  draft=original===undefined?draftFromHTML(editor.getHTML()):{markdown:original,images:new Map(),lossy:false};
   source.value=draft.markdown;note();dialog.showModal();switchView(true);
  });
  toolbar.insertBefore(open,toolbar.children[1]);
@@ -210,4 +165,5 @@ export function mountMarkdown({editor,toolbar,form,button}){
  window.addEventListener('beforeunload',event=>{
   if(dialog.open&&draft.markdown!==source.value){event.preventDefault();event.returnValue='';}
  });
+ return open;
 }

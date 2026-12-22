@@ -35,6 +35,7 @@
 .document-prose> :last-child{margin-bottom:0}
 .document-prose p{font-size:inherit;line-height:inherit;color:inherit;margin:0 0 16px}
 .document-prose .document-plain{white-space:pre-wrap}
+.document-prose :is(h5,h6){font-family:inherit;font-weight:650;font-size:15px;line-height:1.6;color:var(--doc-ink);margin:20px 0 8px}
 .document-prose h1,.document-prose h2,.document-prose h3,.document-prose h4{font-family:inherit;letter-spacing:-.3px;line-height:1.5;margin:28px 0 12px;font-weight:680;color:var(--doc-ink);scroll-margin-top:40px}
 .document-prose h1{font-size:26px}.document-prose h2{font-size:21px}.document-prose h3{font-size:17px}.document-prose h4{font-size:16px}
 .document-prose strong{font-weight:700;color:inherit}.document-prose a{color:var(--doc-accent);text-decoration-thickness:1px;text-underline-offset:3px}
@@ -317,10 +318,10 @@ body:has(.studio-editor.is-focused)>.header{display:none}
 #main .doc-compose .rich-toolbar select{font-weight:600;background:var(--doc-soft)!important;color:var(--doc-accent)!important}
 #main .doc-compose .rich-editor-canvas:focus-within{padding-left:2px;margin-left:0;box-shadow:none}
 #main .rich-editor-canvas .tiptap{caret-color:var(--doc-accent);line-height:1.8}
-#main .tiptap :is(h1,h2,h3){line-height:1.42;letter-spacing:-.015em;margin:1.25em 0 .42em;scroll-margin-top:155px}
-#main .tiptap h1{font-size:1.65em}
-#main .tiptap h3{font-size:1.13em}
-#main .tiptap p{margin:.5em 0;scroll-margin-top:155px}
+#main .rich-editor-canvas>.document-prose :is(h1,h2,h3){line-height:1.42;letter-spacing:-.015em;margin:1.25em 0 .42em;scroll-margin-top:155px}
+#main .rich-editor-canvas>.document-prose h1{font-size:1.65em}
+#main .rich-editor-canvas>.document-prose h3{font-size:1.13em}
+#main .rich-editor-canvas>.document-prose p{margin:.5em 0;scroll-margin-top:155px}
 #main .tiptap ::selection{background:color-mix(in srgb,var(--doc-accent) 24%,transparent)}
 #main .rich-footer{font-size:12px;align-items:baseline;flex-wrap:wrap}
 @media(max-width:650px){#main .doc-compose .rich-toolbar :is(button,select){min-height:36px!important}#main .rich-editor-canvas{padding-top:14px}}
@@ -334,8 +335,23 @@ html[data-theme=light] #main .doc-inspector :is(select,input){border-color:#c5d3
 html[data-theme=light] #main .doc-types a[aria-current]{background:var(--doc-soft)!important;color:var(--doc-accent)!important;box-shadow:none;border-color:transparent}
 html[data-theme=light] #main .doc-command .studio-mark{color:var(--doc-accent)!important;background:var(--doc-soft)!important;border:0}
 @media(min-width:900px){
+ .document-edit-field{container-type:inline-size}
  #main .doc-compose .rich-toolbar{gap:1px;flex-wrap:wrap}
+ @container (max-width:720px){
+  #main .doc-compose .document-edit-field .rich-toolbar{min-height:77px}
+ }
  html[data-theme=light] #main .studio-editor{--bar:58px}
  html[data-theme=light] #main .doc-compose .document-paper{padding:32px clamp(24px,3vw,44px)}
  html[data-theme=light] #main .doc-inspector{gap:16px;padding:22px}
 }
+/* Reserve the final writing surface while the module downloads. No JS: leave the textarea alone. */
+#main [data-editor-preview]{display:none}
+html[data-editor-loading] #main [data-editor-preview]{display:block}
+html[data-editor-loading] #main .document-edit-field>:is([data-rich-source],.rich-editor-shell:not([data-editor-preview])){display:none}
+#main [data-editor-preview] .rich-toolbar{min-height:44px;padding-inline:13px;color:var(--doc-muted);font-size:13px}
+#main [data-editor-preview] .document-prose{line-height:1.8;min-height:340px;cursor:default}
+#main [data-markdown] .document-prose{white-space:normal}
+#main .rich-editor-canvas>.document-prose>:first-child{margin-top:0}
+#main [data-editor-preview] p:empty::before{content:"\200b"}
+#main .doc-lead #field-summary{field-sizing:content;min-height:1.7em}
+@media(max-width:650px){#main [data-editor-preview] .rich-toolbar{min-height:48px}}

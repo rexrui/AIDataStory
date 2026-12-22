@@ -6,6 +6,7 @@ import { esc } from '../identity/views.js';
 import { topics } from '../identity/store.js';
 import { fields, uuid, subtypes, types, type AssetType, type Content } from './model.js';
 import type { Asset } from './store.js';
+import {readingBody} from './rich-content.js';
 import {documentDetail} from './document-view.js';
 
 // 主题固定颜色（与前端原型一致的星图配色）
@@ -48,7 +49,17 @@ export function editor({type,content:c,review='',knowledge,csrf,current,docId=cu
   const missing=error.startsWith('请填写名称、用途')?(['title','summary','topic'] as const).filter(key=>!c[key]):[];
   const invalid=(key:keyof typeof fields)=>missing.some(k=>k===key)||(key==='url'&&error.startsWith('外部入口必须'))||(key==='topic'&&error.startsWith('请选择有效主题'));
   const attrs=(key:keyof typeof fields)=>`id="field-${key}" name="${key}"${invalid(key)?' aria-invalid="true" aria-describedby="studio-error"':''}`;
-  const input=(key:keyof typeof fields,label:string,multi=false)=>key==='body'?`<div class="document-edit-field" data-rich-editor><label for="field-body">${label}</label><textarea ${attrs(key)} maxlength="${fields[key]}" rows="14" data-rich-source>\n${esc(c.body||'')}</textarea><noscript>当前为纯文本模式，保存会移除正文格式。</noscript><template data-rich-initial>${esc(c.bodyHtml||'')}</template></div>`:`<label>${label}${multi?`<textarea ${attrs(key)} maxlength="${fields[key]}" rows="${key==='summary'?3:5}">\n${esc(c[key]??'')}</textarea>`:`<input ${attrs(key)} maxlength="${fields[key]}" value="${esc(c[key]??'')}">`}</label>`;
+  const {html,markdown}=readingBody(c);
+  // The preview isn't interactive. Keep resolved link destinations only in the original draft.
+  const firstBody=markdown?html:c.bodyHtml?html.replace(/<a\b[^>]*>/gi,'<a>'):
+    '<p>'+esc(c.body||'').replace(/\r\n?|\n/g,'</p><p>')+'</p>';
+  const input=(key:keyof typeof fields,label:string,multi=false)=>key==='body'?`<div class="document-edit-field" data-rich-editor><label for="field-body">${label}</label><textarea ${attrs(key)} maxlength="${fields[key]}" rows="14" data-rich-source>\n${esc(c.body||'')}</textarea>
+    <noscript>当前为纯文本模式，保存会移除正文格式。</noscript>
+    <div class="rich-editor-shell" data-editor-preview${markdown?' data-markdown':''}>
+      <div class="rich-toolbar" role="status">正在加载编辑工具…</div>
+      <div class="rich-editor-canvas"><div class="document-prose">${firstBody}</div></div>
+    </div>
+    <template data-rich-initial>${esc(c.bodyHtml||'')}</template></div>`:`<label>${label}${multi?`<textarea ${attrs(key)} maxlength="${fields[key]}" rows="${key==='summary'?3:5}">\n${esc(c[key]??'')}</textarea>`:`<input ${attrs(key)} maxlength="${fields[key]}" value="${esc(c[key]??'')}">`}</label>`;
   const select=(key:'topic'|'subtype',label:string,options:ReadonlyArray<readonly [string,string]>)=>`<label><span id="label-${key}">${label}</span><select ${attrs(key)} aria-labelledby="label-${key}"><option value="">请选择</option>${options.map(([id,name])=>`<option value="${esc(id)}"${c[key]===id?' selected':''}>${esc(name)}</option>`).join('')}</select></label>`;
   const labels={title:'名称',summary:'用途说明',topic:'主题',source:'来源',license:'许可'};
   const firstInvalid=(['title','summary','topic','url'] as const).find(invalid);
@@ -79,8 +90,8 @@ export function editor({type,content:c,review='',knowledge,csrf,current,docId=cu
 
     ${current?`<span class="doc-version">${state(current)}${current.published_revision_id&&!current.hidden_at?`　<a href="/assets/${current.id}">查看当前公开版 ↗</a>`:''}</span>`:''}
 
-    <button type="button" data-doc-focus aria-pressed="false" hidden>专注写作</button>
-    <button type="button" data-doc-properties aria-controls="editor-01" aria-expanded="true" hidden>资产属性</button>
+    <button type="button" data-doc-focus aria-pressed="false" disabled>专注写作</button>
+    <button type="button" data-doc-properties aria-controls="editor-01" aria-expanded="true" disabled>收起属性</button>
   </div>
   ${pending||returning?`<div class="doc-recover" role="status">${pending?`<a href="${current?endpoint+'?resume=1':'/workspace/new?resume='+docId}">继续上次编辑</a> · 云端有未提交内容`:'正在编辑恢复稿 · 手动保存后才生效'} <button type="button" data-discard="${pending?esc(seq):''}">丢弃恢复稿</button></div>`:''}
   <details class="doc-assist"><summary>✦　AI 快速记录</summary>

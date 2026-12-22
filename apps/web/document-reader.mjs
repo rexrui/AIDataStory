@@ -3,7 +3,7 @@ for(const reader of document.querySelectorAll('[data-document-reader]')){
  const start=reader.querySelector('a[href="#document-body"]');
  if(start&&body){
   const nested=document.createDocumentFragment();
-  body.querySelectorAll('h1,h2,h3,h4').forEach((h,i)=>{
+  body.querySelectorAll('h1,h2,h3,h4,h5,h6').forEach((h,i)=>{
    if(!h.textContent.trim())return;
    h.id='document-heading-'+i;
    const a=document.createElement('a');
@@ -36,5 +36,5 @@ for(const reader of document.querySelectorAll('[data-document-reader]')){
  addEventListener('resize',schedule);
  sync();
  const copy=reader.querySelector('[data-document-copy]'),status=reader.querySelector('[data-document-copy-status]');
- copy?.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(body?.innerText||'');status.textContent='正文已复制';}catch{status.textContent='浏览器未授权复制，可以选中文字后复制。';}});
+ copy?.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(reader.querySelector('[data-markdown-source]')?.content.textContent??body?.innerText??'');status.textContent='正文已复制';}catch{status.textContent='浏览器未授权复制，可以选中文字后复制。';}});
 }
