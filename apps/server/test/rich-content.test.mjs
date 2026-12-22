@@ -2,6 +2,34 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {contentFrom,validate} from '../dist/assets/model.js';
 import {assetDetail,assetPreview,editor} from '../dist/assets/views.js';
+import {renderBody} from '../dist/assets/rich-content.js';
+
+test('Markdown in plain assets and paragraph-only imports renders on first read without rewriting the source',()=>{
+ const body='## 操作步骤\n\n- **第一项**\n- 第二项\n\n|列|值|\n|---|---|\n|A|1|\n\n~~~js\n<x>\n~~~';
+ for(const bodyHtml of [undefined,'<p>'+body.replaceAll('<','&lt;').replaceAll('\n','</p><p>')+'</p>']){
+  const c=contentFrom('skill',{body,bodyHtml});
+  for(const html of [assetDetail('skill',c),assetPreview({type:'skill',content:c,csrf:'x',visibility:'draft',available:[]})]){
+   for(const markup of ['<h2>操作步骤</h2>','<ul>','<strong>第一项</strong>','<table>','<pre><code>&lt;x&gt;'])assert.ok(html.includes(markup),markup);
+   assert.ok(html.includes('data-markdown-source'));
+  }
+  assert.equal(c.body,body);
+ }
+ assert.match(renderBody({bodyHtml:'<p>## A<br />**B**</p>'}),/<h2>A<\/h2>\s*<p><strong>B/);
+});
+test('reader preserves literal prompts, rich code and existing links and never trusts Markdown HTML or remote images',()=>{
+ assert.match(renderBody({body:'  a_b\n    c <d>  '}),/document-plain/);
+ const rich='<pre><code>## 保持原样</code></pre><p>**原样** <strong>内容</strong></p>';
+ assert.equal(renderBody({bodyHtml:rich}),rich);
+ const html=renderBody({body:'# 正文\n<script>bad()</script>\n[x](javascript:alert(1)) ![远程](https://example.test/x) [凭据](https://u:p@example.test) [资料](https://example.test)'});
+ assert.match(html,/&lt;script&gt;/);
+ assert.match(html,/<a href="https:\/\/example.test\/?"/);
+ assert.doesNotMatch(html,/<script|<img|href="(?:javascript|https:\/\/u:p)/);
+});
+test('editor has a pre-rendered body and a single source before any scripts run',()=>{
+ const markup=editor({type:'prompt',content:contentFrom('prompt',{bodyHtml:'<h2>预先可读</h2>'}),csrf:'x'});
+ assert.ok(markup.includes('data-editor-preview')&&markup.includes('<h2>预先可读</h2>'));
+ assert.equal(markup.match(/name="body"/g)?.length,1);
+});
 
 test('rich body survives content, edit, readonly preview and reading without trusting HTML',()=>{
  const c=contentFrom('prompt',{title:'富文本',summary:'说明',topic:'knowledge',body:'old',bodyHtml:'<h2>标题</h2><p>Hello <strong>世界</strong></p><table><tbody><tr><td>表格</td></tr></tbody></table>'});

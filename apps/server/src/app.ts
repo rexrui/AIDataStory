@@ -1,4 +1,5 @@
 import {maxFileBytes,reserveTransfer} from './assets/file-limits.js';
+import {editorBytes,editorURL} from './assets/editor-resource.js';
 import {hydrate as resolveRefs,normalizeRefs,prepareBody,referenceLimit,ambiguousReference} from './knowledge/store.js';
 import {resolveMaterials} from './assets/materials.js';
 import {picker} from './knowledge/views.js';
@@ -112,7 +113,11 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   accountRoutes(db,app,context,secure,ip=>{if(!allowAuth(ip))return null;hashes++;return ()=>{hashes--;};});
   app.get('/healthz',async()=>({status:'ok'}));
   for(const file of ['duplicate-review.css','knowledge.css','knowledge.mjs','relationship-ai.mjs','atlas.css','atlas.mjs','tag-library.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
-  for(const file of ['document-editor.mjs','attachment-viewer.mjs','document-worker.mjs'])app.get('/'+file,async(_r,p)=>p.type('text/javascript').send(await readFile(new URL('../../web/vendor/'+file,import.meta.url))));
+  app.get('/document-editor.mjs',async(req,reply)=>{
+    if(req.url===editorURL)reply.header('cache-control','public, max-age=31536000, immutable');
+    return reply.type('text/javascript').send(editorBytes);
+  });
+  for(const file of ['markdown-desk.mjs','attachment-viewer.mjs','document-worker.mjs'])app.get('/'+file,async(_r,p)=>p.type('text/javascript').send(await readFile(new URL('../../web/vendor/'+file,import.meta.url))));
   for(const name of ['orbit','Agent','App','Prompt','Skill','Tool','draft','private','public'])app.get('/atlas-media/'+name+'.png',async(_r,p)=>p.type('image/png').send(await readFile(new URL('../../web/atlas-media/'+name+'.png',import.meta.url))));
   app.get('/identity.css',async(_req,reply)=>reply.type('text/css; charset=utf-8').send(await readFile(new URL('../../web/product-shell.css',import.meta.url))));
   app.get('/asset-copy.mjs',async(_req,reply)=>reply.type('text/javascript').send(await readFile(new URL('../../web/asset-copy.mjs',import.meta.url))));

@@ -1,5 +1,26 @@
 (()=>{
  const root=document.documentElement;
+ // This script runs before first paint. Keep the server-rendered draft read-only
+ // until the format controls, attachment references and submit handlers are ready.
+ if(document.currentScript?.hasAttribute('data-editor')){
+  root.dataset.editorLoading='';
+  const guard=event=>{
+   if(event.target.id!=='studio-edit')return;
+   if(!root.hasAttribute('data-editor-loading'))return;
+   event.preventDefault();
+   event.stopImmediatePropagation();
+   document.querySelector('[data-editor-preview] [role=status]')?.scrollIntoView({block:'center'});
+  };
+  document.addEventListener('submit',guard,true);
+  document.addEventListener('DOMContentLoaded',()=>{
+   if(!root.hasAttribute('data-editor-loading')){
+    document.removeEventListener('submit',guard,true);
+    return;
+   }
+   const status=document.querySelector('[data-editor-preview] [role=status]');
+   if(status)status.textContent='编辑器加载失败。请刷新页面重试，正文尚未更改。';
+  });
+ }
  // Previous keys may have been written by automatic or obsolete themes.
  const key='aidatastory.manualTheme.v1';
  let current='light';
@@ -18,7 +39,7 @@
   apply(theme);
  }
  restore();
- document.addEventListener('DOMContentLoaded',()=>{
+ function installSwitch(){
   const target=document.querySelector('.header .identity');if(!target)return;
   const group=document.createElement('div');group.className='theme-switch';group.setAttribute('role','group');group.setAttribute('aria-label','外观主题');
   for(const [theme,name] of [['light','亮色'],['dark','暗色']]){
@@ -30,7 +51,11 @@
    group.append(b);
   }
   target.before(group);apply(current);
- });
+ }
+ // Deferred modules may take seconds. Lay out the navigation as soon as HTML is parsed.
+ if(document.currentScript?.hasAttribute('data-editor')){
+  document.addEventListener('readystatechange',installSwitch,{once:true});
+ }else document.addEventListener('DOMContentLoaded',installSwitch);
  window.addEventListener('storage',event=>{if(!event.key||event.key===key)restore();});
  window.addEventListener('pageshow',event=>{if(event.persisted)restore();});
 })();
