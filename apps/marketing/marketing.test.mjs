@@ -34,6 +34,10 @@ test('deployment build accepts both explicit destinations and escapes query para
   assert.match(html, /href="https:\/\/product.example\/discover\?via=web&amp;layout=atlas"/);
   assert.match(html, /href="https:\/\/product.example\/register"[^>]*>注册/);
   assert.doesNotMatch(html, /注册体验（演示）/);
+  assert.match(html, /aria-controls="wechat-card"/);
+  assert.match(html, /<dialog id="wechat-card"[\s\S]*?src="\.\/iceblue-wechat.jpg"/);
+  assert.deepEqual(readFileSync(join(out, 'iceblue-wechat.jpg')),
+    readFileSync(new URL('../../outputs/aidatastory-homepage/iceblue-wechat.jpg', import.meta.url)));
 });
 
 test('marketing always renders dark without the application preference or switcher', t => {

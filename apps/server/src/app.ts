@@ -127,6 +127,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     return send(reply,await readFile(join(marketingDir,'index.html'),'utf8'));
   });
   app.get('/galaxy.js',async(_req,reply)=>marketingDir?reply.type('text/javascript').send(await readFile(join(marketingDir,'galaxy.js'))):reply.code(404).send());
+  app.get('/iceblue-wechat.jpg',async(_req,reply)=>marketingDir?reply.type('image/jpeg').send(await readFile(join(marketingDir,'iceblue-wechat.jpg'))):reply.code(404).send());
   registerPrototypeAssets(app);
   async function discoveryQuery(req:FastifyRequest,actor:Awaited<ReturnType<typeof store.actor>>,focused=false){
     const raw=req.query as Record<string,string>, all=await readTopics(db);

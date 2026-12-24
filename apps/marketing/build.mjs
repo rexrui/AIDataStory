@@ -26,5 +26,6 @@ const html = original.replace(actions, () => `<div class="hero-actions"${demo ? 
         </div>${demo ? '\n        <p id="demo-route-note" style="margin:10px 0 0;color:var(--subtle);font-size:12px">当前为本地预览，不创建真实账号。</p>' : ''}`);
 await mkdir(out, { recursive: true });
 await copyFile(new URL('galaxy.js', source), resolve(out, 'galaxy.js'));
+await copyFile(new URL('iceblue-wechat.jpg', source), resolve(out, 'iceblue-wechat.jpg'));
 await writeFile(resolve(out, 'index.html'), html);
 console.log(`${demo ? 'Local demo' : 'Configured'} homepage built in ${out}`);

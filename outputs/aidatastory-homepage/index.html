@@ -47,6 +47,20 @@
     .main-nav a::after { content: ""; position: absolute; bottom: 5px; left: 0; width: 0; height: 1px; background: var(--cyan); transition: width .25s; }
     .main-nav a:hover, .main-nav a.is-current { color: #f5fbff; }
     .main-nav a:hover::after, .main-nav a.is-current::after { width: 100%; }
+    .wechat-open { display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 4px; border: none; background: none; color: #b7c5ce; font-size: 13px; white-space: nowrap; }
+    .wechat-open:hover, .wechat-open:focus-visible { color: var(--cyan); }
+    @media (min-width: 421px) and (max-width: 510px) {
+      .wechat-open svg { display: none; }
+      .wechat-open { font-size: 11px; }
+      .site-header .main-nav { gap: 8px; }
+    }
+    #wechat-card { width: min(340px, 90vw); padding: 0; border: 1px solid #344955; border-radius: 16px; background: #0d1b25; color: var(--ink); }
+    #wechat-card::backdrop { background: rgba(1, 6, 10, .78); }
+    #wechat-card header { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 6px 18px; font-size: 15px; }
+    #wechat-card button { width: 40px; height: 40px; font-size: 24px; background: none; border: none; color: inherit; }
+    #wechat-card button:hover { color: var(--cyan); }
+    #wechat-card img { display: block; width: 100%; height: auto; background: white; color: #102331; }
+    #wechat-card p { margin: 14px 0; text-align: center; color: #c3d3dd; font-size: 13px; }
 
     .viewport { height: 100vh; height: 100svh; overflow-y: auto; overflow-x: hidden; scroll-snap-type: y mandatory; scroll-behavior: smooth; scrollbar-width: none; overscroll-behavior-y: contain; }
     .viewport::-webkit-scrollbar { display: none; }
@@ -297,8 +311,18 @@
       <a href="#top" data-go="0" class="is-current">理念</a>
       <a href="#assets" data-go="1">资产是什么</a>
       <a href="#flow" data-go="2">如何共用</a>
+      <button class="wechat-open" type="button" aria-haspopup="dialog" aria-controls="wechat-card" aria-label="关注冰蓝文社公众号">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM14 13v4h4v4m3-8v3m-8 5h2"/>
+        </svg><span>公众号</span>
+      </button>
     </nav>
   </header>
+  <dialog id="wechat-card" aria-labelledby="wechat-title">
+    <header><strong id="wechat-title">关注冰蓝文社</strong><button type="button" aria-label="关闭">×</button></header>
+    <img loading="lazy" src="./iceblue-wechat.jpg" width="1074" height="1431" alt="冰蓝文社微信公众号二维码">
+    <p>微信扫码关注，或在微信内长按识别</p>
+  </dialog>
 
   <nav class="page-rail" aria-label="三屏导航">
     <button type="button" data-go="0" class="is-active" aria-label="第一屏：理念" aria-current="step">01</button>
@@ -383,6 +407,12 @@
     (() => {
       'use strict';
       const viewport = document.getElementById('viewport');
+      const wechat = document.getElementById('wechat-card');
+      document.querySelector('.wechat-open').addEventListener('click', () => wechat.showModal());
+      wechat.querySelector('button').addEventListener('click', () => wechat.close());
+      wechat.addEventListener('click', event => {
+        if (event.target === wechat) wechat.close();
+      });
       const screens = [...viewport.querySelectorAll('.screen')];
       const navItems = [...document.querySelectorAll('[data-go]')];
       const railItems = [...document.querySelectorAll('.page-rail button')];
@@ -457,6 +487,7 @@
       }, { passive: true });
       viewport.addEventListener('touchcancel', () => { touchStartY = null; touchStartX = null; touchFromTabs = false; horizontalIntent = false; }, { passive: true });
       document.addEventListener('keydown', event => {
+        if (wechat.open) return;
         if (event.altKey || event.ctrlKey || event.metaKey || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')) return;
         const key = event.key;
         if (document.activeElement?.closest('[role="tablist"]') && ['ArrowLeft', 'ArrowRight', 'Home', 'End', ' '].includes(key)) return;
