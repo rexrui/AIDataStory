@@ -92,7 +92,7 @@ def payload(p):
     if p.get('replacement'):
         content[0]['text']+='用 @image1 作为替换目标的外观参考。'
         if p['target']=='person':
-            content[0]['text']+='仅参考图片1中人物的五官、发型和形象，不带入图片背景。逐帧保持人物身份一致，沿用视频1的视线、口型、手势和遮挡关系。保留原字幕、商品及标识。'
+            content[0]['text']=p['brief']+'。从首帧到末帧，出镜者始终是图片1中的同一个人，不带入图片背景。沿用视频1的镜位、动作、视线、口型和手势。保留原字幕、商品、标识、背景和镜头节奏。'
         content.append(dict(type='image_url',role='reference_image',image_url={'url':p['replacement']}))
     return dict(model=MODEL,content=content,omni_reference_task_type='edit',ratio='adaptive',duration=-1,generate_audio=False)
 
@@ -108,9 +108,12 @@ def failure(body,status):
     code=err.get('code') if isinstance(err,dict) else None
     if not isinstance(code,str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,90}',code):code=''
     key=code.lower()
-    if 'privacy' in key or 'portrait' in key or 'realperson' in key:
+    message=str(err.get('message','')).lower() if isinstance(err,dict) else ''
+    if 'timeout' in message and 'video' in message:
+        hint='方舟读取视频超时，请检查视频链接的可访问性和文件大小。'
+    elif 'privacy' in key or 'portrait' in key or 'realperson' in key:
         subject='原片' if 'video' in key else '参考图片' if 'image' in key else '输入素材'
-        hint=subject+'未通过隐私审核。如含真人，请在「使用方舟素材」中选择对应的已授权素材。'
+        hint=subject+'未通过隐私审核。请更换符合方舟要求的素材。'
     elif 'sensitive' in key:
         hint='未通过内容审核，请检查素材与编辑说明。'
     elif status in (401,403):

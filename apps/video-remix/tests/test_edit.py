@@ -40,6 +40,7 @@ class Edit(unittest.TestCase):
        meta=edit.probe(f)
        self.assertFalse(meta['audio'])
        self.assertLess(abs(meta['seconds']-5.208),.042)
+      self.assertTrue(job['created'])
       spec.update(reference='asset://test-video',replacement='asset://test-image')
       res=c.post('/api/jobs',files=dict(source=source),data={'spec':json.dumps(spec)})
       self.assertEqual(res.status_code,201)
@@ -58,9 +59,44 @@ class Edit(unittest.TestCase):
       self.assertEqual(edit.base64.b64decode(payload['content'][2]['image_url']['url'].split(',')[1]),image)
       status=server.public(job['id'])
       self.assertEqual(status['phase'],'failed')
+      self.assertGreaterEqual(status['finished'],status['submitted'])
       self.assertIn('原片',status['detail'])
       self.assertNotIn('private-secret',str(status))
       self.assertNotIn('/clips/',str(status))
+ def test_workbench(self):
+    import server,edit
+    default=server.Spec(target='person',brief=' ').brief
+    self.assertIn('服装',default)
+ def test_streams(self):
+    import server,edit
+    d=server.ROOT/('8'*32)
+    d.mkdir()
+    server.save(d/'status.json',dict(phase='ready'))
+    (d/'source.mp4').write_bytes(b'original')
+    (d/'result.mp4').write_bytes(b'edited')
+    c=TestClient(server.app)
+    path='/api/jobs/'+d.name+'/media'
+    self.assertEqual(c.get(path).status_code,401)
+    h={'Authorization':'Bearer '+os.environ['REMIX_TOKEN']}
+    self.assertEqual(c.get(path,headers=h).status_code,409)
+    server.update(d.name,phase='succeeded')
+    urls=c.get(path,headers=h).json()
+    r=c.get(urls['result'],headers={'Range':'bytes=1-3'})
+    self.assertEqual((r.status_code,r.content),(206,b'dit'))
+    self.assertEqual(c.get(urls['source']).content,b'original')
+    self.assertEqual(c.get(urls['result'].replace('/result/','/source/')).status_code,403)
+    self.assertIn('attachment',c.get(urls['download']).headers['content-disposition'])
+ def test_person_prompt(self):
+    import server,edit
+    default=server.Spec(target='person',brief=' ').brief
+    self.assertEqual(server.Spec(target='person',brief='保留原服装').brief,'保留原服装')
+    prompt=edit.payload(dict(target='person',brief=default,reference='video',replacement='image'))['content'][0]['text']
+    self.assertIn('用图片1中的人物替换视频1中的出镜人物',prompt)
+    self.assertIn('保留原字幕',prompt)
+    for kind in edit.TARGETS:
+      s=server.Spec(target=kind,brief=' ')
+      self.assertIn(edit.TARGETS[kind],s.brief)
+    self.assertIn('超时',edit.failure({'error':{'code':'InvalidParameter','message':'Timeout occurred while processing video for content[3].'}},'failed'))
  def test_rejected(self):
     import edit,httpx
     for code,hint in [('InputImageSensitiveContent.PrivacyInformation','图片'),('InvalidParameter','参数')]:

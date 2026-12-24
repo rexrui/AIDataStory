@@ -1,0 +1,18 @@
+[Unit]
+Description=IceBlueAI private video transfer
+After=network-online.target
+[Service]
+User=aidatastory
+Group=ice-remix
+RuntimeDirectory=remix-relay
+RuntimeDirectoryMode=0750
+EnvironmentFile=/etc/ice-video-remix-tos.env
+Environment=NODE_PATH=/opt/aidatastory/current/apps/server/node_modules
+ExecStart=/usr/bin/node /opt/ice-video-remix/video-remix/scripts/relay.cjs
+Restart=on-failure
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+PrivateTmp=true
+[Install]
+WantedBy=multi-user.target

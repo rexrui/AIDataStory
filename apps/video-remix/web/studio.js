@@ -43,22 +43,12 @@ const person=()=>$('target').value==='person'
 let photoUrl='', duration=0
 function options(){
   disarm()
-  const ref=$('reference').value.trim(),img=$('replacement').value.trim()
-  $('compress').hidden=person()||!!img
-  $('optimize').disabled=$('compress').hidden
-  $('authorized').checked=false
-  $('imageHelp').textContent=img?'已指定方舟图片，本地图片仅用于预览。':person()?'选择清晰的单人照片，保留原始画质。真人素材须通过方舟审核。':'可上传参考图或仅填写替换要求。'
-  $('materialNote').textContent=[ref?'方舟视频':'本地原片',img?'方舟图片':$('image').files.length?'本地图片':''].filter(Boolean).join(' + ')
+  $('compress').hidden=person()
+  $('optimize').disabled=person()
+  $('imageHelp').textContent=person()?'选择清晰的单人照片，原图上传。':'请上传要替换成的商品或公司参考图。'
 }
-$('target').onchange=()=>{
-  $('replacement').value=''
-  options()
-}
-$('reference').oninput=$('replacement').oninput=options
-function resetRange(){
-  $('reference').value=''
-  options()
-}
+$('target').onchange=options
+function resetRange(){disarm()}
 $('start').oninput=$('end').oninput=resetRange
 $('source').onchange=()=>{
   const file=$('source').files[0]
@@ -78,12 +68,11 @@ $('image').onchange=()=>{
   const f=$('image').files[0]
   URL.revokeObjectURL(photoUrl)
   $('thumbnail').hidden=$('clearImage').hidden=!f
-  if(f)$('replacement').value=''
   options()
   if(f){
     $('thumbnail').src=photoUrl=URL.createObjectURL(f)
     $('size').textContent=(f.name.length>28?f.name.slice(0,12)+'…'+f.name.slice(-8):f.name)+' · '+mb(f.size)
-  }else $('size').textContent='请选择参考图或填写素材 ID'
+  }else $('size').textContent='请选择参考图'
 }
 $('clearImage').onclick=()=>{$('image').value='';$('image').onchange()}
 options()
@@ -94,15 +83,9 @@ function rangeError(){
   if(!(a>=0&&b<=duration+.001&&b-a>=4&&b-a<=30))return '请选择原片内连续 4–30 秒'
 }
 function issues(){
-  const list=[],ref=$('reference').value.trim(),img=$('replacement').value.trim()
-  const valid=s=>/^asset:\/\/[\w-]{4,128}$/.test(s)
+  const list=[]
   if(rangeError())list.push(rangeError())
-  if(ref&&!valid(ref)&&!/^cgt-[\w-]{5,80}$/.test(ref))list.push('原片：请填写对应选段的授权视频 ID')
-  if(ref&&ref.startsWith('cgt-')&&(Number($('start').value)||$('end').value))list.push('整片任务号请从 0 开始并留空结束时间')
-  if(person()&&!img&&!$('image').files[0])list.push('请选择人物参考图片')
-  if(img&&(!valid(img)||(ref&&ref===img)))list.push('替换图片需要独立的 asset:// 素材 ID')
-  if(!$('brief').value.trim())list.push('请说明要替换的对象')
-  if(!$('authorized').checked)list.push('请核实素材权利后再勾选确认')
+  if(!$('image').files.length)list.push('请选择替换参考图片')
   return list
 }
 function notice(message){
@@ -112,6 +95,7 @@ function notice(message){
 }
 function freeze(value){
   busy=value
+  $('records').disabled=value||!token
   for(const key of ['fields','start','end','source','export'])$(key).disabled=value
 }
 $('export').onclick=async()=>{
@@ -189,22 +173,22 @@ $('edit').onsubmit=safe(async()=>{
   $('progress').hidden=false
   $('job').hidden=false
   $('job').scrollIntoView({block:'nearest'})
-  $('render').hidden=$('play').hidden=$('download').hidden=true
+  $('render').hidden=true
   $('phase').textContent='准备上传'
   $('time').textContent=$('detail').textContent=''
   $('progress').value=0
   try{
     const body=new FormData()
     body.append('source',src)
-    if(image&&!$('replacement').value.trim()){
+    if(image){
       if(image.size>32*1048576)throw Error('图片过大，请先选择较小的图片')
       const f=await optimize(image)
       $('size').textContent=image.size===f.size?'原图 · '+mb(f.size):mb(image.size)+' → '+mb(f.size)
       if(f.size>12*1048576)throw Error('上传图片须小于 12 MiB')
       body.append('image',f,'reference')
     }
-    const spec={start:Number($('start').value),end:$('end').value?Number($('end').value):null,authorized:$('authorized').checked}
-    for(const key of ['reference','target','replacement','brief'])spec[key]=$(key).value.trim()
+    const spec={start:Number($('start').value),end:$('end').value?Number($('end').value):null}
+    for(const key of ['target','brief'])spec[key]=$(key).value.trim()
     body.append('spec',JSON.stringify(spec))
     $('phase').textContent='上传原片和素材'
     const result=await upload(body)
@@ -212,7 +196,6 @@ $('edit').onsubmit=safe(async()=>{
     show('已读取任务，重复内容会返回已有记录。')
     display(result)
     page=1
-    await historyList()
   }catch(e){
     if(active)throw e
     $('progress').hidden=true
@@ -233,18 +216,29 @@ function display(j){
   if(j.phase==='submitting'&&j.total)$('progress').value=100*j.sent/j.total
   if(['ready','failed','paused','uncertain','succeeded'].includes(j.phase))$('progress').value=j.phase==='succeeded'?100:0
   const p=j.plan
-  if(!j.legacy)$('phase').textContent+=p.reference?' · 方舟授权原片':' · 本地原片'
   $('detail').textContent=(j.legacy?'旧版未校验原声。':p.start+'–'+p.end+' 秒 · '+(p.source.audio?'保留原声':'原片无声')+' · '+p.brief+'。')+(j.detail||'')
-  if(j.phase==='failed'&&j.detail?.includes('隐私审核')){
-    $('advanced').open=true
-    $('guide').open=true
-  }
-  $('time').textContent=[j.id,j.task,j.request_id,j.submitted&&new Date(j.submitted*1000).toLocaleString(),j.elapsed!=null?'已用 '+j.elapsed+' 秒':'',j.eta?'预计剩余 '+j.eta+' 秒':''].filter(Boolean).join(' · ')
+  $('time').textContent=stamp(j)+'\n工作台 ID '+j.id+(j.request_id?'\n请求号 '+j.request_id:'')
+  $('watch').textContent=j.pending?'正在自动跟踪…':''
   $('render').hidden=j.legacy||!['ready','paused'].includes(j.phase)||j.pending
   $('render').textContent=j.phase==='ready'?'确认计费并生成':'恢复查询与合成'
-  $('play').hidden=$('download').hidden=j.phase!=='succeeded'
-  if(j.pending||(!j.legacy&&['preparing','submitting','queued','running','finishing'].includes(j.phase)))
-    timer=setTimeout(safe(async()=>{await openJob(j.id);await historyList()}),3500)
+  if(j.phase==='succeeded'&&$('compare').hidden)compare(j.id)
+  if(j.pending||['preparing','submitting','queued','running','finishing','uncertain'].includes(j.phase)){
+    timer=setTimeout(()=>monitor(j.id),j.phase==='uncertain'?30000:4000)
+  }
+}
+function stamp(j){
+  const fmt=t=>t?new Date(t*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—'
+  const end=j.finished||(['failed','succeeded'].includes(j.phase)?j.updated:null)
+  return '提交 '+fmt(j.submitted)+'　结束 '+fmt(end)+'\n方舟 ID '+(j.task||'—')
+}
+async function monitor(id){
+  if(id!==active||busy)return
+  try{await openJob(id)}
+  catch{
+    if(id!==active)return
+    $('watch').textContent='网络中断，8 秒后自动恢复查询，不会重新提交。'
+    timer=setTimeout(()=>monitor(id),8000)
+  }
 }
 async function openJob(id){display(await api('jobs/'+id))}
 $('render').onclick=safe(async()=>{
@@ -255,23 +249,79 @@ $('render').onclick=safe(async()=>{
   $('render').disabled=true
   try{
     display(await api('jobs/'+id+'/render','POST',undefined,{'Idempotency-Key':id,...(paid?{'X-Confirm':'generate'}:{})}))
-    await historyList()
+  }catch(err){
+    $('render').hidden=true
+    timer=setTimeout(()=>monitor(id),4000)
+    throw err
   }finally{$('render').disabled=false}
 })
-$('play').onclick=$('download').onclick=safe(async e=>{
-  const id=active,play=e.target.id==='play'
-  const blob=await api('jobs/'+id+'/result.mp4')
-  if(play){
-    preview(blob)
-    $('meta').textContent='正在预览成片 · '+id+'，编辑仍使用所选原片'
-  }else{
-    const a=document.createElement('a')
-    a.href=URL.createObjectURL(blob)
-    a.download=id+'.mp4'
-    a.click()
-    setTimeout(()=>URL.revokeObjectURL(a.href),60000)
+let revision=0
+const editor=document.querySelector('.editor')
+function returnToEditor(){
+  revision++
+  for(const key of ['original','output']){
+    const v=$(key)
+    v.pause()
+    v.removeAttribute('src')
+    v.load()
   }
-})
+  $('compare').hidden=true
+  $('workspace').hidden=false
+  editor.prepend($('job'))
+  $('job').hidden=true
+  clearTimeout(timer)
+  active=''
+}
+$('back').onclick=()=>{returnToEditor();show('已返回编辑，成片可在历史记录查看。')}
+$('retry').onclick=()=>compare(active)
+async function compare(id){
+  const current=++revision
+  $('video').pause()
+  $('workspace').hidden=true
+  $('compare').hidden=false
+  $('summary').append($('job'))
+  $('download').hidden=true
+  $('download').removeAttribute('href')
+  for(const key of ['original','output']){
+    const v=$(key)
+    v.pause()
+    v.removeAttribute('src')
+    v.load()
+    $(key+'State').textContent='正在加载…'
+  }
+  show('生成完成 · 可分别播放原片和成片')
+  $('compare').scrollIntoView({block:'start'})
+  try{
+    const links=await api('jobs/'+id+'/media')
+    if(active!==id||current!==revision)return
+    for(const [key,src] of [['original',links.source],['output',links.result]]){
+      const v=$(key),state=$(key+'State')
+      if(!src){state.textContent='文件不可用';continue}
+      v.onplay=()=>$(key==='original'?'output':'original').pause()
+      v.onloadedmetadata=()=>{state.textContent=v.videoWidth+' × '+v.videoHeight+' · '+v.duration.toFixed(2)+' 秒'}
+      v.onwaiting=()=>{state.textContent='缓冲中…'}
+      v.onplaying=()=>{state.textContent='播放中'}
+      v.onpause=()=>{if(v.readyState)v.onloadedmetadata()}
+      v.onerror=()=>{state.textContent='无法播放，请重新加载或下载查看。'}
+      v.src=src
+    }
+    if(links.download){
+      $('download').href=links.download
+      $('download').download='remix-'+id.slice(0,8)+'.mp4'
+      $('download').hidden=false
+    }
+  }catch(err){
+    if(current===revision)$('originalState').textContent=$('outputState').textContent='加载失败，请重新加载。'
+  }
+}
+$('download').onclick=()=>show('请在浏览器下载列表查看进度。链接过期时请重新加载。')
+$('records').onclick=()=>{
+  $('drawer').showModal()
+  page=1
+  $('sync').textContent='加载中…'
+  historyList().catch(()=>{$('sync').textContent='加载失败，请刷新'})
+}
+$('close').onclick=()=>$('drawer').close()
 function row(container,text,actions){
   const div=document.createElement('div')
   div.className='row'
@@ -286,47 +336,36 @@ function row(container,text,actions){
   }
   $(container).append(div)
 }
+let historyRevision=0
 async function historyList(){
+  if(!$('drawer').open)return
+  const request=++historyRevision
   const {items,total}=await api('jobs?page='+page)
+  if(request!==historyRevision||!$('drawer').open)return
+  $('sync').textContent='北京时间 · 每 10 秒刷新 · '+new Date().toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai'})
   $('history').textContent=total?'':'还没有任务'
   $('page').textContent=page+' / '+Math.max(1,Math.ceil(total/12))
   $('next').disabled=page*12>=total
   $('prev').disabled=page===1
   for(const j of items){
-    const label=[j.version===2?'':'旧版',new Date(j.updated*1000).toLocaleString(),phase[j.phase]||j.phase,j.id].filter(Boolean).join(' · ')
+    const label=({person:'人物',company:'公司',product:'商品'}[j.target]||'视频')+'  ·  '+(phase[j.phase]||j.phase)+'\n'+stamp(j)+'\n工作台 ID '+j.id
     row('history',label,{查看:async()=>{
       if(busy)return
-      clearTimeout(timer)
-      $('job').hidden=true
-      $('render').hidden=$('play').hidden=$('download').hidden=true
+      $('drawer').close()
+      returnToEditor()
+      $('render').hidden=true
       active=j.id
       await openJob(active)
-      $('job').scrollIntoView({block:'center'})
+      if($('compare').hidden)$('job').scrollIntoView({block:'center'})
     },删除:async()=>{
       if(!confirm('永久删除此任务的本地文件与记录？不会取消方舟费用。'))return
       await api('jobs/'+j.id,'DELETE')
-      if(j.id===active){active='';clearTimeout(timer);$('job').hidden=true}
+      if(j.id===active)returnToEditor()
       if(items.length===1&&page>1)page--
       await historyList()
     }})
   }
 }
-async function library(){
-  const entries=await api('materials')
-  for(const k of ['videos','images','library'])$(k).replaceChildren()
-  for(const e of entries){
-    const expired=e.expires&&e.expires*1000<=Date.now()
-    if(!expired)$(e.kind==='video'?'videos':'images').append(new Option(e.label,e.asset))
-    row('library',e.label+' · '+e.asset+(expired?' · 已过期':''),{移除:async()=>{
-      if(confirm('移除登记？')){await api('materials/'+e.id,'DELETE');await library()}
-    }})
-  }
-}
-$('materials').onsubmit=safe(async()=>{
-  await api('materials','POST',{label:$('label').value.trim(),asset:$('asset').value.trim(),kind:$('kind').value,expires:$('expires').value?Date.parse($('expires').value+'T23:59:59+08:00')/1000:0})
-  $('materials').reset()
-  await library()
-})
 $('prev').onclick=safe(()=>{page--;return historyList()})
 $('next').onclick=safe(()=>{page++;return historyList()})
 $('refresh').onclick=safe(async()=>{await historyList();if(active)await openJob(active)})
@@ -334,7 +373,12 @@ $('connect').onclick=safe(async()=>{
   token=$('token').value.trim()
   $('token').value=''
   $('fields').disabled=true
-  await Promise.all([historyList(),library()])
+  await api('session')
+  $('records').disabled=false
+  setInterval(()=>{
+    if(!document.hidden&&!busy)historyList().catch(()=>{$('sync').textContent='连接中断，自动重连中'})
+  },10000)
+  window.addEventListener('online',()=>{if(active)monitor(active)})
   $('fields').disabled=false
   $('export').disabled=false
   document.querySelector('.auth').hidden=true
