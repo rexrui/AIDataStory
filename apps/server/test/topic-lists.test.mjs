@@ -27,7 +27,12 @@ test('asset lists resolve updated topic names from the revision the reader may s
  await db.query('INSERT INTO favorites(user_id,asset_id) VALUES($1,$2)',[owner,id]);
  await db.query("INSERT INTO reports(id,asset_id,reporter_id,reason,note) VALUES($1,$2,$3,'other','待核实')",[randomUUID(),id,owner]);
  const workspace=await html('/workspace');
- assert.ok(workspace.includes('工作稿主题')&&workspace.includes('未分类')&&!workspace.includes('发布 &amp; 新名'));
+ assert.match(workspace,/<option value="office">发布 &amp; 新名<\/option>/);
+ const labels=Array.from(workspace.matchAll(/<span class="asset-topic">([^<]*)<\/span>/g),m=>m[1]);
+ assert.deepEqual(labels.sort(),['工作稿主题','未分类'].sort());
+ assert.doesNotMatch(await html('/workspace?topic_id=office'),/私有标题|无主题/);
+ assert.match(await html('/workspace?topic_id=content'),/私有标题/);
+ assert.match(await html('/workspace?topic_id=__unassigned'),/无主题/);
  for(const path of ['/authors/'+owner,'/favorites','/admin/reports']){
   const page=await html(path);
   assert.ok(page.includes('公开标题')&&page.includes('发布 &amp; 新名'),path);

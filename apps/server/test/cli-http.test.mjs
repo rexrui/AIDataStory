@@ -104,6 +104,9 @@ test('Node CLI over real HTTP: tool login, CRUD, consent, conflict and revocatio
  const a=await check(['asset','create'],0,JSON.stringify({title:'写作',type:'prompt',topic:'office',summary:'提纲',body:'请生成一份提纲',tags:['写作']}));
  assert.equal(a.status,'draft');
  const id=a.asset_id;
+ assert.equal((await check(['asset','list','--topic','office','--type','prompt','--status','draft','--query','写作'])).items[0].asset_id,id);
+ assert.equal((await check(['asset','list','--topic','__unassigned','--query','文件创建'])).items[0].asset_id,skill.asset_id);
+ assert.equal((await check(['asset','list','--topic','office','--query','文件创建'])).items.length,0);
  assert.equal((await check(['asset','list','--status','draft','--type','prompt','--limit','5'])).items[0].asset_id,id);
  const version=v=>['--version',String(v.version)];
  const update=['asset','update',id,...version(a)];

@@ -54,7 +54,7 @@ export async function discoveryScope(db:Db,f:Filters,access:Access,origins?:Read
  JOIN users u ON u.id=a.owner_id LEFT JOIN topics t ON t.id=r.content->>'topic'
  WHERE ${access.viewer&&access.deleted==='only'?'a.deleted_at IS NOT NULL':access.viewer&&access.deleted==='include'?'TRUE':'a.deleted_at IS NULL'} AND ${access.viewer?'TRUE':'a.hidden_at IS NULL'} AND u.disabled_at IS NULL AND ${scope}
  AND ($2='' OR a.type=$2) AND ($3='' OR (a.type='tool' AND r.content->>'subtype'=$3))
- AND ($4='' OR r.content->>'topic'=$4${access.viewer?" OR ($4='__unassigned' AND t.id IS NULL)":''})
+ AND ($4='' OR r.content->>'topic'=$4${access.viewer||access.managementStatus!==undefined?" OR ($4='__unassigned' AND t.id IS NULL)":''})
  AND ($5='' OR EXISTS (SELECT 1 FROM regexp_split_to_table(coalesce(r.content->>'tags',''),'[,，、]') tag WHERE lower(btrim(tag))=$5))`;
  const scopeArgs=[access.viewer??access.owner??access.following??null,f.type,f.subtype,f.topic,f.tag];
  const words=f.q.toLowerCase().split(/\s+/).filter(Boolean);

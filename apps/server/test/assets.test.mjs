@@ -68,6 +68,12 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   assert.equal((await get(mine+'?read=1',stranger)).statusCode,404);
   assert.match((await get('/workspace?type=prompt&sort=name',owner)).body,/标签迁移样例/);
   assert.doesNotMatch((await get('/workspace?type=agent',owner)).body,/标签迁移样例/);
+  const filtered=(await get('/workspace?topic_id=office&type=prompt&status=public&q='+encodeURIComponent('标签迁移'),owner)).body;
+  assert.match(filtered,/value="office" selected/);
+  assert.match(filtered,/标签迁移样例/);
+  assert.match(filtered,/topic_id%3Doffice/);
+  for(const topic of ['knowledge','__unassigned'])assert.doesNotMatch((await get('/workspace?topic_id='+topic,owner)).body,/标签迁移样例/);
+  assert.doesNotMatch((await get('/workspace?topic_id=office',stranger)).body,/标签迁移样例/);
   const startPreview=await post(create,{...base,type:'prompt',title:'仅预览不保存',action:'preview'},owner);
   assert.equal(startPreview.statusCode,200);
   assert.match(startPreview.body,/预览 · 未保存、未公开/);

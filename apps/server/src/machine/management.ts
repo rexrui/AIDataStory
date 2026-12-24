@@ -136,7 +136,7 @@ export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>
   if(!token)return;
   const query=req.query as Form;
   const {status=''}=query;
-  if(!only(query,['q','type','status','limit','cursor'])||!Object.values(query).every(validText)
+  if(!only(query,['q','type','topic_id','status','limit','cursor'])||!Object.values(query).every(validText)
    ||typeof status!=='string'||!['','draft','private','public'].includes(status))
    return reject(req,reply,'INVALID_ARGUMENT');
   try{

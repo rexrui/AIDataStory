@@ -13,18 +13,19 @@ export function assetStore(db:Db,origins?:ReadonlySet<string>){
         FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id AND r.asset_id=a.id JOIN users u ON u.id=a.owner_id
         LEFT JOIN topics t ON t.id=r.content->>'topic' WHERE a.id=$1 AND a.deleted_at IS NOT NULL AND u.disabled_at IS NULL`,[id])).rows[0];
     },
-    async owned(owner:string,id?:string,filter:{q:string;status:string;type?:string;sort?:string;includeDeleted?:boolean}={q:'',status:''}){
+    async owned(owner:string,id?:string,filter:{q:string;status:string;type?:string;topic?:string;sort?:string;includeDeleted?:boolean}={q:'',status:''}){
       const order=filter.sort==='name'?"lower(r.content->>'title'),a.id":filter.sort==='old'?'a.updated_at ASC,a.id':'a.updated_at DESC,a.id';
       const where=`FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id AND r.asset_id=a.id
         LEFT JOIN topics t ON t.id=r.content->>'topic'
         WHERE a.owner_id=$1 AND (a.deleted_at IS NULL OR $3::boolean) AND ($2::uuid IS NULL OR a.id=$2)
         AND ($4::text='' OR CASE WHEN a.deleted_at IS NOT NULL THEN 'deleted' WHEN a.hidden_at IS NOT NULL THEN 'hidden' WHEN a.published_revision_id IS NOT NULL THEN 'public' ELSE a.working_status END=$4)
-        AND ($5::text='' OR a.type=$5)`;
-      const args=[owner,id??null,Boolean(filter.includeDeleted),filter.status,filter.type||''];
+        AND ($5::text='' OR a.type=$5)
+        AND ($6::text='' OR t.id=$6 OR ($6='__unassigned' AND t.id IS NULL))`;
+      const args=[owner,id??null,Boolean(filter.includeDeleted),filter.status,filter.type||'',filter.topic||''];
       const words=filter.q.toLowerCase().split(/\s+/).filter(Boolean);
       const hits=await legacyHits(db,where,args,words,origins);
       return (await db.query<Asset>(`SELECT ${projection},t.name AS topic_name,a.deleted_at,to_char(a.updated_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS updated ${where}
-        AND NOT EXISTS (SELECT 1 FROM unnest($6::text[]) word WHERE NOT ${assetMatches('word','a.owner_id=$1','$7')})
+        AND NOT EXISTS (SELECT 1 FROM unnest($7::text[]) word WHERE NOT ${assetMatches('word','a.owner_id=$1','$8')})
         ORDER BY ${order} LIMIT 100`,[...args,words,hits])).rows;
     },
     async visible(id?:string){

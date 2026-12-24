@@ -396,8 +396,11 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const status=statuses.some(([v])=>query.status===v)?query.status??'':'';
     const extras=req.query as {type?:string;sort?:string;removed?:string};
     const type=extras.type&&isType(extras.type)?extras.type:'',sort=['name','old'].includes(extras.sort||'')?extras.sort!:'recent';
-    const list=await assets.owned(actor.id,undefined,{q,status,type,sort,includeDeleted:actor.role==='admin'});
-    return send(reply,page('我的资产',(await draftLinks(db,actor.id))+workspace(list,{q,status,type,sort},statuses,csrf,extras.removed==='1'),actor,csrf,'<script type="module" src="/atlas.mjs"></script>','library'));
+    const topics=[['','全部主题'],...(await readTopics(db)).map(t=>[t.id,t.name]),['__unassigned','未分类']];
+    const requested=(req.query as Form).topic_id;
+    const topic_id=topics.find(([id])=>id===requested)?.[0]??'';
+    const list=await assets.owned(actor.id,undefined,{q,status,type,sort,topic:topic_id,includeDeleted:actor.role==='admin'});
+    return send(reply,page('我的资产',(await draftLinks(db,actor.id))+workspace(list,{q,status,type,sort,topic_id},topics,statuses,csrf,extras.removed==='1'),actor,csrf,'<script type="module" src="/atlas.mjs"></script>','library'));
   });
   app.post('/workspace/capture',{bodyLimit:52000},async(req,reply)=>{
     const {actor,csrf}=await context(req);if(!actor)return reply.redirect('/login',303);

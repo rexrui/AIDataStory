@@ -226,6 +226,14 @@ html[data-theme] #discovery #graph-panel .topology-legend button:is(:hover,[aria
 @media(max-width:820px){.atlas-layout{display:block;padding:12px}.atlas-nav{flex-direction:row;overflow:auto;border:0;padding:0 0 12px}.atlas-nav a,.atlas-nav summary{white-space:nowrap;padding:6px 8px}.atlas-nav img,.atlas-nav span{display:none}.atlas-nav details[open]{min-width:120px}.atlas-cols{grid-template-columns:minmax(0,1fr) 72px 58px;gap:4px;padding-inline:4px}.atlas-head span:nth-child(3),.atlas-row time,.atlas-info>img{display:none}.atlas-capture{left:12px;right:12px;width:min(640px,calc(100% - 32px));bottom:max(8px,env(safe-area-inset-bottom))}.atlas-library{padding-bottom:154px}.atlas-hero img{width:65px}.atlas-hero h1{font-size:28px}.atlas-filter{flex-wrap:wrap}.atlas-filter input[type=search]{width:100%}.atlas-info p{font-size:13px}}
 @media(max-width:475px){.atlas-hero{gap:6px;padding:12px}.atlas-hero img{display:none}.atlas-filter{gap:4px}.atlas-filter :is(select,button){padding:6px}.atlas-head,.atlas-badge,.atlas-edit{font-size:13px}.atlas-capture textarea{height:62px}}
 .atlas-space .atlas-filter :is(input,select,button){min-height:44px}
+.atlas-filter input[type=search]{flex:1;min-width:0}
+.atlas-filter select[name=topic_id]{max-width:clamp(120px,16vw,210px);text-overflow:ellipsis}
+@media(max-width:960px){
+ .atlas-filter{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+ .atlas-filter input[type=search]{grid-column:1/-1;width:100%}
+ .atlas-filter :is(select[name],.atlas-picker>button){width:100%;max-width:100%;min-width:0}
+ .atlas-filter .atlas-menu{right:0;left:auto}
+}
 /* Common reading order: title, short description, topic and attribution. */
 .asset-byline{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;margin-top:5px;font-size:12px;color:var(--ui-muted);overflow-wrap:anywhere}
 .asset-topic{display:inline-flex;align-items:baseline;gap:6px;font-size:13px;font-weight:600;color:var(--ui-accent);overflow-wrap:anywhere}

@@ -38,7 +38,7 @@ async function fromStdin(){
 const commands=`aidatastory [--url ORIGIN] [--json] <command>
   login (stdin / AIDATASTORY_TOKEN) | whoami | logout
   topic list | tag list
-  asset list [--status draft|private|public] [--type TYPE] [--query TEXT] [--limit N] [--cursor CURSOR]
+  asset list [--status draft|private|public] [--type TYPE] [--topic ID] [--query TEXT] [--limit N] [--cursor CURSOR]
   asset get ID
   asset check [ID --version N] [--file JSON_FILE|-]
   asset duplicates [--limit N] [--cursor CURSOR]
@@ -52,7 +52,7 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
 const usage={
  search:['type','subtype','topic','limit','cursor','mine'],show:['mine'],pull:['revision','out','mine'],export:['revision','out','mine'],
  login:[],logout:[],whoami:[],'tag list':[],'topic list':[],
- 'asset list':['status','type','query','limit','cursor'],'asset get':[],
+ 'asset list':['status','type','topic','query','limit','cursor'],'asset get':[],
  'asset check':['file','version'],'asset duplicates':['limit','cursor'],
  'asset create':['file','confirm-duplicate'],'asset update':['file','version','confirm-duplicate'],
  'asset publish':['version','confirm','confirm-duplicate'],'asset withdraw':['version','confirm'],'asset delete':['version','confirm']
@@ -157,7 +157,7 @@ async function main(){
   if(command==='whoami'){print(await request('/whoami'));return;}
   if(first==='topic'||first==='tag'){print(await request('/'+first+'s'));return;}
   if(command==='asset list'){
-   print(await request('/assets',{q:v.query,type:v.type,status:v.status,limit:v.limit,cursor:v.cursor}));return;
+   print(await request('/assets',{q:v.query,type:v.type,topic_id:v.topic,status:v.status,limit:v.limit,cursor:v.cursor}));return;
   }
   if(command==='asset duplicates'){
    print(await request('/duplicates',{limit:v.limit,cursor:v.cursor}));return;

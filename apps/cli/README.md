@@ -12,7 +12,7 @@
 export AIDATASTORY_URL=https://iceblueai.com
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
 shasum -a 256 aidatastory.mjs
-# SHA-256: 46556f555eaddaf5cd3f7111907496449b870804d23ebed3eacecd2bee5b8353
+# SHA-256: c614e2662481ed99bf06bc67e4245db11a2bbf0dc10cc5dd6715191d811f2d3e
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 ```
@@ -56,14 +56,14 @@ node ./aidatastory.mjs asset list --status draft --limit 20 --json
 `topic list` 返回 `items: [{id,name}]`，请使用实际的主题 ID，不要猜中文名或根据名称创建主题。`tag list` 返回可见资产中使用的启用标签 `items: [{name}]`，不包括他人的私有标签目录。
 
 ```sh
-node ./aidatastory.mjs asset list --query "提纲" --type prompt --status private --limit 10 --json
+node ./aidatastory.mjs asset list --topic office --query "提纲" --type prompt --status private --limit 10 --json
 # 仅在用户要求新建时运行。示例先假设 topic list 返回过 office。
 node ./aidatastory.mjs asset create --json <<'JSON'
 {"type":"prompt","title":"会议提纲","summary":"将笔记整理成讨论议程","topic":"office","body":"根据会议笔记生成议程、待确认事项和责任人。","tags":["会议","写作"]}
 JSON
 ```
 
-- `asset list` 的筛选参数均可省略，状态为 `draft|private|public`。返回 `{items,next_cursor}`，默认 20 条，最多 100。下一页沿用筛选条件并传 `--cursor`，直到游标为空。
+- `asset list` 的筛选参数均可省略。`--topic ID` 使用 `topic list` 返回的主题 ID，`--topic __unassigned` 查询未分类；可与关键词、类型、状态组合。状态为 `draft|private|public`。返回 `{items,next_cursor}`，默认 20 条，最多 100。下一页沿用筛选条件并传 `--cursor`，直到游标为空。
 - `asset get ID` 返回本人当前工作稿，平铺文本字段、`asset_id`、`version`、`status`。有公开版本时状态为 public；要查看对外内容，请用 `show ID`。已移除或隐藏的资产不在管理范围内。
 - `asset list` 和 `asset get` 保留 `topic` 主题 ID，新增 `topic_name` 主题名称（未分类为 null）。写入只传 `topic`。
 - `asset create` 和 `asset update ID --version N` 接收 UTF-8 JSON 对象，支持标准输入、`--file -` 或 `--file 文件路径`。整个请求体上限 256 KiB。创建默认草稿；显式传 `"status":"private"` 可保存为私有。两者均不能直接设置 public。
