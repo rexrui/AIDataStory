@@ -22,7 +22,9 @@ section{background:var(--paper);border:1px solid var(--line);border-radius:16px;
 #notice{padding:12px 14px;border-left:4px solid currentColor;background:var(--bg);margin-top:14px;color:#963519;font-weight:600}
 [data-theme=dark] #notice{color:#ffba96}
 h3{margin:18px 0 8px;padding-top:14px;border-top:1px solid var(--line);color:var(--accent);font-size:15px}
-#guide{color:var(--muted);font-size:14px;margin:12px 0}
+#advanced,#guide{color:var(--muted);font-size:14px;margin:12px 0}
+#advanced{padding:12px;background:var(--bg);border-radius:10px}
+#advanced summary,#materialNote{color:var(--accent)}
 .editor textarea{width:100%;resize:vertical}
 .media .row small{margin:0}
 .media #meta{font-variant-numeric:tabular-nums}

@@ -102,11 +102,31 @@ def digest(p):
 def auth():
     return {'Authorization':'Bearer '+os.environ['ARK_API_KEY']}
 
+def failure(body,status):
+    # Only expose the provider's code. Error messages may contain signed URLs.
+    err=body.get('error') if isinstance(body,dict) else None
+    code=err.get('code') if isinstance(err,dict) else None
+    if not isinstance(code,str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,90}',code):code=''
+    key=code.lower()
+    if 'privacy' in key or 'portrait' in key or 'realperson' in key:
+        subject='原片' if 'video' in key else '参考图片' if 'image' in key else '输入素材'
+        hint=subject+'未通过隐私审核。如含真人，请在「使用方舟素材」中选择对应的已授权素材。'
+    elif 'sensitive' in key:
+        hint='未通过内容审核，请检查素材与编辑说明。'
+    elif status in (401,403):
+        hint='请检查服务端凭证和模型权限。'
+    elif 'parameter' in key:
+        hint='请检查编辑参数、文件格式与选段长度。'
+    else:
+        hint='请在方舟控制台核对本次任务。'
+    return f'方舟返回 {status} {code} · {hint}'
+
 def checked(r):
     rid=re.sub('[^a-zA-Z0-9_-]','',r.headers.get('x-request-id',''))[:96]
     if 400<=r.status_code<500 and r.status_code not in (408,429):
-        code=re.sub('[^a-zA-Z0-9_.-]','',r.json().get('error',{}).get('code',''))[:90]
-        raise Rejected(f'方舟拒绝请求 {r.status_code} {code}，请核对素材授权及模型权限。请求号 {rid}')
+        try:body=r.json()
+        except ValueError:body={}
+        raise Rejected(failure(body,r.status_code)+(f' 请求号 {rid}' if rid else ''))
     r.raise_for_status()
     return r.json()
 

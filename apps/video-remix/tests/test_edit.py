@@ -18,9 +18,20 @@ class Edit(unittest.TestCase):
      c.headers['Authorization']='Bearer '+'x'*64
      with patch.object(edit,'submit') as submit:
       resp=c.post('/api/jobs',files=dict(source=source,image=image),data={'spec':json.dumps(spec)})
-      self.assertEqual(resp.status_code,422)
-      self.assertIn('原片',resp.json()['detail'])
-      self.assertIn('人物图',resp.json()['detail'])
+      self.assertEqual(resp.status_code,201,resp.text[:100])
+      job=resp.json()
+      self.assertEqual(job['phase'],'ready')
+      self.assertFalse(job['plan']['reference'] or job['plan']['trusted'])
+      self.assertEqual(job['plan']['image_bytes'],len(image))
+      self.assertEqual(c.post('/api/jobs',files=dict(source=source),data={'spec':json.dumps(spec)}).status_code,422)
+      refused=json.dumps(dict(spec,authorized=False))
+      self.assertEqual(c.post('/api/jobs',files=dict(source=source,image=image),data={'spec':refused}).status_code,422)
+      path='/api/jobs/'+job['id']+'/render'
+      self.assertEqual(c.post(path).status_code,409)
+      with patch.object(server,'dispatch') as dispatch:
+       for _ in range(2):
+        self.assertEqual(c.post(path,headers={'X-Confirm':'generate'}).status_code,202)
+       dispatch.assert_called_once_with(job['id'])
       clip=c.post('/api/selection',files=dict(source=source),data=dict(start='0',end='5.208'))
       self.assertEqual(clip.status_code,200)
       with tempfile.TemporaryDirectory() as td:
@@ -36,6 +47,28 @@ class Edit(unittest.TestCase):
       self.assertEqual(data['content'][2]['image_url']['url'],spec['replacement'])
       self.assertIn('背景',data['content'][0]['text'])
       submit.assert_not_called()
+      submit.return_value='cgt-sample'
+      failure=dict(status='failed',error={'code':'InputVideoSensitiveContent.PrivacyInformation','message':'private-secret'})
+      with patch.dict(os.environ,REMIX_PUBLIC_BASE='https://example.test'),patch.object(edit,'lookup',return_value=failure):
+       server.worker(job['id'])
+       c.post(path,headers={'X-Confirm':'generate'})
+      submit.assert_called_once()
+      payload=edit.payload(submit.call_args.args[0])
+      self.assertTrue(payload['content'][1]['video_url']['url'].startswith('https://example.test/clips/'))
+      self.assertEqual(edit.base64.b64decode(payload['content'][2]['image_url']['url'].split(',')[1]),image)
+      status=server.public(job['id'])
+      self.assertEqual(status['phase'],'failed')
+      self.assertIn('原片',status['detail'])
+      self.assertNotIn('private-secret',str(status))
+      self.assertNotIn('/clips/',str(status))
+ def test_rejected(self):
+    import edit,httpx
+    for code,hint in [('InputImageSensitiveContent.PrivacyInformation','图片'),('InvalidParameter','参数')]:
+     r=httpx.Response(400,json={'error':{'code':code,'message':'private-secret'}},headers={'x-request-id':'request-1'})
+     with self.assertRaises(edit.Rejected) as ctx:edit.checked(r)
+     self.assertIn(hint,str(ctx.exception))
+     self.assertIn('request-1',str(ctx.exception))
+     self.assertNotIn('private-secret',str(ctx.exception))
  def test_private_clip(self):
     import server,time
     d=server.ROOT/('c'*32)

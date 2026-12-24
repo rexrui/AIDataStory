@@ -12,24 +12,22 @@
 <section class="editor"><div class="row bar"><h1>替换画面</h1><span class="model">Seedance 2.6 Flash</span></div>
 <form id="edit" novalidate><fieldset id="fields" disabled>
 <label>替换对象<select id="target"><option value="person">人物</option><option value="product">商品</option><option value="company">公司</option></select></label>
-<h3>01　原片来源</h3>
-<label class="check" id="sourceMode"><input type="checkbox" id="useReference">原片含真人人脸或已有授权</label>
-<div id="advanced"><small>即使替换掉原人物，方舟也要读取原片中的脸。请提供所选区间的授权视频，整片任务号仅限全片。</small>
-<label>原片授权 ID<input id="reference" list="videos" autocomplete="off" placeholder="asset://… 或同账号原片任务 cgt-…"></label><datalist id="videos"></datalist></div>
-<small id="localInfo" hidden>无真人人脸时，方舟通过临时链接读取选段。公司画面变更不影响原口播。</small>
-<h3>02　替换素材</h3>
+<h3>01　参考图片</h3>
 <div class="pick"><img id="thumbnail" alt="替换图片预览" hidden><div><label class="button" for="image">选择参考图片</label><input class="file" aria-label="替换参考图片" id="image" type="file" accept="image/jpeg,image/png,image/webp"><button type="button" id="clearImage" hidden>移除</button>
 <small id="size">JPG、PNG、WebP · 最多 12 MiB</small></div></div>
-<label id="replaceLabel">替换图片 ID<input id="replacement" list="images" autocomplete="off" placeholder="asset://…"></label><datalist id="images"></datalist>
-<small id="imageHelp">有 ID 时所选照片只用于对照，模型实际使用 ID 对应的图片。普通照片请先完成授权。</small>
-<label class="check" id="trustRow"><input type="checkbox" id="trusted">使用本账号方舟生成的可信原图（非普通照片）</label>
+<small id="imageHelp"></small>
 <label class="check" id="compress" hidden><input type="checkbox" id="optimize">缩小普通商品或场景图片（不含人脸）</label>
-<details id="guide"><summary>如何办理人物授权？</summary><p>在 <a target="_blank" rel="noreferrer" href="https://ark.volcengine.com/region:cn-beijing/experience/gen_video">方舟体验中心 ↗</a> 进入「我的 → 真人人像 → 管理资产 → 创建资产组」。由账号方确认期限和协议，再由本人扫码认证并授权。原片可先导出无声选段；不同出镜人需分别办理。</p><a target="_blank" rel="noreferrer" href="https://docs.volcengine.com/docs/ark/upload-real-person-portrait-assets?lang=zh">查看官方图解 ↗</a></details>
-<h3>03　编辑说明</h3>
-<textarea aria-label="替换要求" id="brief" required maxlength="600" rows="3" placeholder="说明要替换谁、哪些内容需要保留"></textarea>
-<label class="check"><input type="checkbox" id="authorized" required>已核实素材权利、原片区间和目标图片，允许提交方舟。</label>
+<details id="advanced"><summary>使用方舟素材（可选）</summary>
+<small>只填写需要替代本地文件的 ID。视频素材须对应所选时间段，原始任务号仅适用于整片。</small>
+<label>原片授权 ID<input id="reference" list="videos" autocomplete="off" placeholder="asset://… 或同账号原片任务 cgt-…"></label><datalist id="videos"></datalist>
+<label>替换图片 ID<input id="replacement" list="images" autocomplete="off" placeholder="asset://…"></label><datalist id="images"></datalist>
+<details id="guide"><summary>如何办理人物授权？</summary><p>在 <a target="_blank" rel="noreferrer" href="https://ark.volcengine.com/region:cn-beijing/experience/gen_video">方舟体验中心 ↗</a> 进入「我的 → 真人人像 → 管理资产 → 创建资产组」。由账号方确认期限和协议，再由本人扫码认证并授权。原片可先导出无声选段；不同出镜人需分别办理。</p><a target="_blank" rel="noreferrer" href="https://docs.volcengine.com/docs/ark/upload-real-person-portrait-assets?lang=zh">查看官方图解 ↗</a></details></details>
+<small id="materialNote"></small>
+<h3>02　编辑说明</h3>
+<textarea aria-label="替换要求" id="brief" required maxlength="600" rows="3" placeholder="例如：用参考图中的人物替换中央讲解员，保留商品、动作和背景。"></textarea>
+<label class="check"><input type="checkbox" id="authorized" required>已核实素材使用权及涉及的真人授权，同意将选段画面和参考素材提交方舟审核。</label>
 <div id="notice" role="alert" hidden></div>
-<button class="primary full">检查素材并创建任务</button><small>创建不计费，确认生成后才提交方舟。</small></fieldset></form></section></div>
+<button class="primary full">检查素材并创建任务</button><small>创建任务不扣费。确认生成后方舟读取所选画面，原声留在工作台合成。</small></fieldset></form></section></div>
 <section><details><summary>授权素材库</summary><small>仅登记已有 ID，不代替授权。移除不会撤销方舟端授权。</small>
 <form class="row" id="materials"><select aria-label="类别" id="kind"><option value="video">原片</option><option value="person">人物</option><option value="product">商品</option><option value="company">公司</option></select><input aria-label="名称" id="label" placeholder="素材名称" required maxlength="60"><input aria-label="素材ID" id="asset" placeholder="素材 ID" required><input aria-label="到期日" id="expires" type="date"><button>登记</button></form><div id="library"></div></details></section>
 <section><div class="row"><h2>历史任务</h2><button id="refresh">刷新</button></div><div id="history"></div><div class="row"><button id="prev">上一页</button><span id="page">1</span><button id="next">下一页</button></div></section>

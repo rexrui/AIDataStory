@@ -1,7 +1,7 @@
 'use strict'
 const $ = id => document.getElementById(id)
 let page=1, active='', timer, url, token='', busy=false
-const phase={ready:'等待确认',preparing:'检查授权',submitting:'提交方舟',queued:'排队中',running:'生成中',finishing:'合成与校验',paused:'查询或合成暂停',uncertain:'待核对 · 禁止重投',succeeded:'已完成',failed:'未完成'}
+const phase={ready:'等待确认',preparing:'准备视频',submitting:'提交方舟',queued:'排队中',running:'生成中',finishing:'合成与校验',paused:'查询或合成暂停',uncertain:'待核对 · 禁止重投',succeeded:'已完成',failed:'未完成'}
 const show=t=>{$('msg').textContent=t}
 const safe=fn=>async e=>{
   e?.preventDefault()
@@ -30,30 +30,34 @@ $('theme').onclick=()=>{
   const root=document.documentElement
   root.dataset.theme=root.dataset.theme==='dark'?'light':'dark'
 }
+// An edited form must never confirm the previous, immutable job.
+function disarm(){
+  if(!$('render').hidden&&$('render').textContent.includes('计费')){
+    active=''
+    $('render').hidden=$('job').hidden=true
+    show('已修改素材或要求，请重新检查。原任务保留在历史中。')
+  }
+}
+for(const id of ['fields','source','start','end'])$(id).addEventListener('input',disarm)
 const person=()=>$('target').value==='person'
-const needsVideo=()=>person()||$('useReference').checked
 let photoUrl='', duration=0
 function options(){
-  $('sourceMode').hidden=person()
-  $('advanced').hidden=!needsVideo()
-  $('localInfo').hidden=needsVideo()
-  $('compress').hidden=person()||$('trusted').checked
+  disarm()
+  const ref=$('reference').value.trim(),img=$('replacement').value.trim()
+  $('compress').hidden=person()||!!img
   $('optimize').disabled=$('compress').hidden
-  $('trustRow').hidden=!person()||!!$('replacement').value.trim()
-  if($('trustRow').hidden)$('trusted').checked=false
   $('authorized').checked=false
-  $('imageHelp').textContent=$('replacement').value.trim()?'模型使用 ID 对应的图片，所选照片仅供本地对照。':person()?'普通照片需先入库，填写授权图片 ID。仅方舟可信原图可直接上传。':'上传图片或选择素材 ID，也可只填写替换要求。'
+  $('imageHelp').textContent=img?'已指定方舟图片，本地图片仅用于预览。':person()?'选择清晰的单人照片，保留原始画质。真人素材须通过方舟审核。':'可上传参考图或仅填写替换要求。'
+  $('materialNote').textContent=[ref?'方舟视频':'本地原片',img?'方舟图片':$('image').files.length?'本地图片':''].filter(Boolean).join(' + ')
 }
 $('target').onchange=()=>{
   $('replacement').value=''
-  $('trusted').checked=false
   options()
 }
-$('useReference').onchange=$('trusted').onchange=$('replacement').oninput=options
-$('reference').oninput=()=>{$('authorized').checked=false}
+$('reference').oninput=$('replacement').oninput=options
 function resetRange(){
   $('reference').value=''
-  $('authorized').checked=false
+  options()
 }
 $('start').oninput=$('end').oninput=resetRange
 $('source').onchange=()=>{
@@ -74,7 +78,8 @@ $('image').onchange=()=>{
   const f=$('image').files[0]
   URL.revokeObjectURL(photoUrl)
   $('thumbnail').hidden=$('clearImage').hidden=!f
-  $('trusted').checked=$('authorized').checked=false
+  if(f)$('replacement').value=''
+  options()
   if(f){
     $('thumbnail').src=photoUrl=URL.createObjectURL(f)
     $('size').textContent=(f.name.length>28?f.name.slice(0,12)+'…'+f.name.slice(-8):f.name)+' · '+mb(f.size)
@@ -92,10 +97,10 @@ function issues(){
   const list=[],ref=$('reference').value.trim(),img=$('replacement').value.trim()
   const valid=s=>/^asset:\/\/[\w-]{4,128}$/.test(s)
   if(rangeError())list.push(rangeError())
-  if(needsVideo()&&!valid(ref)&&!/^cgt-[\w-]{5,80}$/.test(ref))list.push('原片：请填写对应选段的授权视频 ID')
-  if(needsVideo()&&ref.startsWith('cgt-')&&(Number($('start').value)||$('end').value))list.push('整片任务号请从 0 开始并留空结束时间')
-  if(person()&&!img&&!($('image').files[0]&&$('trusted').checked))list.push('人物图：请选择已授权图片 ID 或本账号方舟可信原图')
-  if(img&&(!valid(img)||(needsVideo()&&ref===img)))list.push('替换图片需要独立的 asset:// 素材 ID')
+  if(ref&&!valid(ref)&&!/^cgt-[\w-]{5,80}$/.test(ref))list.push('原片：请填写对应选段的授权视频 ID')
+  if(ref&&ref.startsWith('cgt-')&&(Number($('start').value)||$('end').value))list.push('整片任务号请从 0 开始并留空结束时间')
+  if(person()&&!img&&!$('image').files[0])list.push('请选择人物参考图片')
+  if(img&&(!valid(img)||(ref&&ref===img)))list.push('替换图片需要独立的 asset:// 素材 ID')
   if(!$('brief').value.trim())list.push('请说明要替换的对象')
   if(!$('authorized').checked)list.push('请核实素材权利后再勾选确认')
   return list
@@ -194,13 +199,12 @@ $('edit').onsubmit=safe(async()=>{
     if(image&&!$('replacement').value.trim()){
       if(image.size>32*1048576)throw Error('图片过大，请先选择较小的图片')
       const f=await optimize(image)
-      $('size').textContent=mb(image.size)+' → '+mb(f.size)
+      $('size').textContent=image.size===f.size?'原图 · '+mb(f.size):mb(image.size)+' → '+mb(f.size)
       if(f.size>12*1048576)throw Error('上传图片须小于 12 MiB')
       body.append('image',f,'reference')
     }
-    const spec={start:Number($('start').value),end:$('end').value?Number($('end').value):null,authorized:$('authorized').checked,trusted:$('trusted').checked}
+    const spec={start:Number($('start').value),end:$('end').value?Number($('end').value):null,authorized:$('authorized').checked}
     for(const key of ['reference','target','replacement','brief'])spec[key]=$(key).value.trim()
-    if(!needsVideo())delete spec.reference
     body.append('spec',JSON.stringify(spec))
     $('phase').textContent='上传原片和素材'
     const result=await upload(body)
@@ -231,10 +235,12 @@ function display(j){
   const p=j.plan
   if(!j.legacy)$('phase').textContent+=p.reference?' · 方舟授权原片':' · 本地原片'
   $('detail').textContent=(j.legacy?'旧版未校验原声。':p.start+'–'+p.end+' 秒 · '+(p.source.audio?'保留原声':'原片无声')+' · '+p.brief+'。')+(j.detail||'')
+  if(j.phase==='failed'&&j.detail?.includes('隐私审核')){
+    $('advanced').open=true
+    $('guide').open=true
+  }
   $('time').textContent=[j.id,j.task,j.request_id,j.submitted&&new Date(j.submitted*1000).toLocaleString(),j.elapsed!=null?'已用 '+j.elapsed+' 秒':'',j.eta?'预计剩余 '+j.eta+' 秒':''].filter(Boolean).join(' · ')
-  const incompatible=!j.legacy&&j.phase==='ready'&&p.target==='person'&&!p.reference
-  if(incompatible)$('detail').textContent+=' 请使用原片授权 ID 重新创建任务。'
-  $('render').hidden=incompatible||j.legacy||!['ready','paused'].includes(j.phase)||j.pending
+  $('render').hidden=j.legacy||!['ready','paused'].includes(j.phase)||j.pending
   $('render').textContent=j.phase==='ready'?'确认计费并生成':'恢复查询与合成'
   $('play').hidden=$('download').hidden=j.phase!=='succeeded'
   if(j.pending||(!j.legacy&&['preparing','submitting','queued','running','finishing'].includes(j.phase)))
