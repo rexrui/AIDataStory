@@ -339,10 +339,14 @@ html[data-theme] .atlas-library .atlas-info p{display:block;color:var(--ui-muted
 #main .catalog-description{color:var(--ui-muted);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;font-size:13px;line-height:1.65}
 #main .catalog-topic .asset-topic{font-size:13px;line-height:1.6;white-space:normal}
 #main .catalog-tags{color:var(--ui-muted)}
-#main .tag-lines{display:flex;flex-wrap:wrap;gap:4px}
-#main .catalog-tags:has(button[aria-expanded=false]) .tag-lines{max-height:46px;overflow:hidden}
-#main .catalog-tags button{border:0;background:none;color:var(--ui-accent);font:inherit;font-size:12px;padding:3px 0;cursor:pointer}
-#main .catalog-tags button:hover{text-decoration:underline}
+#main .tag-lines{position:relative;display:flex;flex-wrap:wrap;gap:4px}
+#main .tag-lines [hidden]{display:none!important}
+#main .catalog-tags .tag-more{border:0;border-radius:5px;background:var(--ui-soft);color:var(--ui-accent);font:600 12px/21px system-ui;padding:0 6px;cursor:pointer;min-height:0;min-width:0}
+#main .tag-more:is(:hover,:focus-visible){text-decoration:underline}
+#main .catalog-preview{position:fixed;inset:auto;margin:0;box-sizing:border-box;width:max-content;max-width:min(420px,calc(100vw - 24px));max-height:min(340px,45vh);overflow:auto;overscroll-behavior:contain;padding:13px 16px;border:1px solid var(--ui-line);border-radius:12px;background:var(--ui-panel);color:var(--ui-text);box-shadow:0 8px 30px #071b3026;font:14px/1.65 system-ui;white-space:pre-wrap;overflow-wrap:anywhere;text-align:left}
+#main .catalog-preview strong{display:block;font-size:12px;color:var(--ui-muted);margin-bottom:6px}
+#main .preview-tags{display:flex;flex-wrap:wrap;gap:6px}
+#main .preview-tags span{padding:2px 8px;border-radius:5px;color:var(--ui-accent);background:var(--ui-soft);font-size:13px}
 #main .catalog-tags span{font-size:12px;line-height:21px;padding:0 6px;border-radius:5px;background:var(--ui-soft);max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #main .catalog-type{font-size:13px;font-weight:600}
 #main .catalog-type small{display:block;color:var(--ui-muted);font-weight:400}

@@ -24,7 +24,7 @@ try{
  await db.query("INSERT INTO follows(user_id,author_id) SELECT id,$1 FROM users WHERE nickname='读者'",[owner]);
  const name='客户访谈与市场趋势的跨团队观察记录';
  await db.query("UPDATE topics SET name=$1 WHERE id='office'",[name]);
- const content=contentFrom('prompt',{title:'研究方法与原始资料索引 · '+'Research'.repeat(10),summary:'验证跨团队的访谈方法，归档反馈并注明样本局限。',topic:'office',body:'案例',tags:'调研,访谈,用户研究,数据分析,资料归档,市场趋势,团队观察'});
+ const content=contentFrom('prompt',{title:'研究方法与原始资料索引 · '+'Research'.repeat(10),summary:'验证跨团队的访谈方法，归档反馈并注明样本局限。'.repeat(6)+'说明结尾',topic:'office',body:'案例',tags:'调研,访谈,用户研究,数据分析,资料归档,市场趋势,团队观察'});
  const id=await assetStore(db).create(owner,'prompt',content,'draft',true);
  await db.query('INSERT INTO favorites(user_id,asset_id) VALUES($1,$2)',[owner,id]);
  await assetStore(db).create(owner,'prompt',{...content,title:'下一次访谈',topic:''},'draft',false);
@@ -59,7 +59,18 @@ try{
      assert.match(await row.locator('time').textContent(),/\d{4}-\d\d-\d\d\s+\d\d:\d\d/);
      assert.ok(await row.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
      const grips=p.locator('.column-grip');
-     if(width<800)assert.equal(await grips.first().isVisible(),false);
+     if(width<800){
+      assert.equal(await grips.first().isVisible(),false);
+      const preview=p.locator('.catalog-preview:visible');
+      for(const field of ['.catalog-tags','.catalog-description']){
+       await row.locator(field).click();
+       await preview.waitFor();
+       assert.match(await preview.innerText(),field==='.catalog-tags'?/团队观察/:/说明结尾/);
+       const box=await preview.boundingBox();
+       assert.ok(box.x>=0&&box.x+box.width<=width);
+       await p.keyboard.press('Escape');
+      }
+     }
      else if(key!=='following'){
       assert.equal(await grips.count(),8);
       const first=p.locator('.catalog-heading>span').first();
@@ -81,16 +92,29 @@ try{
        Math.max(...Array.from(track.children,el=>track.clientWidth-el.offsetWidth)));
       const tags=row.locator('.catalog-tags');
       await drag(320,3);
-      const count=await tags.locator('span').count();
+      const count=await tags.locator('span:visible').count();
       assert.deepEqual({gap,count},{gap:0,count:7},key+' fill and tag reflow');
-      const toggle=tags.getByRole('button');
-      assert.equal(await toggle.isVisible(),false);
+      const more=tags.locator('.tag-more');
+      assert.equal(await more.isVisible(),false);
       await drag(-450,3);
-      await toggle.click();
-      assert.equal(await toggle.getAttribute('aria-expanded'),'true');
-      assert.ok(await tags.evaluate(el=>el.lastElementChild.offsetTop>=el.querySelector('span:last-child').offsetTop));
-      await toggle.click();
-      assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+      await more.waitFor();
+      assert.equal(await more.textContent(),'+'+(7-await tags.locator('span:visible').count()));
+      const height=(await row.boundingBox()).height;
+      await more.hover();
+      const tip=p.locator('.catalog-preview:visible');
+      await tip.waitFor();
+      assert.match(await tip.innerText(),/团队观察/);
+      assert.equal((await row.boundingBox()).height,height);
+      await p.keyboard.press('Escape');
+      await tip.waitFor({state:'hidden'});
+      for(const field of ['.catalog-description','.catalog-topic','.catalog-type','.catalog-state','time','.catalog-name']){
+       const cell=row.locator(field);
+       await cell.hover();
+       await tip.waitFor();
+       if(field==='.catalog-description')assert.match(await tip.innerText(),/说明结尾/);
+       assert.ok((await tip.innerText()).includes((await cell.innerText()).trim().split('\n')[0]),field);
+       await p.keyboard.press('Escape');
+      }
       await grips.nth(3).press('Home');
       await drag(-24);
       await grips.first().press('ArrowRight');
