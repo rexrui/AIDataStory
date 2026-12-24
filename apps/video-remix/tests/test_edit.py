@@ -7,6 +7,28 @@ tmp=tempfile.TemporaryDirectory()
 os.environ.update(REMIX_ROOT=tmp.name,REMIX_TOKEN="x"*64,ARK_API_KEY="mock")
 sample=os.environ.get("SAMPLE")
 class Edit(unittest.TestCase):
+ def test_local_browser(self):
+    import server,hashlib,secrets
+    token='hand'+secrets.token_hex(16)
+    with patch.dict(os.environ,REMIX_TEAM_SHA256=hashlib.sha256(token.encode()).hexdigest()),TestClient(server.app) as c:
+      for origin in ('null','http://localhost:5173','https://127.0.0.1:8080','http://[::1]'):
+        headers={'Origin':origin}
+        preflight=c.options('/api/jobs',headers={**headers,'Access-Control-Request-Method':'POST',
+          'Access-Control-Request-Headers':'authorization,content-type,idempotency-key,x-confirm'})
+        self.assertTrue(preflight.is_success,preflight.status_code)
+        auth={**headers,'Authorization':'Bearer '+token}
+        for response,status in [(preflight,200),(c.get('/api/session',headers=headers),401),
+            (c.get('/api/session',headers=auth),200),(c.get('/api/materials',headers=auth),403)]:
+          self.assertEqual(response.status_code,status)
+          self.assertEqual(response.headers['access-control-allow-origin'],origin)
+          self.assertNotIn('access-control-allow-credentials',response.headers)
+          self.assertIn('Origin',response.headers['vary'])
+      for origin,path in [('https://localhost.example.org','/api/session'),('http://127.0.0.1.example.org','/api/jobs'),
+                          ('null','/clips/invalid'),('http://localhost','/healthz')]:
+        self.assertNotIn('access-control-allow-origin',c.get(path,headers={'Origin':origin}).headers)
+      for method,header in [('PUT','authorization'),('GET','x-unknown')]:
+        self.assertEqual(c.options('/api/jobs',headers={'Origin':'http://localhost',
+          'Access-Control-Request-Method':method,'Access-Control-Request-Headers':header}).status_code,400)
  @unittest.skipUnless(sample and os.getenv('PORTRAIT'),'requires local media')
  def test_spaces(self):
     import server,edit,secrets,hashlib,json
