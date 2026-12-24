@@ -1,15 +1,21 @@
 ---
 name: video-remix
-description: 使用火山方舟 Seedance 2.6 Flash 编辑已授权原视频，替换人物、商品或公司画面，保留原片时长和原声。
+description: 使用火山方舟 Seedance 2.6 Flash 编辑已授权原视频，替换人物、商品或公司画面，保留原片时长，人物支持自动匹配声线。
 ---
 
-# Video Remix 2.4
+# Video Remix 2.5
 
 工作台：https://iceblueai.com/skills/RexHua/video-remix/ 。旧页面跳转，旧 API 前缀只转发，旧分镜参数不再支持。历史记录和素材属于整个实例，仅限同一信任域。不要分享令牌或在聊天、URL、日志中写入密钥。
 
 上传 source 原片和 image 图片，选择 person、product、company。brief 可留空，按类型生成默认说明。仅使用有权编辑和发送的素材，方舟审核仍然适用。原声不发送，模型只处理所选区间，成片请核对口型、商品、字幕和转场。制作时可指定 start、end（秒）保护其他镜头。
 
-任务包含 created、submitted、finished（Unix 秒，未发生时为空或缺省），task 是方舟任务号。网页自动跟踪，重新连接恢复上次任务。旧 API 字段仅为兼容保留。
+任务包含 created、submitted、finished（Unix 秒，未发生时为空或缺省），task 是方舟任务号。网页自动跟踪，重新连接默认新建，历史记录按需查看。旧 API 字段仅为兼容保留。
+
+## 人物声线
+
+网页默认自动匹配。API 的 spec.voice 可选 auto（人物本地参考图）、lower（偏男声）、higher（偏女声）、original（保留原声，旧接口缺省值）。其他类型只允许 original。只在确认费用后进行自动分析：方舟视觉模型 REMIX_VLM 获取选段三帧与参考图，额外计费一次；未能连接时停止，不提交视频。自动按画面角色风格选择，非身份认定，可能误判。相近或不确定保留原声。voice_result 为 lower、higher、original 或 unsure。无音轨不补音。
+
+变声只调整所选区间第一音轨的音高，重新编码后输出单音轨；不生成新台词，不克隆声音。混录背景音乐、环境声和其他说话者也会变调。多人或多音轨请用 original。优先使用 FFmpeg rubberband。
 
 ## 调用
 
@@ -21,10 +27,10 @@ auth() { sed 's/^REMIX_TOKEN=/Authorization: Bearer /' ./remix.env; }
 auth | curl -fsS -H @- "$base/api/jobs" -H "Idempotency-Key: create-001" \
   -F 'source=@sample.mp4' \
   -F 'image=@portrait.png' \
-  -F 'spec={"target":"person","brief":"仅替换主持人，保留动作"}'
+  -F 'spec={"target":"person","voice":"auto","brief":"仅替换主持人，保留动作"}'
 ```
 
-source：MP4/MOV ≤200 MiB。可设 start、end（秒），默认整段，编辑区间 4–30 秒。target 为 person、product、company。image 为，JPEG/PNG/WebP ≤12 MiB。人物图保留原始字节，兼容旧字段 trusted，该字段不授予任何权限。普通无人物商品图可选 optimize:true。上传超时 180 秒。
+source：MP4/MOV ≤200 MiB。可设 start、end（秒），默认整段，编辑区间 4–30 秒。target 为 person、product、company。image 为JPEG/PNG/WebP ≤12 MiB。人物图保留原始字节，兼容旧字段 trusted，该字段不授予任何权限。普通无人物商品图可选 optimize:true。上传超时 180 秒。
 
 **先向用户展示计划、素材与费用风险，得到本次付费确认后才调用 render。禁止自动重投。**
 
