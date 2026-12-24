@@ -26,7 +26,7 @@ export function filters(raw:unknown,max=100,defaultLimit=20):Filters{
  if(q.length>200||q.split(/\s+/).length>12||type&&!isType(type)||subtype&&(!Object.hasOwn(subtypes,subtype)||type&&type!=='tool')||topic.length>64||tag.length>80||!['updated','title','recommended'].includes(sort)||!Number.isInteger(limit)||limit<1||limit>max||cursor.length>1200)throw new BadQuery();
  return {q,type,subtype,topic,tag,sort,limit,cursor};
 }
-export type Access={mine?:boolean;owner?:string;viewer?:string;following?:string;interests?:string[];deleted?:'include'|'only';managementStatus?:string};
+export type Access={mine?:boolean;owner?:string;viewer?:string;following?:string;interests?:string[];deleted?:'only';managementStatus?:string};
 const parts=(access:Access)=>access.owner&&access.managementStatus!==undefined?{
  rev:'a.working_revision_id',
  scope:"a.owner_id=$1::uuid"+(access.managementStatus==='public'?' AND a.published_revision_id IS NOT NULL':
@@ -52,7 +52,7 @@ export async function discoveryScope(db:Db,f:Filters,access:Access,origins?:Read
  const {rev,scope,projection}=parts(access);
  const where=`FROM assets a JOIN asset_revisions r ON r.id=${rev} AND r.asset_id=a.id
  JOIN users u ON u.id=a.owner_id LEFT JOIN topics t ON t.id=r.content->>'topic'
- WHERE ${access.viewer&&access.deleted==='only'?'a.deleted_at IS NOT NULL':access.viewer&&access.deleted==='include'?'TRUE':'a.deleted_at IS NULL'} AND ${access.viewer?'TRUE':'a.hidden_at IS NULL'} AND u.disabled_at IS NULL AND ${scope}
+ WHERE ${access.viewer&&access.deleted==='only'?'a.deleted_at IS NOT NULL':'a.deleted_at IS NULL'} AND ${access.viewer?'TRUE':'a.hidden_at IS NULL'} AND u.disabled_at IS NULL AND ${scope}
  AND ($2='' OR a.type=$2) AND ($3='' OR (a.type='tool' AND r.content->>'subtype'=$3))
  AND ($4='' OR r.content->>'topic'=$4${access.viewer||access.managementStatus!==undefined?" OR ($4='__unassigned' AND t.id IS NULL)":''})
  AND ($5='' OR EXISTS (SELECT 1 FROM regexp_split_to_table(coalesce(r.content->>'tags',''),'[,，、]') tag WHERE lower(btrim(tag))=$5))`;
