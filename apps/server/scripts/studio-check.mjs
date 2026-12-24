@@ -33,6 +33,7 @@ try{
   page.setDefaultTimeout(6500);
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(origin+'/register');
+  await page.locator('[name=user_code]').fill('Test_'+Date.now());
   await page.getByLabel('昵称').fill('工作台测试');
   const userEmail=randomUUID()+'@example.test';
   await page.getByLabel('邮箱').fill(userEmail);
@@ -166,6 +167,7 @@ try{
    admin.setDefaultTimeout(6500);admin.on('pageerror',e=>errors.push(e.message));
    const email=randomUUID()+'@example.test';
    await admin.goto(origin+'/register');
+  await admin.locator('[name=user_code]').fill('Test_'+Date.now());
    await admin.getByLabel('昵称').fill('恢复流程测试');
    await admin.getByLabel('邮箱').fill(email);
    await admin.getByLabel('密码',{exact:true}).fill('a');

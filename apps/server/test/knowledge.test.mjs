@@ -17,7 +17,7 @@ async function fixture(t){
  const app=createApp(db,{origin,additionalOrigins:['https://alias.test'],attachmentStorage:{read:async f=>bytes.get(f.id)}});
  t.after(async()=>{await app.close();await db.close()});
  async function user(nickname){
-  const res=await app.inject({method:'POST',url:'/register',headers:{origin,'content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams({email:nickname+'@test.example',password:randomUUID(),nickname}).toString()});
+  const res=await app.inject({method:'POST',url:'/register',headers:{origin,'content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams({user_code:'Test_'+nickname,email:nickname+'@test.example',password:randomUUID(),nickname}).toString()});
   const cookie=res.headers['set-cookie'].split(';')[0];
   const get=url=>app.inject({url,headers:{cookie}});
   const csrf=(await get('/workspace/new')).body.match(/name="csrf" value="([^"]+)"/)[1];

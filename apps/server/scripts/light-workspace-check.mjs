@@ -16,7 +16,7 @@ try{
  const page=await context.newPage();
  page.setDefaultTimeout(7000);
  await page.addInitScript(()=>{Date.now=()=>Date.parse('2026-12-06T12:00:00Z');});
- const reg=await page.request.post(host+'/register',{headers:{origin},form:{nickname:'示例作者',email:'day@example.test',password:'test'},maxRedirects:0});
+ const reg=await page.request.post(host+'/register',{headers:{origin},form:{user_code:'Test_light-workspace',nickname:'示例作者',email:'day@example.test',password:'test'},maxRedirects:0});
  assert.equal(reg.status(),303);
  const owner=(await db.query("SELECT id FROM users WHERE email='day@example.test'")).rows[0].id;
  await db.query("UPDATE users SET role='admin' WHERE id=$1",[owner]);

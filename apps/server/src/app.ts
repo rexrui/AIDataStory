@@ -17,8 +17,8 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Db } from './db.js';
 import { checkPassword, csrfFor, equalHex, hashPassword, sessionToken, setSessionCookie } from './identity/security.js';
-import { identityStore, topics } from './identity/store.js';
-import { authForm, esc, page, settingsForm } from './identity/views.js';
+import { identityStore, topics, validCode } from './identity/store.js';
+import { authForm, copyCodeScript, esc, page, settingsForm } from './identity/views.js';
 import { assetStore } from './assets/store.js';
 import {workspace} from './assets/workspace.js';
 import { fileList,contentFrom, field as assetField, isType, uuid, validate, type AssetType } from './assets/model.js';
@@ -189,6 +189,8 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const markup=(await prototypeDiscovery(discoveryData(found.items),found.mixed?fallback:assetList(rows,false),found.topics,found.total,found.next_cursor,found.mixed,found.canRecover,found.onlyDeleted)).replace('<div class="contextbar">',tabs+notice+'<div class="contextbar">');
     return send(reply,page('发现',markup,actor,csrf,'<script type="module" src="/product-discovery.mjs"></script>','discovery'));
   });
+  app.get('/copy-code.js',async(_req,reply)=>reply.type('text/javascript').send(copyCodeScript));
+  const invalidCode='用户名 Code 格式不正确或为系统保留名，请换一个。';
   for(const kind of ['register','login'] as const) {
     const title=kind==='register'?'注册':'登录';
     app.get(`/${kind}`,async(req,reply)=> (await context(req)).actor?reply.redirect('/settings'):send(reply,page(title,authForm(kind))));
@@ -199,12 +201,14 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       const email=field(form,'email').trim().toLowerCase(),password=field(form,'password'),nickname=field(form,'nickname').trim();
       if(!emailPattern.test(email)||email.length>254||!password) return fail('请填写有效邮箱和密码。',400);
       if(kind==='register' && (!nickname||nickname.length>40)) return fail('请填写昵称。',400);
+      const code=field(form,'user_code');
+      if(kind==='register'&&!validCode(code)) return fail(invalidCode,400);
       if(!allowAuth(req.ip)) return fail('请求过于频繁，请稍后重试。',429);
       hashes++;
       try {
         if(kind==='register') {
-          const token=await store.register(email,nickname,await hashPassword(password));
-          if(!token) return fail('无法创建账号。已有账号请登录。',409);
+          const token=await store.register(email,nickname,await hashPassword(password),code);
+          if(!token) return fail('邮箱或用户名 Code 已被使用。已有账号请登录。',409);
           return reply.header('set-cookie',setSessionCookie(token,secure)).redirect('/settings',303);
         }
         const account=await store.credential(email);
@@ -228,7 +232,12 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const interests=[...new Set([form.interests??[]].flat())];
     const available=choices(await readTopics(db));
     if(!nickname||nickname.length>40||bio.length>300||interests.some(id=>!available.some(([valid])=>id===valid))) return send(reply,page('个人设置',settingsForm(actor,csrf,false,'请检查资料和兴趣。',available),actor,csrf),400);
-    await store.save(actor.id,nickname,bio,interests);
+    const fail=(error:string,status:number)=>send(reply,page('个人设置',settingsForm(actor,csrf,false,error,available),actor,csrf),status);
+    if(actor.user_code&&form.user_code!==undefined&&form.user_code!==actor.user_code)
+      return fail('用户名 Code 已绑定，不能修改。',409);
+    const claim=actor.user_code||form.user_code===undefined||form.user_code===''?null:field(form,'user_code');
+    if(claim!==null&&!validCode(claim)) return fail(invalidCode,400);
+    if(!await store.save(actor.id,nickname,bio,interests,claim)) return fail('该 Code 已被使用或账号已绑定，请刷新后重试。',409);
     return reply.redirect('/settings?saved=1',303);
   });
   app.post<{Body:Form}>('/logout',async(req,reply)=>{

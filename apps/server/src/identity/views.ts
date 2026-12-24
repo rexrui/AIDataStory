@@ -14,14 +14,29 @@ export function page(title:string, body:string, actor?:Profile, csrf='', extraHe
   const content=layout==='library'||layout==='discovery'?body:layout==='detail'?`<section class="detail-view">${body}</section>`:`<section class="workbench${assetEditor?' editor-shell':reading?' reading-shell':''}">${auth?'<div class="wb-auth wb-paper">':''}${title==='子文档'||assetEditor||reading||title==='附件预览'||title==='历史版本'?'':`<span class="eyebrow">${auth?'ACCOUNT':title==='个人设置'?'SETTINGS':'WORKSPACE'}</span><h1>${esc(title)}</h1>`}${body}${auth?'</div>':''}</section>`;
   return `<!doctype html><html lang="zh-CN" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)} · AIDataStory</title><link rel="icon" href="data:,">${assetEditor?'<link rel="modulepreload" href="'+editorURL+'">':''}${productStyles}<link rel="stylesheet" href="/identity.css"><link rel="stylesheet" href="/duplicate-review.css"><link rel="stylesheet" href="/atlas.css">${layout==='discovery'?'<link rel="stylesheet" href="/discovery-polish.css">':''}<link rel="stylesheet" href="/app-theme.css">${documentPage?'<link rel="stylesheet" href="/document-workspace.css">':''}${documentPage||layout==='discovery'?'<link rel="stylesheet" href="/knowledge.css"><script type="module" src="/knowledge.mjs"></script>':''}<script src="/app-theme.js"${assetEditor?' data-editor':''}></script>${assetEditor?'<script type="module" src="'+editorURL+'"></script>':''}${extraHead}</head><body><a class="skip" href="${layout==='discovery'?'#results':'#main'}">跳到主要内容</a><header class="header"><a class="brand" href="/" aria-label="返回宣传首页"><span class="brand-star" aria-hidden="true">✦</span> AIDataStory</a><nav aria-label="产品导航">${nav('/discover','发现')}${nav('/workspace','我的资产')}${nav('/workspace/new','＋ 创建','创建')}${actor?.role==='admin'?nav('/admin/topics','主题管理')+nav('/admin/tags','标签管理')+nav('/admin/reports','举报审核'):''}</nav><div class="identity real-identity">${actor?`<a href="/settings">${esc(actor.nickname)}<span class="sr-only"> · 个人设置</span></a><form method="post" action="/logout">${hidden(csrf)}<button class="quiet">退出</button></form>`:'<a class="account-entry" href="/login">登录 / 注册</a>'}</div></header><main id="main" tabindex="-1">${content}</main></body></html>`;
 }
+const codeField=(required:boolean)=>`<label>用户名 Code<input name="user_code" minlength="3" maxlength="32" pattern="[A-Za-z][A-Za-z0-9_\\-]{2,31}" autocapitalize="none" spellcheck="false" aria-describedby="code-help"${required?' required':''}></label>
+  <small id="code-help">${required?'':'可留空。'}3–32 位，以英文字母开头，可含英文字母、数字、下划线和短横线。不区分大小写，保存后不能修改。</small>`;
+export const copyCodeScript=`const input=document.getElementById('bound-code');
+document.getElementById('copy-code').addEventListener('click',async()=>{
+  const status=document.getElementById('code-status');
+  try {
+    await navigator.clipboard.writeText(input.value);
+    status.textContent='已复制';
+  } catch {
+    input.select();
+    status.textContent='已选中，请手动复制';
+  }
+});`;
 export function authForm(kind:'register'|'login', error='') {
   const register=kind==='register';
   return `<p>${register?'创建账号，开始积累自己的 AI 资产。':'继续管理你的个人 AI 资产。'}</p>${error?`<p class="alert" role="alert">${esc(error)}</p>`:''}<form class="fields" method="post" action="/${kind}">
-  ${register?'<label>昵称<input name="nickname" autocomplete="nickname" maxlength="40" required></label>':''}<label>邮箱<input name="email" type="email" autocomplete="username" maxlength="254" required></label><label>密码<input name="password" type="password" autocomplete="${register?'new-password':'current-password'}" required></label>
+  ${register?codeField(true)+'<label>昵称<input name="nickname" autocomplete="nickname" maxlength="40" required></label>':''}<label>邮箱<input name="email" type="email" autocomplete="username" maxlength="254" required></label><label>密码<input name="password" type="password" autocomplete="${register?'new-password':'current-password'}" required></label>
   ${register?'<p class="help">注册后可在账号安全页保存一次性恢复码。</p>':''}<button class="primary">${register?'创建账号':'登录'}</button></form><div class="auth-links">${register?'<p>已有账号？ <a href="/login">返回登录</a></p>':'<p>还没有账号？ <a href="/register">注册账号</a></p><p><a href="/recover">使用恢复码重置密码</a></p>'}</div>`;
 }
 export function settingsForm(actor:Profile, csrf:string, saved:boolean, error='',available:ReadonlyArray<readonly [string,string]>=topics) {
   return `<p>兴趣可多选，也可以不选，随时回来修改。</p>${saved?'<p role="status">已保存设置。</p>':''}${error?`<p class="alert" role="alert">${esc(error)}</p>`:''}<form class="fields" method="post" action="/settings">${hidden(csrf)}
+  ${actor.user_code?`<label>用户名 Code<input id="bound-code" value="${esc(actor.user_code)}" readonly></label>
+  <div class="actions"><button type="button" id="copy-code">复制 Code</button><small id="code-status" role="status">已绑定，不能修改</small></div><script src="/copy-code.js" defer></script>`:codeField(false)}
   <label>昵称<input name="nickname" maxlength="40" value="${esc(actor.nickname)}" required></label><label>简介<textarea name="bio" maxlength="300" rows="3">${esc(actor.bio)}</textarea></label><fieldset><legend>感兴趣的主题</legend>${available.map(([id,name])=>`<label class="choice"><input type="checkbox" name="interests" value="${esc(id)}"${actor.interests.includes(id)?' checked':''}>${esc(name)}</label>`).join('')}</fieldset><div class="actions"><button class="primary">保存设置</button><a href="/discover">进入发现</a></div></form>`;
 }
 export const topicView=()=>`<p>仅系统管理员可访问。主题增删将在发现阶段接入。</p><ul>${topics.map(([,name])=>`<li>${name}</li>`).join('')}</ul>`;

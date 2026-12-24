@@ -66,7 +66,7 @@ const assets = assetStore(db);
 // 定位（或创建）演示账号
 let demo = await identity.credential(DEMO_EMAIL);
 if (!demo) {
-  const token = await identity.register(DEMO_EMAIL, DEMO_NICKNAME, await hashPassword('demo-account-not-for-login'));
+  const token = await identity.register(DEMO_EMAIL, DEMO_NICKNAME, await hashPassword('demo-account-not-for-login'), 'DemoAuthor');
   demo = await identity.credential(DEMO_EMAIL);
   console.log(`已创建演示账号 ${DEMO_EMAIL} (id=${demo.id})`);
 } else {

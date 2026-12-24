@@ -25,7 +25,7 @@ test('MVP cross-entry: topics, publishing, community, moderation, credentials an
  const post=(url,form,cookie)=>app.inject({url,method:'POST',headers:{origin,cookie:cookie??'','content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams(form).toString()});
  const csrf=(html)=>html.match(/name="csrf" value="([a-f0-9]+)"/)?.[1];
  async function account(name){
-  const result=await post('/register',{nickname:name,email:name+'@example.test',password:'test-password-123'});
+  const result=await post('/register',{user_code:'Test_'+name,nickname:name,email:name+'@example.test',password:'test-password-123'});
   assert.equal(result.statusCode,303);
   const cookie=result.headers['set-cookie'].split(';')[0];
   return {cookie,csrf:csrf((await get('/settings',cookie)).body),id:(await db.query('SELECT id FROM users WHERE nickname=$1',[name])).rows[0].id};

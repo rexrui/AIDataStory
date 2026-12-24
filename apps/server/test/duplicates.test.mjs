@@ -24,7 +24,7 @@ async function setup(t){
  t.after(async()=>{await app.close();await db.close()});
  async function user(nickname){
   const post=(url,data,cookie='')=>app.inject({url,method:'POST',headers:{cookie,origin,'content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams(data).toString()});
-  const res=await post('/register',{email:nickname+'@example.test',nickname,password:'test'});
+  const res=await post('/register',{user_code:'Test_'+nickname,email:nickname+'@example.test',nickname,password:'test'});
   const cookie=res.headers['set-cookie'].split(';')[0];
   const read=url=>app.inject({url,headers:{cookie}});
   const csrf=(await read('/settings/tokens')).body.match(/name="csrf" value="(\w+)"/)[1];

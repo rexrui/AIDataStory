@@ -10,7 +10,7 @@ test('asset lists resolve updated topic names from the revision the reader may s
  const db=await openDb({dataDir:'memory://'}),origin='http://127.0.0.1';
  const app=createApp(db,{origin}),store=assetStore(db);
  t.after(async()=>{await app.close();await db.close();});
- const registration=await app.inject({method:'POST',url:'/register',headers:{origin,'content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams({nickname:'reader',email:'topic@example.test',password:randomUUID()}).toString()});
+ const registration=await app.inject({method:'POST',url:'/register',headers:{origin,'content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams({user_code:'ReaderTest',nickname:'reader',email:'topic@example.test',password:randomUUID()}).toString()});
  assert.equal(registration.statusCode,303);
  const cookie=registration.headers['set-cookie'].split(';')[0];
  const html=async url=>{

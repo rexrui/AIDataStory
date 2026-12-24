@@ -39,7 +39,7 @@ async function cliSetup(t){
  const {db,app}=await setup(t);
  const post=(url,form,cookie='')=>app.inject({method:'POST',url,
   headers:{origin,cookie,'content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams(form).toString()});
- const res=await post('/register',{nickname:'cli-test',email:'cli@example.test',password:'test-only'});
+ const res=await post('/register',{user_code:'CliTest',nickname:'cli-test',email:'cli@example.test',password:'test-only'});
  const cookie=res.headers['set-cookie'].split(';')[0];
  const csrf=(await app.inject({url:'/settings/tokens',headers:{cookie}})).body.match(/name="csrf" value="([a-f0-9]+)"/)[1];
  const url=await app.listen({host:'127.0.0.1',port:0});

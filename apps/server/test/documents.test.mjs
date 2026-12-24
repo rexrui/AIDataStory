@@ -15,7 +15,7 @@ async function session(t){
  const dir=await mkdtemp(join(tmpdir(),'ads-p2-')),app=createApp(db,{origin,attachmentDir:dir});
  t.after(async()=>{await app.close();await db.close();await rm(dir,{recursive:true});});
  async function register(name){
-  const response=await app.inject({method:'POST',url:'/register',headers:{origin,'content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams({email:name+'@example.test',nickname:name,password:'a'}).toString()});
+  const response=await app.inject({method:'POST',url:'/register',headers:{origin,'content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams({user_code:'Test_'+name,email:name+'@example.test',nickname:name,password:'a'}).toString()});
   const cookie=response.headers['set-cookie'].split(';')[0];
   const get=url=>app.inject({url,headers:{cookie}});
   const csrf=(await get('/workspace/new')).body.match(/name="csrf" value="([^"]+)"/)[1];

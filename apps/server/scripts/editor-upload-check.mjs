@@ -17,7 +17,7 @@ const browser=await chromium.launch({executablePath:process.env.ADS_CHROME});
 try{
  await app.listen({host:'127.0.0.1',port});
  const page=await browser.newPage();page.setDefaultTimeout(12000);
- const reg=await page.request.post(origin+'/register',{headers:{origin},form:{nickname:'Upload',email:'upload@example.test',password:'test'},maxRedirects:0});
+ const reg=await page.request.post(origin+'/register',{headers:{origin},form:{user_code:'Test_editor-upload',nickname:'Upload',email:'upload@example.test',password:'test'},maxRedirects:0});
  assert.equal(reg.status(),303);
  await page.goto(origin+'/workspace/new?type=prompt');
  await page.locator('#document-editor').fill('测试正文');

@@ -1,0 +1,160 @@
+import os,sys,unittest,tempfile
+from pathlib import Path
+from unittest.mock import patch
+from fastapi.testclient import TestClient
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
+tmp=tempfile.TemporaryDirectory()
+os.environ.update(REMIX_ROOT=tmp.name,REMIX_TOKEN="x"*64,ARK_API_KEY="mock")
+sample=os.environ.get("SAMPLE")
+class Edit(unittest.TestCase):
+ @unittest.skipUnless(sample and os.getenv('PORTRAIT'),'set SAMPLE and PORTRAIT to test actual media')
+ def test_portrait(self):
+    import json,edit,server
+    source=Path(sample).read_bytes()
+    image=Path(os.environ['PORTRAIT']).read_bytes()
+    spec=dict(target='person',brief='只替换画面中央的讲解员',authorized=True,end=5.208)
+    with TestClient(server.app) as c:
+     self.assertEqual(c.post('/api/selection').status_code,401)
+     c.headers['Authorization']='Bearer '+'x'*64
+     with patch.object(edit,'submit') as submit:
+      resp=c.post('/api/jobs',files=dict(source=source,image=image),data={'spec':json.dumps(spec)})
+      self.assertEqual(resp.status_code,422)
+      self.assertIn('原片',resp.json()['detail'])
+      self.assertIn('人物图',resp.json()['detail'])
+      clip=c.post('/api/selection',files=dict(source=source),data=dict(start='0',end='5.208'))
+      self.assertEqual(clip.status_code,200)
+      with tempfile.TemporaryDirectory() as td:
+       f=Path(td)/'part.mp4'
+       f.write_bytes(clip.content)
+       meta=edit.probe(f)
+       self.assertFalse(meta['audio'])
+       self.assertLess(abs(meta['seconds']-5.208),.042)
+      spec.update(reference='asset://test-video',replacement='asset://test-image')
+      res=c.post('/api/jobs',files=dict(source=source),data={'spec':json.dumps(spec)})
+      self.assertEqual(res.status_code,201)
+      data=edit.payload(res.json()['plan'])
+      self.assertEqual(data['content'][2]['image_url']['url'],spec['replacement'])
+      self.assertIn('背景',data['content'][0]['text'])
+      submit.assert_not_called()
+ def test_private_clip(self):
+    import server,time
+    d=server.ROOT/('c'*32)
+    d.mkdir()
+    path=d/'selection.mp4'
+    path.write_bytes(b'test stream')
+    server.save(d/'status.json',dict(phase='queued',updated=1,version=2))
+    with TestClient(server.app) as c,patch.dict(os.environ,REMIX_PUBLIC_BASE='https://example.test'):
+     url=server.clip_url(d.name,path)
+     self.assertEqual(c.head(url).status_code,200)
+     self.assertEqual(c.get(url,headers={'Range':'bytes=1-3'}).content,b'est')
+     self.assertEqual(c.get(url.replace(d.name,'a'*32)).status_code,404)
+     expired=int(time.time())-1
+     self.assertEqual(c.get(f'/clips/{d.name}/{expired}/{server.signature(d.name,expired)}.mp4').status_code,404)
+     server.update(d.name,phase='succeeded')
+     self.assertEqual(c.get(url).status_code,404)
+ def test_local(self):
+    import server,edit
+    from pydantic import ValidationError
+    data=dict(target='product',brief='替换瓶子',authorized=True)
+    self.assertFalse(server.Spec(**data).reference)
+    with self.assertRaises(ValidationError):server.Spec(**data,reference='https://example.org')
+    if not sample:return
+    d=Path(tmp.name)/('d'*32)
+    d.mkdir()
+    (d/'source.mp4').symlink_to(Path(sample).resolve())
+    p=dict(server.Spec(**data,start=.5,end=5.5).model_dump(),source=edit.probe(d/'source.mp4'),sha256=edit.digest(d/'source.mp4'))
+    server.save(d/'plan.json',p)
+    server.save(d/'status.json',dict(phase='preparing',updated=1,version=2))
+    def upload(i,path):
+      meta=edit.probe(path)
+      self.assertFalse(meta['audio'])
+      self.assertAlmostEqual(meta['seconds'],5,places=1)
+      return 'https://example.test/private?signature=temporary'
+    def submit(plan,*args):
+      self.assertEqual(edit.payload(plan)['content'][1]['video_url']['url'], 'https://example.test/private?signature=temporary')
+      raise TimeoutError()
+    with patch.object(server,'clip_url',side_effect=upload),patch.object(edit,'submit',side_effect=submit) as send,patch.object(edit,'lookup',return_value={}):
+      server.worker(d.name)
+      server.worker(d.name)
+      send.assert_called_once()
+      self.assertEqual(server.public(d.name)['phase'],'uncertain')
+      self.assertNotIn('signature=temporary',str(server.public(d.name)))
+ def test_reconcile(self):
+    import edit
+    s=dict(version=2,request_id='request-1')
+    row=dict(request_id='request-1',model=edit.MODEL,id='cgt-test')
+    for rows,expected in [([],None),([row],'cgt-test'),([row,row],None),([dict(row,request_id='other')],None)]:
+     with patch.object(edit,'lookup',return_value=dict(items=rows)):
+      self.assertEqual(edit.reconcile(s),expected)
+ def test_restart(self):
+    import server
+    d=Path(tmp.name)/('b'*32)
+    d.mkdir()
+    server.save(d/'status.json',dict(version=2,phase='submitting',updated=1))
+    with patch.object(server,'dispatch') as dispatch,TestClient(server.app):
+     self.assertEqual(server.public(d.name)['phase'],'uncertain')
+     dispatch.assert_called_once_with(d.name)
+ def test_direct(self):
+    import edit
+    a=edit.payload(dict(target='company',brief='换公司',reference='asset://abcd',replacement='asset://efgh'))
+    self.assertEqual((a['omni_reference_task_type'],a['duration'],a['ratio'],a['generate_audio']),('edit',-1,'adaptive',False))
+    self.assertEqual(a['content'][1]['role'],'reference_video')
+ def test_jobs(self):
+    import server
+    from fastapi import HTTPException
+    with TestClient(server.app) as c:
+     self.assertEqual(c.get('/api/jobs').status_code,401)
+     c.headers['Authorization']='Bearer '+'x'*64
+     self.assertEqual(c.get('/api/jobs').status_code,200)
+     self.assertEqual(c.post('/api/jobs',data={'spec':'{"mode":"viral"}'}).status_code,422)
+     self.assertEqual(c.post('/api/jobs',data={'spec':'{}'}).status_code,422)
+     if not sample:return
+     import json
+     spec=dict(target='person',brief='仅替换主持人',reference='asset://abcd',replacement='asset://efgh',authorized=True)
+     def create():
+      return c.post('/api/jobs',files={'source':('sample.mp4',Path(sample).read_bytes())},data={'spec':json.dumps(spec)},headers={'Idempotency-Key':'create-test'})
+     r=create()
+     self.assertEqual(r.status_code,201,r.text[:150])
+     i=r.json()['id']
+     self.assertEqual(create().json()['id'],i)
+     spec['brief']='修改'
+     self.assertEqual(create().status_code,409)
+     path='/api/jobs/'+i+'/render'
+     self.assertEqual(c.post(path).status_code,409)
+     with patch.object(server,'dispatch') as fn:
+      for _ in range(2):
+       self.assertEqual(c.post(path,headers={'X-Confirm':'generate'}).status_code,202)
+      self.assertEqual(fn.call_count,1)
+     server.update(i,phase='uncertain')
+     self.assertEqual(c.delete('/api/jobs/'+i).status_code,409)
+     with patch.object(server.edit,'lookup',return_value={'items':[{'id':'cgt-unrelated'}]}),patch.object(server.edit,'submit') as submit:
+      server.worker(i)
+      submit.assert_not_called()
+      self.assertEqual(server.public(i)['phase'],'uncertain')
+     with patch.object(server.edit,'lookup',side_effect=server.edit.Rejected('401')):
+      server.worker(i)
+      self.assertEqual(server.public(i)['phase'],'uncertain')
+     expired=c.post('/api/materials',json=dict(asset='asset://abcd',kind='video',label='过期',expires=1)).json()
+     self.assertEqual(create().status_code,422)
+     self.assertEqual(c.delete('/api/materials/'+expired['id']).status_code,200)
+ @unittest.skipUnless(sample,'set SAMPLE to a 5–30 second local MP4')
+ def test_mux(self):
+    import edit
+    d=Path(tmp.name)/'test'
+    d.mkdir()
+    (d/'source.mp4').symlink_to(Path(sample).resolve())
+    edit.ff('-i',sample,'-t','5','-an','-c:v','libx264','-vf','hue=s=0',d/'raw.mp4')
+    info=edit.finish(d,dict(start=0.5,end=5.5))
+    self.assertTrue(info['audio'])
+    self.assertEqual(edit.audio(sample),edit.audio(d/'result.mp4'))
+    for at in ('0.2','6.0'):
+     if float(at)>=info['seconds']:continue
+     def frame(path):
+      return edit.ff('-ss',at,'-i',path,'-frames:v','1','-vf','scale=64:64','-pix_fmt','rgb24','-f','rawvideo','-')
+     before,after=frame(sample),frame(d/'result.mp4')
+     self.assertEqual(len(after),12288)
+     self.assertLess(sum(abs(a-b) for a,b in zip(before,after))/len(after),5)
+    silent=d/'silent'
+    silent.mkdir()
+    for name in ['source','raw']:(silent/(name+'.mp4')).symlink_to(d/'raw.mp4')
+    self.assertFalse(edit.finish(silent,dict(start=0,end=5))['audio'])
