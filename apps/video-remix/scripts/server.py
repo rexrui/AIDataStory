@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 from fastapi import FastAPI, Request, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse,JSONResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.background import BackgroundTask
@@ -384,6 +385,24 @@ async def guard(req,call):
     r.headers['Content-Security-Policy']="default-src 'self'; media-src 'self' blob:; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
     r.headers['X-Content-Type-Options']='nosniff'
     return r
+
+# Only token-protected APIs participate. "null" also represents opaque origins,
+# not proof of a local file. Never accept ambient credentials for these routes.
+class LocalApiCors(CORSMiddleware):
+    async def __call__(self,scope,receive,send):
+        if scope['type']=='http' and scope['path'].startswith('/api/'):
+            return await super().__call__(scope,receive,send)
+        return await self.app(scope,receive,send)
+
+# Register outside guard so preflights and authentication errors reach the browser.
+app.add_middleware(LocalApiCors,
+    allow_origins=['null'],
+    allow_origin_regex=r'https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?',
+    allow_credentials=False,
+    allow_methods=['GET','POST','DELETE'],
+    allow_headers=['Authorization','Content-Type','Idempotency-Key','X-Confirm','Range'],
+    expose_headers=['Content-Disposition','Content-Range','Accept-Ranges'],
+    max_age=600)
 
 @app.api_route('/clips/{i}/{expires}/{mac}.mp4',methods=['GET','HEAD'])
 def selected(i:str,expires:str,mac:str):
