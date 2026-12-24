@@ -121,7 +121,8 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   assert.equal((await post(unifiedPath+'/delete',{csrf,version:ver},owner)).statusCode,409);
   assert.equal((await post(unifiedPath+'/delete',{csrf,version:version((await get(unifiedPath,owner)).body)},owner)).statusCode,303);
   assert.ok(!(await get('/discovery-data',owner)).json().items.some(a=>a.id===unifiedId));
-  assert.ok((await get('/discovery-data',admin)).json().items.some(a=>a.id===unifiedId&&a.visibility==='deleted'));
+  assert.ok(!(await get('/discovery-data',admin)).json().items.some(a=>a.visibility==='deleted'));
+  assert.doesNotMatch((await get('/discover?view=list',admin)).body,/已撤回工作稿/);
   assert.deepEqual((await get('/discovery-data?deleted=1',admin)).json().items.map(a=>a.id),[unifiedId]);
   for(const actor of [undefined,owner,stranger]){
     assert.ok(!(await get('/discovery-data?deleted=1',actor)).json().items.some(a=>a.id===unifiedId));
@@ -131,8 +132,11 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   const adminPath=adminDraft.headers.location;
   const adminDelete=await get(adminPath+'/delete',admin);
   assert.equal((await post(adminPath+'/delete',{csrf:token(adminDelete.body),version:version(adminDelete.body)},admin)).statusCode,303);
-  for(const query of ['', '?status=deleted']){
-    const personal=(await get('/workspace'+query,admin)).body;
+  for(const query of ['', '?type=prompt','?q=管理员本人']){
+    assert.doesNotMatch((await get('/workspace'+query,admin)).body,/管理员本人已删除资产/);
+  }
+  {
+    const personal=(await get('/workspace?status=deleted',admin)).body;
     assert.match(personal,/管理员本人已删除资产/);
     assert.match(personal,/已删除/);
     assert.doesNotMatch(personal,/已撤回工作稿/);

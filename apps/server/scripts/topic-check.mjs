@@ -81,6 +81,15 @@ try{
     await p.getByRole('button',{name:theme,exact:true}).click();
     await p.locator('.asset-topic').filter({hasText:name}).waitFor();
     if(key==='workspace'){
+     const capture=p.locator('.atlas-capture'),note=p.locator('#atlas-note');
+     const compact=await capture.boundingBox();
+     assert.ok(compact.height<=64,'compact capture');
+     await note.fill('测试笔记\n'.repeat(10));
+     assert.ok((await capture.boundingBox()).height>compact.height+40);
+     assert.ok(await capture.evaluate(el=>document.querySelector('.atlas-scroll').getBoundingClientRect().bottom<=el.getBoundingClientRect().top));
+     await note.blur();
+     assert.equal((await capture.boundingBox()).height,compact.height);
+     assert.equal(await note.inputValue(),'测试笔记\n'.repeat(10));
      const edit=p.locator('.atlas-edit').last();
      await edit.evaluate(el=>el.scrollIntoView({block:'nearest'}));
      assert.ok(await edit.evaluate(el=>{

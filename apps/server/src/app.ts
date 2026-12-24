@@ -138,7 +138,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const f=filters({q:raw.q,type,subtype,tag:raw.tag,topic_id:all.find(t=>t.name===raw.topic)?.id,sort:raw.sort==='title'?'title':raw.sort==='updated'?'updated':'recommended',cursor:raw.cursor,limit:focused?raw.limit:undefined},focused?50:300,focused?12:300);
     if(following&&!actor||mine&&(!mixed||following))throw new BadQuery();
     const canRecover=mixed&&actor?.role==='admin',onlyDeleted=canRecover&&raw.deleted==='1';
-    const access:Access={mine,viewer:mixed?actor?.id:undefined,following:following?actor?.id:undefined,interests:actor?.interests,deleted:canRecover?(onlyDeleted?'only':'include'):undefined};
+    const access:Access={mine,viewer:mixed?actor?.id:undefined,following:following?actor?.id:undefined,interests:actor?.interests,deleted:onlyDeleted?'only':undefined};
     return {f,access,topics:all,mixed,canRecover,onlyDeleted,mine};
   }
   async function discoveryResult(req:FastifyRequest,actor:Awaited<ReturnType<typeof store.actor>>){
@@ -399,8 +399,8 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const topics=[['','全部主题'],...(await readTopics(db)).map(t=>[t.id,t.name]),['__unassigned','未分类']];
     const requested=(req.query as Form).topic_id;
     const topic_id=topics.find(([id])=>id===requested)?.[0]??'';
-    const list=await assets.owned(actor.id,undefined,{q,status,type,sort,topic:topic_id,includeDeleted:actor.role==='admin'});
-    return send(reply,page('我的资产',(await draftLinks(db,actor.id))+workspace(list,{q,status,type,sort,topic_id},topics,statuses,csrf,extras.removed==='1'),actor,csrf,'<script type="module" src="/atlas.mjs"></script>','library'));
+    const list=await assets.owned(actor.id,undefined,{q,status,type,sort,topic:topic_id,includeDeleted:status==='deleted'&&actor.role==='admin'});
+    return send(reply,page('我的资产',workspace(list,{q,status,type,sort,topic_id},topics,statuses,csrf,extras.removed==='1',await draftLinks(db,actor.id)),actor,csrf,'<script type="module" src="/atlas.mjs"></script>','library'));
   });
   app.post('/workspace/capture',{bodyLimit:52000},async(req,reply)=>{
     const {actor,csrf}=await context(req);if(!actor)return reply.redirect('/login',303);
