@@ -6,7 +6,7 @@ import {digest,randomToken} from '../dist/identity/security.js';
 
 const origin='http://127.0.0.1:60999', prefix='/api/v1/manage';
 const all=['manage_assets','can_publish','can_withdraw','can_delete'];
-const prompt={type:'prompt',title:'写作',summary:'生成提纲',topic:'office',body:'请根据材料撰写。',tags:['写作']};
+const prompt={type:'prompt',title:'写作 | Writing',summary:'生成提纲',topic:'office',body:'请根据材料撰写。',tags:['写作']};
 
 async function setup(t,options={}){
  const db=await openDb({dataDir:'memory://'});
@@ -144,7 +144,7 @@ test('five asset types, field validation, publication checks and opt-in post-pub
  }
  assert.equal((await db.query('SELECT id FROM relationship_jobs WHERE automatic')).rows.length,5);
  for(const fields of [
-  {title:'x'.repeat(121)},{topic:'unknown'},{status:'public'},{status:'private',body:''},
+  {title:'写作',status:'private'},{title:'x'.repeat(121)},{topic:'unknown'},{status:'public'},{status:'private',body:''},
   {type:'other'},{type:'tool',url:'javascript:alert(1)'},{type:'tool',subtype:'invalid'},
   {owner_id:owner.id},{bodyHtml:'<p>no</p>'},{url:'https://example.test'},{tags:'tags'},{tags:['x'.repeat(41)]},{tags:[null]},{version:1},
  ])error(await post('/assets',{...prompt,...fields}),400,'INVALID_ARGUMENT');
@@ -175,7 +175,7 @@ test('actions require separate grants and literal confirmation; public items can
   error(await post(route,{version:1}),400,'INVALID_ARGUMENT');
   error(await post(route,{version:1,confirm:'true'}),400,'INVALID_ARGUMENT');
  }
- const patch={version:1,changes:{title:'改名',status:'private'}};
+ const patch={version:1,changes:{title:'改名 | Rename',status:'private'}};
  error(await other.post(path+'/update',patch),404,'ASSET_NOT_FOUND');
  for(const changes of [{},{type:'skill'},{owner_id:owner.id},{status:'public'},{title:null},{attachments:[]},{materials:[]}])
   error(await post(path+'/update',{version:1,changes}),400,'INVALID_ARGUMENT');
@@ -186,7 +186,7 @@ test('actions require separate grants and literal confirmation; public items can
  error(await publish.post(path+'/publish',{version:1,confirm:true}),409,'CONFLICT');
  assert.equal((await publish.post(path+'/publish',{version:2,confirm:true})).json().status,'public');
  const read=()=>app.inject('/api/v1'+path);
- assert.equal((await read()).json().title,'改名');
+ assert.equal((await read()).json().title,'改名 | Rename');
  error(await other.get(path),404,'ASSET_NOT_FOUND');
  error(await post(path+'/update',{...patch,version:3}),409,'CONFLICT');
  error(await publish.post(path+'/withdraw',{version:3,confirm:true}),403,'SCOPE_REQUIRED');
@@ -247,7 +247,7 @@ test('normalize references, preserve rich content, attachments and materials; re
  const created=await post('/assets',prompt);
  assert.equal(created.statusCode,200);
  const source=created.json();
- const {asset_id:id}=(await post('/assets',{...prompt,title:'笔记',body:'引用 [[写作]]'})).json();
+ const {asset_id:id}=(await post('/assets',{...prompt,title:'笔记',body:'引用 [[写作 | Writing]]'})).json();
  const path='/assets/'+id;
  const current=async()=> (await db.query('SELECT r.content FROM assets a JOIN asset_revisions r ON a.working_revision_id=r.id WHERE a.id=$1',[id])).rows[0].content;
  const initial=await current();
@@ -279,7 +279,7 @@ test('normalize references, preserve rich content, attachments and materials; re
 test('incomplete publication returns actionable validation errors without echoing content',async t=>{
  const {owner}=await setup(t);
  const {post}=await owner.issue();
- const {asset_id}=(await post('/assets',{type:'prompt',title:'missing-content'})).json();
+ const {asset_id}=(await post('/assets',{type:'prompt',title:'缺失 | missing-content'})).json();
  const incomplete=await post('/assets/'+asset_id+'/publish',{version:1,confirm:true});
  error(incomplete,400,'INVALID_ARGUMENT');
  assert.match(incomplete.json().error.message,/主题/);

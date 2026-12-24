@@ -43,6 +43,7 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
   asset check [ID --version N] [--file JSON_FILE|-]
   asset duplicates [--limit N] [--cursor CURSOR]
   asset create [--file JSON_FILE|-] [--confirm-duplicate VALUE]
+    title: 中文名 | 英文名 (required for private and published assets; drafts may be incomplete)
   asset update ID --version N [--file JSON_FILE|-] [--confirm-duplicate VALUE]
   asset publish ID --version N --confirm [--confirm-duplicate VALUE]
   asset withdraw|delete ID --version N --confirm

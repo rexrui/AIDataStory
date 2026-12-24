@@ -346,7 +346,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       if(action==='resume')return render('',200);
       if(upload&&!file) return render('附件类型、内容或大小不符合要求。',400);
       if(action==='restore'&&!selected)return render('请选择要恢复为草稿、私有还是公开。',400);
-      const error=action==='preview'?'':validate(type,content,publish||(!selected&&status==='private'),available);
+      const error=action==='preview'?'':validate(type,content,publish||(!selected&&status==='private'),available,publish||status==='private');
       if(error) return render(error,400);
       if(action==='preview') return send(reply,page('资产预览',assetPreview({type,content:await draft(),csrf,current,available,visibility,removeAttachment,reselect,values:{...form,sourceRevision:source.revision}}),actor,csrf),200);
       const submissionError=await checkSubmission(db,content,publish,current?.content);

@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {safeMetadata} from './documents.js';
 import { esc } from '../identity/views.js';
 import { topics } from '../identity/store.js';
-import { fields, uuid, subtypes, types, type AssetType, type Content } from './model.js';
+import { titleError, fields, uuid, subtypes, types, type AssetType, type Content } from './model.js';
 import type { Asset } from './store.js';
 import {readingBody} from './rich-content.js';
 import {documentDetail} from './document-view.js';
@@ -47,7 +47,7 @@ export function editor({type,content:c,review='',knowledge,csrf,current,docId=cu
   const endpoint=current?'/workspace/'+current.id:'/workspace/new';
   const hidden=`<input type="hidden" name="docId" value="${esc(docId)}"><input type="hidden" name="seq" value="${pending?'0':esc(seq)}">${sourceRevision?`<input type="hidden" name="sourceRevision" value="${esc(sourceRevision)}">`:''}<input type="hidden" name="csrf" value="${esc(csrf)}"><input type="hidden" name="type" value="${type}">${current?`<input type="hidden" name="version" value="${current.version}">`:''}`;
   const missing=error.startsWith('请填写名称、用途')?(['title','summary','topic'] as const).filter(key=>!c[key]):[];
-  const invalid=(key:keyof typeof fields)=>missing.some(k=>k===key)||(key==='url'&&error.startsWith('外部入口必须'))||(key==='topic'&&error.startsWith('请选择有效主题'));
+  const invalid=(key:keyof typeof fields)=>(key==='title'&&error===titleError)||missing.some(k=>k===key)||(key==='url'&&error.startsWith('外部入口必须'))||(key==='topic'&&error.startsWith('请选择有效主题'));
   const attrs=(key:keyof typeof fields)=>`id="field-${key}" name="${key}"${invalid(key)?' aria-invalid="true" aria-describedby="studio-error"':''}`;
   const {html,markdown}=readingBody(c);
   // The preview isn't interactive. Keep resolved link destinations only in the original draft.
@@ -102,7 +102,8 @@ export function editor({type,content:c,review='',knowledge,csrf,current,docId=cu
     <div id="asset-body" role="tabpanel" aria-labelledby="tab-body" data-pane="body" class="document-paper doc-writing">
       <div class="doc-lead">
         <label class="sr-only" for="field-title">名称</label>
-        <input ${attrs('title')} maxlength="${fields.title}" placeholder="输入资产名称" value="${esc(c.title||'')}">
+        <input ${attrs('title')} maxlength="${fields.title}" placeholder="中文名 | 英文名" aria-details="title-guide" value="${esc(c.title||'')}">
+        <small id="title-guide">例如：会议提纲 | Meeting Outline · 草稿可稍后补齐</small>
         <label class="sr-only" for="field-summary">用途说明</label>
         <textarea ${attrs('summary')} maxlength="${fields.summary}" rows="1" placeholder="用一句话说明用途…">\n${esc(c.summary||'')}</textarea>
       </div>

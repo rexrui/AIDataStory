@@ -56,7 +56,7 @@ test('versioned materials and body links share a neighbor, not a lifetime or aud
  const url={kind:'url',name:'操作手册',url:'https://manual.test/a',access:'follow'};
  const secret={kind:'url',name:'机密手册',url:'https://private.test/secret'};
  const materials=[asset,url,secret,{...asset,id:hidden}];
- const base={title:'售后助手',summary:'说明',topic:'office',body:'正文'};
+ const base={title:'售后助手 | Sample',summary:'说明',topic:'office',body:'正文'};
  const edit='/workspace/'+id,read='/assets/'+id,focus='/discovery-focus/'+id;
  const write=(version,materials,action='publish',body=base.body)=>a.send(edit,{...base,version:String(version),action,body,materials:JSON.stringify(materials)});
  const after=async who=>(await who.get(focus)).json().groups;
@@ -129,7 +129,7 @@ test('hidden material recovery respects the selected version even after the targ
    if(from==='history'&&keep)await store.update(a.id,id,1,{...original.content,materials:[shared]},'private',true);
    const previous=await row();
    await store.update(a.id,id,previous.version,{...previous.content,title:'当前版',materials:[shared]},'private',true);
-   const base={docId:id,type:'skill',version:String((await row()).version),title:'资料来源',topic:'office',summary:'说明',body:'测试'};
+   const base={docId:id,type:'skill',version:String((await row()).version),title:'资料来源 | Sample',topic:'office',summary:'说明',body:'测试'};
    if(from==='draft'){
     const saved=await a.send(snapshot,{...base,materials:JSON.stringify(expected)});
     assert.equal(saved.statusCode,200);
@@ -248,7 +248,7 @@ test('material references and search recheck the live target across hide, disabl
  const {owner:a,other:b,guest,db}=await fixture(t);
  const {id}=await a.asset('协作指南'),target=(await b.asset('检索目标')).id;
  const source='/workspace/'+id,materials=JSON.stringify([{kind:'asset',id:target,access:'follow'}]);
- const update=version=>a.send(source,{version,action:'publish',materials,title:'协作指南',topic:'office',body:'说明',summary:'示例'});
+ const update=version=>a.send(source,{version,action:'publish',materials,title:'协作指南 | Sample',topic:'office',body:'说明',summary:'示例'});
  assert.equal((await update('1')).statusCode,303);
  const check=async live=>{
   for(const who of [guest,a]){
@@ -345,7 +345,7 @@ test('all five bodies link by stable ID, track revisions and remove references o
  const ids=[];
  for(const type of ['prompt','skill','agent','tool','ai_app']){
   const docId=randomUUID();
-  const response=await a.send('/workspace/new',{docId,type,action:'publish',title:'来源'+type,summary:'用途',topic:'office',bodyHtml:'<p>请阅读 <a href="/assets/'+id+'">目标名称</a></p>',subtype:'api',url:'https://example.test',permissions:'无',dependencies:'无',risks:'无',goal:'示例',bounds:'边界',audience:'所有人'});
+  const response=await a.send('/workspace/new',{docId,type,action:'publish',title:'来源'+type+' | Source',summary:'用途',topic:'office',bodyHtml:'<p>请阅读 <a href="/assets/'+id+'">目标名称</a></p>',subtype:'api',url:'https://example.test',permissions:'无',dependencies:'无',risks:'无',goal:'示例',bounds:'边界',audience:'所有人'});
   assert.equal(response.statusCode,303);
   ids.push(docId);
   assert.ok((await guest.get('/assets/'+id)).body.includes('来源'+type));
@@ -473,7 +473,7 @@ test('copied owner URLs, aliases and literal Markdown cannot publish private ref
   '<p>[私密旧名]('+paths[0]+') 另见 '+paths[2]+'</p><pre><code>[私密旧名]('+paths[3]+')</code></pre>'+
   '<p><a href="'+external+'">外部资料</a></p>';
  const source=randomUUID();
- const write=await a.send('/workspace/new',{docId:source,type:'prompt',action:'publish',title:'副本',topic:'office',summary:'用途',bodyHtml:markup});
+ const write=await a.send('/workspace/new',{docId:source,type:'prompt',action:'publish',title:'副本 | Sample',topic:'office',summary:'用途',bodyHtml:markup});
  assert.equal(write.statusCode,303);
  const read=url=>guest.get(url);
  const owner=(await a.get('/workspace/'+source)).body;
@@ -500,7 +500,7 @@ test('copied owner URLs, aliases and literal Markdown cannot publish private ref
  const draft=(await a.get('/workspace/'+source+'?resume=1')).body;
  assert.ok(draft.includes('/assets/'+id)&&!draft.includes('私密旧名'));
  // Legacy stored aliases are authorized again on display, not trusted as external hyperlinks.
- const old=contentFrom('prompt',{title:'副本',summary:'用途',topic:'office',bodyHtml:markup});
+ const old=contentFrom('prompt',{title:'副本 | Sample',summary:'用途',topic:'office',bodyHtml:markup});
  assert.ok(old.body.includes('私密旧名')&&old.body.includes(id));
  await db.query('UPDATE asset_revisions SET content=$1::jsonb WHERE asset_id=$2',[JSON.stringify(old),source]);
  await check();
@@ -517,7 +517,7 @@ test('titled Markdown protects private targets in assets, subdocuments and legac
  const bodyHtml='<p>'+body.replaceAll('<','&lt;').replaceAll('>','&gt;')+
   ' [私有标题](<a href="'+alias+'">'+alias+'</a> "私有附注")</p>'+
   '<pre><code>[[代码示例]] [私有标题]('+path+' "私有附注")</code></pre>';
- const saved=await a.send('/workspace/new',{docId:src,type:'prompt',action:'publish',topic:'office',title:'粘贴示例',summary:'用途',body});
+ const saved=await a.send('/workspace/new',{docId:src,type:'prompt',action:'publish',topic:'office',title:'粘贴示例 | Sample',summary:'用途',body});
  assert.equal(saved.statusCode,303);
  const child=await a.make(src,'共享手记','',{shared:'1',bodyHtml});
  const check=async()=>{
@@ -610,7 +610,7 @@ test('literal reference URLs preserve CJK and ASCII punctuation but never disclo
  const body='请读 '+origin+'/assets/'+target+'。'+origin+'/workspace/'+target+'，谢谢。'+
   ' 再看 https://alias.test'+docURL(target,doc)+'?from=a#top；完毕！'+
   ' Read '+origin+'/assets/'+target+'. See '+origin+'/workspace/'+target+'?read=1, thanks!';
- const saved=await a.send('/workspace/new',{docId:source,action:'publish',type:'prompt',title:'示例',topic:'office',summary:'用途',body});
+ const saved=await a.send('/workspace/new',{docId:source,action:'publish',type:'prompt',title:'示例 | Sample',topic:'office',summary:'用途',body});
  assert.equal(saved.statusCode,303);
  for(const path of ['/assets/'+source,'/assets/'+source+'/copy','/api/v1/assets/'+source]){
   const res=await guest.get(path);

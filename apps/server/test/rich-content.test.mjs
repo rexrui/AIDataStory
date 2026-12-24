@@ -32,7 +32,7 @@ test('editor has a pre-rendered body and a single source before any scripts run'
 });
 
 test('rich body survives content, edit, readonly preview and reading without trusting HTML',()=>{
- const c=contentFrom('prompt',{title:'富文本',summary:'说明',topic:'knowledge',body:'old',bodyHtml:'<h2>标题</h2><p>Hello <strong>世界</strong></p><table><tbody><tr><td>表格</td></tr></tbody></table>'});
+ const c=contentFrom('prompt',{title:'富文本 | Rich Text',summary:'说明',topic:'knowledge',body:'old',bodyHtml:'<h2>标题</h2><p>Hello <strong>世界</strong></p><table><tbody><tr><td>表格</td></tr></tbody></table>'});
  assert.match(c.bodyHtml||'',/<h2>标题<\/h2>/);assert.match(c.body,/Hello 世界/);assert.match(c.body,/表格/);
  assert.equal(validate('prompt',c,true),'');
  assert.match(editor({type:'prompt',content:c,csrf:'t'}),/data-rich-editor/);

@@ -66,7 +66,7 @@ try{
  assert.equal(await page.locator('.tiptap').innerText(),'要点');
  await page.locator('.doc-assist summary').click();
  await page.locator('.tiptap').fill('');
- await field('名称').fill('从访谈记录到用户洞察');
+ await field('名称').fill('从访谈记录到用户洞察 | User Insights');
  await field('用途说明').fill('把零散的访谈笔记整理成有证据、可追溯的产品机会，供团队复盘使用。');
  await field('主题').selectOption('knowledge');
  await field('资产状态').selectOption('private');

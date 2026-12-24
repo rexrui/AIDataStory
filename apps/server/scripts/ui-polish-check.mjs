@@ -82,7 +82,7 @@ async function round3(){
  await p.goto(base+'/workspace/new');
  await inside(p,'.wb-editor');
  assert.equal(await p.getByLabel('资产状态').inputValue(),'draft');
- await p.getByLabel('名称',{exact:true}).fill('界面回归 '+Date.now());
+ await p.getByLabel('名称',{exact:true}).fill('界面回归 | UI Test '+Date.now());
  await p.getByLabel('用途说明').fill('验证移动端排版');
  await p.locator('select[name="topic"]').selectOption('knowledge');
  await p.getByLabel('Prompt 正文').fill('long-token-with-no-breaks-'.repeat(20));

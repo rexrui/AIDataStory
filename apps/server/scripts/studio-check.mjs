@@ -63,10 +63,10 @@ try{
   }
   await page.getByRole('link',{name:/新建资产/}).click();
   assert.equal(await page.getByLabel('资产状态').inputValue(),'draft');
-  await page.getByLabel('名称',{exact:true}).fill('场景演练');
+  await page.getByLabel('名称',{exact:true}).fill('场景演练 | Scenario');
   assert.equal(await page.locator('.editor-heading .studio-mark').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(43, 51, 55)','dark editor type logo uses dark, high-contrast tile');
   await page.getByRole('group',{name:'外观主题'}).getByRole('button',{name:'亮色',exact:true}).click();
-  assert.equal(await page.getByLabel('名称',{exact:true}).inputValue(),'场景演练','theme switching preserves unsaved content');
+  assert.equal(await page.getByLabel('名称',{exact:true}).inputValue(),'场景演练 | Scenario','theme switching preserves unsaved content');
   await page.getByRole('group',{name:'外观主题'}).getByRole('button',{name:'暗色',exact:true}).click();
   await auditContrast(page);
   if(round>=2){
@@ -81,7 +81,7 @@ try{
    assert.equal(await page.locator('#main input:not([type=hidden]),#main textarea,#main select').count(),0);
    if(process.env.ADS_STUDIO_EVIDENCE&&width===1440)await page.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/preview-'+round+'.png'});
    await page.getByRole('button',{name:/返回编辑/}).click();
-   assert.equal(await page.getByLabel('名称',{exact:true}).inputValue(),'场景演练');
+   assert.equal(await page.getByLabel('名称',{exact:true}).inputValue(),'场景演练 | Scenario');
    assert.equal(await page.getByLabel('用途说明').inputValue(),'用来验收流程');
    assert.equal(await page.getByLabel('主题',{exact:true}).inputValue(),'knowledge');
    assert.equal(await page.getByLabel('资产状态').inputValue(),'private');
@@ -108,7 +108,7 @@ try{
    await page.locator('.tag-picker button').filter({hasText:/创建并添加|^添加标签$/}).click();
    await page.getByRole('button',{name:'验收标签 ×'}).waitFor();
    await page.getByRole('button',{name:'填入勾选字段'}).click();
-   assert.equal(await page.getByLabel('名称',{exact:true}).inputValue(),'场景演练');
+   assert.equal(await page.getByLabel('名称',{exact:true}).inputValue(),'场景演练 | Scenario');
    await page.getByRole('button',{name:/保存资产|保存修改/}).click();
    const published=page.getByRole('link',{name:'查看当前公开版'});
    await published.waitFor();
@@ -120,12 +120,12 @@ try{
    await page.waitForLoadState('domcontentloaded');
    assert.equal((await page.request.get(origin+publicUrl)).status(),404);
    await page.goto(origin+'/discover?view=list');
-   const row=page.locator('.asset-row').filter({hasText:'场景演练'}).first();
+   const row=page.locator('.asset-row').filter({hasText:'场景演练 | Scenario'}).first();
    await row.getByText('草稿 · 我的').waitFor();
    await row.getByRole('button',{name:'在星图定位'}).click();
    await page.locator('#inspector').getByText('草稿 · 我的').waitFor();
    await page.getByRole('button',{name:'列表',exact:true}).click();
-   await row.getByRole('link',{name:'场景演练'}).click();
+   await row.getByRole('link',{name:'场景演练 | Scenario'}).click();
    assert.match(await page.locator('.editor-back').getAttribute('href'),/^\/discover/);
    await page.getByRole('link',{name:'编辑资产',exact:true}).click();
    await page.getByRole('group',{name:'资产操作'}).getByRole('link',{name:'删除资产…'}).click();
@@ -160,7 +160,7 @@ try{
    await page.getByText('资产已删除，记录仅管理员可查。').waitFor();
    assert.equal(await page.getByRole('link',{name:/场景演练/}).count(),0);
    await page.goto(origin+'/discover?view=list');
-   assert.equal(await page.locator('.asset-row').filter({hasText:'场景演练'}).count(),0);
+   assert.equal(await page.locator('.asset-row').filter({hasText:'场景演练 | Scenario'}).count(),0);
    assert.equal(await page.getByRole('button',{name:'仅看已删除'}).count(),0);
    const admin=await browser.newPage({viewport:{width,height:900},reducedMotion:'reduce'});
    await admin.addInitScript(()=>{Date.now=()=>Date.parse('2026-12-06T12:00:00Z');});
@@ -174,13 +174,13 @@ try{
    await admin.getByRole('button',{name:'创建账号'}).click();
    await admin.waitForURL(/\/settings$/);
    await db.query("UPDATE users SET role='admin' WHERE email=$1",[email]);
-   await admin.goto(origin+'/discover?view=list&q='+encodeURIComponent('场景演练'));
+   await admin.goto(origin+'/discover?view=list&q='+encodeURIComponent('场景演练 | Scenario'));
    await admin.locator('#discovery[data-ready=true]').waitFor();
    assert.equal(await admin.getByRole('link',{name:'资产管理',exact:true}).count(),0);
    const filter=admin.getByRole('button',{name:'仅看已删除'});
    await filter.click();
    await admin.locator('#status').getByText('1 条已删除资产',{exact:true}).waitFor();
-   const deleted=admin.locator('.asset-row.is-deleted').filter({hasText:'场景演练'});
+   const deleted=admin.locator('.asset-row.is-deleted').filter({hasText:'场景演练 | Scenario'});
    await deleted.getByText('已删除',{exact:true}).waitFor();
    await deleted.getByRole('button',{name:'查看资产',exact:true}).waitFor();
    assert.equal(await deleted.getByText('查看并恢复',{exact:true}).count(),0);
@@ -205,7 +205,7 @@ try{
    assert.equal(focusRequests,0,'deleted assets must not request relations');
    if(process.env.ADS_STUDIO_EVIDENCE&&width===1440)await admin.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/recovery-map.png'});
    await admin.locator('#inspector').getByRole('button',{name:'查看资产',exact:true}).click();
-   await admin.getByRole('heading',{name:'场景演练'}).waitFor();
+   await admin.getByRole('heading',{name:'场景演练 | Scenario'}).waitFor();
    assert.equal(await admin.locator('#main textarea,#main select').count(),0);
    assert.equal(await admin.getByRole('button',{name:'保存并恢复'}).count(),0);
    await admin.getByRole('link',{name:'编辑资产',exact:true}).click();
@@ -221,7 +221,7 @@ try{
    await admin.getByRole('button',{name:'保存并恢复'}).click();
    await admin.getByText('资产已恢复为私有，原所有者不变。').waitFor();
    await page.goto(origin+'/workspace');
-   await page.locator('.atlas-row').filter({hasText:'场景演练'}).getByText('私有',{exact:true}).waitFor();
+   await page.locator('.atlas-row').filter({hasText:'场景演练 | Scenario'}).getByText('私有',{exact:true}).waitFor();
    await admin.goto(origin+'/workspace/new');
    await admin.getByLabel('名称',{exact:true}).fill('本人删除测试');
    await admin.getByRole('button',{name:'保存资产'}).click();

@@ -55,7 +55,7 @@ async function fixture(t,configured=true){
  }
  const a=await account('owner'),b=await account('other');
  const target=await b.make('退款查询','候选正文不外发');
- const asset=await a.make('售后助手',evidence);
+ const asset=await a.make('售后助手 | Support',evidence);
  const url='/workspace/'+asset,endpoint=url+'/relationship-ai';
  const call=(action,data={})=>a.post(endpoint,{action,...data});
  const ok=async(action,data)=>{
@@ -70,7 +70,7 @@ async function fixture(t,configured=true){
  };
  const save=async(body,action='publish',other={})=>{
   const current=(await assetStore(db).owned(a.id,asset))[0];
-  const r=await a.post(url,{version:String(current.version),title:'售后助手',summary:'说明',topic:'office',action,body,...other});
+  const r=await a.post(url,{version:String(current.version),title:'售后助手 | Support',summary:'说明',topic:'office',action,body,...other});
   assert.equal(r.statusCode,303,r.body.slice(-180));
  };
  const queue=async(scope='public')=>{

@@ -23,7 +23,7 @@ async function session(t){
   return {cookie,get,post,csrf};
  }
  const owner=await register('writer'),other=await register('reader');
- const data={type:'prompt',title:'旧标题',summary:'用途',body:'first body',topic:'office',visibility:'public',action:'save'};
+ const data={type:'prompt',title:'旧标题 | Original',summary:'用途',body:'first body',topic:'office',visibility:'public',action:'save'};
  const url=(await owner.post('/workspace/new',data)).headers.location.split('?')[0],id=url.split('/').pop();
  return {db,dir,app,owner,other,origin,url,id,data:{...data,docId:id,version:'1',seq:'0'}};
 }
@@ -40,7 +40,7 @@ test('recovery is scoped, versioned and never a publication',async t=>{
  assert.match((await owner.get(url+'?resume=1')).body,/private snapshot/);
  assert.doesNotMatch((await app.inject('/assets/'+id)).body,/private snapshot/);
  assert.equal((await db.query('select * from asset_revisions')).rows.length,1);
- assert.equal((await owner.post(url,{...draft,seq,title:'changed'})).statusCode,303);
+ assert.equal((await owner.post(url,{...draft,seq,title:'改动 | Updated'})).statusCode,303);
  assert.equal((await owner.post(save,{...draft,seq})).statusCode,409);
  assert.doesNotMatch((await owner.get(url)).body,/继续上次编辑/);
  assert.equal((await other.get(url+'/history')).statusCode,404);
@@ -50,7 +50,7 @@ test('recovery is scoped, versioned and never a publication',async t=>{
  assert.match(history.body,/变更：名称/);
  const old=(await db.query('select id from asset_revisions order by created_at')).rows[0].id;
  assert.match((await owner.get(url+'?revision='+old)).body,/旧标题/);
- assert.match((await app.inject('/assets/'+id)).body,/changed/);
+ assert.match((await app.inject('/assets/'+id)).body,/Updated/);
  const newId=randomUUID(),pending={...draft,docId:newId,version:'0'};
  const created=await owner.post(save,pending);
  assert.equal(created.statusCode,200);
@@ -96,7 +96,7 @@ test('stale draft is private, copyable and discardable without overwriting the n
 test('history does not load over a pending recovery draft',async t=>{
  const {db,owner,data,url}=await session(t);
  const old=(await db.query('select id from asset_revisions')).rows[0].id;
- await owner.post(url,{...data,title:'new version'});
+ await owner.post(url,{...data,title:'新版 | Revised'});
  await owner.post('/workspace/snapshot',{...data,version:'2',title:'uncommitted'});
  const revision=url+'?revision='+old;
  assert.equal((await owner.get(revision+'&resume=1')).statusCode,400);

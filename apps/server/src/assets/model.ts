@@ -25,14 +25,27 @@ export function contentKeys(type:AssetType){
 export function contentFrom(type:AssetType,form:Form,attachment?:Attachment,preserveEditorText=false):Content {
   const allowed=new Set<string>(contentKeys(type));
   const values=Object.fromEntries(Object.keys(fields).map(k=>[k,allowed.has(k)?(preserveEditorText&&typeof form[k]==='string'?form[k]:field(form,k)):''])) as unknown as Content;
+  if(!preserveEditorText)values.title=bilingualTitle(values.title)||values.title;
   const html=typeof form.bodyHtml==='string'?cleanRich(form.bodyHtml):'';
   if(html){values.body=richText(html);values.bodyHtml=html;}
   return {...values,attachment};
 }
-export function validate(type:AssetType,c:Content,complete:boolean,available:readonly (readonly [string,string])[]=topics){
+// Keep incomplete names intact in drafts. Never discard a segment.
+export function bilingualTitle(value:string){
+  const parts=value.split(/[|｜]/).map(part=>part.trim());
+  if(parts.length!==2)return '';
+  const chinese=(part:string)=>/\p{Script=Han}/u.test(part);
+  if(chinese(parts[1]))parts.reverse();
+  const [zh,en]=parts;
+  if(!chinese(zh)||chinese(en)||!/[a-z]/i.test(en)||/[\r\n]/.test(value))return '';
+  return zh+' | '+en;
+}
+export const titleError='名称请按「中文名 | 英文名」填写，例如：会议提纲 | Meeting Outline。';
+export function validate(type:AssetType,c:Content,complete:boolean,available:readonly (readonly [string,string])[]=topics,requireName=complete){
   if(Object.entries(fields).some(([k,max])=>(c[k as keyof typeof fields]??'').length>max)) return '字段超过长度上限。';
   if(c.url && (!/^https?:\/\//i.test(c.url)||!URL.canParse(c.url)||new URL(c.url).username||new URL(c.url).password)) return '外部入口必须为有效的 HTTP 或 HTTPS 地址。';
   if(c.topic && !available.some(([id])=>id===c.topic)) return '请选择有效主题。';
+  if(requireName&&!bilingualTitle(c.title))return titleError;
   if(!complete) return '';
   if(!c.title||!c.summary||!c.topic) return '请填写名称、用途和主题。';
   if((type==='prompt'&&!c.body)||(type==='skill'&&!c.body&&!c.attachment)) return '请填写正文，或为 Skill 上传小附件。';
