@@ -51,6 +51,18 @@ try{
   }
   for(const theme of ['亮色','暗色']){
    const check=async key=>{
+    if(['workspace','discovery','following'].includes(key)){
+     const row=p.locator('.catalog-entry').first();
+     assert.deepEqual(await p.locator('.catalog-heading>span').allTextContents(),
+      ['资产名称','资产说明','主题类型','标签','资产类型','资产状态','更新时间','操作']);
+     assert.equal(await row.locator('.catalog-state').count(),1);
+     assert.match(await row.locator('time').textContent(),/\d{4}-\d\d-\d\d\s+\d\d:\d\d/);
+     assert.ok(await row.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+     if(width>=1200)assert.ok(await row.evaluate(el=>{
+      const headings=document.querySelectorAll('.catalog-heading>span');
+      return [...el.children].every((cell,i)=>Math.abs(cell.getBoundingClientRect().left-headings[i].getBoundingClientRect().left)<2);
+     }),key+' column alignment');
+    }
     assert.equal(await p.locator('html').getAttribute('data-theme'),theme==='亮色'?'light':'dark');
     await auditContrast(p);
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),key+' overflows');
@@ -60,7 +72,7 @@ try{
    await p.goto(url+'/discover?view=list&feed=following');
    await p.getByRole('button',{name:theme,exact:true}).click();
    assert.equal(await p.locator('.row-meta .asset-topic').innerText(),name);
-   assert.match(await p.locator('.row-meta').innerText(),/示例/,'a real author named 示例 is not a sample badge');
+   assert.match(await p.locator('.catalog-author').innerText(),/示例/,'a real author named 示例 is not a sample badge');
    await check('following');
    await p.context().addCookies([author]);
    await p.goto(url+'/discover?view=graph');
