@@ -24,7 +24,7 @@ export function workspace(list:Asset[],f:{q:string;status:string;type:string;sor
    <div class="catalog-name"><div class="atlas-info">${icon(label(a.type))}</div><a class="atlas-title" title="${title}" href="/workspace/${a.id}?read=1&amp;from=${from}">${title}</a></div>
    <div class="catalog-description" title="${summary}">${summary}</div>
    <div class="catalog-topic">${topicLabel(a.topic_name)}</div>
-   <div class="catalog-tags" title="${esc(tags.join('、'))}">${tags.slice(0,3).map(t=>`<span>${esc(t)}</span>`).join('')||'—'}${tags.length>3?`<span>+${tags.length-3}</span>`:''}</div>
+   <div class="catalog-tags" title="${esc(tags.join('、'))}"><div class="tag-lines">${tags.map(t=>`<span>${esc(t)}</span>`).join('')||'—'}</div></div>
    <div class="catalog-type">${label(a.type)}</div>
    <div class="catalog-state" data-state="${s}">${esc(st)}${s==='public'&&a.working_revision_id!==a.published_revision_id?' · 有修改':''}</div>
    <time>${esc(a.updated||'—')}</time>
