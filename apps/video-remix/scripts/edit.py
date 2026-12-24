@@ -92,7 +92,7 @@ def payload(p):
     if p.get('replacement'):
         content[0]['text']+='用 @image1 作为替换目标的外观参考。'
         if p['target']=='person':
-            content[0]['text']+='仅参考图片1中人物的五官、发型和形象，不带入图片背景。逐帧保持人物身份一致，沿用视频1的视线、口型、手势和遮挡关系。保留原字幕、商品及标识。'
+            content[0]['text']=p['brief']+'。从首帧到末帧，出镜者始终是图片1中的同一个人，不带入图片背景。沿用视频1的镜位、动作、视线、口型和手势。保留原字幕、商品、标识、背景和镜头节奏。'
         content.append(dict(type='image_url',role='reference_image',image_url={'url':p['replacement']}))
     return dict(model=MODEL,content=content,omni_reference_task_type='edit',ratio='adaptive',duration=-1,generate_audio=False)
 

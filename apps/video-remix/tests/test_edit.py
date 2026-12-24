@@ -65,6 +65,12 @@ class Edit(unittest.TestCase):
       self.assertNotIn('/clips/',str(status))
  def test_workbench(self):
     import server,edit
+    default=server.Spec(target='person',brief=' ').brief
+    self.assertIn('服装',default)
+    self.assertEqual(server.Spec(target='person',brief='保留原服装').brief,'保留原服装')
+    prompt=edit.payload(dict(target='person',brief=default,reference='video',replacement='image'))['content'][0]['text']
+    self.assertIn('用图片1中的人物替换视频1中的出镜人物',prompt)
+    self.assertIn('保留原字幕',prompt)
     for kind in edit.TARGETS:
       s=server.Spec(target=kind,brief=' ')
       self.assertIn(edit.TARGETS[kind],s.brief)

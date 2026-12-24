@@ -39,6 +39,8 @@ class Spec(BaseModel):
 
     @model_validator(mode='after')
     def defaults(self):
+        if not self.brief and self.target=='person':
+            self.brief='用图片1中的人物替换视频1中的出镜人物，包括面部、发型和服装，不保留原人物外观'
         if not self.brief:self.brief='用参考图中的'+edit.TARGETS[self.target]+'替换视频中的'+edit.TARGETS[self.target]
         return self
 
