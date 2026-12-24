@@ -112,7 +112,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   }
   accountRoutes(db,app,context,secure,ip=>{if(!allowAuth(ip))return null;hashes++;return ()=>{hashes--;};});
   app.get('/healthz',async()=>({status:'ok'}));
-  for(const file of ['duplicate-review.css','knowledge.css','knowledge.mjs','relationship-ai.mjs','atlas.css','atlas.mjs','tag-library.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
+  for(const file of ['duplicate-review.css','knowledge.css','knowledge.mjs','relationship-ai.mjs','atlas.css','atlas.mjs','catalog-columns.mjs','tag-library.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
   app.get('/document-editor.mjs',async(req,reply)=>{
     if(req.url===editorURL)reply.header('cache-control','public, max-age=31536000, immutable');
     return reply.type('text/javascript').send(editorBytes);
