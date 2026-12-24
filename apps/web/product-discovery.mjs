@@ -1,3 +1,4 @@
+import {mountColumns} from '/catalog-columns.mjs';
 import {mountFocus} from '/asset-focus.mjs';
 import { mountGraph } from '/asset-topology.mjs';
 import { buildCatalog } from '/prototype/src/data.mjs';
@@ -155,6 +156,7 @@ function render({fit=false}={}){
   if(selected)limit=Math.max(limit,results.indexOf(selected)+1);
   const visible=results.slice(0,limit);
   $('asset-list').innerHTML='<div class="catalog-grid catalog-heading"><span>资产名称</span><span>资产说明</span><span>主题类型</span><span>标签</span><span>资产类型</span><span>资产状态</span><span>更新时间</span><span>操作</span></div>'+visible.map(catalogRow).join('');
+  mountColumns($('asset-list'),'discovery');
   $('more-results').hidden=limit>=results.length&&!next;
  }
 }

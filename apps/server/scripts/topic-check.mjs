@@ -58,6 +58,30 @@ try{
      assert.equal(await row.locator('.catalog-state').count(),1);
      assert.match(await row.locator('time').textContent(),/\d{4}-\d\d-\d\d\s+\d\d:\d\d/);
      assert.ok(await row.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+     const grips=p.locator('.column-grip');
+     if(width<800)assert.equal(await grips.first().isVisible(),false);
+     else if(key!=='following'){
+      assert.equal(await grips.count(),8);
+      const first=p.locator('.catalog-heading>span').first();
+      const size=async()=>Math.round((await first.boundingBox()).width);
+      const initial=await size();
+      const drag=async dx=>{
+       const {x,y,width,height}=await grips.first().boundingBox();
+       await p.mouse.move(x+width/2,y+height/2);
+       await p.mouse.down();
+       await p.mouse.move(x+width/2+dx,y+height/2,{steps:5});
+       await p.mouse.up();
+      };
+      await drag(72);
+      assert.ok(Math.abs(await size()-initial-72)<=1);
+      assert.ok(Math.abs((await row.locator('.catalog-name').boundingBox()).width-await size())<2);
+      await drag(-96);
+      assert.ok(Math.abs(await size()-initial+24)<=1);
+      await grips.first().press('ArrowRight');
+      assert.ok(Math.abs(await size()-initial+14)<=1);
+      await grips.first().dblclick();
+      assert.equal(await size(),initial);
+     }
      if(width>=1200)assert.ok(await row.evaluate(el=>{
       const headings=document.querySelectorAll('.catalog-heading>span');
       return [...el.children].every((cell,i)=>Math.abs(cell.getBoundingClientRect().left-headings[i].getBoundingClientRect().left)<2);
@@ -111,6 +135,36 @@ try{
     }
     await check(key);
    }
+  }
+  if(width===1440){
+   const sizes=()=>p.locator('.catalog-heading>span').evaluateAll(cells=>cells.map(c=>c.offsetWidth));
+   const saved=[];
+   for(const path of ['/discover?view=list','/workspace']){
+    await p.goto(url+path);
+    const handles=p.locator('.column-grip');
+    await handles.first().waitFor();
+    assert.equal(await p.locator('.custom-columns').count(),0);
+    for(let i=7;i>=0;i--){
+     const grip=handles.nth(i);
+     await grip.scrollIntoViewIfNeeded();
+     const before=await sizes();
+     const r=await grip.boundingBox(),x=r.x+r.width/2,y=r.y+r.height/2;
+     await p.mouse.move(x,y);
+     await p.mouse.down();
+     await p.mouse.move(x+16,y,{steps:3});
+     await p.mouse.up();
+     before[i]+=16;
+     assert.deepEqual(await sizes(),before,path+' column '+i);
+    }
+    saved.push(await sizes());
+    await p.reload();
+    await handles.first().waitFor();
+    assert.deepEqual(await sizes(),saved.at(-1));
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+   }
+   await p.goto(url+'/discover?view=list');
+   await p.locator('.column-grip').first().waitFor();
+   assert.deepEqual(await sizes(),saved[0]);
   }
   assert.deepEqual(errors,[]);await p.close();
   console.log('Topic list checks passed: '+width);

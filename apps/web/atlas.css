@@ -120,6 +120,19 @@ body:has(#graph-panel:not([hidden])) .header a[aria-current]{background:#25271b;
  #inspector [data-center] :is(.primary,.secondary){min-height:36px;margin:0}
  #inspector header{margin-top:8px;padding-top:8px}
 }
+.catalog-track{min-width:0;overflow-x:auto;overscroll-behavior-x:contain}
+@container (min-width:800px){
+ #main .catalog-track.custom-columns .catalog-grid{width:max-content;min-width:100%}
+ .catalog-heading>span{position:relative;user-select:none}
+ .column-grip{position:absolute;right:-14px;top:50%;transform:translateY(-50%);width:14px;height:36px;cursor:col-resize;touch-action:none;display:grid;place-items:center;z-index:1}
+ .column-grip::after{content:"";width:1px;height:17px;background:currentColor;opacity:.4;border-radius:2px}
+ .column-grip:is(:hover,:focus-visible,.dragging)::after{width:3px;height:27px;opacity:1;background:var(--ui-accent)}
+ .catalog-track:has(.dragging){cursor:col-resize;user-select:none}
+}
+@container (min-width:800px) and (max-width:1050px){
+ .column-grip{right:-11px}
+ .catalog-heading>span:last-child .column-grip{right:-8px}
+}
 #main #discovery #asset-list .catalog-name.asset-row-content{display:flex;flex-flow:row nowrap;justify-content:flex-start;grid-template-columns:none}
 #main #discovery #asset-list .catalog-name h2 a{white-space:normal;overflow-wrap:anywhere}
 #main #discovery #asset-list .catalog-actions button{padding-inline:4px;min-width:0}
@@ -304,7 +317,7 @@ html[data-theme] .atlas-library .atlas-info p{display:block;color:var(--ui-muted
 #main #asset-list{grid-template-columns:minmax(0,1fr)}
 #main :is(#discovery #asset-list,.atlas-library) .catalog-grid{
  display:grid;box-sizing:border-box;align-items:center;min-width:0;
- grid-template-columns:minmax(0,1.35fr) minmax(0,1.4fr) minmax(76px,.57fr) minmax(0,.85fr) 68px 88px 88px 94px;
+ grid-template-columns:var(--catalog-columns,minmax(0,1.35fr) minmax(0,1.4fr) minmax(76px,.57fr) minmax(0,.85fr) 68px 88px 88px 94px);
  gap:14px;padding:14px 16px;margin:0;font-size:14px;line-height:1.55;
 }
 #main .catalog-grid>*{min-width:0;overflow-wrap:anywhere}
@@ -342,7 +355,7 @@ html[data-theme] .atlas-library .atlas-info p{display:block;color:var(--ui-muted
 #main #asset-list .catalog-actions button{width:100%;min-height:30px;padding:4px 6px;font-size:13px}
 #main .catalog-actions.atlas-edit{justify-self:stretch;min-height:36px;border-radius:7px;background:var(--ui-soft);font-weight:600}
 @container (max-width:1050px){
- #main :is(#discovery #asset-list,.atlas-library) .catalog-grid{grid-template-columns:minmax(0,1.2fr) minmax(0,1.1fr) 72px minmax(0,.8fr) 55px 71px 84px 86px;gap:8px;padding-inline:8px}
+ #main :is(#discovery #asset-list,.atlas-library) .catalog-grid{grid-template-columns:var(--catalog-columns,minmax(0,1.2fr) minmax(0,1.1fr) 72px minmax(0,.8fr) 55px 71px 84px 86px);gap:8px;padding-inline:8px}
 }
 @container (max-width:799px){
  #main :is(#discovery #asset-list,.atlas-library) .catalog-heading{display:none}
