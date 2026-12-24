@@ -36,7 +36,7 @@ auth | curl -fsS -H @- "$base/api/jobs?page=1"
 auth | curl -fsS -H @- "$base/api/jobs/$id/result.mp4" -o result.mp4
 ```
 
-仅 succeeded 可下载。paused 可对原 ID 调用 render 恢复查询，无需确认头。uncertain 只查状态，无法唯一关联时到控制台核对。删除完成任务将清除本地结果与指纹。GET/POST api/materials 登记素材（kind、label、asset、可选 expires Unix 秒），DELETE api/materials/{id} 移除登记。登记不授予权限。
+网页连接后默认新建，点击历史记录选择任务。完成后原片和成片分别播放，下载使用浏览器下载列表。GET api/session 校验连接；GET api/jobs/{id}/media 为已完成任务签发 30 分钟的 source、result 和 download 相对链接（以工作台首页为基准，文件缺失时省略对应字段）。链接支持 Range，请勿分享、记录或缓存链接，过期请重新加载。仅 succeeded 可下载。paused 可对原 ID 调用 render 恢复查询，无需确认头。uncertain 只查状态，无法唯一关联时到控制台核对。删除完成任务将清除本地结果与指纹。GET/POST api/materials 登记素材（kind、label、asset、可选 expires Unix 秒），DELETE api/materials/{id} 移除登记。登记不授予权限。
 
 ## 部署
 

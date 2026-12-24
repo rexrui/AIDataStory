@@ -67,6 +67,28 @@ class Edit(unittest.TestCase):
     import server,edit
     default=server.Spec(target='person',brief=' ').brief
     self.assertIn('服装',default)
+ def test_streams(self):
+    import server,edit
+    d=server.ROOT/('8'*32)
+    d.mkdir()
+    server.save(d/'status.json',dict(phase='ready'))
+    (d/'source.mp4').write_bytes(b'original')
+    (d/'result.mp4').write_bytes(b'edited')
+    c=TestClient(server.app)
+    path='/api/jobs/'+d.name+'/media'
+    self.assertEqual(c.get(path).status_code,401)
+    h={'Authorization':'Bearer '+os.environ['REMIX_TOKEN']}
+    self.assertEqual(c.get(path,headers=h).status_code,409)
+    server.update(d.name,phase='succeeded')
+    urls=c.get(path,headers=h).json()
+    r=c.get(urls['result'],headers={'Range':'bytes=1-3'})
+    self.assertEqual((r.status_code,r.content),(206,b'dit'))
+    self.assertEqual(c.get(urls['source']).content,b'original')
+    self.assertEqual(c.get(urls['result'].replace('/result/','/source/')).status_code,403)
+    self.assertIn('attachment',c.get(urls['download']).headers['content-disposition'])
+ def test_person_prompt(self):
+    import server,edit
+    default=server.Spec(target='person',brief=' ').brief
     self.assertEqual(server.Spec(target='person',brief='保留原服装').brief,'保留原服装')
     prompt=edit.payload(dict(target='person',brief=default,reference='video',replacement='image'))['content'][0]['text']
     self.assertIn('用图片1中的人物替换视频1中的出镜人物',prompt)

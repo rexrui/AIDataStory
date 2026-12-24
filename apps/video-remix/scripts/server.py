@@ -360,6 +360,31 @@ def js():return FileResponse(WEB/'studio.js',media_type='text/javascript')
 def css():return FileResponse(WEB/'style.css',media_type='text/css')
 @app.get('/healthz')
 def health():return {'ok':True}
+@app.get('/api/session')
+def session():return {'ok':True}
+
+MEDIA={'source':'source.mp4','result':'result.mp4','download':'result.mp4'}
+def media_mac(i,kind,expires):
+    return hmac.digest(os.environ['REMIX_TOKEN'].encode(),f'media-v1:{i}:{kind}:{expires}'.encode(),'sha256').hex()
+
+@app.get('/api/jobs/{i}/media')
+def media(i:str):
+    d=folder(i)
+    if read(d/'status.json')['phase']!='succeeded':raise HTTPException(409,'成片未就绪')
+    expires=str(int(time.time())+1800)
+    return {kind:f'./clips/watch/{i}/{kind}/{expires}/{media_mac(i,kind,expires)}.mp4'
+            for kind,name in MEDIA.items() if (d/name).is_file()}
+
+@app.api_route('/clips/watch/{i}/{kind}/{expires}/{mac}.mp4',methods=['GET','HEAD'])
+def watch(i:str,kind:str,expires:str,mac:str):
+    if not (kind in MEDIA and re.fullmatch(ID,i) and re.fullmatch('[0-9]{10}',expires)
+            and time.time()<int(expires)<=time.time()+1800 and re.fullmatch('[a-f0-9]{64}',mac)
+            and secrets.compare_digest(media_mac(i,kind,expires),mac)):
+        raise HTTPException(403,'播放链接失效，请重新加载')
+    d=folder(i)
+    path=d/MEDIA[kind]
+    if read(d/'status.json')['phase']!='succeeded' or not path.is_file():raise HTTPException(404)
+    return FileResponse(path,media_type='video/mp4',filename=f'remix-{i[:8]}.mp4' if kind=='download' else None)
 @app.get('/api/materials')
 def library():return read(ROOT/'library.json',[])
 @app.post('/api/materials')

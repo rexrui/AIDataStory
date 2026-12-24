@@ -5,7 +5,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 system-ui,sans
 main,header{width:min(1120px,94%);margin:auto;padding:18px 0}
 header,.row,.auth{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 header{border-bottom:1px solid var(--line);font-size:18px}
-header button,.auth input{margin-left:auto}
+#records,.auth input{margin-left:auto}
 header a{font-weight:800;text-decoration:none}
 .grid{display:grid;grid-template-columns:minmax(0,46fr) minmax(0,54fr);gap:18px;align-items:start}
 section{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:22px;min-width:0;margin-bottom:18px}
@@ -66,3 +66,15 @@ h3 small{display:inline;font-weight:400;margin-left:8px}
 #thumbnail{width:120px;height:104px}
 #target{background:var(--bg)}
 @media(max-width:760px){#history span{flex-basis:100%}#sync{text-align:left;flex-basis:100%}.pick{padding:9px}#thumbnail{width:92px}.model{font-size:11px}}
+#drawer{width:min(760px,96vw);max-height:85dvh;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:20px}
+#drawer::backdrop{background:#04191fb0}
+#drawer section{padding:0;border:0;margin:0}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-bottom:20px}
+.pair h2{margin:0 0 8px}
+.pair>div:last-child h2{color:var(--accent)}
+.pair .stage{height:clamp(300px,58vh,660px);margin-bottom:6px;overflow:hidden}
+.pair small{font-variant-numeric:tabular-nums}
+#compare .bar:last-child{padding-top:14px;border-top:1px solid var(--line);margin-bottom:0}
+#download{text-decoration:none;font-size:14px}
+#summary #job{background:var(--paper)}
+@media(max-width:760px){.pair{grid-template-columns:1fr}.pair .stage{height:36vh}header b{display:none}#drawer{padding:12px}}
