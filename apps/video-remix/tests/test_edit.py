@@ -7,6 +7,35 @@ tmp=tempfile.TemporaryDirectory()
 os.environ.update(REMIX_ROOT=tmp.name,REMIX_TOKEN="x"*64,ARK_API_KEY="mock")
 sample=os.environ.get("SAMPLE")
 class Edit(unittest.TestCase):
+ @unittest.skipUnless(sample and os.getenv('PORTRAIT'),'set SAMPLE and PORTRAIT to test actual media')
+ def test_portrait(self):
+    import json,edit,server
+    source=Path(sample).read_bytes()
+    image=Path(os.environ['PORTRAIT']).read_bytes()
+    spec=dict(target='person',brief='只替换画面中央的讲解员',authorized=True,end=5.208)
+    with TestClient(server.app) as c:
+     self.assertEqual(c.post('/api/selection').status_code,401)
+     c.headers['Authorization']='Bearer '+'x'*64
+     with patch.object(edit,'submit') as submit:
+      resp=c.post('/api/jobs',files=dict(source=source,image=image),data={'spec':json.dumps(spec)})
+      self.assertEqual(resp.status_code,422)
+      self.assertIn('原片',resp.json()['detail'])
+      self.assertIn('人物图',resp.json()['detail'])
+      clip=c.post('/api/selection',files=dict(source=source),data=dict(start='0',end='5.208'))
+      self.assertEqual(clip.status_code,200)
+      with tempfile.TemporaryDirectory() as td:
+       f=Path(td)/'part.mp4'
+       f.write_bytes(clip.content)
+       meta=edit.probe(f)
+       self.assertFalse(meta['audio'])
+       self.assertLess(abs(meta['seconds']-5.208),.042)
+      spec.update(reference='asset://test-video',replacement='asset://test-image')
+      res=c.post('/api/jobs',files=dict(source=source),data={'spec':json.dumps(spec)})
+      self.assertEqual(res.status_code,201)
+      data=edit.payload(res.json()['plan'])
+      self.assertEqual(data['content'][2]['image_url']['url'],spec['replacement'])
+      self.assertIn('背景',data['content'][0]['text'])
+      submit.assert_not_called()
  def test_private_clip(self):
     import server,time
     d=server.ROOT/('c'*32)

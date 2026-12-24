@@ -7,6 +7,7 @@ from typing import Literal
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import FileResponse,JSONResponse
 from starlette.concurrency import run_in_threadpool
+from starlette.background import BackgroundTask
 from pydantic import BaseModel,Field,ValidationError,ConfigDict
 from PIL import Image,ImageOps
 import edit
@@ -125,7 +126,12 @@ def create_job(form,key):
     src,img=form.get('source'),form.get('image')
     if not 0<getattr(src,'size',0)<=200*1024**2:raise HTTPException(422,'原片须在 200 MiB 内')
     if img and (spec.replacement or not 0<getattr(img,'size',0)<=12*1024**2):raise HTTPException(422,'图片和素材 ID 二选一，图片上限 12 MiB')
-    if spec.target=='person' and not (spec.replacement or (img and spec.trusted)):raise HTTPException(422,'人物须使用已授权素材 ID 或本账号可信原图')
+    if spec.target=='person':
+        missing=[]
+        if not spec.reference:missing.append('原片：请提供与选段一致的授权视频 ID 或同账号整片任务号')
+        if not (spec.replacement or (img and spec.trusted)):missing.append('人物图：请使用授权图片 ID 或同账号方舟可信原图')
+        if missing:raise HTTPException(422,'；'.join(missing))
+        if spec.reference==spec.replacement:raise HTTPException(422,'原片与人物图须使用不同的素材 ID')
     if shutil.disk_usage(ROOT).free<1500*1024**2:raise HTTPException(507,'空间不足，请先清理历史任务')
     with tempfile.TemporaryDirectory(dir=ROOT) as temp:
         d=Path(temp)
@@ -277,7 +283,7 @@ async def guard(req,call):
     if req.method=='POST':
         length=req.headers.get('content-length','')
         if not length.isdecimal():return JSONResponse({'detail':'需要 Content-Length'},411)
-        if int(length)>(LIMIT if req.url.path=='/api/jobs' else 8192):return JSONResponse({'detail':'上传超过限制'},413)
+        if int(length)>(LIMIT if req.url.path in ('/api/jobs','/api/selection') else 8192):return JSONResponse({'detail':'上传超过限制'},413)
     r=await call(req)
     r.headers['Cache-Control']='private, no-store'
     r.headers['Content-Security-Policy']="default-src 'self'; media-src 'self' blob:; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
@@ -327,6 +333,30 @@ def history(page:int=1):
         start=max(0,page-1)*12
         return dict(items=items[start:start+12],total=len(items))
 
+def export_selection(d,form):
+    src=form.get('source')
+    if not 0<getattr(src,'size',0)<=200*1024**2:raise edit.Invalid('请选择 200 MiB 内的原片')
+    with (d/'source.mp4').open('wb') as f:shutil.copyfileobj(src.file,f)
+    info=edit.probe(d/'source.mp4')
+    try:
+        a=float(form.get('start',0))
+        b=float(form.get('end') or info['seconds'])
+    except (ValueError,TypeError):raise edit.Invalid('请输入正确的起止秒数')
+    if not (0<=a<b<=info['seconds']+.001 and 4<=b-a<=30):raise edit.Invalid('请选择原片内 4–30 秒')
+    return edit.prepare_clip(d,dict(source=info,start=a,end=b))
+
+@app.post('/api/selection')
+async def selection(request:Request):
+    if not slots.acquire(False):raise HTTPException(429,'暂时有其他上传，请稍后再试')
+    temp=None
+    try:
+        temp=tempfile.TemporaryDirectory(dir=ROOT)
+        async with request.form(max_files=1,max_fields=2,max_part_size=128) as form:
+            path=await run_in_threadpool(export_selection,Path(temp.name),form)
+        return FileResponse(path,filename='selection.mp4',background=BackgroundTask(temp.cleanup))
+    except edit.Invalid as exc:raise HTTPException(422,str(exc))
+    finally:slots.release()
+
 @app.post('/api/jobs',status_code=201)
 async def create(request:Request):
     if not slots.acquire(False):raise HTTPException(429,'暂时有其他上传，请稍后再试')
@@ -343,6 +373,8 @@ def render(i:str,request:Request):
         keyed(request.headers.get('idempotency-key'),'render',i)
         if i in pending:return s
         if s['phase']=='ready':
+            if s['plan'].get('target')=='person' and not s['plan'].get('reference'):
+                raise HTTPException(409,'请补充原片授权后重新创建人物任务')
             if request.headers.get('x-confirm')!='generate':raise HTTPException(409,'请确认计费')
             if not os.getenv('ARK_API_KEY'):raise HTTPException(503,'未配置模型密钥')
             if len(pending)>=6:raise HTTPException(429,'队列已满')

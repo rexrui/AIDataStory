@@ -1,27 +1,35 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>同款复刻 · IceBlueAI</title><link rel="stylesheet" href="./style.css"></head>
 <body><header><a href="/discover">✦ IceBlueAI</a><b>同款复刻</b><button id="theme">切换明暗</button></header>
 <main><section class="auth"><div><strong>连接工作台</strong><small>使用独立服务令牌，不是网站密码或方舟密钥。</small></div><input aria-label="服务令牌" type="password" id="token" autocomplete="new-password" placeholder="输入服务令牌"><button class="primary" id="connect">连接</button></section>
-<div role="status" id="msg">连接后可以查看历史任务和登记素材。</div>
-<div class="grid"><section class="media"><div class="stage"><span id="hint">选择原片预览</span><video id="video" playsinline controls hidden></video></div>
-<div class="row"><label class="button" for="source">选择原视频</label><input hidden type="file" id="source" accept="video/mp4,video/quicktime"><small id="meta">MP4 / MOV · 200 MiB 内</small></div>
-<section id="job" hidden><h2 id="phase"></h2><progress max="100" id="progress"></progress><p id="detail"></p><small id="time"></small><div class="row"><button id="render" class="primary" hidden>确认计费并生成</button><button id="play" hidden>预览成片</button><button id="download" hidden>下载视频</button></div></section></section>
-<section><h1>编辑原片</h1><small>Seedance 2.6 Flash · 保持全片时长和原声</small>
-<form id="edit"><fieldset id="fields" disabled>
+<div role="status" id="msg">连接后可以检查素材和查看历史任务。</div>
+<div class="grid"><section class="media">
+<div class="row bar"><h2>原片预览</h2><label class="button" for="source">选择原视频</label><input class="file" type="file" id="source" accept="video/mp4,video/quicktime"></div>
+<div class="stage"><span id="hint">选择 MP4 或 MOV · 最大 200 MiB</span><video id="video" playsinline controls hidden></video></div>
+<small id="meta">原声保留在本地合成流程中</small>
+<div class="row"><label>开始 / 秒<input form="edit" type="number" id="start" step="0.001" min="0" value="0" required></label><label>结束 / 秒<input form="edit" type="number" id="end" step="0.001" min="4" placeholder="默认全片"></label></div>
+<div class="row"><button id="export" disabled>导出无声选段</button><small id="cut">编辑 4–30 秒，区间外保留原画面。</small></div>
+<section id="job" aria-live="polite" hidden><h2 id="phase"></h2><progress max="100" id="progress" hidden></progress><p id="detail"></p><small id="time"></small><div class="row"><button id="render" class="primary" hidden>确认计费并生成</button><button id="play" hidden>预览成片</button><button id="download" hidden>下载视频</button></div></section></section>
+<section class="editor"><div class="row bar"><h1>替换画面</h1><span class="model">Seedance 2.6 Flash</span></div>
+<form id="edit" novalidate><fieldset id="fields" disabled>
 <label>替换对象<select id="target"><option value="person">人物</option><option value="product">商品</option><option value="company">公司</option></select></label>
-<div class="row"><label>开始 / 秒<input type="number" id="start" step="0.001" min="0" value="0" required></label><label>结束 / 秒<input type="number" id="end" step="0.001" min="4" placeholder="默认全片"></label></div>
-<small>仅编辑 4–30 秒的连续区间，其他部分沿用原片。修改公司画面不会改变口播。</small>
-<label class="check"><input type="checkbox" id="useReference">原片含真人人脸，或已有方舟授权视频</label>
-<div id="advanced" hidden><label>授权视频 ID<input id="reference" list="videos" placeholder="asset://… 或本人原始任务 cgt-…"></label><datalist id="videos"></datalist>
-<small>使用与选段一致的方舟素材代替本地视频作为模型输入，整片任务号仅限全片。<a target="_blank" rel="noreferrer" href="https://docs.volcengine.com/docs/ark/seedance-portrait-asset-guide?lang=zh">办理素材授权 ↗</a></small></div>
-<small id="localInfo">直接编辑上传的原片。确认生成后，方舟通过 30 分钟临时链接读取所选画面，不发送原声。含真人人脸请先勾选上方授权选项。</small>
-<label for="image">替换图片</label>
-<input aria-label="替换参考图片" id="image" type="file" accept="image/jpeg,image/png,image/webp"><small id="size">图片 ≤ 12 MiB，真人须使用授权 ID 或方舟可信原图。</small>
-<label class="check"><input type="checkbox" id="trusted">本账号方舟可信原图，保留原始字节</label>
-<details><summary>使用已授权的替换素材</summary><label>替换图片 ID（与上传图片二选一）<input id="replacement" list="images" placeholder="asset://…"></label><datalist id="images"></datalist></details>
-<label class="check" id="compress" hidden><input type="checkbox" id="optimize">优化普通商品或场景图片（不含人脸）</label>
-<label>替换要求<textarea id="brief" required maxlength="600" rows="3" placeholder="说明要替换谁、替换成什么，以及要保留的动作和画面"></textarea></label>
-<label class="check"><input type="checkbox" id="authorized" required>已核对素材使用权及真人授权，允许将所选画面和替换素材发送给方舟。</label>
-<button class="primary full">检查素材并创建任务</button></fieldset></form></section></div>
+<h3>01　原片来源</h3>
+<label class="check" id="sourceMode"><input type="checkbox" id="useReference">原片含真人人脸或已有授权</label>
+<div id="advanced"><small>即使替换掉原人物，方舟也要读取原片中的脸。请提供所选区间的授权视频，整片任务号仅限全片。</small>
+<label>原片授权 ID<input id="reference" list="videos" autocomplete="off" placeholder="asset://… 或同账号原片任务 cgt-…"></label><datalist id="videos"></datalist></div>
+<small id="localInfo" hidden>无真人人脸时，方舟通过临时链接读取选段。公司画面变更不影响原口播。</small>
+<h3>02　替换素材</h3>
+<div class="pick"><img id="thumbnail" alt="替换图片预览" hidden><div><label class="button" for="image">选择参考图片</label><input class="file" aria-label="替换参考图片" id="image" type="file" accept="image/jpeg,image/png,image/webp"><button type="button" id="clearImage" hidden>移除</button>
+<small id="size">JPG、PNG、WebP · 最多 12 MiB</small></div></div>
+<label id="replaceLabel">替换图片 ID<input id="replacement" list="images" autocomplete="off" placeholder="asset://…"></label><datalist id="images"></datalist>
+<small id="imageHelp">有 ID 时所选照片只用于对照，模型实际使用 ID 对应的图片。普通照片请先完成授权。</small>
+<label class="check" id="trustRow"><input type="checkbox" id="trusted">使用本账号方舟生成的可信原图（非普通照片）</label>
+<label class="check" id="compress" hidden><input type="checkbox" id="optimize">缩小普通商品或场景图片（不含人脸）</label>
+<details id="guide"><summary>如何办理人物授权？</summary><p>在 <a target="_blank" rel="noreferrer" href="https://ark.volcengine.com/region:cn-beijing/experience/gen_video">方舟体验中心 ↗</a> 进入「我的 → 真人人像 → 管理资产 → 创建资产组」。由账号方确认期限和协议，再由本人扫码认证并授权。原片可先导出无声选段；不同出镜人需分别办理。</p><a target="_blank" rel="noreferrer" href="https://docs.volcengine.com/docs/ark/upload-real-person-portrait-assets?lang=zh">查看官方图解 ↗</a></details>
+<h3>03　编辑说明</h3>
+<textarea aria-label="替换要求" id="brief" required maxlength="600" rows="3" placeholder="说明要替换谁、哪些内容需要保留"></textarea>
+<label class="check"><input type="checkbox" id="authorized" required>已核实素材权利、原片区间和目标图片，允许提交方舟。</label>
+<div id="notice" role="alert" hidden></div>
+<button class="primary full">检查素材并创建任务</button><small>创建不计费，确认生成后才提交方舟。</small></fieldset></form></section></div>
 <section><details><summary>授权素材库</summary><small>仅登记已有 ID，不代替授权。移除不会撤销方舟端授权。</small>
 <form class="row" id="materials"><select aria-label="类别" id="kind"><option value="video">原片</option><option value="person">人物</option><option value="product">商品</option><option value="company">公司</option></select><input aria-label="名称" id="label" placeholder="素材名称" required maxlength="60"><input aria-label="素材ID" id="asset" placeholder="素材 ID" required><input aria-label="到期日" id="expires" type="date"><button>登记</button></form><div id="library"></div></details></section>
 <section><div class="row"><h2>历史任务</h2><button id="refresh">刷新</button></div><div id="history"></div><div class="row"><button id="prev">上一页</button><span id="page">1</span><button id="next">下一页</button></div></section>
