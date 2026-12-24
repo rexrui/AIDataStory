@@ -127,11 +127,8 @@ def create_job(form,key):
     if not 0<getattr(src,'size',0)<=200*1024**2:raise HTTPException(422,'原片须在 200 MiB 内')
     if img and (spec.replacement or not 0<getattr(img,'size',0)<=12*1024**2):raise HTTPException(422,'图片和素材 ID 二选一，图片上限 12 MiB')
     if spec.target=='person':
-        missing=[]
-        if not spec.reference:missing.append('原片：请提供与选段一致的授权视频 ID 或同账号整片任务号')
-        if not (spec.replacement or (img and spec.trusted)):missing.append('人物图：请使用授权图片 ID 或同账号方舟可信原图')
-        if missing:raise HTTPException(422,'；'.join(missing))
-        if spec.reference==spec.replacement:raise HTTPException(422,'原片与人物图须使用不同的素材 ID')
+        if not (img or spec.replacement):raise HTTPException(422,'请选择人物参考图或填写图片素材 ID')
+        if spec.reference and spec.reference==spec.replacement:raise HTTPException(422,'原片与人物图须使用不同的素材 ID')
     if shutil.disk_usage(ROOT).free<1500*1024**2:raise HTTPException(507,'空间不足，请先清理历史任务')
     with tempfile.TemporaryDirectory(dir=ROOT) as temp:
         d=Path(temp)
@@ -215,7 +212,7 @@ def run(i):
                 edit.download(r['content']['video_url'],d/'raw.mp4')
                 break
             if state in ('failed','expired','cancelled','canceled'):
-                update(i,phase='failed',detail='方舟任务已终止，请核对授权、审核结果及模型权限')
+                update(i,phase='failed',detail=edit.failure(r,state))
                 return
             if state not in ('queued','running'):raise edit.Invalid('方舟返回未识别的状态')
             update(i,phase=state)
@@ -373,8 +370,8 @@ def render(i:str,request:Request):
         keyed(request.headers.get('idempotency-key'),'render',i)
         if i in pending:return s
         if s['phase']=='ready':
-            if s['plan'].get('target')=='person' and not s['plan'].get('reference'):
-                raise HTTPException(409,'请补充原片授权后重新创建人物任务')
+            if not s['plan'].get('authorized'):
+                raise HTTPException(409,'请核实素材权利后重新创建任务')
             if request.headers.get('x-confirm')!='generate':raise HTTPException(409,'请确认计费')
             if not os.getenv('ARK_API_KEY'):raise HTTPException(503,'未配置模型密钥')
             if len(pending)>=6:raise HTTPException(429,'队列已满')
