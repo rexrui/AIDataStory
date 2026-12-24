@@ -44,6 +44,26 @@ def probe(p):
 def audio(p):
     return run('ffprobe','-v','error','-select_streams','a','-show_packets','-show_data_hash','sha256','-show_entries','packet=pts_time,data_hash','-of','compact',*inp(p))
 
+def validate_clip(info):
+    w,h=info['width'],info['height']
+    if not (300<=min(w,h) and max(w,h)<=6000 and .4<=w/h<=2.5 and w*h>=407696):
+        raise Invalid('选段需至少 407696 像素，单边 300–6000，宽高比 0.4–2.5')
+
+def prepare_clip(d,p):
+    """Expose only selected video frames; original audio and metadata stay local."""
+    info=p['source']
+    validate_clip(info)
+    length=p['end']-p['start']
+    path=d/'selection.mp4'
+    ff('-ss',p['start'],*inp(d/'source.mp4'),'-t',length,'-map',f"0:{info['index']}",
+       '-map_metadata','-1','-map_chapters','-1','-an','-vf','fps=30',
+       '-c:v','libx264','-threads','2','-preset','veryfast','-crf','17',
+       '-pix_fmt','yuv420p','-movflags','+faststart',path)
+    clip=probe(path)
+    if clip['audio'] or abs(clip['seconds']-length)>.034 or not 4<=clip['seconds']<=30 or path.stat().st_size>200000000:
+        raise Invalid('片段导出不符合方舟限制，请调整区间或降低分辨率')
+    return path
+
 def finish(d,p):
     src=d/'source.mp4'
     raw=d/'raw.mp4'

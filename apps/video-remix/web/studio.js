@@ -30,10 +30,18 @@ $('theme').onclick=()=>{
   const root=document.documentElement
   root.dataset.theme=root.dataset.theme==='dark'?'light':'dark'
 }
+$('useReference').onchange=()=>{
+  const use=$('useReference').checked
+  $('advanced').hidden=!use
+  $('reference').required=use
+  $('localInfo').hidden=use
+  $('authorized').checked=false
+}
 $('source').onchange=()=>{
   const file=$('source').files[0]
   if(!file)return
   preview(file)
+  $('reference').value=''
   $('start').value=0
   $('end').value=''
   $('authorized').checked=false
@@ -106,6 +114,8 @@ $('edit').onsubmit=safe(async()=>{
     }
     const spec={start:Number($('start').value),end:$('end').value?Number($('end').value):null,authorized:$('authorized').checked,trusted:$('trusted').checked}
     for(const key of ['reference','target','replacement','brief'])spec[key]=$(key).value.trim()
+    if(!$('useReference').checked)delete spec.reference
+    if(image&&spec.replacement)throw Error('请移除图片或清空已授权的替换图片 ID')
     body.append('spec',JSON.stringify(spec))
     $('phase').textContent='上传原片和素材'
     const result=await upload(body)
@@ -127,6 +137,7 @@ function display(j){
   if(j.phase==='submitting'&&j.total)$('progress').value=100*j.sent/j.total
   if(['ready','failed','paused','uncertain','succeeded'].includes(j.phase))$('progress').value=j.phase==='succeeded'?100:0
   const p=j.plan
+  if(!j.legacy)$('phase').textContent+=p.reference?' · 方舟授权原片':' · 本地原片'
   $('detail').textContent=(j.legacy?'旧版未校验原声。':p.start+'–'+p.end+' 秒 · '+(p.source.audio?'保留原声':'原片无声')+' · '+p.brief+'。')+(j.detail||'')
   $('time').textContent=[j.id,j.task,j.request_id,j.submitted&&new Date(j.submitted*1000).toLocaleString(),j.elapsed!=null?'已用 '+j.elapsed+' 秒':'',j.eta?'预计剩余 '+j.eta+' 秒':''].filter(Boolean).join(' · ')
   $('render').hidden=j.legacy||!['ready','paused'].includes(j.phase)||j.pending
@@ -140,7 +151,7 @@ $('render').onclick=safe(async()=>{
   const id=$('render').dataset.job
   if(!id||active!==id||busy||$('render').hidden)return
   const paid=$('render').textContent.includes('计费')
-  if(paid&&!confirm('将向方舟提交一次收费编辑。原有口播不会更改。\n任务 '+id+'\n'+$('detail').textContent))return
+  if(paid&&!confirm('将向方舟提交一次收费编辑。原有口播不会更改。\n任务 '+id+'\n'+$('phase').textContent+'\n'+$('detail').textContent))return
   $('render').disabled=true
   try{
     display(await api('jobs/'+id+'/render','POST',undefined,{'Idempotency-Key':id,...(paid?{'X-Confirm':'generate'}:{})}))

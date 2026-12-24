@@ -3,11 +3,11 @@ name: video-remix
 description: 使用火山方舟 Seedance 2.6 Flash 编辑已授权原视频，替换人物、商品或公司画面，保留原片时长和原声。
 ---
 
-# Video Remix 2.0
+# Video Remix 2.1
 
 工作台：https://iceblueai.com/skills/RexHua/video-remix/ 。旧页面跳转，旧 API 前缀只转发，旧分镜参数不再支持。历史记录和素材属于整个实例，仅限同一信任域。不要分享令牌或在聊天、URL、日志中写入密钥。
 
-仅使用有权编辑的素材。原片是本地合成底片；提交给方舟的是精确对应编辑区间的授权视频 ID 和替换素材，不是本地原片。asset:// 由操作者核实内容与授权，方舟最终审核；整片可用当前账号能下载且字节完全相同的 cgt- 任务。人物替换需授权图片 ID 或经确认的方舟可信原图。公司仅改画面，不改原口播。编辑区域需人工检查。
+仅使用有权编辑的素材。默认直接使用上传原片，无需填写视频 ID。确认付费后，服务器仅将所选画面导出为无声 MP4，方舟通过 30 分钟的签名地址读取；不使用公共桶。原声在服务端合成。原片含真人人脸时，请勾选授权选项，传入与选段对应的 reference（asset://… 或整片 cgt-…），模型改用该授权素材。asset:// 由操作者核实内容与授权，方舟最终审核；整片可用当前账号能下载且字节完全相同的 cgt- 任务。人物替换需授权图片 ID 或经确认的方舟可信原图。公司仅改画面，不改原口播。编辑区域需人工检查。
 
 ## 调用
 
@@ -37,4 +37,4 @@ auth | curl -fsS -H @- "$base/api/jobs/$id/result.mp4" -o result.mp4
 
 ## 部署
 
-Python 3.12，安装 requirements.txt 及含 libx264 的 FFmpeg、ffprobe。设置 REMIX_TOKEN（独立随机值 ≥24 字符）、ARK_API_KEY、REMIX_ROOT（私有持久目录），单进程 python -B scripts/server.py，监听回环 PORT 默认 8765。gateway.inc 仅适用于已核实归属的实例，要求现有鉴权映射。先备份数据库、任务、网关及版本；回退时恢复原服务和网关，保留已绑定账号 Code 和任务，切勿重放请求。
+Python 3.12，安装 requirements.txt 及含 libx264 的 FFmpeg、ffprobe。设置 REMIX_PUBLIC_BASE（工作台 HTTPS 根地址，必须允许方舟从公网读取 clips/ 路径，禁用访问日志和缓存）、REMIX_TOKEN（独立随机值 ≥24 字符）、ARK_API_KEY、REMIX_ROOT（私有持久目录），单进程 python -B scripts/server.py，监听回环 PORT 默认 8765。gateway.inc 仅适用于已核实归属的实例，要求现有鉴权映射。先备份数据库、任务、网关及版本；回退时恢复原服务和网关，保留已绑定账号 Code 和任务，切勿重放请求。

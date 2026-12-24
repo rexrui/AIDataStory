@@ -10,14 +10,17 @@
 <label>替换对象<select id="target"><option value="person">人物</option><option value="product">商品</option><option value="company">公司</option></select></label>
 <div class="row"><label>开始 / 秒<input type="number" id="start" step="0.001" min="0" value="0" required></label><label>结束 / 秒<input type="number" id="end" step="0.001" min="4" placeholder="默认全片"></label></div>
 <small>仅编辑 4–30 秒的连续区间，其他部分沿用原片。修改公司画面不会改变口播。</small>
-<label>授权视频 ID<input id="reference" list="videos" required placeholder="asset://… 或本人原始任务 cgt-…"></label><datalist id="videos"></datalist>
-<small>必须与所选区间一致。整片 ID 不代表剪辑片段授权。<a target="_blank" rel="noreferrer" href="https://docs.volcengine.com/docs/ark/seedance-portrait-asset-guide?lang=zh">办理素材授权 ↗</a></small>
-<label>替换素材 ID 或图片<input id="replacement" list="images" placeholder="asset://…"></label><datalist id="images"></datalist>
+<label class="check"><input type="checkbox" id="useReference">原片含真人人脸，或已有方舟授权视频</label>
+<div id="advanced" hidden><label>授权视频 ID<input id="reference" list="videos" placeholder="asset://… 或本人原始任务 cgt-…"></label><datalist id="videos"></datalist>
+<small>使用与选段一致的方舟素材代替本地视频作为模型输入，整片任务号仅限全片。<a target="_blank" rel="noreferrer" href="https://docs.volcengine.com/docs/ark/seedance-portrait-asset-guide?lang=zh">办理素材授权 ↗</a></small></div>
+<small id="localInfo">直接编辑上传的原片。确认生成后，方舟通过 30 分钟临时链接读取所选画面，不发送原声。含真人人脸请先勾选上方授权选项。</small>
+<label for="image">替换图片</label>
 <input aria-label="替换参考图片" id="image" type="file" accept="image/jpeg,image/png,image/webp"><small id="size">图片 ≤ 12 MiB，真人须使用授权 ID 或方舟可信原图。</small>
 <label class="check"><input type="checkbox" id="trusted">本账号方舟可信原图，保留原始字节</label>
+<details><summary>使用已授权的替换素材</summary><label>替换图片 ID（与上传图片二选一）<input id="replacement" list="images" placeholder="asset://…"></label><datalist id="images"></datalist></details>
 <label class="check" id="compress" hidden><input type="checkbox" id="optimize">优化普通商品或场景图片（不含人脸）</label>
 <label>替换要求<textarea id="brief" required maxlength="600" rows="3" placeholder="说明要替换谁、替换成什么，以及要保留的动作和画面"></textarea></label>
-<label class="check"><input type="checkbox" id="authorized" required>已核对素材使用权、视频 ID 与所选片段一致，允许发送给方舟。</label>
+<label class="check"><input type="checkbox" id="authorized" required>已核对素材使用权及真人授权，允许将所选画面和替换素材发送给方舟。</label>
 <button class="primary full">检查素材并创建任务</button></fieldset></form></section></div>
 <section><details><summary>授权素材库</summary><small>仅登记已有 ID，不代替授权。移除不会撤销方舟端授权。</small>
 <form class="row" id="materials"><select aria-label="类别" id="kind"><option value="video">原片</option><option value="person">人物</option><option value="product">商品</option><option value="company">公司</option></select><input aria-label="名称" id="label" placeholder="素材名称" required maxlength="60"><input aria-label="素材ID" id="asset" placeholder="素材 ID" required><input aria-label="到期日" id="expires" type="date"><button>登记</button></form><div id="library"></div></details></section>

@@ -7,6 +7,49 @@ tmp=tempfile.TemporaryDirectory()
 os.environ.update(REMIX_ROOT=tmp.name,REMIX_TOKEN="x"*64,ARK_API_KEY="mock")
 sample=os.environ.get("SAMPLE")
 class Edit(unittest.TestCase):
+ def test_private_clip(self):
+    import server,time
+    d=server.ROOT/('c'*32)
+    d.mkdir()
+    path=d/'selection.mp4'
+    path.write_bytes(b'test stream')
+    server.save(d/'status.json',dict(phase='queued',updated=1,version=2))
+    with TestClient(server.app) as c,patch.dict(os.environ,REMIX_PUBLIC_BASE='https://example.test'):
+     url=server.clip_url(d.name,path)
+     self.assertEqual(c.head(url).status_code,200)
+     self.assertEqual(c.get(url,headers={'Range':'bytes=1-3'}).content,b'est')
+     self.assertEqual(c.get(url.replace(d.name,'a'*32)).status_code,404)
+     expired=int(time.time())-1
+     self.assertEqual(c.get(f'/clips/{d.name}/{expired}/{server.signature(d.name,expired)}.mp4').status_code,404)
+     server.update(d.name,phase='succeeded')
+     self.assertEqual(c.get(url).status_code,404)
+ def test_local(self):
+    import server,edit
+    from pydantic import ValidationError
+    data=dict(target='product',brief='替换瓶子',authorized=True)
+    self.assertFalse(server.Spec(**data).reference)
+    with self.assertRaises(ValidationError):server.Spec(**data,reference='https://example.org')
+    if not sample:return
+    d=Path(tmp.name)/('d'*32)
+    d.mkdir()
+    (d/'source.mp4').symlink_to(Path(sample).resolve())
+    p=dict(server.Spec(**data,start=.5,end=5.5).model_dump(),source=edit.probe(d/'source.mp4'),sha256=edit.digest(d/'source.mp4'))
+    server.save(d/'plan.json',p)
+    server.save(d/'status.json',dict(phase='preparing',updated=1,version=2))
+    def upload(i,path):
+      meta=edit.probe(path)
+      self.assertFalse(meta['audio'])
+      self.assertAlmostEqual(meta['seconds'],5,places=1)
+      return 'https://example.test/private?signature=temporary'
+    def submit(plan,*args):
+      self.assertEqual(edit.payload(plan)['content'][1]['video_url']['url'], 'https://example.test/private?signature=temporary')
+      raise TimeoutError()
+    with patch.object(server,'clip_url',side_effect=upload),patch.object(edit,'submit',side_effect=submit) as send,patch.object(edit,'lookup',return_value={}):
+      server.worker(d.name)
+      server.worker(d.name)
+      send.assert_called_once()
+      self.assertEqual(server.public(d.name)['phase'],'uncertain')
+      self.assertNotIn('signature=temporary',str(server.public(d.name)))
  def test_reconcile(self):
     import edit
     s=dict(version=2,request_id='request-1')

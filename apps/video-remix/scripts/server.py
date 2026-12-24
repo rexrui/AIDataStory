@@ -10,6 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel,Field,ValidationError,ConfigDict
 from PIL import Image,ImageOps
 import edit
+import hmac
 
 ROOT=Path(os.getenv('REMIX_ROOT','./remix-data')).resolve()
 WEB=Path(__file__).resolve().parent.parent/'web'
@@ -25,7 +26,7 @@ log=logging.getLogger('uvicorn.error')
 class Spec(BaseModel):
     model_config=ConfigDict(extra='forbid',str_strip_whitespace=True,allow_inf_nan=False)
     mode:Literal['same']='same'
-    reference:str=Field(pattern=REF)
+    reference:str=Field(default='',pattern=r'^$|'+REF)
     target:Literal['person','product','company']
     replacement:str=Field(default='',pattern='^('+ASSET+')?$')
     brief:str=Field(min_length=1,max_length=600)
@@ -120,7 +121,7 @@ def keyed(key,action,signature):
 
 def create_job(form,key):
     try:spec=Spec.model_validate_json(form.get('spec',''))
-    except (ValidationError,TypeError,ValueError):raise HTTPException(422,'仅支持同款编辑，请提供有效原片授权 ID、目标、替换要求及授权确认')
+    except (ValidationError,TypeError,ValueError):raise HTTPException(422,'请检查替换目标、要求和授权确认；普通原片无需填写 ID')
     src,img=form.get('source'),form.get('image')
     if not 0<getattr(src,'size',0)<=200*1024**2:raise HTTPException(422,'原片须在 200 MiB 内')
     if img and (spec.replacement or not 0<getattr(img,'size',0)<=12*1024**2):raise HTTPException(422,'图片和素材 ID 二选一，图片上限 12 MiB')
@@ -131,6 +132,7 @@ def create_job(form,key):
         source=d/'source.mp4'
         with source.open('wb') as f:shutil.copyfileobj(src.file,f)
         info=edit.probe(source)
+        if not spec.reference:edit.validate_clip(info)
         end=spec.end if spec.end is not None else info['seconds']
         if end>info['seconds']+.001 or not 4<=end-spec.start<=30:raise edit.Invalid('编辑范围限原片内 4–30 秒')
         if spec.reference.startswith('cgt-') and (spec.start or end!=info['seconds']):raise edit.Invalid('可信任务号仅可匹配整段原片')
@@ -152,6 +154,18 @@ def create_job(form,key):
             save(d/'status.json',dict(phase='ready',signature=signature,version=2,model=edit.MODEL,target=spec.target,duration=end-spec.start,updated=time.time()))
             d.rename(ROOT/i)
             return public(i)
+
+def signature(i,expires):
+    return hmac.digest(os.environ['REMIX_TOKEN'].encode(),f'clip-v1:{i}:{expires}'.encode(),'sha256').hex()
+
+def clip_url(i,path):
+    if path!=folder(i)/'selection.mp4' or not path.is_file():raise edit.Invalid('选段不存在')
+    expires=int(time.time())+1800
+    base=os.environ['REMIX_PUBLIC_BASE'].rstrip('/')
+    if not re.fullmatch(r'https://[A-Za-z0-9.-]+(/[a-zA-Z0-9_-]+)*',base):
+        raise edit.Invalid('请配置工作台 HTTPS 地址')
+    return f'{base}/clips/{i}/{expires}/{signature(i,expires)}.mp4'
+
 def run(i):
     d=folder(i)
     s=read(d/'status.json')
@@ -168,7 +182,10 @@ def run(i):
         if s['phase']!='preparing':return
         if edit.digest(d/'source.mp4')!=p['sha256']:raise edit.Invalid('原片发生变化')
         with lock:verify_materials(Spec.model_validate({k:p[k] for k in Spec.model_fields}))
-        if p['reference'].startswith('cgt-'):
+        if not p['reference']:
+            update(i,detail='正在从原片导出无声编辑片段')
+            p['reference']=clip_url(i,edit.prepare_clip(d,p))
+        elif p['reference'].startswith('cgt-'):
             original=edit.lookup(p['reference'])
             tmp=d/'trusted.mp4'
             try:
@@ -180,7 +197,7 @@ def run(i):
             f=d/'image.bin'
             if edit.digest(f)!=p['image_sha']:raise edit.Invalid('图片发生变化')
             p['replacement']='data:'+p['mime']+';base64,'+edit.base64.b64encode(f.read_bytes()).decode()
-        update(i,phase='submitting',submitted=time.time())
+        update(i,phase='submitting',submitted=time.time(),detail='')
         t=edit.submit(p,lambda sent,total:update(i,sent=sent,total=total),lambda rid:update(i,request_id=rid))
         update(i,phase='queued',task=t)
     if not (d/'raw.mp4').exists():
@@ -224,7 +241,10 @@ def worker(i):
                 except Exception:pass
         update(i,phase=phase,detail=detail)
     finally:
-        with lock:pending.discard(i)
+        with lock:
+            pending.discard(i)
+            if read(folder(i)/'status.json')['phase'] in ('failed','succeeded','paused'):
+                (folder(i)/'selection.mp4').unlink(missing_ok=True)
 
 def dispatch(i):
     if i not in pending:
@@ -250,7 +270,8 @@ app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 slots=threading.BoundedSemaphore(1)
 @app.middleware('http')
 async def guard(req,call):
-    if req.url.path not in ('/','/studio.js','/healthz','/style.css'):
+    clip=req.method in ('GET','HEAD') and req.url.path.startswith('/clips/')
+    if not clip and req.url.path not in ('/','/studio.js','/healthz','/style.css'):
         if not secrets.compare_digest(req.headers.get('authorization','').encode(),('Bearer '+os.environ['REMIX_TOKEN']).encode()):
             return JSONResponse({'detail':'服务令牌无效，请勿填写网站密码或方舟密钥'},401)
     if req.method=='POST':
@@ -262,6 +283,17 @@ async def guard(req,call):
     r.headers['Content-Security-Policy']="default-src 'self'; media-src 'self' blob:; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
     r.headers['X-Content-Type-Options']='nosniff'
     return r
+
+@app.api_route('/clips/{i}/{expires}/{mac}.mp4',methods=['GET','HEAD'])
+def selected(i:str,expires:str,mac:str):
+    if not (re.fullmatch(ID,i) and re.fullmatch('[0-9]{10}',expires) and
+            time.time()<int(expires)<=time.time()+1800 and re.fullmatch('[a-f0-9]{64}',mac)
+            and secrets.compare_digest(signature(i,expires),mac)):
+        raise HTTPException(404)
+    d=folder(i)
+    if read(d/'status.json')['phase'] not in ('submitting','queued','running','uncertain') or not (d/'selection.mp4').is_file():
+        raise HTTPException(404)
+    return FileResponse(d/'selection.mp4',media_type='video/mp4')
 
 @app.get('/')
 def page():return FileResponse(WEB/'studio.html')

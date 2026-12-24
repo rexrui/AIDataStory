@@ -1,6 +1,15 @@
 location = /skills/video-remix { return 302 https://iceblueai.com/skills/RexHua/video-remix/; }
 location = /skills/video-remix/ { return 302 https://iceblueai.com/skills/RexHua/video-remix/; }
 location = /skills/RexHua/video-remix { return 302 https://iceblueai.com/skills/RexHua/video-remix/; }
+location ^~ /skills/RexHua/video-remix/clips/ {
+    access_log off;
+    error_log /dev/null;
+    proxy_pass http://127.0.0.1:8765/clips/;
+    proxy_set_header Cookie "";
+    proxy_set_header Authorization "";
+    proxy_cache off;
+    add_header Cache-Control "private, no-store" always;
+}
 location ^~ /skills/video-remix/ {
     rewrite ^/skills/video-remix/(.*)$ /skills/RexHua/video-remix/$1 last;
 }
