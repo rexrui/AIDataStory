@@ -15,6 +15,25 @@ import hmac
 
 ROOT=Path(os.getenv('REMIX_ROOT','./remix-data')).resolve()
 WEB=Path(__file__).resolve().parent.parent/'web'
+from contextvars import ContextVar,copy_context
+team=ContextVar('team',default=False)
+
+def area():
+    return ROOT/'hand' if team.get() else ROOT
+
+def team_digest():
+    return os.getenv('REMIX_TEAM_SHA256','')
+
+def signed_scope(check,mac):
+    if secrets.compare_digest(check(),mac):return True
+    if not team_digest():return False
+    team.set(True)
+    return secrets.compare_digest(check(),mac)
+
+def signing_key():
+    key=os.environ['REMIX_TOKEN'].encode()
+    return hmac.digest(key,('hand:'+team_digest()).encode(),'sha256') if team.get() else key
+
 lock=threading.RLock()
 pool=ThreadPoolExecutor(max_workers=1)
 pending=set()
@@ -69,8 +88,8 @@ def save(path,obj):
     finally:os.close(fd)
 
 def folder(i):
-    if not re.fullmatch(ID,i) or not (ROOT/i/'status.json').is_file():raise HTTPException(404,'找不到任务')
-    return ROOT/i
+    if not re.fullmatch(ID,i) or not (area()/i/'status.json').is_file():raise HTTPException(404,'找不到任务')
+    return area()/i
 
 def update(i,**kw):
     with lock:
@@ -82,7 +101,7 @@ def update(i,**kw):
         save(path,dict(old,updated=now,**kw))
 
 def jobs():
-    return [dict(read(f),id=f.parent.name) for f in ROOT.glob('*/status.json') if re.fullmatch(ID,f.parent.name)]
+    return [dict(read(f),id=f.parent.name) for f in area().glob('*/status.json') if re.fullmatch(ID,f.parent.name)]
 
 def public(i):
     with lock:
@@ -98,7 +117,7 @@ def public(i):
         return s
 
 def verify_materials(spec):
-    entries=read(ROOT/'library.json',[])
+    entries=read(area()/'library.json',[])
     for name in (spec.reference,spec.replacement):
         if any(e['asset']==name and 0<e['expires']<=time.time() for e in entries):
             raise edit.Invalid('登记的素材已过期')
@@ -126,7 +145,7 @@ def image(file,d,spec):
 def keyed(key,action,signature):
     if not key:return
     if not re.fullmatch('[a-zA-Z0-9._:-]{1,128}',key):raise HTTPException(400,'幂等键格式不正确')
-    path=ROOT/'keys.json'
+    path=area()/'keys.json'
     items=read(path,{})
     k=action+':'+key
     if k in items and items[k]!=signature:raise HTTPException(409,'同一幂等键不能用于不同请求')
@@ -138,13 +157,14 @@ def create_job(form,key):
     try:spec=Spec.model_validate_json(form.get('spec',''))
     except (ValidationError,TypeError,ValueError):raise HTTPException(422,'请检查替换类型、说明长度与时间范围')
     src,img=form.get('source'),form.get('image')
+    if team.get() and (spec.reference or spec.replacement):raise HTTPException(403,'团队只支持本地上传')
     if not 0<getattr(src,'size',0)<=200*1024**2:raise HTTPException(422,'原片须在 200 MiB 内')
     if img and (spec.replacement or not 0<getattr(img,'size',0)<=12*1024**2):raise HTTPException(422,'图片和素材 ID 二选一，图片上限 12 MiB')
     if spec.target=='person' or not spec.authorized:
         if not (img or spec.replacement):raise HTTPException(422,'请选择替换参考图')
         if spec.reference and spec.reference==spec.replacement:raise HTTPException(422,'原片与人物图须使用不同的素材 ID')
     if shutil.disk_usage(ROOT).free<1500*1024**2:raise HTTPException(507,'空间不足，请先清理历史任务')
-    with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+    with tempfile.TemporaryDirectory(dir=area()) as temp:
         d=Path(temp)
         source=d/'source.mp4'
         with source.open('wb') as f:shutil.copyfileobj(src.file,f)
@@ -170,11 +190,11 @@ def create_job(form,key):
             i=secrets.token_hex(16)
             save(d/'plan.json',p)
             save(d/'status.json',dict(phase='ready',created=time.time(),signature=signature,version=2,model=edit.MODEL,target=spec.target,duration=end-spec.start,updated=time.time()))
-            d.rename(ROOT/i)
+            d.rename(area()/i)
             return public(i)
 
 def signature(i,expires):
-    return hmac.digest(os.environ['REMIX_TOKEN'].encode(),f'clip-v1:{i}:{expires}'.encode(),'sha256').hex()
+    return hmac.digest(signing_key(),f'clip-v1:{i}:{expires}'.encode(),'sha256').hex()
 
 def clip_url(i,path):
     if path!=folder(i)/'selection.mp4' or not path.is_file():raise edit.Invalid('选段不存在')
@@ -206,7 +226,7 @@ def purge(i):
     try:
         relay(i)
         with lock:
-            if (ROOT/i/'status.json').exists():update(i,relay=False)
+            if (area()/i/'status.json').exists():update(i,relay=False)
     except Exception:log.warning('clip cleanup pending %s',i)
 
 def sweep(stop):
@@ -313,23 +333,28 @@ def worker(i):
 def dispatch(i):
     if i not in pending:
         pending.add(i)
-        pool.submit(worker,i)
+        pool.submit(copy_context().run,worker,i)
 
 @asynccontextmanager
 async def lifespan(app):
     if len(os.getenv('REMIX_TOKEN',''))<24 or os.environ['REMIX_TOKEN']==os.getenv('ARK_API_KEY'):raise RuntimeError('请配置独立服务令牌')
-    ROOT.mkdir(mode=0o700,parents=True,exist_ok=True)
-    with lock:
-        for s in jobs():
-            if s.get('version')!=2:continue
-            i=s['id']
-            if s['phase']=='preparing':update(i,phase='ready')
-            if s['phase']=='submitting':
-                update(i,phase='uncertain')
-                dispatch(i)
-            if s.get('task') and s['phase'] in ('queued','running','finishing'):dispatch(i)
+    if team_digest() and not re.fullmatch('[a-f0-9]{64}',team_digest()):raise RuntimeError('团队令牌配置无效')
     stop=threading.Event()
-    if os.getenv('REMIX_RELAY')=='1':threading.Thread(target=sweep,args=(stop,),daemon=True).start()
+    for shared in (False,True):
+        token=team.set(shared)
+        try:
+            area().mkdir(mode=0o700,parents=True,exist_ok=True)
+            with lock:
+                for s in jobs():
+                    if s.get('version')!=2:continue
+                    i=s['id']
+                    if s['phase']=='preparing':update(i,phase='ready')
+                    if s['phase']=='submitting':
+                        update(i,phase='uncertain')
+                        dispatch(i)
+                    if s.get('task') and s['phase'] in ('queued','running','finishing'):dispatch(i)
+            if os.getenv('REMIX_RELAY')=='1':threading.Thread(target=copy_context().run,args=(sweep,stop),daemon=True).start()
+        finally:team.reset(token)
     try:yield
     finally:stop.set()
 
@@ -337,9 +362,18 @@ app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 slots=threading.BoundedSemaphore(1)
 @app.middleware('http')
 async def guard(req,call):
+    team.set(False)
     clip=req.method in ('GET','HEAD') and req.url.path.startswith('/clips/')
     if not clip and req.url.path not in ('/','/studio.js','/healthz','/style.css'):
-        if not secrets.compare_digest(req.headers.get('authorization','').encode(),('Bearer '+os.environ['REMIX_TOKEN']).encode()):
+        header=req.headers.get('authorization','')
+        if secrets.compare_digest(header.encode(),('Bearer '+os.environ['REMIX_TOKEN']).encode()):
+            pass
+        elif (team_digest() and header.startswith('Bearer hand') and
+              secrets.compare_digest(hashlib.sha256(header[7:].encode()).hexdigest(),team_digest())):
+            team.set(True)
+            if req.method=='DELETE' or req.url.path.startswith('/api/materials'):
+                return JSONResponse({'detail':'团队仅可上传、生成、查看和下载'},403)
+        else:
             return JSONResponse({'detail':'服务令牌无效，请勿填写网站密码或方舟密钥'},401)
     if req.method=='POST':
         length=req.headers.get('content-length','')
@@ -355,7 +389,7 @@ async def guard(req,call):
 def selected(i:str,expires:str,mac:str):
     if not (re.fullmatch(ID,i) and re.fullmatch('[0-9]{10}',expires) and
             time.time()<int(expires)<=time.time()+1800 and re.fullmatch('[a-f0-9]{64}',mac)
-            and secrets.compare_digest(signature(i,expires),mac)):
+            and signed_scope(lambda:signature(i,expires),mac)):
         raise HTTPException(404)
     d=folder(i)
     if read(d/'status.json')['phase'] not in ('submitting','queued','running','uncertain') or not (d/'selection.mp4').is_file():
@@ -371,11 +405,11 @@ def css():return FileResponse(WEB/'style.css',media_type='text/css')
 @app.get('/healthz')
 def health():return {'ok':True}
 @app.get('/api/session')
-def session():return {'ok':True}
+def session():return {'ok':True,'workspace':'hand' if team.get() else 'personal'}
 
 MEDIA={'source':'source.mp4','result':'result.mp4','download':'result.mp4'}
 def media_mac(i,kind,expires):
-    return hmac.digest(os.environ['REMIX_TOKEN'].encode(),f'media-v1:{i}:{kind}:{expires}'.encode(),'sha256').hex()
+    return hmac.digest(signing_key(),f'media-v1:{i}:{kind}:{expires}'.encode(),'sha256').hex()
 
 @app.get('/api/jobs/{i}/media')
 def media(i:str):
@@ -389,14 +423,14 @@ def media(i:str):
 def watch(i:str,kind:str,expires:str,mac:str):
     if not (kind in MEDIA and re.fullmatch(ID,i) and re.fullmatch('[0-9]{10}',expires)
             and time.time()<int(expires)<=time.time()+1800 and re.fullmatch('[a-f0-9]{64}',mac)
-            and secrets.compare_digest(media_mac(i,kind,expires),mac)):
+            and signed_scope(lambda:media_mac(i,kind,expires),mac)):
         raise HTTPException(403,'播放链接失效，请重新加载')
     d=folder(i)
     path=d/MEDIA[kind]
     if read(d/'status.json')['phase']!='succeeded' or not path.is_file():raise HTTPException(404)
     return FileResponse(path,media_type='video/mp4',filename=f'remix-{i[:8]}.mp4' if kind=='download' else None)
 @app.get('/api/materials')
-def library():return read(ROOT/'library.json',[])
+def library():return read(area()/'library.json',[])
 @app.post('/api/materials')
 def remember(e:Entry):
     if e.asset.startswith('cgt-') and e.kind!='video':raise HTTPException(422,'任务号仅限视频')
@@ -404,12 +438,12 @@ def remember(e:Entry):
         entries=[a for a in library() if a['asset']!=e.asset]
         if len(entries)>=100:raise HTTPException(409,'素材已满')
         entry=dict(e.model_dump(),id=secrets.token_hex(12))
-        save(ROOT/'library.json',[entry]+entries)
+        save(area()/'library.json',[entry]+entries)
         return entry
 @app.delete('/api/materials/{mid}')
 def forget(mid:str):
     with lock:
-        save(ROOT/'library.json',[e for e in library() if e['id']!=mid])
+        save(area()/'library.json',[e for e in library() if e['id']!=mid])
         return {'removed':mid}
 
 @app.get('/api/jobs')
@@ -438,7 +472,7 @@ async def selection(request:Request):
     if not slots.acquire(False):raise HTTPException(429,'暂时有其他上传，请稍后再试')
     temp=None
     try:
-        temp=tempfile.TemporaryDirectory(dir=ROOT)
+        temp=tempfile.TemporaryDirectory(dir=area())
         async with request.form(max_files=1,max_fields=2,max_part_size=128) as form:
             path=await run_in_threadpool(export_selection,Path(temp.name),form)
         return FileResponse(path,filename='selection.mp4',background=BackgroundTask(temp.cleanup))

@@ -7,6 +7,44 @@ tmp=tempfile.TemporaryDirectory()
 os.environ.update(REMIX_ROOT=tmp.name,REMIX_TOKEN="x"*64,ARK_API_KEY="mock")
 sample=os.environ.get("SAMPLE")
 class Edit(unittest.TestCase):
+ @unittest.skipUnless(sample and os.getenv('PORTRAIT'),'requires local media')
+ def test_spaces(self):
+    import server,edit,secrets,hashlib,json
+    key='hand'+secrets.token_hex(16)
+    with tempfile.TemporaryDirectory() as root,patch.object(server,'ROOT',Path(root)),patch.dict(os.environ,REMIX_TEAM_SHA256=hashlib.sha256(key.encode()).hexdigest()),TestClient(server.app) as c:
+      owner={'Authorization':'Bearer '+os.environ['REMIX_TOKEN']}
+      group={'Authorization':'Bearer '+key}
+      self.assertEqual(c.get('/api/session',headers=group).json()['workspace'],'hand')
+      self.assertEqual(c.get('/api/session',headers=owner).json()['workspace'],'personal')
+      self.assertEqual(c.get('/api/materials',headers=group).status_code,403)
+      def create(headers):
+        response=c.post('/api/jobs',headers={**headers,'Idempotency-Key':'same'},files=dict(source=Path(sample).read_bytes(),image=Path(os.environ['PORTRAIT']).read_bytes()),data={'spec':json.dumps(dict(target='person',end=5.208))})
+        self.assertEqual(response.status_code,201)
+        return response.json()['id']
+      personal,shared=create(owner),create(group)
+      self.assertNotEqual(personal,shared)
+      self.assertEqual(shared,create(group))
+      for auth,visible,hidden in [(owner,personal,shared),(group,shared,personal)]:
+        self.assertEqual([j['id'] for j in c.get('/api/jobs',headers=auth).json()['items']],[visible])
+        for suffix in ('','/plan.json','/result.mp4','/media'):
+          self.assertEqual(c.get('/api/jobs/'+hidden+suffix,headers=auth).status_code,404)
+        self.assertEqual(c.post('/api/jobs/'+hidden+'/render',headers=auth).status_code,404)
+        self.assertIn(c.delete('/api/jobs/'+hidden,headers=auth).status_code,(403,404))
+      path='/api/jobs/'+shared
+      self.assertEqual(c.delete(path,headers=group).status_code,403)
+      def finish(i):
+        (server.folder(i)/'result.mp4').write_bytes(b'shared')
+        server.update(i,phase='succeeded')
+        server.pending.discard(i)
+      with patch.object(server,'worker',finish):
+        self.assertEqual(c.post(path+'/render',headers={**group,'X-Confirm':'generate'}).status_code,202)
+        server.pool.submit(lambda:None).result(timeout=5)
+      link=c.get(path+'/media',headers=group).json()['result']
+      self.assertEqual(c.get(link).content,b'shared')
+      with patch.dict(os.environ,REMIX_TEAM_SHA256=''):
+        self.assertEqual(c.get(link).status_code,403)
+        self.assertEqual(c.get('/api/session',headers=group).status_code,401)
+        self.assertEqual(c.get('/api/session',headers=owner).status_code,200)
  @unittest.skipUnless(sample and os.getenv('PORTRAIT'),'set SAMPLE and PORTRAIT to test actual media')
  def test_portrait(self):
     import json,edit,server
