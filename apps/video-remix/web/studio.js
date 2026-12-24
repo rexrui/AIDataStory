@@ -41,7 +41,17 @@ function disarm(){
 for(const id of ['fields','source','start','end'])$(id).addEventListener('input',disarm)
 const person=()=>$('target').value==='person'
 let photoUrl='', duration=0
+const tones={auto:'自动匹配声线',lower:'调低声线',higher:'调高声线',original:'保留原声',unsure:'无法判断，保留原声'}
+function voiceHint(){
+  const mode=$('voice').value
+  $('voiceHint').textContent=mode==='original'?'不修改原片音轨。':
+    (mode==='auto'?'确认后向方舟发送选段截图和参考图做额外计费分析。形象相近或不明确时保留原声。':'')+
+    '仅对选段整体变调，不克隆声音。背景音乐和其他说话者也可能变化。'
+}
+$('voice').onchange=voiceHint
 function options(){
+  $('voiceBox').hidden=!person()
+  voiceHint()
   disarm()
   $('compress').hidden=person()
   $('optimize').disabled=person()
@@ -188,6 +198,7 @@ $('edit').onsubmit=safe(async()=>{
       body.append('image',f,'reference')
     }
     const spec={start:Number($('start').value),end:$('end').value?Number($('end').value):null}
+    if(person())spec.voice=$('voice').value
     for(const key of ['target','brief'])spec[key]=$(key).value.trim()
     body.append('spec',JSON.stringify(spec))
     $('phase').textContent='上传原片和素材'
@@ -208,6 +219,7 @@ $('edit').onsubmit=safe(async()=>{
 function display(j){
   if(active!==j.id)return
   $('render').dataset.job=j.id
+  $('render').dataset.auto=String(j.plan?.voice==='auto'&&!!j.plan?.source?.audio)
   clearTimeout(timer)
   $('job').hidden=false
   $('phase').textContent=(j.legacy?'旧版 · ':'')+(phase[j.phase]||j.phase)
@@ -216,7 +228,7 @@ function display(j){
   if(j.phase==='submitting'&&j.total)$('progress').value=100*j.sent/j.total
   if(['ready','failed','paused','uncertain','succeeded'].includes(j.phase))$('progress').value=j.phase==='succeeded'?100:0
   const p=j.plan
-  $('detail').textContent=(j.legacy?'旧版未校验原声。':p.start+'–'+p.end+' 秒 · '+(p.source.audio?'保留原声':'原片无声')+' · '+p.brief+'。')+(j.detail||'')
+  $('detail').textContent=(j.legacy?'旧版未校验原声。':p.start+'–'+p.end+' 秒 · '+(p.source.audio?tones[j.voice_result||p.voice||'original']:'原片无声')+' · '+p.brief+'。')+(j.detail||'')
   $('time').textContent=stamp(j)+'\n工作台 ID '+j.id+(j.request_id?'\n请求号 '+j.request_id:'')
   $('watch').textContent=j.pending?'正在自动跟踪…':''
   $('render').hidden=j.legacy||!['ready','paused'].includes(j.phase)||j.pending
@@ -245,7 +257,7 @@ $('render').onclick=safe(async()=>{
   const id=$('render').dataset.job
   if(!id||active!==id||busy||$('render').hidden)return
   const paid=$('render').textContent.includes('计费')
-  if(paid&&!confirm('将向方舟提交一次收费编辑。原有口播不会更改。\n任务 '+id+'\n'+$('phase').textContent+'\n'+$('detail').textContent))return
+  if(paid&&!confirm('将向方舟提交一次收费编辑。'+($('render').dataset.auto==='true'?'另有一次计费声线分析，发送选段截图及参考图。':'')+'\n任务 '+id+'\n'+$('phase').textContent+'\n'+$('detail').textContent))return
   $('render').disabled=true
   try{
     display(await api('jobs/'+id+'/render','POST',undefined,{'Idempotency-Key':id,...(paid?{'X-Confirm':'generate'}:{})}))
@@ -348,7 +360,7 @@ async function historyList(){
   $('next').disabled=page*12>=total
   $('prev').disabled=page===1
   for(const j of items){
-    const label=({person:'人物',company:'公司',product:'商品'}[j.target]||'视频')+'  ·  '+(phase[j.phase]||j.phase)+'\n'+stamp(j)+'\n工作台 ID '+j.id
+    const label=({person:'人物',company:'公司',product:'商品'}[j.target]||'视频')+'  ·  '+(phase[j.phase]||j.phase)+(j.voice_result?' · '+tones[j.voice_result]:'')+'\n'+stamp(j)+'\n工作台 ID '+j.id
     row('history',label,{查看:async()=>{
       if(busy)return
       $('drawer').close()

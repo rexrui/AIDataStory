@@ -29,6 +29,7 @@ class Spec(BaseModel):
     mode:Literal['same']='same'
     reference:str=Field(default='',pattern=r'^$|'+REF)
     target:Literal['person','product','company']
+    voice:Literal['auto','original','lower','higher']='original'
     replacement:str=Field(default='',pattern='^('+ASSET+')?$')
     brief:str=Field(default='',max_length=600)
     start:float=Field(default=0,ge=0)
@@ -39,6 +40,8 @@ class Spec(BaseModel):
 
     @model_validator(mode='after')
     def defaults(self):
+        if self.target!='person' and self.voice!='original':raise ValueError('仅人物支持变声')
+        if self.voice=='auto' and self.replacement:raise ValueError('自动匹配需要上传参考图')
         if not self.brief and self.target=='person':
             self.brief='用图片1中的人物替换视频1中的出镜人物，包括面部、发型和服装，不保留原人物外观'
         if not self.brief:self.brief='用参考图中的'+edit.TARGETS[self.target]+'替换视频中的'+edit.TARGETS[self.target]
@@ -157,6 +160,7 @@ def create_job(form,key):
             with file.open('wb') as f:shutil.copyfileobj(img.file,f)
             p.update(original_bytes=img.size,mime=image(file,d,spec),image_bytes=file.stat().st_size,image_sha=edit.digest(file))
         identity={k:v for k,v in p.items() if k not in ('trusted','optimize','original_bytes')}
+        if spec.voice=='original':identity.pop('voice')
         signature=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()
         with lock:
             verify_materials(spec)
@@ -228,7 +232,11 @@ def run(i):
     if not t:
         if s['phase']!='preparing':return
         if edit.digest(d/'source.mp4')!=p['sha256']:raise edit.Invalid('原片发生变化')
-        with lock:verify_materials(Spec.model_validate({k:p[k] for k in Spec.model_fields}))
+        with lock:verify_materials(Spec.model_validate({k:p[k] for k in Spec.model_fields if k in p}))
+        if 'voice_result' not in s:
+            if 'image_sha' in p and edit.digest(d/'image.bin')!=p['image_sha']:raise edit.Invalid('图片发生变化')
+            if p.get('voice')=='auto':update(i,detail='正在匹配人物声线')
+            update(i,voice_result=edit.voice_choice(d,p))
         if not p['reference']:
             update(i,detail='正在从原片导出无声编辑片段')
             clip=edit.prepare_clip(d,p)
@@ -267,9 +275,11 @@ def run(i):
             time.sleep(6)
         else:raise edit.Invalid('轮询超时，恢复查询不会重新计费')
     update(i,phase='finishing')
+    p['voice_result']=read(d/'status.json').get('voice_result','original')
     qc=edit.finish(d,p)
     save(d/'qc.json',qc)
-    update(i,phase='succeeded',detail='已核对原声和时长')
+    update(i,phase='succeeded',detail={'lower':'选段已调低声线','higher':'选段已调高声线',
+        'unsure':'无法确定声线，保留原声'}.get(p['voice_result'],'保留原声' if qc['audio'] else '原片无声')+'，已核对时长')
 
 def worker(i):
     try:run(i)

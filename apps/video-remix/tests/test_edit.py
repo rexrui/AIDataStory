@@ -67,6 +67,34 @@ class Edit(unittest.TestCase):
     import server,edit
     default=server.Spec(target='person',brief=' ').brief
     self.assertIn('服装',default)
+ def test_voice_modes(self):
+    import edit,server
+    self.assertEqual(server.Spec(target='person').voice,'original')
+    for target in ('product','company'):
+      with self.assertRaises(ValueError):server.Spec(target=target,voice='lower')
+    self.assertEqual(edit.voice_choice(None,dict(target='person',voice='auto',source={'audio':False})),'original')
+ @unittest.skipUnless(sample and os.getenv('PORTRAIT'),'requires local media')
+ def test_voice(self):
+    import edit,httpx
+    with tempfile.TemporaryDirectory() as tmpdir:
+      d=Path(tmpdir)
+      (d/'source.mp4').symlink_to(Path(sample).resolve())
+      (d/'image.bin').symlink_to(Path(os.environ['PORTRAIT']).resolve())
+      p=dict(start=.5,end=5.5,source=edit.probe(sample),target='person',voice='auto')
+      edit.prepare_clip(d,p).rename(d/'raw.mp4')
+      with patch.object(edit.httpx,'post') as post:
+        for choice in ('lower','higher','original','unexpected'):
+          post.return_value=httpx.Response(200,request=httpx.Request('POST','https://example.test'),json={'choices':[{'message':{'content':choice}}]})
+          result=edit.voice_choice(d,p)
+          self.assertEqual(result,choice if choice!='unexpected' else 'unsure')
+          self.assertEqual(len(post.call_args.kwargs['json']['messages'][0]['content']),5)
+          if choice not in ('lower','higher'):continue
+          qc=edit.finish(d,dict(p,voice_result=result))
+          self.assertTrue(qc['audio'])
+          self.assertAlmostEqual(qc['total'],p['source']['total'],delta=.04)
+          self.assertNotEqual(edit.audio(sample),edit.audio(d/'result.mp4'))
+        post.side_effect=httpx.TimeoutException('timeout')
+        with self.assertRaises(edit.Invalid):edit.voice_choice(d,p)
  def test_streams(self):
     import server,edit
     d=server.ROOT/('8'*32)
