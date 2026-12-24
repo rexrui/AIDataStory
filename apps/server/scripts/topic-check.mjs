@@ -24,7 +24,7 @@ try{
  await db.query("INSERT INTO follows(user_id,author_id) SELECT id,$1 FROM users WHERE nickname='读者'",[owner]);
  const name='客户访谈与市场趋势的跨团队观察记录';
  await db.query("UPDATE topics SET name=$1 WHERE id='office'",[name]);
- const content=contentFrom('prompt',{title:'研究方法与原始资料索引 · '+'Research'.repeat(10),summary:'验证跨团队的访谈方法，归档反馈并注明样本局限。',topic:'office',body:'案例',tags:'调研,访谈'});
+ const content=contentFrom('prompt',{title:'研究方法与原始资料索引 · '+'Research'.repeat(10),summary:'验证跨团队的访谈方法，归档反馈并注明样本局限。',topic:'office',body:'案例',tags:'调研,访谈,用户研究,数据分析,资料归档,市场趋势,团队观察'});
  const id=await assetStore(db).create(owner,'prompt',content,'draft',true);
  await db.query('INSERT INTO favorites(user_id,asset_id) VALUES($1,$2)',[owner,id]);
  await assetStore(db).create(owner,'prompt',{...content,title:'下一次访谈',topic:''},'draft',false);
@@ -65,8 +65,8 @@ try{
       const first=p.locator('.catalog-heading>span').first();
       const size=async()=>Math.round((await first.boundingBox()).width);
       const initial=await size();
-      const drag=async dx=>{
-       const {x,y,width,height}=await grips.first().boundingBox();
+      const drag=async (dx,index=0)=>{
+       const {x,y,width,height}=await grips.nth(index).boundingBox();
        await p.mouse.move(x+width/2,y+height/2);
        await p.mouse.down();
        await p.mouse.move(x+width/2+dx,y+height/2,{steps:5});
@@ -77,6 +77,22 @@ try{
       assert.ok(Math.abs((await row.locator('.catalog-name').boundingBox()).width-await size())<2);
       await drag(-96);
       assert.ok(Math.abs(await size()-initial+24)<=1);
+      const gap=await p.locator('.catalog-track').evaluate(track=>
+       Math.max(...Array.from(track.children,el=>track.clientWidth-el.offsetWidth)));
+      const tags=row.locator('.catalog-tags');
+      await drag(320,3);
+      const count=await tags.locator('span').count();
+      assert.deepEqual({gap,count},{gap:0,count:7},key+' fill and tag reflow');
+      const toggle=tags.getByRole('button');
+      assert.equal(await toggle.isVisible(),false);
+      await drag(-450,3);
+      await toggle.click();
+      assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+      assert.ok(await tags.evaluate(el=>el.lastElementChild.offsetTop>=el.querySelector('span:last-child').offsetTop));
+      await toggle.click();
+      assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+      await grips.nth(3).press('Home');
+      await drag(-24);
       await grips.first().press('ArrowRight');
       assert.ok(Math.abs(await size()-initial+14)<=1);
       await grips.first().dblclick();
