@@ -6,7 +6,7 @@ import {createApp} from '../dist/app.js';
 import {assetStore} from '../dist/assets/store.js';
 import {contentFrom} from '../dist/assets/model.js';
 const origin='http://127.0.0.1:60999';
-const prompt={type:'prompt',topic:'office',title:'会议',summary:'归纳要点',body:'这是用于生成业务会议纪要和核对后续行动项的测试指令。'.repeat(3)};
+const prompt={type:'prompt',topic:'office',title:'会议 | Meeting',summary:'归纳要点',body:'这是用于生成业务会议纪要和核对后续行动项的测试指令。'.repeat(3)};
 async function setup(t){
  let databaseUrl;
  if(process.env.ADS_TEST_DATABASE_URL){

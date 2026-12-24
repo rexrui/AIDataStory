@@ -111,7 +111,7 @@ test('Node CLI over real HTTP: tool login, CRUD, consent, conflict and revocatio
  const version=v=>['--version',String(v.version)];
  const update=['asset','update',id,...version(a)];
  await check(['asset','update',id],2,'{"title":"新标题"}');
- const b=await check([...update,'--file','-'],0,'{"title":"新标题","status":"private"}');
+ const b=await check([...update,'--file','-'],0,'{"title":"New Title｜新标题","status":"private"}');
  assert.equal(b.status,'private');
  assert.equal((await check(['asset','get',id])).body,'请生成一份提纲');
  assert.equal((await check(update,7,'{"title":"旧版"}')).error.code,'CONFLICT');
@@ -119,7 +119,7 @@ test('Node CLI over real HTTP: tool login, CRUD, consent, conflict and revocatio
  for(const verb of ['publish','withdraw','delete'])await check(action(verb,b),2);
  const published=await check([...action('publish',b),'--confirm']);
  assert.equal(published.status,'public');
- assert.equal((await check(['show',id],0,'',false)).title,'新标题');
+ assert.equal((await check(['show',id],0,'',false)).title,'新标题 | New Title');
  const draft=await check([...action('withdraw',published),'--confirm']);
  assert.equal(draft.status,'draft');
  await check(['show',id],4,'',false);
@@ -134,7 +134,7 @@ test('Node CLI over real HTTP: tool login, CRUD, consent, conflict and revocatio
 
 test('Node CLI: check, explicit duplicate consent, warnings and paged review over real HTTP',async t=>{
  const {cli,check,issue}=await cliSetup(t);
- const prompt={type:'prompt',title:'会议提纲',topic:'office',summary:'分配议题',body:'根据会议笔记为每项待议事项生成议题、责任人、建议讨论时长和需要作出的决定。'};
+ const prompt={type:'prompt',title:'会议提纲 | Agenda',topic:'office',summary:'分配议题',body:'根据会议笔记为每项待议事项生成议题、责任人、建议讨论时长和需要作出的决定。'};
  const input=JSON.stringify(prompt);
  const create=['asset','create'];
  const original=await check(create,0,input);
@@ -179,7 +179,7 @@ test('Node CLI: check, explicit duplicate consent, warnings and paged review ove
  assert.equal((await check([...create,...confirm],8,input)).matches.length,2);
  assert.equal((await check(['asset','get',id])).topic_name,'办公效率');
  const edit=['asset','update',id,'--version','1'];
- const changes='{"title":"改名后仍重复"}';
+ const changes='{"title":"改名后仍重复 | Duplicate"}';
  await check([...preview,id],2,changes);
  await check(preview,2,JSON.stringify({asset_id:id,version:1,changes:JSON.parse(changes)}));
  await check([...preview,id,'--version','2'],7,changes);

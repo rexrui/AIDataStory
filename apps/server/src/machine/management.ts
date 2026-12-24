@@ -4,7 +4,7 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import type {Db} from '../db.js';
 import {checkSubmission,splitTags} from '../assets/assist.js';
 import {draftFor} from '../assets/documents.js';
-import {contentFrom,contentKeys,isType,subtypes,uuid,validate,type AssetType,type Content,type Form} from '../assets/model.js';
+import {bilingualTitle,contentFrom,contentKeys,isType,subtypes,uuid,validate,type AssetType,type Content,type Form} from '../assets/model.js';
 import {normalizeRefs} from '../knowledge/store.js';
 import {assetStore,type Asset} from '../assets/store.js';
 import {BadQuery,choices,discover,filters,readTopics} from '../discovery/store.js';
@@ -66,6 +66,7 @@ function changedContent(type:AssetType,input:Form,previous?:Content){
    content[key]=value.trim();
   }
  }
+ content.title=bilingualTitle(content.title)||content.title;
  if(content.subtype&&!Object.hasOwn(subtypes,content.subtype))return;
  if(Object.hasOwn(input,'body')&&content.body!==previous?.body)delete content.bodyHtml;
  return content;

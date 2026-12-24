@@ -12,7 +12,7 @@
 export AIDATASTORY_URL=https://iceblueai.com
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
 shasum -a 256 aidatastory.mjs
-# SHA-256: c614e2662481ed99bf06bc67e4245db11a2bbf0dc10cc5dd6715191d811f2d3e
+# SHA-256: 0c3e5f923562a6839266dac88566c47285f97c90c1adfee8cd00c0329f7eef44
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 ```
@@ -59,7 +59,7 @@ node ./aidatastory.mjs asset list --status draft --limit 20 --json
 node ./aidatastory.mjs asset list --topic office --query "提纲" --type prompt --status private --limit 10 --json
 # 仅在用户要求新建时运行。示例先假设 topic list 返回过 office。
 node ./aidatastory.mjs asset create --json <<'JSON'
-{"type":"prompt","title":"会议提纲","summary":"将笔记整理成讨论议程","topic":"office","body":"根据会议笔记生成议程、待确认事项和责任人。","tags":["会议","写作"]}
+{"type":"prompt","title":"会议提纲 | Meeting Outline","summary":"将笔记整理成讨论议程","topic":"office","body":"根据会议笔记生成议程、待确认事项和责任人。","tags":["会议","写作"]}
 JSON
 ```
 
@@ -95,13 +95,13 @@ node ./aidatastory.mjs asset duplicates --limit 20 --cursor "$CURSOR" --json
 `asset create`、`asset update` 和 `asset publish` 正式写入时都会重新检查。下列是三种输出示例（字段节选）：
 
 ```json
-{"asset_id":"…","version":1,"status":"draft","warnings":[{"level":"name","title":"会议提纲","reasons":["名称相同"]}]}
+{"asset_id":"…","version":1,"status":"draft","warnings":[{"level":"name","title":"会议提纲 | Meeting Outline","reasons":["名称相同"]}]}
 ```
 
 退出码 0：已成功写入。疑似或同名不会阻断，向用户展示可选的 `warnings`，不要重复提交。
 
 ```json
-{"error":{"code":"DUPLICATE_CONFIRMATION_REQUIRED","message":"发现高度重复资产，请先对比再决定是否继续。"},"request_id":"…","matches":[{"asset_id":"…","title":"会议提纲","level":"high","reasons":["正文一致"]}],"confirmation":"…"}
+{"error":{"code":"DUPLICATE_CONFIRMATION_REQUIRED","message":"发现高度重复资产，请先对比再决定是否继续。"},"request_id":"…","matches":[{"asset_id":"…","title":"会议提纲 | Meeting Outline","level":"high","reasons":["正文一致"]}],"confirmation":"…"}
 ```
 
 退出码 8：写入已停止。展示匹配对象和理由，询问用户是否仍要继续。**不得自动重试或代替用户确认。** 仅在用户明确同意后，取该次 stderr 中的 `confirmation` 作为下例的 VALUE，为原命令追加 `--confirm-duplicate`。不能把 `confirm_duplicate` 写进 JSON。短时确认值仅适用于相同用户、操作、目标、版本、输入和匹配集合；过期或发生变化后若再次提示，须重新对比并征得同意。发布还需要 `can_publish` 和独立的 `--confirm`。
@@ -121,7 +121,7 @@ node ./aidatastory.mjs asset publish "$ID" --version "$VERSION" --confirm --conf
 
 ### 输入字段
 
-`type` 仅创建时必传，不可改。草稿可先保存不完整内容；建议至少提供标题。私有或公开时共同必填 `title`（120）、`summary`（800）、`topic`（ID）。可选 `source`、`tags`（字符串数组，每项最多 40 字符，不含逗号、顿号，合计含分隔符不超过 240）、`body`（纯文本，最多 40000）。除标签外，编辑字段用字符串；不要传 null、内部 ID、HTML、存储路径或权限字段。
+`type` 仅创建时必传，不可改。草稿可先保存不完整内容；名称格式为 `中文名 | 英文名`，例如 `会议提纲 | Meeting Outline`。接受全角竖线和中英文倒序，服务端在查重前统一格式；缺一侧可保存草稿，转私有或发布前须补齐，否则返回校验错误。私有或公开时共同必填 `title`（120）、`summary`（800）、`topic`（ID）。可选 `source`、`tags`（字符串数组，每项最多 40 字符，不含逗号、顿号，合计含分隔符不超过 240）、`body`（纯文本，最多 40000）。除标签外，编辑字段用字符串；不要传 null、内部 ID、HTML、存储路径或权限字段。
 
 | type | 私有或公开时的额外要求 | 可选补充 |
 | --- | --- | --- |

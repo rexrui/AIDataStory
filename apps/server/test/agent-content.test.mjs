@@ -12,7 +12,7 @@ import {identityStore} from '../dist/identity/store.js';
 
 test('Agent description, workflow, audience and dependencies survive normalization and render/export',()=>{
  const details={body:'典型场景\n场景说明',workflow:'准备 → 执行 → 复盘',audience:'业务团队',dependencies:'知识库'};
- const c=contentFrom('agent',{title:'示例',summary:'简介',topic:'marketing',source:'资料',license:'未声明许可',goal:'目标',bounds:'边界',...details});
+ const c=contentFrom('agent',{title:'示例 | Sample',summary:'简介',topic:'marketing',source:'资料',license:'未声明许可',goal:'目标',bounds:'边界',...details});
  assert.equal(validate('agent',c,true),'');
  const html=editor({type:'agent',content:c,csrf:'test'});
  for(const [field,value] of Object.entries(details)){

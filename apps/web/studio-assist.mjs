@@ -1,6 +1,17 @@
 const form=document.querySelector('#studio-edit'),field=k=>form.elements.namedItem(k),el=(name,text)=>Object.assign(document.createElement(name),{textContent:text||''}),button=(text,fn)=>{const b=el('button',text);b.type='button';b.className='secondary';b.onclick=fn;return b;};
 const post=async(path,data)=>{const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...data,csrf:field('csrf').value})});if(!r.ok)throw Error(String(r.status));return r.json();};
 const split=s=>s.split(/[,，、]/).map(n=>n.trim().replace(/\s+/g,' ')).filter(Boolean);
+const titleInput=field('title');
+titleInput.addEventListener('blur',()=>{
+ const parts=titleInput.value.split(/[|｜]/).map(s=>s.trim());
+ if(parts.length!==2)return;
+ if(/\p{Script=Han}/u.test(parts[1]))parts.reverse();
+ const [zh,en]=parts,canonical=zh+' | '+en;
+ if(!/\p{Script=Han}/u.test(zh)||/\p{Script=Han}/u.test(en)||!/[a-z]/i.test(en)||
+    canonical.length>titleInput.maxLength||titleInput.value===canonical)return;
+ titleInput.value=canonical;
+ titleInput.dispatchEvent(new Event('input',{bubbles:true}));
+});
 const tags=field('tags'),row=el('div'),chips=el('div'),query=el('input'),options=el('datalist'),status=el('small');let catalog=[],ready=false;
 query.placeholder='搜索或输入标签';query.setAttribute('aria-label','搜索或输入标签');query.maxLength=40;options.id='tag-options';query.setAttribute('list',options.id);status.setAttribute('role','status');
 function paint(changed=false){if(changed)tags.dispatchEvent(new Event('input',{bubbles:true}));chips.replaceChildren(...split(tags.value).map((n,i)=>button(n+' ×',()=>{tags.value=split(tags.value).filter((_,j)=>j!==i).join(', ');paint(true);})));options.replaceChildren(...catalog.map(n=>Object.assign(el('option'),{value:n})));sync();}

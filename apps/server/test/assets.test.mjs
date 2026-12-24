@@ -45,7 +45,7 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   assert.equal((await get('/studio/tags')).statusCode,403);
   assert.equal((await post('/studio/tags',{csrf,name:'PPT'},owner)).json().name,'PPT');
   assert.equal((await post('/studio/tags',{csrf,name:'ppt'},owner)).json().name,'PPT');
-  const tagged=await post(create,{csrf,type:'prompt',title:'标签迁移样例',summary:'标签测试',topic:'office',body:'测试',action:'publish',tags:'PPT'},owner);
+  const tagged=await post(create,{csrf,type:'prompt',title:'标签迁移样例 | Tag Migration',summary:'标签测试',topic:'office',body:'测试',action:'publish',tags:'PPT'},owner);
   assert.equal(tagged.statusCode,303);
   const adminTags=await get('/admin/tags',admin);assert.equal(adminTags.statusCode,200);
   const adm=token(adminTags.body);
@@ -58,7 +58,7 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   try{process.env.ARK_API_KEY='local-test';globalThis.fetch=async()=>Response.json({output:[{content:[{type:'output_text',text:JSON.stringify({title:'测试标题',topic:'office',source:'https://not-in-input.test',visibility:'public',license:'x'})}]}]});
     const suggestions=await post('/studio/suggest',{csrf,type:'skill',text:'测试标题'},owner);assert.deepEqual(suggestions.json(),{suggestions:{title:'测试标题',topic:'office'}});
   }finally{globalThis.fetch=orig;if(key===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=key;}
-  const base={csrf,title:'原始发布版',summary:'用途',body:'正文',topic:'knowledge',source:'原创',license:'未声明许可',action:'publish'};
+  const base={csrf,title:'原始发布版 | Original',summary:'用途',body:'正文',topic:'knowledge',source:'原创',license:'未声明许可',action:'publish'};
   const capture=await post('/workspace/capture',{csrf,type:'agent',note:'两段笔记\n<tag> & $1'},owner);
   assert.equal(capture.statusCode,200);assert.match(capture.body,/两段笔记\n&lt;tag&gt; &amp; \$1/);
   assert.equal((await post('/workspace/capture',{csrf:'incorrect',type:'agent',note:'test'},owner)).statusCode,403);
@@ -91,7 +91,7 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   const unassigned=await post(create,{csrf,type:'agent',title:'无主题的草稿',visibility:'draft',action:'save'},owner);
   const unassignedId=unassigned.headers.location.split('/').at(-1);
   assert.ok((await get('/discovery-data?topic='+encodeURIComponent('未分类'),owner)).json().items.some(a=>a.id===unassignedId&&a.topic==='__unassigned'));
-  const unified=await post(create,{...base,type:'prompt',title:'统一状态验收',visibility:'private',action:'save'},owner);
+  const unified=await post(create,{...base,type:'prompt',title:'统一状态验收 | Status Check',visibility:'private',action:'save'},owner);
   assert.equal(unified.statusCode,303);
   const unifiedPath=unified.headers.location,unifiedId=unifiedPath.split('/').at(-1);
   const own=(await get('/discovery-data',owner)).json();
@@ -107,7 +107,7 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   assert.match(resumedPublic.body,/<option value="public" selected>公开/);
   assert.doesNotMatch(pending.body,/<textarea|<select|id="studio-edit"|保存修改/);
   assert.equal((await get('/assets/'+unifiedId)).statusCode,404);
-  assert.equal((await post(unifiedPath,{...base,title:'统一状态验收',visibility:'public',action:'save',version:ver},owner)).statusCode,303);
+  assert.equal((await post(unifiedPath,{...base,title:'统一状态验收 | Status Check',visibility:'public',action:'save',version:ver},owner)).statusCode,303);
   assert.equal((await get('/assets/'+unifiedId)).statusCode,200);
   assert.equal((await get('/discovery-data',owner)).json().items.filter(a=>a.id===unifiedId).length,1);
   assert.ok((await get('/discovery-data',stranger)).json().items.some(a=>a.id===unifiedId&&!a.mine&&a.visibility==='public'));
@@ -146,7 +146,7 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   const recovery=await get(unifiedPath,admin);
   assert.equal(recovery.statusCode,200);
   assert.match(recovery.body,/恢复资产/);
-  const restore={...base,csrf:token(recovery.body),version:version(recovery.body),title:'恢复后的资产',visibility:'private',action:'restore'};
+  const restore={...base,csrf:token(recovery.body),version:version(recovery.body),title:'恢复后的资产 | Restored',visibility:'private',action:'restore'};
   assert.equal((await post(unifiedPath,{...restore,csrf},owner)).statusCode,404);
   assert.equal((await post(unifiedPath,{...restore,visibility:'',action:'restore'},admin)).statusCode,400);
   const restorePreview=await post(unifiedPath,{...restore,action:'preview'},admin);
@@ -155,7 +155,7 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   assert.equal((await get('/assets/'+unifiedId)).statusCode,404);
   assert.equal((await post(unifiedPath,restore,admin)).statusCode,303);
   assert.equal((await post(unifiedPath,restore,admin)).statusCode,404);
-  assert.ok((await get('/discovery-data',owner)).json().items.some(a=>a.id===unifiedId&&a.visibility==='private'&&a.title==='恢复后的资产'));
+  assert.ok((await get('/discovery-data',owner)).json().items.some(a=>a.id===unifiedId&&a.visibility==='private'&&a.title==='恢复后的资产 | Restored'));
   assert.ok(!(await get('/discovery-data',stranger)).json().items.some(a=>a.id===unifiedId));
   for(const visibility of ['draft','public']){
     const deletePage=await get(unifiedPath+'/delete',owner);
@@ -184,7 +184,7 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
     assert.match((await get('/assets/'+id)).body,/原始发布版/);
   }
   assert.match((await get('/discover')).body,/原始发布版/);
-  const prompt=await post(create,{...base,type:'prompt',title:'隔离公开版本'},owner);
+  const prompt=await post(create,{...base,type:'prompt',title:'隔离公开版本 | Isolated'},owner);
   assert.equal(prompt.statusCode,303);
   const editor=prompt.headers.location,id=editor.split('/').at(-1);
   const editVersion=version((await get(editor,owner)).body);
@@ -195,7 +195,7 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   for(const action of ['withdraw','delete']) assert.equal((await post(editor,{csrf,action,version:editVersion},owner)).statusCode,409);
   assert.match((await get('/assets/'+id)).body,/隔离公开版本/);
   assert.doesNotMatch((await get('/discover')).body,/私密修订/);
-  const attachmentForm={...base,type:'skill',body:'',title:'附件权限测试'};
+  const attachmentForm={...base,type:'skill',body:'',title:'附件权限测试 | Attachments'};
   const delimiter='ads-test-boundary';
   const payload=Object.entries(attachmentForm).map(([name,val])=>`--${delimiter}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${val}\r\n`).join('')+`--${delimiter}\r\nContent-Disposition: form-data; name="attachment"; filename="skill.md"\r\nContent-Type: text/markdown\r\n\r\nPrivate file payload\r\n--${delimiter}--\r\n`;
   const uploadRequest=payload=>app.inject({url:create,method:'POST',headers:{origin,cookie:owner,'content-type':'multipart/form-data; boundary='+delimiter},payload});
@@ -236,7 +236,7 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   const previewPage=await get(internalWorking+'/view',owner);assert.equal(previewPage.statusCode,200);assert.match(previewPage.body,/data-file-api/);
   assert.equal((await get(internalWorking+'/preview',stranger)).statusCode,404);
   const previewPdf=await get(internalWorking+'/preview',owner);assert.equal(previewPdf.statusCode,200);assert.match(previewPdf.headers['content-type'],/application\/pdf/);assert.match(previewPdf.body,/%PDF-/);
-  const rich=await post(create,{...base,type:'prompt',title:'格式保存回归',visibility:'private',action:'save',bodyHtml:'<h2>使用步骤</h2><p><strong>先记录</strong>再分享</p>'},owner);
+  const rich=await post(create,{...base,type:'prompt',title:'格式保存回归 | Formatting',visibility:'private',action:'save',bodyHtml:'<h2>使用步骤</h2><p><strong>先记录</strong>再分享</p>'},owner);
   assert.equal(rich.statusCode,303);
   const richRead=await get(rich.headers.location+'?read=1',owner);assert.match(richRead.body,/<h2>使用步骤<\/h2>/);assert.match(richRead.body,/<strong>先记录<\/strong>/);
   const manifest=(await get('/api/v1/assets/'+internalId)).json();assert.deepEqual(manifest.files,[]);
