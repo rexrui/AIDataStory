@@ -18,7 +18,7 @@ function catalogRow(a){
    <div><h2><a href="${esc(detail(a.id))}" data-detail="${id}" title="${title}">${title}</a></h2><div class="catalog-author">${esc(a.author)}</div></div></div>
   <div class="catalog-description" title="${summary}">${summary}</div>
   <div class="catalog-topic row-meta"><span class="asset-topic">${esc(a.topic)}</span></div>
-  <div class="catalog-tags" title="${esc(tags.join('、'))}">${tags.slice(0,3).map(t=>`<span>${esc(t)}</span>`).join('')||'—'}${tags.length>3?`<span>+${tags.length-3}</span>`:''}</div>
+  <div class="catalog-tags" title="${esc(tags.join('、'))}"><div class="tag-lines">${tags.map(t=>`<span>${esc(t)}</span>`).join('')||'—'}</div></div>
   <div class="catalog-type">${esc(type)}${a.subtype?`<small>${esc(a.subtype)}</small>`:''}</div>
   <div class="catalog-state" data-state="${esc(a.visibility)}">${esc(status)}${a.mine?' · 我的':''}</div>
   <time>${esc(a.displayTime)}</time>
