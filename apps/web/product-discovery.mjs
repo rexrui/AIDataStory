@@ -4,7 +4,26 @@ import { buildCatalog } from '/prototype/src/data.mjs';
 import { atlasBounds, atlasTopics, customTopicSlot } from '/prototype/src/atlas.mjs';
 import { initialState } from '/prototype/src/state.mjs';
 import { enhanceSelect } from '/prototype/src/compact-select.mjs';
-import { listHTML } from '/prototype/src/views.mjs';
+import { escapeHTML as esc } from '/prototype/src/views.mjs';
+
+const catalogClock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+function catalogRow(a){
+ const id=esc(a.id),title=esc(a.title),summary=esc(a.description||'暂无说明');
+ const type=a.type==='AI App'?'App':a.type;
+ const status=({public:'公开',private:'私有',draft:'草稿',hidden:'已隐藏',deleted:'已删除'})[a.visibility];
+ const tags=a.tags.slice(1).filter(t=>t!==a.topic);
+ return `<article class="asset-row catalog-grid catalog-entry ${a.visibility==='deleted'?'is-deleted':''} ${a.id===state.selectedId?'selected':''}" id="row-${id}">
+  <div class="catalog-name asset-row-content"><div class="asset-symbol"><img src="/atlas-media/${esc(type)}.png" alt=""></div>
+   <div><h2><a href="${esc(detail(a.id))}" data-detail="${id}" title="${title}">${title}</a></h2><div class="catalog-author">${esc(a.author)}</div></div></div>
+  <div class="catalog-description" title="${summary}">${summary}</div>
+  <div class="catalog-topic row-meta"><span class="asset-topic">${esc(a.topic)}</span></div>
+  <div class="catalog-tags" title="${esc(tags.join('、'))}">${tags.slice(0,3).map(t=>`<span>${esc(t)}</span>`).join('')||'—'}${tags.length>3?`<span>+${tags.length-3}</span>`:''}</div>
+  <div class="catalog-type">${esc(type)}${a.subtype?`<small>${esc(a.subtype)}</small>`:''}</div>
+  <div class="catalog-state" data-state="${esc(a.visibility)}">${esc(status)}${a.mine?' · 我的':''}</div>
+  <time>${esc(a.displayTime)}</time>
+  <div class="row-actions catalog-actions"><button class="secondary" data-detail="${id}">查看资产</button><button class="locate" data-locate="${id}">在星图定位</button></div>
+ </article>`;
+}
 import { reveal } from '/prototype/src/motion.mjs';
 
 const $=id=>document.getElementById(id);
@@ -29,7 +48,7 @@ function points(raw){
  const theme=themes.find(t=>t.id===a.topic)??themes.find(t=>t.id==='__unassigned'), i=count.get(theme.id)??0;
  count.set(theme.id,i+1);
  const angle=i*2.399963,r=Math.sqrt((i+1)/(i+38)),x=theme.x+Math.cos(angle)*r*(theme.rx??150),y=theme.y+Math.sin(angle)*r*(theme.ry??67);
- return {x,y,color:theme.color,visibility:a.visibility??'public',mine:a.mine,id:a.id,type:types[a.type],subtype:subtypes[a.subtype]??'',title:a.title||'未命名资产',description:a.summary,author:a.author??'',updated:a.updated?.slice(0,10)??'',tags:[theme.name,...a.tags.split(/[,，、]/).map(t=>t.trim()).filter(Boolean)],topic:theme.name,featured:i===0};
+ return {x,y,color:theme.color,visibility:a.visibility??'public',mine:a.mine,id:a.id,type:types[a.type],subtype:subtypes[a.subtype]??'',title:a.title||'未命名资产',description:a.summary,author:a.author??'',displayTime:Number.isFinite(Date.parse(a.updated))?catalogClock.format(new Date(a.updated)):'—',updated:a.updated?.slice(0,10)??'',tags:[theme.name,...a.tags.split(/[,，、]/).map(t=>t.trim()).filter(Boolean)],topic:theme.name,featured:i===0};
  });
 }
 let assets=points(raw), total=initial.total,next=initial.next, request;
@@ -135,18 +154,7 @@ function render({fit=false}={}){
  if(state.view==='list'){
   if(selected)limit=Math.max(limit,results.indexOf(selected)+1);
   const visible=results.slice(0,limit);
-  $('asset-list').innerHTML=clean(listHTML(visible,state.selectedId));
-  $('asset-list').querySelectorAll('.asset-row').forEach((row,i)=>{
-   row.querySelector('h2 a').title=visible[i].title;
-   const meta=row.querySelector('.row-meta'),topicName=meta.querySelector('span:nth-child(2)');
-   topicName.classList.add('asset-topic');
-   meta.prepend(topicName);
-  });
-  $('asset-list').querySelectorAll('.asset-symbol').forEach((symbol,i)=>{
-   const type=visible[i].type==='AI App'?'App':visible[i].type;
-   if(!['Prompt','Skill','Tool','Agent','App'].includes(type))return;
-   const icon=document.createElement('img');icon.src='/atlas-media/'+type+'.png';icon.alt='';icon.width=30;icon.height=30;symbol.replaceChildren(icon);
-  });
+  $('asset-list').innerHTML='<div class="catalog-grid catalog-heading"><span>资产名称</span><span>资产说明</span><span>主题类型</span><span>标签</span><span>资产类型</span><span>资产状态</span><span>更新时间</span><span>操作</span></div>'+visible.map(catalogRow).join('');
   $('more-results').hidden=limit>=results.length&&!next;
  }
 }
