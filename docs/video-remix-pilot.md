@@ -1,34 +1,35 @@
-# Video Remix · 私有 Skill 试点
+# Video Remix 2.0
 
-用于已人工审查的 Video Remix 1.0。上传附件只存档，不触发执行。工作台页面可打开，任务需要独立令牌；持有者能操作本实例的全部任务，不能分发给不互信的用户。私有资产权限和运行令牌彼此独立，删除资产不会停服或撤销令牌。
+工作台：https://iceblueai.com/skills/RexHua/video-remix/ 。旧页面跳转，旧 API 前缀只转发，旧分镜参数不再支持。历史记录和素材属于整个实例，仅限同一信任域。不要分享令牌或在聊天、URL、日志中写入密钥。
 
-## 外部调用
+仅使用有权编辑的素材。原片是本地合成底片；提交给方舟的是精确对应编辑区间的授权视频 ID 和替换素材，不是本地原片。asset:// 由操作者核实内容与授权，方舟最终审核；整片可用当前账号能下载且字节完全相同的 cgt- 任务。人物替换需授权图片 ID 或经确认的方舟可信原图。公司仅改画面，不改原口播。编辑区域需人工检查。
 
-工作台：<https://iceblueai.com/skills/video-remix/>。下例从受保护的本地文件（仅一行 REMIX_TOKEN=值）读取令牌。不要将其放入 URL、资产正文或前端代码。仅使用已获授权的视频。
+## 调用
+
+从权限 0600 的单行 REMIX_TOKEN=值 文件读取独立令牌。创建不计费。以下 ID 为占位符。
 
 ```sh
-base=https://iceblueai.com/skills/video-remix
-auth() { sed 's/^REMIX_TOKEN=/Authorization: Bearer /' "$1"; }
-auth ./remix.env | curl -fsS -H @- "$base/api/jobs" \
+base=https://iceblueai.com/skills/RexHua/video-remix
+auth() { sed 's/^REMIX_TOKEN=/Authorization: Bearer /' ./remix.env; }
+auth | curl -fsS -H @- "$base/api/jobs" -H "Idempotency-Key: create-001" \
   -F 'source=@sample.mp4' \
-  -F 'spec={"source":"source","mode":"same","length":4,"company":"示例商家","shots":"固定镜头展示产品","audio":false}'
+  -F 'spec={"reference":"asset://VIDEO","target":"person","replacement":"asset://IMAGE","brief":"仅替换主持人，保留动作","authorized":true}'
 ```
 
-返回 201，记录 JSON 中的 id、phase 和 plan。选段 4–30 秒；提供公司说明或参考素材。使用有 Content-Length 的 multipart 请求。服务限制原片 200 MiB、请求 250 MiB，公网还受上游限制。仅做本机分析和方案整理，不等于生成了成片。
+source：MP4/MOV ≤200 MiB。可设 start、end（秒），默认整段，编辑区间 4–30 秒。target 为 person、product、company。可用 image 文件代替 replacement，JPEG/PNG/WebP ≤12 MiB。可信原图须指定 trusted:true，不转码。普通无人物商品图可选 optimize:true。上传超时 180 秒。
 
-- GET /healthz：无需令牌，仅确认进程存活。
-- GET /api/jobs/{id}：状态与方案；后缀 /before.jpg、/plan.json 为镜头表和方案。
-- DELETE /api/jobs/{id}：删除已结束或 ready 的任务及文件，下载后及时清理。
-- 默认手写分镜。可选自动读镜：将 spec.understand 设为 true，另传表单字段 share_sheet=yes，向方舟发送 12 帧采样表并单独计费。
-- POST /api/jobs/{id}/render：核对方案并获得费用授权后，首次生成须带 X-Confirm: generate 和空请求体。将按方案提交所选素材与文本，产生费用。不要自动重试计费请求。查询原任务，succeeded 后下载 GET /api/jobs/{id}/result.mp4。
-- 401 核对令牌；422 检查 spec 和视频；429 稍后重试。网络超时不代表任务失败。
+**先向用户展示计划、素材与费用风险，得到本次付费确认后才调用 render。禁止自动重投。**
 
-## 部署和回退
+```sh
+id=替换为创建返回的id
+auth | curl -fsS -H @- -X POST -H 'Content-Length: 0' -H 'X-Confirm: generate' -H "Idempotency-Key: render-$id" "$base/api/jobs/$id/render"
+auth | curl -fsS -H @- "$base/api/jobs/$id"
+auth | curl -fsS -H @- "$base/api/jobs?page=1"
+auth | curl -fsS -H @- "$base/api/jobs/$id/result.mp4" -o result.mp4
+```
 
-1. 在 /opt/ice-video-remix 下放置审核后的私有 video-remix 目录、Python 3.12 venv 及依赖。将经校验的 ffmpeg 和 ffprobe 放入 venv/bin。代码只读，系统用户 ice-remix 不可登录。
-2. 仅在运行副本将 web/studio.html 的 /studio.js 和 web/studio.js 的 /api/jobs 改为 ./ 开头的相对路径，scripts/server.py 的分析槽位、渲染线程各设为 1。原始附件不变。
-3. 自动读镜、音轨默认不选。单独生成随机 32 字节十六进制 REMIX_TOKEN 写入 /etc/ice-video-remix.env，ARK_API_KEY 仅存于独立的 /etc/ice-video-remix-ark.env（均 root 0600），不要将方舟密钥填入工作台。从非公开的 ops/video-remix 安装 service 至 /etc/systemd/system 后重载并启用。检查 DNS、方舟 HTTPS 出站、字体路径、回环端口 8765、状态目录 /var/lib/ice-video-remix 和剩余磁盘。密钥轮换后重启。
-4. 将 inc 安装到 /etc/nginx，在已有 Bearer 映射的 HTTPS 源站 server 内 include。备份原配置，nginx -t 通过才重载。验证公网鉴权、创建、查询、下载和删除。禁止 CDN 缓存任务。
-5. 回退：移除该 include，检查并重载 Nginx，disable --now ice-video-remix，撤销令牌。保留任务目录和资产待所有者处理。主站无需回退。
+仅 succeeded 可下载。paused 可对原 ID 调用 render 恢复查询，无需确认头。uncertain 只查状态，无法唯一关联时到控制台核对。删除完成任务将清除本地结果与指纹。GET/POST api/materials 登记素材（kind、label、asset、可选 expires Unix 秒），DELETE api/materials/{id} 移除登记。登记不授予权限。
 
-CLI：无需调整。现有 CLI 管理资产及附件；独立任务 API 不接受主站凭证，不更改主站命令、校验、字段、权限或返回值。
+## 部署
+
+Python 3.12，安装 requirements.txt 及含 libx264 的 FFmpeg、ffprobe。设置 REMIX_TOKEN（独立随机值 ≥24 字符）、ARK_API_KEY、REMIX_ROOT（私有持久目录），单进程 python -B scripts/server.py，监听回环 PORT 默认 8765。gateway.inc 仅适用于已核实归属的实例，要求现有鉴权映射。先备份数据库、任务、网关及版本；回退时恢复原服务和网关，保留已绑定账号 Code 和任务，切勿重放请求。
