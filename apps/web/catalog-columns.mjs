@@ -10,6 +10,27 @@ export function mountColumns(root,scope){
  track.className='catalog-track';
  heading.before(track);
  track.append(...root.querySelectorAll(':scope > .catalog-grid'));
+ // Measure actual wrapped content, including when a saved width is restored.
+ const tagObserver=new ResizeObserver(entries=>{
+  for(const {target:lines} of entries){
+   const button=lines.nextElementSibling;
+   button.hidden=lines.scrollHeight<=46;
+  }
+ });
+ for(const lines of track.querySelectorAll('.tag-lines')){
+  if(lines.childElementCount<=2)continue;
+  const button=document.createElement('button');
+  button.type='button';
+  button.hidden=true;
+  function toggle(open){
+   button.setAttribute('aria-expanded',String(open));
+   button.textContent=open?'收起':'展开全部';
+  }
+  toggle(false);
+  button.onclick=()=>toggle(button.getAttribute('aria-expanded')!=='true');
+  lines.after(button);
+  tagObserver.observe(lines);
+ }
  const measure=()=>cells.map(cell=>cell.getBoundingClientRect().width);
  let widths=null,drag=null;
  try{
