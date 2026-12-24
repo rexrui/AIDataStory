@@ -3,9 +3,9 @@ name: video-remix
 description: 使用火山方舟 Seedance 2.6 Flash 编辑已授权原视频，替换人物、商品或公司画面，保留原片时长，人物支持自动匹配声线。
 ---
 
-# Video Remix 2.5
+# Video Remix 2.6
 
-工作台：https://iceblueai.com/skills/RexHua/video-remix/ 。旧页面跳转，旧 API 前缀只转发，旧分镜参数不再支持。历史记录和素材属于整个实例，仅限同一信任域。不要分享令牌或在聊天、URL、日志中写入密钥。
+工作台：https://iceblueai.com/skills/RexHua/video-remix/ 。旧页面跳转，旧 API 前缀只转发，旧分镜参数不再支持。个人和团队的历史记录、文件、重复提交检查相互隔离。团队令牌成员共享团队历史，可上传本地素材、生成、预览及下载，不可删除或登记外部素材 ID。费用共用同一方舟账户。不要分享令牌或在聊天、URL、日志中写入密钥。
 
 上传 source 原片和 image 图片，选择 person、product、company。brief 可留空，按类型生成默认说明。仅使用有权编辑和发送的素材，方舟审核仍然适用。原声不发送，模型只处理所选区间，成片请核对口型、商品、字幕和转场。制作时可指定 start、end（秒）保护其他镜头。
 
@@ -45,6 +45,8 @@ auth | curl -fsS -H @- "$base/api/jobs/$id/result.mp4" -o result.mp4
 网页连接后默认新建，点击历史记录选择任务。完成后原片和成片分别播放，下载使用浏览器下载列表。GET api/session 校验连接；GET api/jobs/{id}/media 为已完成任务签发 30 分钟的 source、result 和 download 相对链接（以工作台首页为基准，文件缺失时省略对应字段）。链接支持 Range，请勿分享、记录或缓存链接，过期请重新加载。仅 succeeded 可下载。paused 可对原 ID 调用 render 恢复查询，无需确认头。uncertain 只查状态，无法唯一关联时到控制台核对。删除完成任务将清除本地结果与指纹。GET/POST api/materials 登记素材（kind、label、asset、可选 expires Unix 秒），DELETE api/materials/{id} 移除登记。登记不授予权限。
 
 ## 部署
+
+可选 REMIX_TEAM_SHA256 为 hand 前缀的强随机团队令牌的 SHA-256 小写十六进制摘要。服务环境只配置摘要，移除摘要并重启可单独停用团队访问，轮换后仍为同一团队。GET api/session 的 workspace 为 personal 或 hand。临时播放链接持有者在有效期内可读取，切勿转发。
 
 Python 3.12，安装 requirements.txt 及含 libx264 的 FFmpeg、ffprobe。设置 REMIX_PUBLIC_BASE（工作台 HTTPS 根地址，必须允许方舟从公网读取 clips/ 路径，禁用访问日志和缓存）、REMIX_TOKEN（独立随机值 ≥24 字符）、ARK_API_KEY、REMIX_ROOT（私有持久目录），单进程 python -B scripts/server.py，监听回环 PORT 默认 8765。gateway.inc 仅适用于已核实归属的实例，要求现有鉴权映射。先备份数据库、任务、网关及版本；回退时恢复原服务和网关，保留已绑定账号 Code 和任务，切勿重放请求。
 

@@ -1,5 +1,6 @@
 'use strict'
 const $ = id => document.getElementById(id)
+let shared=false
 let page=1, active='', timer, url, token='', busy=false
 const phase={ready:'等待确认',preparing:'准备视频',submitting:'提交方舟',queued:'排队中',running:'生成中',finishing:'合成与校验',paused:'查询或合成暂停',uncertain:'待核对 · 禁止重投',succeeded:'已完成',failed:'未完成'}
 const show=t=>{$('msg').textContent=t}
@@ -341,6 +342,7 @@ function row(container,text,actions){
   span.textContent=text
   div.append(span)
   for(const [label,fn] of Object.entries(actions)){
+    if(shared&&label==='删除')continue
     const b=document.createElement('button')
     b.textContent=label
     b.onclick=safe(fn)
@@ -385,7 +387,8 @@ $('connect').onclick=safe(async()=>{
   token=$('token').value.trim()
   $('token').value=''
   $('fields').disabled=true
-  await api('session')
+  shared=(await api('session')).workspace==='hand'
+  document.querySelector('header b').textContent=shared?'团队工作台':'个人工作台'
   $('records').disabled=false
   setInterval(()=>{
     if(!document.hidden&&!busy)historyList().catch(()=>{$('sync').textContent='连接中断，自动重连中'})
@@ -395,5 +398,5 @@ $('connect').onclick=safe(async()=>{
   $('export').disabled=false
   document.querySelector('.auth').hidden=true
   $('connect').disabled=$('token').disabled=true
-  show('已连接 · 创建任务不扣费，确认生成后才会提交方舟。')
+  show((shared?'团队成员共享历史与计费额度 · ':'已连接 · ')+'创建任务不扣费，确认生成后才会提交方舟。')
 })
