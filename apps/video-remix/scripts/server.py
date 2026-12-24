@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import FileResponse,JSONResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.background import BackgroundTask
-from pydantic import BaseModel,Field,ValidationError,ConfigDict
+from pydantic import model_validator,BaseModel,Field,ValidationError,ConfigDict
 from PIL import Image,ImageOps
 import edit
 import hmac
@@ -30,12 +30,17 @@ class Spec(BaseModel):
     reference:str=Field(default='',pattern=r'^$|'+REF)
     target:Literal['person','product','company']
     replacement:str=Field(default='',pattern='^('+ASSET+')?$')
-    brief:str=Field(min_length=1,max_length=600)
+    brief:str=Field(default='',max_length=600)
     start:float=Field(default=0,ge=0)
     end:float|None=None
-    authorized:Literal[True]
+    authorized:Literal[True]|None=None
     optimize:bool=False
     trusted:bool=False
+
+    @model_validator(mode='after')
+    def defaults(self):
+        if not self.brief:self.brief='用参考图中的'+edit.TARGETS[self.target]+'替换视频中的'+edit.TARGETS[self.target]
+        return self
 
 class Entry(BaseModel):
     kind:Literal['video','person','product','company']
@@ -65,7 +70,11 @@ def folder(i):
 def update(i,**kw):
     with lock:
         path=folder(i)/'status.json'
-        save(path,dict(read(path),updated=time.time(),**kw))
+        now=time.time()
+        if kw.get('phase') in ('failed','succeeded'):kw['finished']=now
+        old=read(path)
+        if set(kw)=={'relay'}:now=old['updated']
+        save(path,dict(old,updated=now,**kw))
 
 def jobs():
     return [dict(read(f),id=f.parent.name) for f in ROOT.glob('*/status.json') if re.fullmatch(ID,f.parent.name)]
@@ -122,12 +131,12 @@ def keyed(key,action,signature):
 
 def create_job(form,key):
     try:spec=Spec.model_validate_json(form.get('spec',''))
-    except (ValidationError,TypeError,ValueError):raise HTTPException(422,'请检查替换目标、要求和授权确认；普通原片无需填写 ID')
+    except (ValidationError,TypeError,ValueError):raise HTTPException(422,'请检查替换类型、说明长度与时间范围')
     src,img=form.get('source'),form.get('image')
     if not 0<getattr(src,'size',0)<=200*1024**2:raise HTTPException(422,'原片须在 200 MiB 内')
     if img and (spec.replacement or not 0<getattr(img,'size',0)<=12*1024**2):raise HTTPException(422,'图片和素材 ID 二选一，图片上限 12 MiB')
-    if spec.target=='person':
-        if not (img or spec.replacement):raise HTTPException(422,'请选择人物参考图或填写图片素材 ID')
+    if spec.target=='person' or not spec.authorized:
+        if not (img or spec.replacement):raise HTTPException(422,'请选择替换参考图')
         if spec.reference and spec.reference==spec.replacement:raise HTTPException(422,'原片与人物图须使用不同的素材 ID')
     if shutil.disk_usage(ROOT).free<1500*1024**2:raise HTTPException(507,'空间不足，请先清理历史任务')
     with tempfile.TemporaryDirectory(dir=ROOT) as temp:
@@ -154,7 +163,7 @@ def create_job(form,key):
                 if j.get('signature')==signature:return public(j['id'])
             i=secrets.token_hex(16)
             save(d/'plan.json',p)
-            save(d/'status.json',dict(phase='ready',signature=signature,version=2,model=edit.MODEL,target=spec.target,duration=end-spec.start,updated=time.time()))
+            save(d/'status.json',dict(phase='ready',created=time.time(),signature=signature,version=2,model=edit.MODEL,target=spec.target,duration=end-spec.start,updated=time.time()))
             d.rename(ROOT/i)
             return public(i)
 
@@ -168,6 +177,39 @@ def clip_url(i,path):
     if not re.fullmatch(r'https://[A-Za-z0-9.-]+(/[a-zA-Z0-9_-]+)*',base):
         raise edit.Invalid('请配置工作台 HTTPS 地址')
     return f'{base}/clips/{i}/{expires}/{signature(i,expires)}.mp4'
+
+def relay(i,path=None):
+    import httpx
+    transport=httpx.HTTPTransport(uds='/run/remix-relay/clip.sock')
+    with httpx.Client(transport=transport,timeout=180) as client:
+        endpoint='http://localhost/'+i
+        if path is None:
+            client.delete(endpoint).raise_for_status()
+            return
+        with path.open('rb') as f:
+            url=client.put(endpoint,content=f,headers={'Content-Length':str(path.stat().st_size)}).raise_for_status().text
+    if not url.startswith('https://') or '?' not in url:raise edit.Invalid('临时视频链接不可用')
+    with httpx.Client(timeout=30,trust_env=False,headers={'Range':'bytes=0-15'}) as check:
+        if check.get(url.split('?')[0]).status_code!=403:raise edit.Invalid('临时存储隐私检查失败')
+        r=check.get(url)
+        with path.open('rb') as f:
+            if r.status_code!=206 or r.content!=f.read(16):raise edit.Invalid('临时视频读取检查失败')
+    return url
+
+def purge(i):
+    try:
+        relay(i)
+        with lock:
+            if (ROOT/i/'status.json').exists():update(i,relay=False)
+    except Exception:log.warning('clip cleanup pending %s',i)
+
+def sweep(stop):
+    while not stop.is_set():
+        with lock:
+            stale=[s['id'] for s in jobs() if s.get('relay') and s['id'] not in pending
+                   and time.time()-s.get('submitted',s['updated'])>1800]
+        for i in stale:purge(i)
+        stop.wait(300)
 
 def run(i):
     d=folder(i)
@@ -187,7 +229,11 @@ def run(i):
         with lock:verify_materials(Spec.model_validate({k:p[k] for k in Spec.model_fields}))
         if not p['reference']:
             update(i,detail='正在从原片导出无声编辑片段')
-            p['reference']=clip_url(i,edit.prepare_clip(d,p))
+            clip=edit.prepare_clip(d,p)
+            if os.getenv('REMIX_RELAY')=='1':
+                update(i,relay=True,detail='正在传输无声选段并验证读取')
+                p['reference']=relay(i,clip)
+            else:p['reference']=clip_url(i,clip)
         elif p['reference'].startswith('cgt-'):
             original=edit.lookup(p['reference'])
             tmp=d/'trusted.mp4'
@@ -244,6 +290,9 @@ def worker(i):
                 except Exception:pass
         update(i,phase=phase,detail=detail)
     finally:
+        current=read(folder(i)/'status.json')
+        if current.get('relay') and current['phase'] in ('failed','succeeded','finishing'):
+            purge(i)
         with lock:
             pending.discard(i)
             if read(folder(i)/'status.json')['phase'] in ('failed','succeeded','paused'):
@@ -267,7 +316,10 @@ async def lifespan(app):
                 update(i,phase='uncertain')
                 dispatch(i)
             if s.get('task') and s['phase'] in ('queued','running','finishing'):dispatch(i)
-    yield
+    stop=threading.Event()
+    if os.getenv('REMIX_RELAY')=='1':threading.Thread(target=sweep,args=(stop,),daemon=True).start()
+    try:yield
+    finally:stop.set()
 
 app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 slots=threading.BoundedSemaphore(1)
@@ -326,7 +378,9 @@ def forget(mid:str):
 @app.get('/api/jobs')
 def history(page:int=1):
     with lock:
-        items=sorted(jobs(),key=lambda j:-j['updated'])
+        items=sorted(jobs(),key=lambda j:-(j.get('submitted') or j.get('created') or j['updated']))
+        for j in items:
+            if j['phase'] in ('failed','succeeded'):j.setdefault('finished',j['updated'])
         start=max(0,page-1)*12
         return dict(items=items[start:start+12],total=len(items))
 
@@ -370,8 +424,6 @@ def render(i:str,request:Request):
         keyed(request.headers.get('idempotency-key'),'render',i)
         if i in pending:return s
         if s['phase']=='ready':
-            if not s['plan'].get('authorized'):
-                raise HTTPException(409,'请核实素材权利后重新创建任务')
             if request.headers.get('x-confirm')!='generate':raise HTTPException(409,'请确认计费')
             if not os.getenv('ARK_API_KEY'):raise HTTPException(503,'未配置模型密钥')
             if len(pending)>=6:raise HTTPException(429,'队列已满')
@@ -402,6 +454,7 @@ def remove(i:str):
     with lock:
         s=public(i)
         if s['pending'] or s['phase'] not in ('ready','failed','succeeded'):raise HTTPException(409,'请先核对任务状态')
+        if s.get('relay'):raise HTTPException(409,'临时文件清理中，请稍后再试')
         shutil.rmtree(folder(i))
         return dict(deleted=i)
 

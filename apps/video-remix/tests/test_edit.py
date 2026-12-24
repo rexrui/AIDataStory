@@ -40,6 +40,7 @@ class Edit(unittest.TestCase):
        meta=edit.probe(f)
        self.assertFalse(meta['audio'])
        self.assertLess(abs(meta['seconds']-5.208),.042)
+      self.assertTrue(job['created'])
       spec.update(reference='asset://test-video',replacement='asset://test-image')
       res=c.post('/api/jobs',files=dict(source=source),data={'spec':json.dumps(spec)})
       self.assertEqual(res.status_code,201)
@@ -58,9 +59,16 @@ class Edit(unittest.TestCase):
       self.assertEqual(edit.base64.b64decode(payload['content'][2]['image_url']['url'].split(',')[1]),image)
       status=server.public(job['id'])
       self.assertEqual(status['phase'],'failed')
+      self.assertGreaterEqual(status['finished'],status['submitted'])
       self.assertIn('原片',status['detail'])
       self.assertNotIn('private-secret',str(status))
       self.assertNotIn('/clips/',str(status))
+ def test_workbench(self):
+    import server,edit
+    for kind in edit.TARGETS:
+      s=server.Spec(target=kind,brief=' ')
+      self.assertIn(edit.TARGETS[kind],s.brief)
+    self.assertIn('超时',edit.failure({'error':{'code':'InvalidParameter','message':'Timeout occurred while processing video for content[3].'}},'failed'))
  def test_rejected(self):
     import edit,httpx
     for code,hint in [('InputImageSensitiveContent.PrivacyInformation','图片'),('InvalidParameter','参数')]:

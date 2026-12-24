@@ -3,20 +3,13 @@ name: video-remix
 description: 使用火山方舟 Seedance 2.6 Flash 编辑已授权原视频，替换人物、商品或公司画面，保留原片时长和原声。
 ---
 
-# Video Remix 2.3
+# Video Remix 2.4
 
 工作台：https://iceblueai.com/skills/RexHua/video-remix/ 。旧页面跳转，旧 API 前缀只转发，旧分镜参数不再支持。历史记录和素材属于整个实例，仅限同一信任域。不要分享令牌或在聊天、URL、日志中写入密钥。
 
-核实素材使用权和真人授权后再提交。默认上传本地原片和图片，无须预填 ID。确认计费后，方舟通过 30 分钟签名地址读取无声选段，不使用公共桶。原声只在服务端合成。公司仅改画面，不改原口播。
+上传 source 原片和 image 图片，选择 person、product、company。brief 可留空，按类型生成默认说明。仅使用有权编辑和发送的素材，方舟审核仍然适用。原声不发送，模型只处理所选区间，成片请核对口型、商品、字幕和转场。制作时可指定 start、end（秒）保护其他镜头。
 
-工作台创建成功不代表方舟受理。[方舟肖像规则](https://docs.volcengine.com/docs/ark/seedance-portrait-asset-guide?lang=zh)限制含真人脸的普通文件。已有授权素材时，展开「使用方舟素材」：reference 可填写对应选段的视频 asset:// ID 或同账号整片任务号 cgt-（校验原片字节）；replacement 可填写图片 asset:// ID，此时不再上传图片。隐私审核失败时请核对具体素材，按官方流程授权后再新建，勿自动重试。
-
-## 人物替换
-
-1. 选本地视频和参考图，标记人物出现区间。需入库时可先导出无声选段：POST api/selection（multipart：source、start、end，返回 MP4，临时处理，不调用模型）。本地视频用于合成原声和保留其余镜头。
-2. 对照[方舟人物录入流程](https://docs.volcengine.com/docs/ark/upload-real-person-portrait-assets?lang=zh)，原片与替换人物分别核对授权。不要将普通图片标成可信原图。
-3. 人物任务示例：`{"target":"person","reference":"asset://VIDEO","replacement":"asset://PERSON","brief":"替换中间的讲解员，保持动作和字幕","start":0,"end":5.208,"authorized":true}`。示例 ID 须替换。视频 ID 必须精确对应选段，图片 ID 存在时不要再附加图片文件。通过检查不等于方舟审核通过。
-4. 经确认生成后检查面部连续性、手势、口型、字幕、转场和原声。未经核验不要把预览当作成片。
+任务包含 created、submitted、finished（Unix 秒，未发生时为空或缺省），task 是方舟任务号。网页自动跟踪，重新连接恢复上次任务。旧 API 字段仅为兼容保留。
 
 ## 调用
 
@@ -28,10 +21,10 @@ auth() { sed 's/^REMIX_TOKEN=/Authorization: Bearer /' ./remix.env; }
 auth | curl -fsS -H @- "$base/api/jobs" -H "Idempotency-Key: create-001" \
   -F 'source=@sample.mp4' \
   -F 'image=@portrait.png' \
-  -F 'spec={"target":"person","brief":"仅替换主持人，保留动作","authorized":true}'
+  -F 'spec={"target":"person","brief":"仅替换主持人，保留动作"}'
 ```
 
-source：MP4/MOV ≤200 MiB。可设 start、end（秒），默认整段，编辑区间 4–30 秒。target 为 person、product、company。可用 image 文件代替 replacement，JPEG/PNG/WebP ≤12 MiB。人物图保留原始字节，兼容旧字段 trusted，该字段不授予任何权限。普通无人物商品图可选 optimize:true。上传超时 180 秒。
+source：MP4/MOV ≤200 MiB。可设 start、end（秒），默认整段，编辑区间 4–30 秒。target 为 person、product、company。image 为，JPEG/PNG/WebP ≤12 MiB。人物图保留原始字节，兼容旧字段 trusted，该字段不授予任何权限。普通无人物商品图可选 optimize:true。上传超时 180 秒。
 
 **先向用户展示计划、素材与费用风险，得到本次付费确认后才调用 render。禁止自动重投。**
 
@@ -48,3 +41,5 @@ auth | curl -fsS -H @- "$base/api/jobs/$id/result.mp4" -o result.mp4
 ## 部署
 
 Python 3.12，安装 requirements.txt 及含 libx264 的 FFmpeg、ffprobe。设置 REMIX_PUBLIC_BASE（工作台 HTTPS 根地址，必须允许方舟从公网读取 clips/ 路径，禁用访问日志和缓存）、REMIX_TOKEN（独立随机值 ≥24 字符）、ARK_API_KEY、REMIX_ROOT（私有持久目录），单进程 python -B scripts/server.py，监听回环 PORT 默认 8765。gateway.inc 仅适用于已核实归属的实例，要求现有鉴权映射。先备份数据库、任务、网关及版本；回退时恢复原服务和网关，保留已绑定账号 Code 和任务，切勿重放请求。
+
+线上设置 REMIX_RELAY=1，使用 remix-relay.service 独立读取仅含 ADS_TOS_* 的环境文件。临时无声选段使用私有对象和 30 分钟签名链接，核验匿名拒绝及签名分段读取；终态清理，逾期补清理。未启用时沿用站内临时链接。

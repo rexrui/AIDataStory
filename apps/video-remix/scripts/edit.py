@@ -108,9 +108,12 @@ def failure(body,status):
     code=err.get('code') if isinstance(err,dict) else None
     if not isinstance(code,str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,90}',code):code=''
     key=code.lower()
-    if 'privacy' in key or 'portrait' in key or 'realperson' in key:
+    message=str(err.get('message','')).lower() if isinstance(err,dict) else ''
+    if 'timeout' in message and 'video' in message:
+        hint='方舟读取视频超时，请检查视频链接的可访问性和文件大小。'
+    elif 'privacy' in key or 'portrait' in key or 'realperson' in key:
         subject='原片' if 'video' in key else '参考图片' if 'image' in key else '输入素材'
-        hint=subject+'未通过隐私审核。如含真人，请在「使用方舟素材」中选择对应的已授权素材。'
+        hint=subject+'未通过隐私审核。请更换符合方舟要求的素材。'
     elif 'sensitive' in key:
         hint='未通过内容审核，请检查素材与编辑说明。'
     elif status in (401,403):
