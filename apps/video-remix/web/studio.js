@@ -196,7 +196,7 @@ $('edit').onsubmit=safe(async()=>{
     show('已读取任务，重复内容会返回已有记录。')
     display(result)
     page=1
-    await historyList()
+    historyList().catch(()=>{$('sync').textContent='历史暂未刷新，稍后自动重试'})
   }catch(e){
     if(active)throw e
     $('progress').hidden=true

@@ -37,9 +37,14 @@ try {
     assert.equal(await page.locator('#brief').inputValue(),'')
     await page.fill('#end','5.208')
     assert.equal(await page.locator('#reference,#replacement,#authorized,#materials').count(),0)
+    let release
+    const gate=new Promise(resolve=>{release=resolve})
+    await page.route('**/api/jobs?page=*',async route=>{await gate;await route.continue()},{times:1})
     await page.click('.full')
-    await page.waitForSelector('#fields:enabled')
     await page.waitForSelector('#render:visible')
+    const unlocked=await page.isEnabled('#source')
+    release()
+    assert.ok(unlocked,'visible confirmation must work while history is loading')
     assert.equal(posts,1)
     assert.match(await page.textContent('#phase'),/等待确认/)
     await page.click('#render') // default dialog dismissal must not incur a charge
