@@ -22,7 +22,7 @@ async function setup(t,options={}){
   };
  }
  async function account(nickname){
-  const reg=await form('/register',{nickname,email:nickname+'@example.test',password:'test-only'});
+  const reg=await form('/register',{user_code:'Test_'+nickname,nickname,email:nickname+'@example.test',password:'test-only'});
   assert.equal(reg.statusCode,303);
   const cookie=reg.headers['set-cookie'].split(';')[0];
   const settings=()=>app.inject({url:'/settings/tokens',headers:{cookie}});

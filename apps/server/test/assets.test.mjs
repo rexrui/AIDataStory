@@ -25,7 +25,7 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   app=createApp(db,{origin,attachmentDir:join(dir,'uploads')});
   const get=(url,cookie)=>app.inject({url,headers:cookie?{cookie}:{}});
   const post=(url,form,cookie)=>app.inject({url,method:'POST',headers:{origin,'content-type':'application/x-www-form-urlencoded',...(cookie?{cookie}:{})},payload:new URLSearchParams(form).toString()});
-  async function account(email){const r=await post('/register',{email,password:'a',nickname:'测试'});assert.equal(r.statusCode,303);return r.headers['set-cookie'].split(';')[0];}
+  async function account(email){const r=await post('/register',{user_code:'Test_'+email.split('@')[0],email,password:'a',nickname:'测试'});assert.equal(r.statusCode,303);return r.headers['set-cookie'].split(';')[0];}
   const token=html=>html.match(/name="csrf" value="([^"]+)"/)[1];
   const version=html=>html.match(/name="version" value="([^"]+)"/)[1];
   const owner=await account('owner@example.test'), stranger=await account('stranger@example.test');

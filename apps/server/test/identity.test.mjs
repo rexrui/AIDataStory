@@ -45,7 +45,7 @@ test('real account lifecycle, persisted settings, and server-side permission bou
   const readCookie=r=>r.headers.get('set-cookie').split(';')[0];
   const csrf=async(cookie)=>(await (await app.call('/settings',{cookie})).text()).match(/name="csrf" value="([^"]+)"/)[1];
   const login={email:'test@example.com',password:'a'};
-  const reg={...login, nickname:'星图测试',role:'admin'};
+  const reg={...login,user_code:'StarTest', nickname:'星图测试',role:'admin'};
   assert.equal((await app.call('/discover')).status,200);
   const discover=await (await app.call('/discover')).text();
   assert.match(discover,/<a[^>]+href="\/login"[^>]*>登录 \/ 注册<\/a>/);
@@ -67,7 +67,7 @@ test('real account lifecycle, persisted settings, and server-side permission bou
   assert.match(created.headers.get('set-cookie'),/HttpOnly; SameSite=Lax/);
   assert.match(created.headers.get('set-cookie'),/; Secure/);
   const cookie=readCookie(created);
-  assert.equal((await app.call('/register',{form:{...reg,email:login.email.toUpperCase()}})).status,409);
+  assert.equal((await app.call('/register',{form:{...reg,user_code:'Duplicate',email:login.email.toUpperCase()}})).status,409);
   assert.equal((await app.call('/admin/topics',{cookie})).status,403);
   assert.doesNotMatch(await (await app.call('/settings',{cookie})).text(),/href="\/admin\/topics"/);
   const record=(await db.query('SELECT role,password_hash FROM users WHERE email=$1',[login.email])).rows[0];
@@ -87,7 +87,7 @@ test('real account lifecycle, persisted settings, and server-side permission bou
   assert.notEqual(current,cookie);
   const settings=await (await app.call('/settings',{cookie:current})).text();
   const long={email:'long@example.com',password:'長'.repeat(200)};
-  assert.equal((await app.call('/register',{form:{...long,nickname:'长密码测试'}})).status,303);
+  assert.equal((await app.call('/register',{form:{...long,user_code:'LongPass',nickname:'长密码测试'}})).status,303);
   assert.equal((await app.call('/login',{form:long})).status,303);
   assert.match(settings,/value="knowledge" checked/);
   assert.match(settings,/&lt;script&gt;星图&lt;\/script&gt;/);

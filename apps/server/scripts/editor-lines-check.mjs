@@ -11,7 +11,7 @@ try{
  const page=await browser.newPage();
  page.setDefaultTimeout(4500);
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
- const reg=await page.request.post(host+'/register',{headers:{origin},form:{nickname:'TryEdit',email:'editor@example.test',password:'test'},maxRedirects:0});
+ const reg=await page.request.post(host+'/register',{headers:{origin},form:{user_code:'Test_editor-lines',nickname:'TryEdit',email:'editor@example.test',password:'test'},maxRedirects:0});
  assert.equal(reg.status(),303);
  await page.goto(host+'/workspace/new?type=prompt');
  const body=page.locator('#document-editor'),style=page.getByLabel('段落样式',{exact:true});

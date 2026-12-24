@@ -74,6 +74,7 @@ async function round3(){
  assert.ok(['localhost','127.0.0.1'].includes(target.hostname)&&target.port==='60940','Round 3 writes only to the disposable 60940 test service');
  const {p,done}=await page(320,568);
  await p.goto(base+'/register');
+  await p.locator('[name=user_code]').fill('Test_'+Date.now());
  await p.getByLabel('昵称').fill('界面验收');
  await p.getByLabel('邮箱').fill('ui-polish-'+Date.now()+'@example.test');
  await p.getByLabel('密码',{exact:true}).fill('a');

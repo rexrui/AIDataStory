@@ -15,7 +15,7 @@ try{
  const url=await app.listen({host:'127.0.0.1',port:0});
  async function register(nickname,email){
   const reg=await app.inject({method:'POST',url:'/register',headers:{origin,'content-type':'application/x-www-form-urlencoded'},
-   payload:new URLSearchParams({nickname,email,password:randomUUID()}).toString()});
+   payload:new URLSearchParams({user_code:'Test_'+email.split('@')[0],nickname,email,password:randomUUID()}).toString()});
   assert.equal(reg.statusCode,303);
   return {name:reg.cookies[0].name,value:reg.cookies[0].value,url};
  }

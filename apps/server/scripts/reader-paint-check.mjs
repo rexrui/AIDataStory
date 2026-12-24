@@ -12,7 +12,7 @@ const host=await app.listen({host:'127.0.0.1',port:0});
 const browser=await chromium.launch({executablePath:process.env.ADS_CHROME});
 try{
  const context=await browser.newContext();
- const response=await context.request.post(host+'/register',{headers:{origin},form:{nickname:'文档测试',email:'paint@example.test',password:'test'},maxRedirects:0});
+ const response=await context.request.post(host+'/register',{headers:{origin},form:{user_code:'Test_reader-paint',nickname:'文档测试',email:'paint@example.test',password:'test'},maxRedirects:0});
  assert.equal(response.status(),303);
  const owner=(await db.query("SELECT id FROM users WHERE email='paint@example.test'")).rows[0].id;
  const body='## 操作步骤\n\n- **检查输入**\n- 输出结果\n\n|项目|状态|\n|---|---|\n|示例|通过|';

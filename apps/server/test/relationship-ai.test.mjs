@@ -42,7 +42,7 @@ async function fixture(t,configured=true){
  t.after(async()=>{await app.close();await db.close();});
  async function account(nickname){
   const result=await app.inject({url:'/register',method:'POST',headers:{origin,'content-type':'application/x-www-form-urlencoded'},
-   payload:new URLSearchParams({email:nickname+'@example.test',password:randomUUID(),nickname}).toString()});
+   payload:new URLSearchParams({user_code:'Test_'+nickname,email:nickname+'@example.test',password:randomUUID(),nickname}).toString()});
   const cookie=result.headers['set-cookie'].split(';')[0];
   const get=url=>app.inject({url,headers:{cookie}});
   const csrf=(await get('/workspace/new')).body.match(/name="csrf" value="([^"]+)"/)[1];

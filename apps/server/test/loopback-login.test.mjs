@@ -10,7 +10,7 @@ test('local login accepts exact loopback aliases, not other ports or origins',as
  const app=createApp(db,{origin:'http://127.0.0.1:60937'});
  try{
   const post=(url,origin,payload)=>app.inject({method:'POST',url,headers:{origin,'content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams(payload).toString()});
-  const credentials={email:'loopback@example.test',password:'x',nickname:'Loopback'};
+  const credentials={user_code:'Loopback',email:'loopback@example.test',password:'x',nickname:'Loopback'};
   assert.equal((await post('/register','http://localhost:60937',credentials)).statusCode,303);
   assert.equal((await post('/login','http://localhost:60937',credentials)).statusCode,303);
   assert.equal((await post('/login','http://127.0.0.1:60937',credentials)).statusCode,303);
@@ -23,7 +23,7 @@ test('production primary and www origins allow real login while unrelated origin
  const app=createApp(db,{origin:'https://192.0.2.10',additionalOrigins:['https://iceblueai.com','https://www.iceblueai.com']});
  try{
   const request=(path,origin,payload)=>app.inject({method:'POST',url:path,headers:{origin,'content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams(payload).toString()});
-  const user={email:'public-origin@example.test',password:'x',nickname:'PublicOrigin'};
+  const user={user_code:'PublicOrigin',email:'public-origin@example.test',password:'x',nickname:'PublicOrigin'};
   assert.equal((await request('/register','https://iceblueai.com',user)).statusCode,303);
   for(const origin of ['https://iceblueai.com','https://www.iceblueai.com'])
    assert.equal((await request('/login',origin,user)).statusCode,303);

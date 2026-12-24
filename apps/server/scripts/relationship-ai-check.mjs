@@ -47,6 +47,7 @@ try{
   }
  };
  await page.goto(origin+'/register');
+  await page.locator('[name=user_code]').fill('Test_'+Date.now());
  await field('昵称').fill('演示作者');
  await field('邮箱').fill(randomUUID()+'@example.test');
  await field('密码').fill(randomUUID());
