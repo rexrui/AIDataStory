@@ -210,7 +210,7 @@ def worker(i):
         s=read(folder(i)/'status.json')
         phase='paused' if s.get('task') else 'failed'
         detail=str(exc) if isinstance(exc,(edit.Invalid,edit.Rejected)) else '连接或处理失败，请核对任务'
-        if s['phase'] in ('submitting','uncertain') and not isinstance(exc,edit.Rejected):
+        if s['phase']=='uncertain' or (s['phase']=='submitting' and not isinstance(exc,edit.Rejected)):
             phase='uncertain'
             detail='提交状态待核对，已阻止重投'
             if s['phase']=='submitting':
@@ -331,6 +331,8 @@ def status(i:str):
 @app.get('/api/jobs/{i}/{name}')
 def result(i:str,name:str):
     d=folder(i)
+    if name=='result.mp4' and read(d/'status.json')['phase']!='succeeded':
+        raise HTTPException(409,'尚未完成校验')
     if name not in ('result.mp4','before.jpg','after.jpg','qc.json','plan.json','captions.srt') or not (d/name).is_file():raise HTTPException(404,'文件未就绪')
     return FileResponse(d/name,filename=name)
 

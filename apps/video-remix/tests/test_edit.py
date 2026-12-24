@@ -59,6 +59,9 @@ class Edit(unittest.TestCase):
       server.worker(i)
       submit.assert_not_called()
       self.assertEqual(server.public(i)['phase'],'uncertain')
+     with patch.object(server.edit,'lookup',side_effect=server.edit.Rejected('401')):
+      server.worker(i)
+      self.assertEqual(server.public(i)['phase'],'uncertain')
      expired=c.post('/api/materials',json=dict(asset='asset://abcd',kind='video',label='过期',expires=1)).json()
      self.assertEqual(create().status_code,422)
      self.assertEqual(c.delete('/api/materials/'+expired['id']).status_code,200)
@@ -69,9 +72,16 @@ class Edit(unittest.TestCase):
     d.mkdir()
     (d/'source.mp4').symlink_to(Path(sample).resolve())
     edit.ff('-i',sample,'-t','5','-an','-c:v','libx264','-vf','hue=s=0',d/'raw.mp4')
-    info=edit.finish(d,dict(start=0,end=5))
+    info=edit.finish(d,dict(start=0.5,end=5.5))
     self.assertTrue(info['audio'])
     self.assertEqual(edit.audio(sample),edit.audio(d/'result.mp4'))
+    for at in ('0.2','6.0'):
+     if float(at)>=info['seconds']:continue
+     def frame(path):
+      return edit.ff('-ss',at,'-i',path,'-frames:v','1','-vf','scale=64:64','-pix_fmt','rgb24','-f','rawvideo','-')
+     before,after=frame(sample),frame(d/'result.mp4')
+     self.assertEqual(len(after),12288)
+     self.assertLess(sum(abs(a-b) for a,b in zip(before,after))/len(after),5)
     silent=d/'silent'
     silent.mkdir()
     for name in ['source','raw']:(silent/(name+'.mp4')).symlink_to(d/'raw.mp4')

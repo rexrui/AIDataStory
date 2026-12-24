@@ -119,6 +119,7 @@ $('edit').onsubmit=safe(async()=>{
 })
 function display(j){
   if(active!==j.id)return
+  $('render').dataset.job=j.id
   clearTimeout(timer)
   $('job').hidden=false
   $('phase').textContent=(j.legacy?'旧版 · ':'')+(phase[j.phase]||j.phase)
@@ -136,9 +137,10 @@ function display(j){
 }
 async function openJob(id){display(await api('jobs/'+id))}
 $('render').onclick=safe(async()=>{
-  const id=active
+  const id=$('render').dataset.job
+  if(!id||active!==id||busy||$('render').hidden)return
   const paid=$('render').textContent.includes('计费')
-  if(paid&&!confirm('将向方舟提交一次收费编辑。请确认原片授权及替换要求；原有口播不会更改。'))return
+  if(paid&&!confirm('将向方舟提交一次收费编辑。原有口播不会更改。\n任务 '+id+'\n'+$('detail').textContent))return
   $('render').disabled=true
   try{
     display(await api('jobs/'+id+'/render','POST',undefined,{'Idempotency-Key':id,...(paid?{'X-Confirm':'generate'}:{})}))
@@ -183,6 +185,9 @@ async function historyList(){
     const label=[j.version===2?'':'旧版',new Date(j.updated*1000).toLocaleString(),phase[j.phase]||j.phase,j.id].join(' · ')
     row('history',label,{查看:async()=>{
       if(busy)return
+      clearTimeout(timer)
+      $('job').hidden=true
+      $('render').hidden=$('play').hidden=$('download').hidden=true
       active=j.id
       await openJob(active)
       $('job').scrollIntoView({block:'center'})
