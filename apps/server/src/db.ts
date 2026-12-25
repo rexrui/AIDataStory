@@ -10,7 +10,7 @@ export interface Db {
 
 // 009-knowledge.sql is the retired pre-asset knowledge tree and stays intentionally
 // unregistered; never auto-scan the migrations directory (IB-02 / QA05 audit Q1).
-export const migrationFiles=['001-identity.sql','002-assets.sql','003-discovery.sql','004-community.sql','005-machine.sql','006-account-safety.sql','007-editor-tags.sql','008-documents.sql','010-asset-knowledge.sql','011-relationship-ai.sql','012-cli.sql','013-duplicates.sql','014-user-code.sql','015-owner-tags.sql'] as const;
+export const migrationFiles=['001-identity.sql','002-assets.sql','003-discovery.sql','004-community.sql','005-machine.sql','006-account-safety.sql','007-editor-tags.sql','008-documents.sql','010-asset-knowledge.sql','011-relationship-ai.sql','012-cli.sql','013-duplicates.sql','014-user-code.sql','015-owner-tags.sql','016-platform-tags.sql'] as const;
 // The 8d32168 baseline already applied 001-008 and 010-014 (idempotent replay on
 // every old boot). When that full baseline is detected we stamp these as applied
 // once instead of replaying them — in particular 007's global backfill/trigger.
@@ -25,7 +25,7 @@ async function assertReady(db:Db):Promise<TagHealth>{
   const health=await verifyTagSchema(db);
   if(!health.ok){
     process.stderr.write(formatTagHealth(health)+'\n');
-    throw new Error('Tag schema self-check failed; refusing to start. Apply migration 015-owner-tags.sql and reconcile bindings.');
+    throw new Error('Tag schema self-check failed; refusing to start. Apply migrations 015/016 and reconcile bindings.');
   }
   return health;
 }

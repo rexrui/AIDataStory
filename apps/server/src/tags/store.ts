@@ -1,14 +1,16 @@
 import type { Db } from '../db.js';
 import { uuid as uuidPattern } from '../assets/model.js';
 
-// IB-01/04 tag visibility rules. Names are never merged across owners: a tag is
-// a stable id owned by one user, and "public" is a live state derived only from
-// currently visible published revisions.
+// IB-21 · 016 全平台统一标签：词库无个人归属，规范名全局唯一。
+// 未绑定词、仅草稿/私有稿使用的词以及撤回最后公开引用的词都保留在共享词库中；
+// 资产本身仍逐项鉴权，词库接口不返回创建者、私有引用或全库使用量。
+// 015 的按账号旧 ID 通过 tag_id_aliases 继续可解析，历史原文保存在 content 与 original。
 
 export type TagStatus = 'active' | 'disabled' | 'isolated';
-export type Candidate = { id: string; name: string; scope: 'mine' | 'public' };
+// scope 仅为兼容旧 CLI/网页保留的静态标记；统一词库中的可用词一律返回 'public'。
+export type Candidate = { id: string; name: string; scope: 'public' };
 export type TagSelection = { name?: string; id?: string };
-export type PlannedTag = { tagId: string; ownerId: string; original: string; position: number };
+export type PlannedTag = { tagId: string; selectedId?: string; ownerId: string; original: string; position: number };
 
 export class TagPolicyError extends Error {
   code: 'TAG_INVALID' | 'TAG_DISABLED' | 'TAG_AMBIGUOUS';
@@ -20,12 +22,12 @@ export class TagPolicyError extends Error {
   }
 }
 
-export const canonicalTag = (value: string) => value.trim().replace(/\s+/gu, ' ').toLowerCase();
+// Match migration 016: collapse whitespace runs first, then trim, then lowercase.
+export const canonicalTag = (value: string) => value.replace(/\s+/gu, ' ').trim().toLowerCase();
 export const displayTag = (value: unknown) => String(value ?? '').trim().replace(/\s+/gu, ' ');
 const validLabel = (value: string) => !!value && value.length <= 40 && !/[,，、\p{Cc}]/u.test(value);
 
-// Visible public reference: the binding sits on the revision that is currently
-// the published revision of a live (not deleted/hidden, author not disabled) asset.
+// 当前可见公开引用判定（仅用于管理页公开计数等服务端聚合，不用于候选归属）。
 export const sharedPredicate = (alias: string) => `EXISTS (
   SELECT 1 FROM asset_revision_tags art
   JOIN assets a ON a.id = art.asset_id
@@ -36,12 +38,20 @@ export const sharedPredicate = (alias: string) => `EXISTS (
 )`;
 
 type TagRow = {
-  id: string; owner_id: string | null; origin: 'owner' | 'legacy';
+  id: string; origin: 'owner' | 'legacy' | 'platform';
   canonical: string; display_name: string; status: TagStatus;
 };
 
-export async function isShared(db: Db, tagId: string): Promise<boolean> {
-  return Boolean((await db.query<{ ok: boolean }>(`SELECT ${sharedPredicate('t')} AS ok FROM tags t WHERE t.id=$1`, [tagId])).rows[0]?.ok);
+// 旧客户端传入 015 按账号 ID 时，经别名表解析到归并后的主 ID。
+async function resolveTagId(db: Db, id: string): Promise<{ tag: TagRow; aliased: boolean } | undefined> {
+  const direct = (await db.query<TagRow>(
+    'SELECT id,origin,canonical,display_name,status FROM tags WHERE id=$1 FOR UPDATE', [id])).rows[0];
+  if (direct) return { tag: direct, aliased: false };
+  const aliased = (await db.query<TagRow>(
+    `SELECT t.id,t.origin,t.canonical,t.display_name,t.status
+     FROM tag_id_aliases a JOIN tags t ON t.id=a.tag_id
+     WHERE a.old_id=$1 FOR UPDATE OF t`, [id])).rows[0];
+  return aliased ? { tag: aliased, aliased: true } : undefined;
 }
 
 // Accepts the machine JSON form: ["名称", {"id":"uuid"}] and the legacy string form.
@@ -72,14 +82,8 @@ export function selectionsFromText(text: string): TagSelection[] {
   return text.split(/[,，、]/u).map(displayTag).filter(Boolean).map(name => ({ name }));
 }
 
-async function tagById(db: Db, id: string): Promise<TagRow | undefined> {
-  // FOR UPDATE serializes concurrent admin disable with new bindings on PostgreSQL.
-  return (await db.query<TagRow>('SELECT id,owner_id,origin,canonical,display_name,status FROM tags WHERE id=$1 FOR UPDATE', [id])).rows[0];
-}
-
-// Resolve author selections to stable tag ids inside the write transaction.
-// New owner words are inserted here so revision, words and bindings commit (or
-// roll back) together. An invalid/stale id never falls back to name creation.
+// 事务内把作者选择解析为平台稳定标签 ID。保留原调用签名（owner 仅用于绑定上的资产作者）。
+// 未知/失效 ID 一律拒写，不按名称补建；名称未命中时在唯一约束下创建平台词。
 export async function planTags(
   db: Db,
   owner: string,
@@ -87,84 +91,75 @@ export async function planTags(
   priorRevisionId: string | null = null,
 ): Promise<{ labels: string[]; bindings: PlannedTag[] }> {
   const prior = priorRevisionId
-    ? (await db.query<{ tag_id: string; owner_id: string; original: string; position: number }>('SELECT tag_id, owner_id, original, position FROM asset_revision_tags WHERE revision_id=$1 ORDER BY position', [priorRevisionId])).rows
+    ? (await db.query<{ tag_id: string; selected_id: string; original: string; position: number }>(
+      'SELECT tag_id, selected_id, original, position FROM asset_revision_tags WHERE revision_id=$1 ORDER BY position', [priorRevisionId])).rows
     : [];
   const labels: string[] = [];
   const bindings: PlannedTag[] = [];
   const seenNames = new Set<string>();
   const seenIds = new Set<string>();
   let position = 0;
-  // Note: an empty selection list means the caller explicitly cleared tags; callers
-  // that do not modify tags pass the previous content's names so ids carry by match.
+  // 空选择数组表示调用方显式清空标签；不改标签的写路径会传入原 content 中的名称以保留 ID。
 
-  const carry = (tag: TagRow, original: string): void => {
+  const carry = (tag: TagRow, original: string, selectedId?: string): void => {
     if (seenIds.has(tag.id)) return;
     seenIds.add(tag.id);
     labels.push(original);
-    bindings.push({ tagId: tag.id, ownerId: owner, original, position });
+    bindings.push({ tagId: tag.id, selectedId: selectedId ?? tag.id, ownerId: owner, original, position });
     position += 1;
   };
 
   for (const selection of selections) {
     if (selection.id) {
       if (!uuidPattern.test(selection.id)) throw new TagPolicyError('TAG_INVALID', '标签 ID 格式不正确；不会按名称自动新建或改绑。');
-      const tag = await tagById(db, selection.id);
-      if (!tag || tag.status === 'isolated') {
+      const resolved = await resolveTagId(db, selection.id);
+      if (!resolved || resolved.tag.status === 'isolated') {
         throw new TagPolicyError('TAG_INVALID', '所选标签已失效，请刷新候选后重试；不会按名称自动新建或改绑。');
       }
-      const carried = prior.some(p => p.tag_id === tag.id);
-      if (!carried) {
-        if (tag.status === 'disabled') throw new TagPolicyError('TAG_DISABLED', '该公共标签已停用，不能新增关联；已有引用保留，可移除后重试。');
-        if (tag.owner_id !== owner && !(await isShared(db, tag.id))) {
-          throw new TagPolicyError('TAG_INVALID', '该标签当前没有可见公开引用，不能用于新增关联。');
-        }
+      const { tag } = resolved;
+      // 旧修订上已保留的选择允许随新版本继续，即使该词后来被停用。
+      const carried = prior.some(p => p.tag_id === tag.id || p.selected_id === selection.id);
+      if (!carried && tag.status === 'disabled') {
+        throw new TagPolicyError('TAG_DISABLED', '该平台标签已停用，不能新增关联；已有引用保留，可移除后重试。');
       }
-      carry(tag, carried ? (prior.find(p => p.tag_id === tag.id)?.original ?? tag.display_name) : tag.display_name);
+      const previous = prior.find(p => p.selected_id === selection.id || p.tag_id === tag.id);
+      carry(tag, previous?.original ?? tag.display_name, selection.id);
       continue;
     }
 
     const name = displayTag(selection.name ?? '');
     if (!validLabel(name)) throw new TagPolicyError('TAG_INVALID', '每个标签最多 40 个字符，且不能包含逗号、顿号或控制字符。');
     const key = canonicalTag(name);
-    const existing = prior.find(p => !seenIds.has(p.tag_id) && canonicalTag(p.original) === key);
-    if (existing) {
-      const tag = await tagById(db,existing.tag_id);
-      if (!tag) throw new TagPolicyError('TAG_INVALID','原标签已失效。');
-      carry(tag,existing.original);
-      seenNames.add(key);
-      continue;
-    }
     if (seenNames.has(key)) continue;
     seenNames.add(key);
 
-    const own = (await db.query<TagRow>('SELECT id,owner_id,origin,canonical,display_name,status FROM tags WHERE owner_id=$1 AND canonical=$2 FOR UPDATE', [owner, key])).rows[0];
-    if (own?.status === 'disabled') {
-      throw new TagPolicyError('TAG_DISABLED', '你的同名标签已随公共治理停用，不能新增关联；请刷新候选或改用其他标签。');
+    // 未改动的位置优先沿用旧绑定及其原始拼写/选择 ID。
+    const previous = prior.find(p => canonicalTag(p.original) === key && !seenIds.has(p.tag_id));
+    if (previous) {
+      const tag = (await db.query<TagRow>(
+        'SELECT id,origin,canonical,display_name,status FROM tags WHERE id=$1 FOR UPDATE', [previous.tag_id])).rows[0];
+      if (tag) { carry(tag, previous.original, previous.selected_id); continue; }
     }
-    const publicMatches = (await db.query<TagRow>(
-      `SELECT t.id,t.owner_id,t.origin,t.canonical,t.display_name,t.status FROM tags t
-       WHERE t.owner_id IS NOT NULL AND t.owner_id<>$1 AND lower(t.display_name)=$2 AND t.status='active' AND ${sharedPredicate('t')}
-       FOR UPDATE OF t`,
-      [owner, key],
-    )).rows;
-    const matches: TagRow[] = [...(own && own.status === 'active' ? [own] : []), ...publicMatches];
-    if (matches.length > 1) {
-      throw new TagPolicyError('TAG_AMBIGUOUS', '存在多个同名标签，请按 ID 明确选择「我的」或「公共」标签后重试。',
-        matches.map(t => ({ id: t.id, name: t.display_name, scope: t.owner_id === owner ? 'mine' : 'public' })));
+
+    // 全局规范名唯一索引是 partial（不含 isolated）；名称解析同样排除隔离词，
+    // 允许隔离词与正常词同名共存。
+    const existing = (await db.query<TagRow>(
+      `SELECT id,origin,canonical,display_name,status FROM tags
+       WHERE canonical=$1 AND status<>'isolated' ORDER BY id LIMIT 1 FOR UPDATE`, [key])).rows[0];
+    if (existing) {
+      if (existing.status === 'disabled') throw new TagPolicyError('TAG_DISABLED', '该平台标签已停用，不能新增关联；请刷新候选或改用其他标签。');
+      carry(existing, name);
+      continue;
     }
-    if (matches.length === 1) { carry(matches[0], name); continue; }
 
-    const legacyDisabled = (await db.query<{ ok: number }>(
-      `SELECT 1 AS ok FROM tags WHERE owner_id IS NULL AND canonical=$1 AND status='disabled'`, [key])).rows[0];
-    if (legacyDisabled) throw new TagPolicyError('TAG_DISABLED', '该名称对应已停用的历史公共标签，不能新增关联。');
-
+    // 并发同名创建由 partial 唯一索引 tags_canonical_uniq 兜底；冲突目标必须带相同谓词。
     const created = (await db.query<TagRow>(
-      `INSERT INTO tags (id,owner_id,origin,canonical,display_name,status)
-       VALUES (gen_random_uuid(),$1,'owner',$2,$3,'active')
-       ON CONFLICT (owner_id,canonical) DO UPDATE SET canonical=EXCLUDED.canonical
-       RETURNING id,owner_id,origin,canonical,display_name,status`,
-      [owner, key, name],
-    )).rows[0];
+      `INSERT INTO tags (id,origin,canonical,display_name,status)
+       VALUES (gen_random_uuid(),'platform',$1,$2,'active')
+       ON CONFLICT (canonical) WHERE status<>'isolated'
+       DO UPDATE SET canonical=EXCLUDED.canonical
+       RETURNING id,origin,canonical,display_name,status`,
+      [key, name])).rows[0];
     if (created.status !== 'active') throw new TagPolicyError('TAG_DISABLED', '标签已停用。');
     carry(created, name);
   }
@@ -172,67 +167,92 @@ export async function planTags(
   return { labels, bindings };
 }
 
-// Candidate library for the signed-in editor / manage token. The owner always
-// sees all of their own active words (including explicit unbound words and
-// draft/private-only words); other owners see only currently shared active words.
-export async function listCandidates(db: Db, owner: string): Promise<Candidate[]> {
-  const rows = (await db.query<{ id: string; name: string; mine: boolean }>(
-    `SELECT t.id, t.display_name AS name, (t.owner_id=$1) AS mine
-     FROM tags t
-     WHERE t.status='active' AND (
-       t.owner_id=$1
-       OR (t.owner_id IS NOT NULL AND ${sharedPredicate('t')})
-     )
-     ORDER BY (t.owner_id=$1) DESC, lower(t.display_name), t.id`,
-    [owner],
+// 全平台候选词库：所有启用的统一词（含未绑定、草稿/私稿词），不返回归属与用量。
+// owner 参数仅为保持调用签名；旧客户端兼容地收到 scope:"public"。
+export async function listCandidates(db: Db, _owner?: string): Promise<Candidate[]> {
+  const rows = (await db.query<{ id: string; name: string }>(
+    `SELECT id, display_name AS name FROM tags
+     WHERE status='active'
+     ORDER BY lower(display_name), id`,
   )).rows;
-  return rows.map(r => ({ id: r.id, name: r.name, scope: r.mine ? 'mine' as const : 'public' as const }));
+  return rows.map(r => ({ id: r.id, name: r.name, scope: 'public' as const }));
+}
+
+// 网页后台显式建词：平台共用、幂等；停用规范名返回冲突。
+export async function createSharedWord(db: Db, name: string): Promise<{ id: string; name: string; created: boolean } | { disabled: boolean }> {
+  const clean = displayTag(name);
+  if (!validLabel(clean)) throw new TagPolicyError('TAG_INVALID', '标签须为 1–40 个字符，且不含逗号、顿号或控制字符。');
+  const key = canonicalTag(clean);
+  const existing = (await db.query<{ id: string; name: string; status: TagStatus }>(
+    `SELECT id, display_name AS name, status FROM tags
+     WHERE canonical=$1 AND status<>'isolated' ORDER BY id LIMIT 1`, [key])).rows[0];
+  if (existing) {
+    if (existing.status === 'disabled') return { disabled: true };
+    return { id: existing.id, name: existing.name, created: false };
+  }
+  const row = (await db.query<{ id: string; display_name: string }>(
+    `INSERT INTO tags (id,origin,canonical,display_name,status)
+     VALUES (gen_random_uuid(),'platform',$1,$2,'active')
+     ON CONFLICT (canonical) WHERE status<>'isolated'
+     DO UPDATE SET canonical=EXCLUDED.canonical
+     RETURNING id, display_name`, [key, clean])).rows[0];
+  return { id: row.id, name: row.display_name, created: true };
 }
 
 export type AdminTagRow = {
   id: string; display_name: string; canonical: string; status: TagStatus;
-  origin: 'owner' | 'legacy'; owner_id: string | null; owner_name: string | null;
-  shared: boolean; bound_refs: number;
+  origin: 'owner' | 'legacy' | 'platform'; public_refs: number; governable: boolean;
 };
 
+// 管理后台只给公开引用计数（当前可见公开修订），不返回创建者或私有/历史用量。
 export async function listAdminRows(db: Db): Promise<AdminTagRow[]> {
   return (await db.query<AdminTagRow>(
-    `SELECT t.id,t.display_name,t.canonical,t.status,t.origin,t.owner_id,u.nickname AS owner_name,
-            ${sharedPredicate('t')} AS shared,
+    `SELECT t.id,t.display_name,t.canonical,t.status,t.origin,
             (SELECT count(*)::int FROM asset_revision_tags art
              JOIN assets a ON a.id=art.asset_id JOIN users u ON u.id=a.owner_id
              WHERE art.tag_id=t.id AND a.published_revision_id=art.revision_id
-               AND a.deleted_at IS NULL AND a.hidden_at IS NULL AND u.disabled_at IS NULL) AS bound_refs
-     FROM tags t LEFT JOIN users u ON u.id=t.owner_id
-     WHERE t.status<>'isolated' AND ${sharedPredicate('t')}
-     ORDER BY shared DESC, t.status, lower(t.display_name), t.id`,
+               AND a.deleted_at IS NULL AND a.hidden_at IS NULL AND u.disabled_at IS NULL) AS public_refs,
+            (t.status <> 'isolated') AS governable
+     FROM tags t
+     ORDER BY (t.status='isolated'), lower(t.display_name), t.id`,
   )).rows;
 }
 
-// Admin governance changes the public display/state of a public word only.
-// Revision content and private draft original text are never rewritten.
-export async function adminRename(db: Db, id: string, name: string): Promise<boolean> {
+export type RenameResult = { ok: true; id: string } | { ok: false; reason: 'invalid' | 'duplicate' | 'missing' };
+
+// 管理员改公共展示名时同步规范名；与另一规范名冲突返回 duplicate（路由层给 409）。
+export async function renameTag(db: Db, id: string, name: string): Promise<RenameResult> {
   const clean = displayTag(name);
-  if (!validLabel(clean)) return false;
-  return Boolean((await db.query(
-    `UPDATE tags SET display_name=$2, updated_at=now()
-     WHERE id=$1 AND status<>'isolated' AND ${sharedPredicate('tags')}
-     RETURNING id`,
-    [id, clean],
-  )).rows[0]);
+  if (!validLabel(clean)) return { ok: false, reason: 'invalid' };
+  const key = canonicalTag(clean);
+  const current = (await db.query<{ id: string; status: TagStatus }>(
+    'SELECT id,status FROM tags WHERE id=$1 FOR UPDATE', [id])).rows[0];
+  if (!current || current.status === 'isolated') return { ok: false, reason: 'missing' };
+  const clash = (await db.query<{ id: string }>(
+    'SELECT id FROM tags WHERE canonical=$1 AND id<>$2', [key, id])).rows[0];
+  if (clash) return { ok: false, reason: 'duplicate' };
+  const row = (await db.query<{ id: string }>(
+    `UPDATE tags SET display_name=$2, canonical=$3, updated_at=now() WHERE id=$1 RETURNING id`,
+    [id, clean, key])).rows[0];
+  return row ? { ok: true, id: row.id } : { ok: false, reason: 'missing' };
+}
+
+// 保持旧调用签名（tag-discovery 等测试与既有模块使用布尔返回）。
+export async function adminRename(db: Db, id: string, name: string): Promise<boolean> {
+  const result = await renameTag(db, id, name);
+  return result.ok;
 }
 
 export async function adminSetStatus(db: Db, id: string, status: 'active' | 'disabled'): Promise<boolean> {
   return Boolean((await db.query(
     `UPDATE tags SET status=$2, updated_at=now()
-     WHERE id=$1 AND status<>'isolated' AND ${sharedPredicate('tags')}
+     WHERE id=$1 AND status<>'isolated'
      RETURNING id`,
     [id, status],
   )).rows[0]);
 }
 
-// Map published revision positions to the current public display names.
-// Falls back to the stored original text when bindings are absent.
+// Map revision positions to the current display names (post-merge tag ids).
 export async function publicLabels(db: Db, revisionId: string, raw: string[]): Promise<string[]> {
   if (!raw.length || !revisionId) return raw;
   const rows = (await db.query<{ position: number; display_name: string }>(
@@ -241,7 +261,8 @@ export async function publicLabels(db: Db, revisionId: string, raw: string[]): P
     [revisionId],
   )).rows;
   if (!rows.length) return raw;
-  return rows.map(r => r.display_name);
+  const byPosition = new Map(rows.map(r => [r.position, r.display_name]));
+  return raw.map((label, i) => byPosition.get(i) ?? label);
 }
 
 // Batch form of publicLabels for list endpoints: returns revision -> display names by position.
@@ -256,7 +277,7 @@ export async function publicLabelsBatch(db: Db, revisionIds: string[]): Promise<
   )).rows;
   for (const row of rows) {
     const list = result.get(row.revision_id) ?? [];
-    list.push(row.display_name);
+    list[row.position] = row.display_name;
     result.set(row.revision_id, list);
   }
   return result;
@@ -268,5 +289,5 @@ export function applyPublicNames(content: { tags?: string }, revisionId: string,
   if (!raw.length) return;
   const mapped = names.get(revisionId);
   if (!mapped?.length) return;
-  content.tags = mapped.join(', ');
+  content.tags = raw.map((label, i) => mapped[i] ?? label).join(', ');
 }

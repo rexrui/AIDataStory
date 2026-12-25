@@ -11,9 +11,11 @@ export async function insertTagBindings(db:Db,revisionId:string,assetId:string,b
   const values:string[]=[];
   const params:unknown[]=[];
   bindings.forEach((b,i)=>{
-    const n=i*6;
-    values.push(`($${n+1},$${n+2},$${n+3},$${n+3},$${n+4},$${n+5},$${n+6})`);
-    params.push(revisionId,assetId,b.tagId,b.ownerId,b.original,b.position);
+    const n=i*7;
+    // selected_id preserves the exact id the client chose (may be a pre-016 alias);
+    // tag_id is the resolved current primary id.
+    values.push(`($${n+1},$${n+2},$${n+3},$${n+4},$${n+5},$${n+6},$${n+7})`);
+    params.push(revisionId,assetId,b.tagId,b.selectedId??b.tagId,b.ownerId,b.original,b.position);
   });
   // ON CONFLICT keeps replays and duplicate positions idempotent.
   await db.query(`INSERT INTO asset_revision_tags(revision_id,asset_id,tag_id,selected_id,owner_id,original,position)
