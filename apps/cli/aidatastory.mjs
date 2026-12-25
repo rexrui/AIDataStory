@@ -36,6 +36,8 @@ async function fromStdin(){
  return result.trim();
 }
 const commands=`aidatastory [--url ORIGIN] [--json] <command>
+  服务地址优先级  --url > AIDATASTORY_URL > http://127.0.0.1:60937
+  附件连续 60 秒无数据时退出，可设 AIDATASTORY_DOWNLOAD_IDLE_MS (1000–600000)
   login (stdin / AIDATASTORY_TOKEN) | whoami | logout
   topic list | tag list
     tag list 返回全平台共用标签的 id、name 和固定 scope=public（含未绑定、草稿和私有稿用词）。
@@ -106,7 +108,7 @@ async function main(){
  if(Array.from(keyword).length>200||keyword.split(/\s+/).length>12)fail(2,'搜索最多 200 个字符、12 个关键词，请缩短后再试。');
  if(v.days!==undefined&&!['7','30','90'].includes(v.days))fail(2,'时间范围须为 7、30 或 90 天。');
  const manage=group||command==='whoami'||command==='login';
- let base;try{base=new URL(v.url??process.env.AIDATASTORY_URL??'http://127.0.0.1:60939');}catch{fail(2,'服务地址无效。');}
+ let base;try{base=new URL(v.url??process.env.AIDATASTORY_URL??'http://127.0.0.1:60937');}catch{fail(2,'服务地址无效。');}
  if(base.username||base.password||base.pathname!=='/'||base.hash||base.search||!(base.protocol==='https:'||base.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(base.hostname)))fail(2,'非本地服务必须使用 HTTPS 地址。');
  if(v.url&&process.env.AIDATASTORY_TOKEN){
   const pinned=process.env.AIDATASTORY_URL;
@@ -126,7 +128,24 @@ async function main(){
   if(v.mine)url.searchParams.set('scope','mine');
   const init=body?{...opts,method:'POST',headers:{...opts.headers,'content-type':'application/json'},body:JSON.stringify(body)}:opts;
   const writing=body&&!preview;
-  let r;try{r=await fetch(url,{...init,signal:AbortSignal.timeout(binary?1800000:15000)});}catch{fail(5,writing?'无法确认写入结果，请查询后再决定是否重试。':'无法连接资产服务。');}
+  const idle=Number(process.env.AIDATASTORY_DOWNLOAD_IDLE_MS??60000);
+  if(binary&&(!Number.isInteger(idle)||idle<1000||idle>600000))fail(2,'附件空闲超时须为 1000 至 600000 毫秒。');
+  const controller=new AbortController();
+  let timer;
+  const reset=()=>{
+   clearTimeout(timer);
+   timer=setTimeout(()=>controller.abort(),binary?idle:15000);
+   timer.unref();
+  };
+  reset();
+  try{
+  let r;
+  try{r=await fetch(url,{...init,signal:controller.signal});}
+  catch{
+   if(writing)fail(5,'无法确认写入结果，请查询后再决定是否重试。');
+   if(binary&&controller.signal.aborted)fail(5,'附件连接超时，请稍后重试。');
+   fail(5,'无法连接资产服务，请检查 --url、AIDATASTORY_URL 及服务端口。');
+  }
   if(!r.ok){
    const code=({400:2,401:3,403:3,404:4,409:7,413:2,422:2})[r.status]??5;
    const result=await r.json().catch(()=>null);
@@ -150,11 +169,12 @@ async function main(){
    if(!binary)return await r.json();
    const reader=r.body?.getReader();if(!reader)fail(5,'附件响应为空。');
    let bytes=0;const output=Buffer.allocUnsafe(binary);
-   try{for(;;){const chunk=await reader.read();if(chunk.done)break;if(bytes+chunk.value.length>binary)fail(5,'附件长度超出清单。');output.set(chunk.value,bytes);bytes+=chunk.value.length;}}
+   try{for(;;){const chunk=await reader.read();if(chunk.done)break;if(chunk.value.length)reset();if(bytes+chunk.value.length>binary)fail(5,'附件长度超出清单。');output.set(chunk.value,bytes);bytes+=chunk.value.length;}}
    finally{await reader.cancel().catch(()=>{});}
-   if(bytes!==binary)fail(5,'附件长度不匹配。');
+   if(bytes!==binary)fail(5,'附件长度不匹配，请重试。');
    return output;
-  }catch(e){if(e instanceof Failure)throw e;fail(5,writing?'写入响应无效，请查询后再决定是否重试。':'服务返回了无效响应。');}
+  }catch(e){if(e instanceof Failure)throw e;if(binary)fail(5,controller.signal.aborted?'附件长时间无数据，请检查网络后重试。':'附件下载中断，请重试。');fail(5,writing?'写入响应无效，请查询后再决定是否重试。':'服务返回了无效响应。');}
+  }finally{clearTimeout(timer);}
  };
  if(command==='login'){
   const identity=await request('/whoami');

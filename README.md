@@ -101,7 +101,7 @@ node aidatastory.mjs export "$ASSET_ID" --out ./my-skill
 <details>
 <summary><strong>连接失败、找不到资产或导出失败？</strong></summary>
 
-- **无法连接**　新终端需要重新设置 `AIDATASTORY_URL`。未设置时，CLI 默认访问本机 60939 端口。
+- **无法连接**　新终端需要重新设置 `AIDATASTORY_URL`。未设置时，CLI 默认访问本机 60937 端口。
 - **HTTP 401**　公开搜索请重新执行第 2 步。读取私有资产时，请检查凭证是否过期或已被撤销。
 - **HTTP 404**　重新搜索并复制 `asset_id`，不要使用 `revision_id`。资产也可能已经撤回。
 - **无法写入目录**　确认父目录可写，并将 `--out` 改为一个新目录名。
