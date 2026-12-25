@@ -6,6 +6,37 @@ import {assetStore} from '../dist/assets/store.js';
 import {contentFrom} from '../dist/assets/model.js';
 import {openDb} from '../dist/db.js';
 
+test('homepage prefers featured public revisions and falls back on withdrawal',async t=>{
+ const db=await openDb({dataDir:'memory://'}),origin='http://127.0.0.1';
+ const app=createApp(db,{origin,marketingDir:new URL('../../../outputs/aidatastory-homepage/',import.meta.url).pathname}),store=assetStore(db);
+ t.after(async()=>{await app.close();await db.close();});
+ const registration=await app.inject({method:'POST',url:'/register',headers:{origin,'content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams({user_code:'ExampleTest',nickname:'example',email:'example@example.test',password:randomUUID()}).toString()});
+ assert.equal(registration.statusCode,303);
+ const owner=(await db.query("SELECT id FROM users WHERE nickname='example'")).rows[0].id;
+ const cards=async()=>{
+  const home=await app.inject('/');
+  assert.equal(home.statusCode,200);
+  return JSON.parse(home.body.match(/id="public-examples">([^<]+)/)[1]);
+ };
+ for(const [type,id,title] of [
+  ['skill','4ebb77aa-f745-4c54-81a3-692f70c7491e','视频同款复刻 | Video Remix'],
+  ['agent','aea25d30-041e-47d3-8060-51dc57cd1ace','品牌玩伴 | AI Brand Companion'],
+  ['tool','5e96e7b0-6716-4280-bd08-5db7e9ac2ec6','视频精剪与拼接 | FFmpeg'],
+ ]){
+  const live=contentFrom(type,{title,topic:'office',summary:'公开摘要',tags:'标签一,标签二'});
+  await store.create(owner,type,live,'draft',true,id);
+  await store.update(owner,id,1,{...live,title:'未发布',summary:'工作稿'},'private',false);
+  const other=await store.create(owner,type,{...live,title:'同类新发布'},'draft',true);
+  assert.deepEqual((await cards())[type],{id,title,code:type.toUpperCase(),copy:'公开摘要',tags:['标签一','标签二']});
+  await store.removePublic(owner,id,2,'withdraw','private');
+  assert.equal((await cards())[type].id,other);
+  await store.removePublic(owner,other,1,'delete','private');
+  assert.equal((await cards())[type],undefined);
+  await store.update(owner,id,3,{...live,summary:'恢复公开'},'draft',true);
+  assert.equal((await cards())[type].copy,'恢复公开');
+ }
+});
+
 test('asset lists resolve updated topic names from the revision the reader may see',async t=>{
  const db=await openDb({dataDir:'memory://'}),origin='http://127.0.0.1';
  const app=createApp(db,{origin,marketingDir:new URL('../../../outputs/aidatastory-homepage/',import.meta.url).pathname}),store=assetStore(db);
