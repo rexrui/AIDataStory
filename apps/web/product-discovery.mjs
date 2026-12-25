@@ -4,20 +4,21 @@ import { mountGraph } from '/asset-topology.mjs';
 import { atlasBounds, atlasTopics, topicLayout } from '/discovery-atlas.mjs';
 import { initialState } from '/discovery-state.mjs';
 import { enhanceSelect } from '/discovery-compact-select.mjs';
-import { highlight, escapeHTML as esc } from '/discovery-views.mjs';
+import { semanticMatch, highlight, escapeHTML as esc } from '/discovery-views.mjs';
 
 const catalogClock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
 function catalogRow(a){
  const id=esc(a.id),title=esc(a.title);
- const hit=a.matched_fields?.includes('body')&&a.snippet;
+ const related=semanticMatch(a,state.query.text,actual);
+ const hit=!related&&a.matched_fields?.includes('body')&&a.snippet;
  const description=hit?'正文 · '+hit:a.description||'暂无说明';
  const type=a.type==='AI App'?'App':a.type;
  const status=({public:'公开',private:'私有',draft:'草稿',hidden:'已隐藏',deleted:'已删除'})[a.visibility];
  const tags=a.tags.slice(1).filter(t=>t!==a.topic);
  return `<article class="asset-row catalog-grid catalog-entry ${a.visibility==='deleted'?'is-deleted':''} ${a.id===state.selectedId?'selected':''}" id="row-${id}">
   <div class="catalog-name asset-row-content"><div class="asset-symbol"><img src="/atlas-media/${esc(type)}.png" alt=""></div>
-   <div><h2><a href="${esc(detail(a.id))}" data-detail="${id}" title="${title}">${highlight(a.title,state.query.text)}</a></h2><div class="catalog-author">${esc(a.author)}</div></div></div>
-  <div class="catalog-description" title="${esc(description)}">${hit?'正文 · '+highlight(hit,state.query.text):esc(description)}</div>
+   <div><h2><a href="${esc(detail(a.id))}" data-detail="${id}" title="${title}">${related?title:highlight(a.title,state.query.text)}</a></h2><div class="catalog-author">${esc(a.author)}</div></div></div>
+  <div class="catalog-description" title="${esc(description)}">${hit?'正文 · '+highlight(hit,state.query.text):(related?'<strong class="related-label">语义相关</strong> ':'')+esc(description)}</div>
   <div class="catalog-topic row-meta"><span class="asset-topic">${esc(a.topic)}</span></div>
   <div class="catalog-tags" title="${esc(tags.join('、'))}"><div class="tag-lines">${tags.map(t=>`<span>${esc(t)}</span>`).join('')||'—'}</div></div>
   <div class="catalog-type">${esc(type)}${a.subtype?`<small>${esc(a.subtype)}</small>`:''}</div>
@@ -66,12 +67,22 @@ state.query={text:incoming.get('q')??'',tag:(incoming.get('tag')??'').slice(0,80
 const [type,subtype='']=(incoming.get('type')??'').split(':');
 if(Object.values(types).includes(type)){state.query.type=type;state.query.subtype=type==='Tool'&&Object.values(subtypes).includes(subtype)?subtype:'';}
 const typeSelect=$('asset-type'), sort=$('list-sort'), topic=$('topic-filter'), search=$('search-input'), tag=$('tag-filter');
-let loadedPages=1;
-const mode=$('full-mode'),placeholder=search.placeholder;
-mode.checked=incoming.get('mode')==='fulltext';
-function syncMode(){search.placeholder=mode.checked?'仅搜索标题和正文':placeholder;}
+let loadedPages=1,pinnedFulltext=false;
+const modes=$('search-modes'),placeholder=search.placeholder;
+let mode=incoming.get('mode')||'',actual=initial.search?.effective_mode||mode;
+const labels={'':'综合',fulltext:'全文',semantic:'语义'};
+function syncMode(){
+ for(const input of modes.querySelectorAll('input'))input.checked=input.value===mode;
+ search.placeholder=mode==='semantic'?'描述你想找的内容':mode?'仅搜索标题和正文':placeholder;
+}
 syncMode();
-mode.onchange=()=>{syncMode();change({text:search.value.trim(),tag:tag.value.trim()});};
+function choose(value){
+ if(!validSearch(search)){syncMode();return;}
+ mode=value;syncMode();change({text:search.value.trim(),tag:tag.value.trim()});
+}
+modes.onchange=e=>choose(e.target.value);
+$('retry-semantic').onclick=()=>choose('semantic');
+$('try-fulltext').onclick=()=>choose('fulltext');
 const resultsPanel=$('results'), live=$('status'), context=$('context');
 const lookup=id=>assets.find(a=>a.id===id);
 const inspector=$('inspector');
@@ -124,7 +135,7 @@ const typeControl=enhanceSelect(typeSelect),sortControl=enhanceSelect(sort),topi
 function save(){
  const q=state.query,url=new URL(location.href);
  url.searchParams.delete('cursor');
- for(const [key,value] of Object.entries({mode:mode.checked?'fulltext':'',q:q.text,tag:q.tag,status:statusFilter.value,days:days.value,type:q.type+(q.subtype?':'+q.subtype:''),topic:q.topic,view:state.view,sort:sort.value==='relevance'?'':sort.value})){if(value)url.searchParams.set(key,value);else url.searchParams.delete(key);}
+ for(const [key,value] of Object.entries({mode,q:q.text,tag:q.tag,status:statusFilter.value,days:days.value,type:q.type+(q.subtype?':'+q.subtype:''),topic:q.topic,view:state.view,sort:sort.value==='relevance'?'':sort.value})){if(value)url.searchParams.set(key,value);else url.searchParams.delete(key);}
  history.replaceState(null,'',url);
  for(const a of document.querySelectorAll('.feed-tabs a')){
   const tab=new URL(a.href);
@@ -149,11 +160,15 @@ function detail(id){
  return '/assets/'+encodeURIComponent(id)+'?from='+from;
 }
 function showStatus(){
- live.textContent=loading?'正在更新资产…':failed?'资产暂未更新':`${total} 条${onlyDeleted?'已删除':mixed?'可见':'公开'}资产${next?' · 当前载入 '+assets.length+' 条':''}`;
+ $('discovery').dataset.effectiveMode=actual;
+ $('semantic-notice').hidden=mode!=='semantic'||actual!=='fulltext'||failed;
+ $('retry-semantic').disabled=loading;
+ $('try-fulltext').hidden=actual!=='semantic'||loading;
+ live.textContent=loading?'正在更新资产…':failed?'资产暂未更新':`${labels[actual]} · ${total} 条${onlyDeleted?'已删除':mixed?'可见':'公开'}资产${next?' · 当前载入 '+assets.length+' 条':''}`;
  resultsPanel.setAttribute('aria-busy',String(loading));
  feedback.hidden=!failed;
  const summary=$('list-summary');
- if(summary)summary.textContent=loading?'正在查找…':`找到 ${total} 条资产${state.query.topic?' · '+state.query.topic:''} · 选择一条开始探索`;
+ if(summary)summary.textContent=loading?'正在查找…':`${labels[actual]}检索 · 找到 ${total} 条资产${state.query.topic?' · '+state.query.topic:''} · 选择一条开始探索`;
  $('more-points').disabled=loading||failed;$('more-results').disabled=loading||failed;
 }
 function showFilters(){
@@ -202,11 +217,14 @@ function render({fit=false}={}){
   $('more-results').hidden=limit>=results.length&&!next;
  }
 }
-async function load(append=false,refresh=false){
+async function load(append=false,refresh=false,restoreFallback=false){
  if(!refresh&&focus.center)focus.clear();
  request?.abort();const active=new AbortController();request=active;
  const query=new URLSearchParams(location.search);
  if(append&&next)query.set('cursor',next);
+ // When restoring a fallback, replay the full-text pages with their own cursors.
+ const pinned=mode==='semantic'&&(restoreFallback||(refresh||append&&pinnedFulltext)&&actual==='fulltext');
+ if(pinned)query.set('mode','fulltext');
  retry.hidden=false;
  warning.textContent='暂时无法更新资产，当前仍显示上次成功加载的结果。';
  retryAppend=append;loading=true;failed=false;showStatus();
@@ -223,13 +241,19 @@ async function load(append=false,refresh=false){
    if(!response.ok)throw Error();
    data=await response.json();if(active.signal.aborted)return;
 
+   if(data.pagination_reset){rows.length=0;count=0;}
    rows.push(...data.items);count++;
+   if(data.pagination_reset)break;
    if(!data.next_cursor)break;
    query.set('cursor',data.next_cursor);
   }
+  if(data.pagination_reset){limit=24;state.selectedId=null;focus.clear();}
+  const previous=actual;
+  actual=data.effective_mode||mode;
+  pinnedFulltext=pinned;
   loadedPages=count;
   const fresh=[...new Map(rows.map(a=>[a.id,a])).values()];
-  if(refresh&&JSON.stringify(fresh)===JSON.stringify(raw)&&JSON.stringify(data.topics)===JSON.stringify(topicData)&&data.total===total){
+  if(refresh&&previous===actual&&JSON.stringify(fresh)===JSON.stringify(raw)&&JSON.stringify(data.topics)===JSON.stringify(topicData)&&data.total===total){
    next=data.next_cursor;loading=false;showStatus();focus.refresh();return;
   }
   raw=fresh;
@@ -266,7 +290,7 @@ const reset=()=>{
   $('deleted-filter')?.setAttribute('aria-pressed','false');
  }
  statusFilter.disabled=false;statusFilter.value='';days.value='';
- mode.checked=false;syncMode();sort.value='relevance';change({text:'',tag:'',type:'',subtype:'',topic:''});
+ mode='';syncMode();sort.value='relevance';change({text:'',tag:'',type:'',subtype:'',topic:''});
 };
 const deletedFilter=$('deleted-filter');
 if(deletedFilter)deletedFilter.onclick=()=>{
@@ -311,7 +335,7 @@ resultsPanel.addEventListener('click',e=>{
  const id=focus.center?.id||el.dataset.detail||el.pathname?.match(/^\/(?:workspace|assets)\/([a-f0-9-]{36})$/)?.[1];
  if(!id)return;
  try{sessionStorage.setItem(returnKey,JSON.stringify({
-  url:location.search,id,limit,pages:loadedPages,aggregate:state.aggregate,
+  url:location.search,id,limit,actual,pages:loadedPages,aggregate:state.aggregate,
   camera:graph?.snapshot()??state.camera,focus:focus.snapshot()
  }));}catch{}
 },true);
@@ -322,9 +346,13 @@ async function restore(){
  }catch{}
  if(last?.url!==location.search||typeof last.id!=='string')return;
  const query=location.search;
+ if(mode==='semantic'&&last.actual==='fulltext'&&actual!=='fulltext'){
+  await load(false,false,true);
+  if(failed||location.search!==query)return;
+ }
  for(let page=1;page<last.pages&&next;page++){
   await load(true);
-  if(failed||location.search!==query)return;
+  if(failed||location.search!==query||last.actual!==actual)return;
  }
  if(state.view==='graph'){
   if(last.camera&&['rx','ry','roll','zoom'].every(k=>Number.isFinite(last.camera[k]))){

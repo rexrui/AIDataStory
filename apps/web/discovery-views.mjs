@@ -42,3 +42,7 @@ export function highlight(text,query){
  return text.split(new RegExp('('+pattern+')','giu'))
   .map((part,i)=>i%2?'<mark>'+escapeHTML(part)+'</mark>':escapeHTML(part)).join('');
 }
+
+export function semanticMatch(item,query,effectiveMode){
+ return effectiveMode==='semantic'&&!!query.trim()&&item.matched_fields?.length===0;
+}
