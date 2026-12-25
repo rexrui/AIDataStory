@@ -202,6 +202,8 @@ test('preview deployment confines and serializes the worker', async () => {
   assert.match(worker, /^PrivateNetwork=yes$/m);
   assert.match(worker, /^TemporaryFileSystem=\/var\/lib\/aidatastory-previews(?::ro)?$/m);
   assert.match(worker, /^BindPaths=\/var\/lib\/aidatastory-previews\/%i:\/work$/m);
+  assert.doesNotMatch(worker, /^InaccessiblePaths=.*\/run\/systemd(?:\s|$)/m);
+  assert.match(worker, /^TemporaryFileSystem=\/run\/systemd:ro$/m);
   assert.match(worker, /^MemoryMax=600M$/m);
   assert.doesNotMatch(worker, /^EnvironmentFile=/m);
   assert.match(script, /MacroSecurityLevel/);

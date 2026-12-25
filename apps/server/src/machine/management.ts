@@ -1,0 +1,207 @@
+import {inspect,ReviewUnavailable,duplicateGroups,type Review,type Match} from '../assets/duplicates.js';
+import {randomUUID} from 'node:crypto';
+import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
+import type {Db} from '../db.js';
+import {checkSubmission,splitTags} from '../assets/assist.js';
+import {draftFor} from '../assets/documents.js';
+import {bilingualTitle,contentFrom,contentKeys,isType,subtypes,uuid,validate,type AssetType,type Content,type Form} from '../assets/model.js';
+import {normalizeRefs} from '../knowledge/store.js';
+import {assetStore,type Asset} from '../assets/store.js';
+import {BadQuery,choices,discover,filters,readTopics} from '../discovery/store.js';
+import {prepareBody} from '../knowledge/store.js';
+
+export type Grants=Record<'private_read'|'manage_assets'|'can_publish'|'can_withdraw'|'can_delete',boolean>;
+export type Credential=Grants&{user_id:string;nickname:string;expires_at:Date};
+export type AfterPublish=(owner:string,asset:string,previous?:string|null)=>Promise<void>;
+type Authorize=(req:FastifyRequest,reply:FastifyReply)=>Promise<Credential|null|undefined>;
+type Failure='INVALID_ARGUMENT'|'SCOPE_REQUIRED'|'ASSET_NOT_FOUND'|'CONFLICT';
+type Reject=(req:FastifyRequest,reply:FastifyReply,code:Failure,detail?:string)=>FastifyReply;
+
+const prefix='/api/v1/manage';
+const listPath=prefix+'/assets';
+const actions=['create','update','publish','withdraw','delete'] as const;
+type Action=typeof actions[number];
+const endpoint=(action:Action)=>action==='create'?listPath:listPath+'/:id/'+action;
+// The global Origin exception is keyed by the matched Fastify route, not the raw URL.
+export const managementWrites=new Set([...actions.map(endpoint),listPath+'/check']);
+
+function object(value:unknown):value is Form{
+ return !!value&&typeof value==='object'&&!Array.isArray(value);
+}
+const only=(input:Form,allowed:string[])=>Object.keys(input).every(key=>allowed.includes(key));
+const validText=(value:unknown):value is string=>typeof value==='string'&&!/[\0\p{Cs}]/u.test(value);
+const statusOf=(a:Asset)=>a.published_revision_id?'public':a.working_status;
+function summary(a:{id:string;type:AssetType;version?:number;content:Content;topic_name?:string|null},status?:string){
+ const {title,summary,topic,tags}=a.content;
+ return {asset_id:a.id,version:a.version,status,type:a.type,title,summary,topic,topic_name:a.topic_name??null,tags:splitTags(tags)};
+}
+
+async function visibleTags(db:Db,owner:string){
+ // editor_tags also contains other owners' drafts and old revisions.
+ const result=await db.query<{name:string}>(`
+  SELECT DISTINCT t.name FROM assets a JOIN users u ON u.id=a.owner_id
+  JOIN asset_revisions r ON r.asset_id=a.id AND
+   (r.id=a.published_revision_id OR (a.owner_id=$1 AND r.id=a.working_revision_id))
+  CROSS JOIN LATERAL regexp_split_to_table(r.content->>'tags','[,，、]') AS tag
+  JOIN editor_tags t ON t.key=lower(regexp_replace(trim(tag),'[[:space:]]+',' ','g'))
+  WHERE a.deleted_at IS NULL AND a.hidden_at IS NULL AND u.disabled_at IS NULL AND t.active
+  ORDER BY t.name`,[owner]);
+ return {items:result.rows};
+}
+
+// Whitelist the same textual fields as the web editor. Attachment metadata,
+// materials, rich HTML and canonical references come only from the saved revision.
+function changedContent(type:AssetType,input:Form,previous?:Content){
+ const keys=contentKeys(type);
+ if(!only(input,['status',...keys]))return;
+ const content=previous?{...previous}:contentFrom(type,{});
+ for(const key of keys){
+  if(!Object.hasOwn(input,key))continue;
+  const value=input[key];
+  if(key==='tags'){
+   if(!Array.isArray(value)||value.some(v=>!validText(v)||!v.trim()||/[,，、\p{Cc}]/u.test(v)))return;
+   content.tags=value.join(', ');
+  }else{
+   if(!validText(value))return;
+   content[key]=value.trim();
+  }
+ }
+ content.title=bilingualTitle(content.title)||content.title;
+ if(content.subtype&&!Object.hasOwn(subtypes,content.subtype))return;
+ if(Object.hasOwn(input,'body')&&content.body!==previous?.body)delete content.bodyHtml;
+ return content;
+}
+
+type Outcome={asset_id:string;status:string;version:number;warnings?:Match[]}|{validation:string}|Review|Failure;
+async function write(db:Db,origins:ReadonlySet<string>,owner:string,id:string,action:Action,payload:Form,preview=false):Promise<Outcome>{
+ const {confirm_duplicate:confirmation='',...body}=payload;
+ if(typeof confirmation!=='string'||(confirmation&&(preview||action==='delete'||action==='withdraw')))return 'INVALID_ARGUMENT';
+ const store=assetStore(db,origins);
+ let current:Asset|undefined;
+ let type:AssetType,changes:Form;
+ if(action==='create'){
+  if(typeof body.type!=='string'||!isType(body.type))return 'INVALID_ARGUMENT';
+  ({type,...changes}=body);
+ }else{
+  const {version}=body;
+  if(typeof version!=='number'||!Number.isSafeInteger(version)||version<1)return 'INVALID_ARGUMENT';
+  if(action==='update'){
+   if(!only(body,['version','changes'])||!object(body.changes)||!Object.keys(body.changes).length)return 'INVALID_ARGUMENT';
+   changes=body.changes;
+  }else{
+   if(!only(body,['version','confirm'])||body.confirm!==true)return 'INVALID_ARGUMENT';
+   changes={};
+  }
+  [current]=await store.owned(owner,id);
+  if(!current||current.hidden_at)return 'ASSET_NOT_FOUND';
+  if(current.version!==version||await draftFor(db,owner,id))return 'CONFLICT';
+  if(action==='delete'||action==='withdraw'){
+   if(action==='withdraw'&&!current.published_revision_id)return 'CONFLICT';
+   if(!await store.removePublic(owner,id,version,action,'draft'))return 'CONFLICT';
+   return {asset_id:id,version:version+1,status:action==='delete'?'deleted':'draft'};
+  }
+  if(current.published_revision_id)return 'CONFLICT';
+  type=current.type;
+ }
+ const status=Object.hasOwn(changes,'status')?changes.status:current?.working_status??'draft';
+ if(status!=='draft'&&status!=='private')return 'INVALID_ARGUMENT';
+ const publish=action==='publish';
+ const content=changedContent(type,changes,current?.content);
+ if(!content)return 'INVALID_ARGUMENT';
+ const validation=validate(type,content,publish||status==='private',choices(await readTopics(db)))
+  ||await checkSubmission(db,content,publish,current?.content);
+ if(validation)return {validation};
+ const normalized=await normalizeRefs(db,owner,content,origins);
+ const review=await inspect(db,owner,current?.id??'',type,normalized,action+':'+status,current?.version??0,confirmation,!preview);
+ if(preview)return {matches:review.matches};
+ if(review.confirmation)return review;
+ // assetStore normalizes body references for both create and update.
+ if(current){
+  if(!await store.update(owner,id,current.version,content,status,publish))return 'CONFLICT';
+ }else await store.create(owner,type,content,status,false,id);
+ return {asset_id:id,version:(current?.version??0)+1,status:publish?'public':status,
+  ...(review.matches.length?{warnings:review.matches}:{})};
+}
+
+export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>,authorize:Authorize,reject:Reject,afterPublish:AfterPublish){
+ app.get(prefix+'/topics',async(req,reply)=>{
+  if(!await authorize(req,reply))return;
+  return {items:(await readTopics(db)).map(({id,name})=>({id,name}))};
+ });
+ app.get(prefix+'/tags',async(req,reply)=>{
+  const token=await authorize(req,reply);
+  if(token)return visibleTags(db,token.user_id);
+ });
+ app.get(listPath,async(req,reply)=>{
+  const token=await authorize(req,reply);
+  if(!token)return;
+  const query=req.query as Form;
+  const {status=''}=query;
+  if(!only(query,['q','type','topic_id','status','days','tag','sort','limit','cursor'])||!Object.values(query).every(validText)
+   ||typeof status!=='string'||!['','draft','private','public'].includes(status))
+   return reject(req,reply,'INVALID_ARGUMENT');
+  try{
+   const {items,total,next_cursor}=await discover(db,filters(query),{owner:token.user_id,managementStatus:status},origins);
+   return {items:items.map(a=>({...summary(a,a.visibility),modified:!!a.modified,updated:a.updated})),total,next_cursor};
+  }catch(error){
+   if(error instanceof BadQuery)return reject(req,reply,'INVALID_ARGUMENT');
+   throw error;
+  }
+ });
+ app.get(listPath+'/:id',async(req,reply)=>{
+  const token=await authorize(req,reply);
+  if(!token)return;
+  const {id}=req.params as {id:string};
+  if(!uuid.test(id))return reject(req,reply,'INVALID_ARGUMENT');
+  const [asset]=await assetStore(db,origins).owned(token.user_id,id);
+  if(!asset||asset.hidden_at)return reject(req,reply,'ASSET_NOT_FOUND');
+  const {content}=prepareBody(asset.content,origins);
+  const fields=Object.fromEntries(contentKeys(asset.type).map(k=>[k,content[k]??'']));
+  return {...fields,...summary(asset,statusOf(asset))};
+ });
+
+ app.get(prefix+'/duplicates',async(req,reply)=>{
+  const token=await authorize(req,reply);
+  if(!token)return;
+  const q=req.query as Form;
+  const {cursor='',limit='20'}=q;
+  if(!only(q,['cursor','limit'])||!validText(cursor)||cursor&&!uuid.test(cursor)||!validText(limit)||!/^([1-9][0-9]?|100)$/.test(limit))
+   return reject(req,reply,'INVALID_ARGUMENT');
+  return duplicateGroups(db,token.user_id,false,cursor,Number(limit));
+ });
+
+ for(const command of [...actions,'check'] as const)app.post(command==='check'?listPath+'/check':endpoint(command),{bodyLimit:256*1024},async(req,reply)=>{
+  const token=await authorize(req,reply);
+  if(!token)return;
+  if(command!=='check'&&command!=='create'&&command!=='update'&&!token[`can_${command}`])return reject(req,reply,'SCOPE_REQUIRED');
+  const body=req.body;
+  if(req.headers['content-type']?.split(';')[0].trim().toLowerCase()!=='application/json'||!object(body)||Object.keys(req.query as Form).length)
+   return reject(req,reply,'INVALID_ARGUMENT');
+  const preview=command==='check';
+  const {asset_id,...fields}=body;
+  const action=command==='check'?(asset_id===undefined?'create':'update'):command;
+  const id=action==='create'?randomUUID():preview?asset_id:(req.params as {id:string}).id;
+  if(typeof id!=='string')return reject(req,reply,'INVALID_ARGUMENT');
+  if(!uuid.test(id))return reject(req,reply,'INVALID_ARGUMENT');
+  const save=(conn:Db)=>write(conn,origins,token.user_id,id,action,preview?fields:body,preview);
+  try{
+   // Share the web editor's per-document lock; a snapshot cannot land between
+   // the pending-save check and the optimistic versioned write.
+   const result=await (db.serialized?db.serialized(id,save):save(db));
+   if(typeof result==='string')return reject(req,reply,result);
+   if('validation' in result)return reject(req,reply,'INVALID_ARGUMENT',result.validation);
+   if('matches' in result&&result.confirmation)return reply.code(409).send({
+    error:{code:'DUPLICATE_CONFIRMATION_REQUIRED',message:'发现高度重复资产，请先对比再决定是否继续。'},
+    request_id:req.id,...result});
+   if(action==='publish')await afterPublish(token.user_id,id);
+   return result;
+  }catch(error){
+   if(error instanceof ReviewUnavailable)return reply.code(503).send({
+    error:{code:'DUPLICATE_CHECK_UNAVAILABLE',message:'查重暂时不可用，未写入。请稍后重试。'},request_id:req.id});
+   const e=error as {code?:string;knowledge?:boolean;statusCode?:number};
+   if(e.code==='23503')return reject(req,reply,'CONFLICT');
+   if(e.knowledge&&e.statusCode===400)return reject(req,reply,'INVALID_ARGUMENT');
+   throw error;
+  }
+ });
+}

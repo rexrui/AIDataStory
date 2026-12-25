@@ -25,7 +25,7 @@ test('MVP cross-entry: topics, publishing, community, moderation, credentials an
  const post=(url,form,cookie)=>app.inject({url,method:'POST',headers:{origin,cookie:cookie??'','content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams(form).toString()});
  const csrf=(html)=>html.match(/name="csrf" value="([a-f0-9]+)"/)?.[1];
  async function account(name){
-  const result=await post('/register',{nickname:name,email:name+'@example.test',password:'test-password-123'});
+  const result=await post('/register',{user_code:'Test_'+name,nickname:name,email:name+'@example.test',password:'test-password-123'});
   assert.equal(result.statusCode,303);
   const cookie=result.headers['set-cookie'].split(';')[0];
   return {cookie,csrf:csrf((await get('/settings',cookie)).body),id:(await db.query('SELECT id FROM users WHERE nickname=$1',[name])).rows[0].id};
@@ -47,7 +47,7 @@ test('MVP cross-entry: topics, publishing, community, moderation, credentials an
  const draftOnly=data.topics.find(t=>t.name==='主题1').id;
  assert.equal((await post('/workspace/new',{csrf:owner.csrf,type:'prompt',title:'仅草稿使用主题',topic:draftOnly,visibility:'draft',action:'save'},owner.cookie)).statusCode,303);
  assert.equal((await post('/admin/topics',{csrf:admin.csrf,action:'remove',id:draftOnly},admin.cookie)).statusCode,409);
- const base={csrf:owner.csrf,type:'prompt',title:'中文星图 共享',summary:'说明',topic,source:'原创',license:'CC0',tags:'日常，工作',body:'本文可复制',action:'publish'};
+ const base={csrf:owner.csrf,type:'prompt',title:'中文星图 共享 | Shared',summary:'说明',topic,source:'原创',license:'CC0',tags:'日常，工作',body:'本文可复制',action:'publish'};
  assert.equal((await post('/workspace/new',{...base,body:'-----BEGIN PRIVATE KEY-----'},owner.cookie)).statusCode,400);
  const create=await post('/workspace/new',base,owner.cookie);assert.equal(create.statusCode,303);
  const id=create.headers.location.split('/').at(-1),asset='/assets/'+id,api='/api/v1'+asset,editor='/workspace/'+id;
@@ -71,7 +71,7 @@ test('MVP cross-entry: topics, publishing, community, moderation, credentials an
  assert.equal((await get(asset+'/copy')).body,'本文可复制');
  assert.equal((await post(asset+'/copied',{})).statusCode,204);
  const first=(await get(api)).json();assert.equal(first.payload.body,'本文可复制');assert.equal(first.revision_id.length,36);assert.ok(!JSON.stringify(first).includes('@example.test'));
- assert.equal((await post(editor,{...base,version:await ver(),title:'新版公开'},owner.cookie)).statusCode,303);
+ assert.equal((await post(editor,{...base,version:await ver(),title:'新版公开 | Published'},owner.cookie)).statusCode,303);
  assert.equal((await get(api+'/revisions/'+first.revision_id)).statusCode,404);
  assert.equal((await get(api,undefined,'ads_'+'0'.repeat(64))).statusCode,401);
  assert.equal((await get(api+'?scope=mine')).statusCode,401);
@@ -81,14 +81,14 @@ test('MVP cross-entry: topics, publishing, community, moderation, credentials an
   assert.equal(r.statusCode,200);return r.body.match(/ads_[a-f0-9]{64}/)[0];
  };
  const token=await mkToken(owner,true),wrong=await mkToken(viewer,true),narrow=await mkToken(viewer,false);
- assert.equal((await post(editor,{...base,version:await ver(),title:'私有工作稿',action:'save',saveStatus:'private'},owner.cookie)).statusCode,303);
- assert.equal((await get(api)).json().title,'新版公开');
- assert.equal((await get(api+'?scope=mine',undefined,token)).json().title,'私有工作稿');
+ assert.equal((await post(editor,{...base,version:await ver(),title:'私有工作稿 | Private',action:'save',saveStatus:'private'},owner.cookie)).statusCode,303);
+ assert.equal((await get(api)).json().title,'新版公开 | Published');
+ assert.equal((await get(api+'?scope=mine',undefined,token)).json().title,'私有工作稿 | Private');
  assert.equal((await get(api+'?scope=mine',undefined,wrong)).statusCode,404);
  assert.equal((await get(api+'?scope=mine',undefined,narrow)).statusCode,403);
  const draft=await post('/workspace/new',{csrf:owner.csrf,type:'prompt',title:'草稿不被 CLI 看到',action:'save-draft'},owner.cookie);
  assert.equal((await get('/api/v1/assets/'+draft.headers.location.split('/').at(-1)+'?scope=mine',undefined,token)).statusCode,404);
- const second=await post('/workspace/new',{...base,title:'分页第二条'},owner.cookie);assert.equal(second.statusCode,303);
+ const second=await post('/workspace/new',{...base,title:'分页第二条 | Second'},owner.cookie);assert.equal(second.statusCode,303);
  const p1=(await get('/api/v1/assets?limit=1')).json();assert.ok(p1.next_cursor);assert.equal(p1.total,2);
  const p2=(await get('/api/v1/assets?limit=1&cursor='+p1.next_cursor)).json();assert.notEqual(p2.items[0].asset_id,p1.items[0].asset_id);
  assert.equal((await get('/api/v1/assets?q=else&cursor='+p1.next_cursor)).statusCode,400);
@@ -98,8 +98,8 @@ test('MVP cross-entry: topics, publishing, community, moderation, credentials an
    const proc=spawn(process.execPath,[new URL('../../cli/aidatastory.mjs',import.meta.url).pathname,...args,'--url',url],{env:{...process.env,AIDATASTORY_TOKEN:token,ADS_NO_KEYCHAIN:'1'}});
    let stdout='',stderr='';proc.stdout.on('data',c=>stdout+=c);proc.stderr.on('data',c=>stderr+=c);proc.on('error',reject);proc.on('close',code=>resolve({code,stdout,stderr}));proc.stdin.end();
   });
-  assert.equal((await cli('search','新版公开','--json')).code,0);
-  assert.equal(JSON.parse((await cli('show',id,'--mine','--json')).stdout).title,'私有工作稿');
+  assert.equal((await cli('search','新版公开 | Published','--json')).code,0);
+  assert.equal(JSON.parse((await cli('show',id,'--mine','--json')).stdout).title,'私有工作稿 | Private');
   const out=join(dir,'export');assert.equal((await cli('export',id,'--out',out)).code,0);
   assert.equal(await readFile(join(out,'content.txt'),'utf8'),'本文可复制');
   assert.equal((await cli('export',id,'--out',out)).code,6);

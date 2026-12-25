@@ -1,3 +1,4 @@
+import {waitForDom} from './wait-for-dom.mjs';
 import assert from 'node:assert/strict';
 import {auditContrast} from './contrast-audit.mjs';
 import {pathToFileURL} from 'node:url';
@@ -29,9 +30,10 @@ try{
  for(const width of [1440,390,320]){
   const page=await browser.newPage({viewport:{width,height:900},reducedMotion:'reduce'});
   await page.addInitScript(()=>{Date.now=()=>Date.parse('2026-12-06T12:00:00Z');});
-  page.setDefaultTimeout(6500);
+  page.setDefaultTimeout(12000);
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(origin+'/register');
+  await page.locator('[name=user_code]').fill('Test_'+Date.now());
   await page.getByLabel('昵称').fill('工作台测试');
   const userEmail=randomUUID()+'@example.test';
   await page.getByLabel('邮箱').fill(userEmail);
@@ -54,35 +56,36 @@ try{
    await page.getByRole('group',{name:'外观主题'}).getByRole('button',{name:theme,exact:true}).click();
    assert.equal(await page.locator('html').getAttribute('data-theme'),theme==='亮色'?'light':'dark');
    await auditContrast(page);
-   await page.waitForFunction(()=>[...document.querySelectorAll('#main img')].every(i=>i.complete&&i.naturalWidth>0));
+   await waitForDom(page,()=>[...document.querySelectorAll('#main img')].every(i=>i.complete&&i.naturalWidth>0));
    if(theme==='暗色')assert.equal(await page.locator('.brand-star').evaluate(el=>getComputedStyle(el).color),'rgb(237, 199, 178)');
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
    if(process.env.ADS_STUDIO_EVIDENCE)await page.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/workspace-'+(theme==='亮色'?'light':'dark')+'-'+width+'.png'});
   }
   await page.getByRole('link',{name:/新建资产/}).click();
   assert.equal(await page.getByLabel('资产状态').inputValue(),'draft');
-  await page.getByLabel('名称',{exact:true}).fill('场景演练');
+  await page.getByLabel('名称',{exact:true}).fill('场景演练 | Scenario');
   assert.equal(await page.locator('.editor-heading .studio-mark').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(43, 51, 55)','dark editor type logo uses dark, high-contrast tile');
   await page.getByRole('group',{name:'外观主题'}).getByRole('button',{name:'亮色',exact:true}).click();
-  assert.equal(await page.getByLabel('名称',{exact:true}).inputValue(),'场景演练','theme switching preserves unsaved content');
+  assert.equal(await page.getByLabel('名称',{exact:true}).inputValue(),'场景演练 | Scenario','theme switching preserves unsaved content');
   await page.getByRole('group',{name:'外观主题'}).getByRole('button',{name:'暗色',exact:true}).click();
   await auditContrast(page);
   if(round>=2){
    await page.getByLabel('用途说明').fill('用来验收流程');
    await page.getByLabel('主题',{exact:true}).selectOption('knowledge');
    await page.getByLabel('资产状态').selectOption('private');
-   await page.getByRole('textbox',{name:'Prompt 正文',exact:true}).fill('验证正文 待补充');
+   const bodyEditor=page.getByRole('textbox',{name:'Prompt 正文',exact:true}).and(page.locator('[contenteditable="true"]'));
+   await bodyEditor.fill('验证正文 待补充');
    await page.getByRole('button',{name:'预览',exact:true}).click();
    await page.getByText('预览 · 未保存、未公开').waitFor();
    await page.getByText('拟设状态：私有 · 仅你可见').waitFor();
    assert.equal(await page.locator('#main input:not([type=hidden]),#main textarea,#main select').count(),0);
    if(process.env.ADS_STUDIO_EVIDENCE&&width===1440)await page.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/preview-'+round+'.png'});
    await page.getByRole('button',{name:/返回编辑/}).click();
-   assert.equal(await page.getByLabel('名称',{exact:true}).inputValue(),'场景演练');
+   assert.equal(await page.getByLabel('名称',{exact:true}).inputValue(),'场景演练 | Scenario');
    assert.equal(await page.getByLabel('用途说明').inputValue(),'用来验收流程');
    assert.equal(await page.getByLabel('主题',{exact:true}).inputValue(),'knowledge');
    assert.equal(await page.getByLabel('资产状态').inputValue(),'private');
-   assert.equal(await page.getByRole('textbox',{name:'Prompt 正文',exact:true}).innerText(),'验证正文 待补充');
+   assert.equal(await bodyEditor.innerText(),'验证正文 待补充');
    await page.getByLabel('资产状态').selectOption('draft');
   }
   await page.getByRole('button',{name:/保存资产|保存草稿/}).click();
@@ -98,13 +101,14 @@ try{
   if(round>=3){
    await page.getByLabel('资产状态').selectOption('public');
    await page.route('**/studio/suggest',route=>route.fulfill({json:{suggestions:{title:'不要覆盖',summary:'不要覆盖用途',tags:'验收标签'}}}));
+   await page.locator('.doc-assist summary').click();
    await page.getByLabel('快速记录原文').fill('整理资产的标签');
    await page.getByRole('button',{name:'整理为字段'}).click();
    await page.getByRole('button',{name:'建议标签：验收标签'}).click();
    await page.locator('.tag-picker button').filter({hasText:/创建并添加|^添加标签$/}).click();
    await page.getByRole('button',{name:'验收标签 ×'}).waitFor();
    await page.getByRole('button',{name:'填入勾选字段'}).click();
-   assert.equal(await page.getByLabel('名称',{exact:true}).inputValue(),'场景演练');
+   assert.equal(await page.getByLabel('名称',{exact:true}).inputValue(),'场景演练 | Scenario');
    await page.getByRole('button',{name:/保存资产|保存修改/}).click();
    const published=page.getByRole('link',{name:'查看当前公开版'});
    await published.waitFor();
@@ -116,12 +120,12 @@ try{
    await page.waitForLoadState('domcontentloaded');
    assert.equal((await page.request.get(origin+publicUrl)).status(),404);
    await page.goto(origin+'/discover?view=list');
-   const row=page.locator('.asset-row').filter({hasText:'场景演练'}).first();
+   const row=page.locator('.asset-row').filter({hasText:'场景演练 | Scenario'}).first();
    await row.getByText('草稿 · 我的').waitFor();
    await row.getByRole('button',{name:'在星图定位'}).click();
    await page.locator('#inspector').getByText('草稿 · 我的').waitFor();
    await page.getByRole('button',{name:'列表',exact:true}).click();
-   await row.getByRole('link',{name:'场景演练'}).click();
+   await row.getByRole('link',{name:'场景演练 | Scenario'}).click();
    assert.match(await page.locator('.editor-back').getAttribute('href'),/^\/discover/);
    await page.getByRole('link',{name:'编辑资产',exact:true}).click();
    await page.getByRole('group',{name:'资产操作'}).getByRole('link',{name:'删除资产…'}).click();
@@ -140,10 +144,110 @@ try{
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'workspace width '+width);
   const controls=await page.locator('.atlas-filter :is(input,select,button):visible').evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect().height));
   assert.ok(controls.length>=3&&controls.every(height=>height>=43),'filter hit targets');
-  await page.locator('#atlas-note').fill('测试段落一\n测试段落二');
+  const captureNote=page.locator('#atlas-note');
+  await page.getByRole('group',{name:'外观主题'}).getByRole('button',{name:width===390?'暗色':'亮色',exact:true}).click();
+  const originalFetch=globalThis.fetch;
+  const originalKey=process.env.ARK_API_KEY;
+  process.env.ARK_API_KEY='local-test';
+  let attempts=0,example;
+  globalThis.fetch=async(url,opts)=>{
+   if(!String(url).startsWith('https://ark.'))return originalFetch(url,opts);
+   if(++attempts===1)return new Response(null,{status:503});
+   const answer=example??(attempts===2?{type:null,reply:'谁会使用它？'}:attempts===3?
+    {type:'agent',reply:'这是第一版',title:'会议助手 | Meeting Assistant',goal:'整理会议要点',bounds:'不发送邮件',audience:'项目经理',topic:'office',tags:'会议, 协作'}:
+    {type:'agent',reply:'已更新目标',goal:'整理行动清单'});
+   return Response.json({output:[{content:[{type:'output_text',text:JSON.stringify(answer)}]}]});
+  };
+  await captureNote.fill('生成一个会议助手');
+  await captureNote.dispatchEvent('keydown',{key:'Enter',ctrlKey:true,isComposing:true});
+  assert.equal(attempts,0);
   await page.getByRole('button',{name:'整理笔记'}).click();
-  assert.equal(await page.getByLabel('快速记录原文').inputValue(),'测试段落一\n测试段落二');
+  const chat=page.getByRole('dialog',{name:'AI 快速记录'});
+  await chat.waitFor();
+  await chat.getByRole('button',{name:'重试',exact:true}).click();
+  await chat.getByText('谁会使用它？').waitFor();
+  const entry=chat.getByRole('textbox');
+  await entry.fill('为项目经理使用');
+  await entry.press('Enter');
+  await chat.getByText('整理会议要点',{exact:true}).waitFor();
+  await entry.fill('改为行动清单');
+  await entry.press('Control+Enter');
+  await chat.getByText('整理行动清单',{exact:true}).waitFor();
+  assert.equal(await chat.locator('.chat-card').count(),2);
+  assert.equal(attempts,4);
+  if(width===1440){
+   const phone=await browser.newPage({viewport:{width:390,height:844}});
+   await phone.goto(origin+'/login');
+   await phone.getByLabel('邮箱').fill(userEmail);
+   await phone.getByLabel('密码',{exact:true}).fill('a');
+   await phone.getByRole('button',{name:'登录',exact:true}).click();
+   await phone.waitForURL(/\/discover(?:\?|$)/);
+   await phone.goto(origin+'/workspace');
+   await phone.getByRole('button',{name:'查看对话历史'}).click();
+   await phone.locator('.chat-pick').click();
+   await phone.getByText('这是第一版').waitFor();
+   await phone.getByText('已更新目标').waitFor();
+   await phone.getByRole('button',{name:'基于此版修改'}).first().click();
+   const followup=phone.locator('.chat-compose textarea');
+   await followup.fill('基于初版改为行动清单');
+   await followup.press('Enter');
+   await phone.getByText('v3',{exact:true}).waitFor();
+   await phone.close();
+  }
+  await page.reload();
+  await page.getByRole('button',{name:'查看对话历史'}).click();
+  await chat.getByRole('button',{name:/生成一个会议助手/}).first().click();
+  await chat.getByText('这是第一版').waitFor();
+  await chat.getByText('已更新目标').last().waitFor();
+  assert.equal(await chat.locator('.chat-card').count(),width===1440?3:2);
+  assert.ok(await chat.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  if(process.env.ADS_STUDIO_EVIDENCE)await page.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/chat-'+width+'.png'});
+  await chat.getByRole('button',{name:/新对话/}).click();
+  assert.equal(await chat.locator('.chat-card').count(),0);
+  await entry.fill('未发送的内容');
+  if(width<=720)await chat.locator('.chat-history').click();
+  await chat.locator('.chat-pick').click();
+  await chat.getByText('这是第一版').waitFor();
+  assert.equal(await entry.inputValue(),'');
+  await chat.getByRole('button',{name:'确认并带入新增'}).first().click();
+  await page.getByRole('heading',{name:'新建资产 · Agent'}).waitFor();
+  assert.equal(await page.locator('[name=goal]').inputValue(),'整理会议要点');
+  assert.equal(await page.locator('[name=visibility]').inputValue(),'draft');
+  assert.equal(attempts,width===1440?5:4);
   await page.goto(origin+'/workspace');
+  await page.getByRole('button',{name:'查看对话历史'}).click();
+  page.once('dialog',d=>d.accept());
+  await chat.locator('.chat-delete').click();
+  await chat.getByText('还没有对话').waitFor();
+  await chat.getByRole('button',{name:'收起对话'}).click();
+  const samples=[
+   [1440,'tool','Tool',{subtype:'cli',permissions:'只读',dependencies:'无',risks:'离线使用'},'工具类型'],
+   [390,'prompt','Prompt',{body:'请提炼要点。'.repeat(60)},'提示词正文'],
+   [390,'ai_app','AI App',{audience:'团队主管',body:'展示团队进度'},'面向用户'],
+   [320,'skill','Skill',{body:'1. 收集资料\n2. 梳理结论'},'执行步骤与方法']
+  ];
+  for(const [size,type,label,fields,heading] of samples){
+   if(size!==width)continue;
+   example={type,title:'协作 | Collaboration',reply:'整理完成',...fields};
+   await captureNote.fill('制作 '+label);
+   await page.getByRole('button',{name:'整理笔记'}).click();
+   const card=chat.locator('.chat-card[data-kind="'+type+'"]');
+   await card.getByText(heading,{exact:true}).waitFor();
+   if(type==='prompt'){
+    await card.locator('summary').click();
+    assert.equal(await card.locator('.card-value').innerText(),fields.body);
+   }
+   assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+   await card.getByRole('button',{name:'确认并带入新增'}).click();
+   await page.getByRole('heading',{name:'新建资产 · '+label}).waitFor();
+   assert.equal(await page.locator('[name=title]').inputValue(),example.title);
+   assert.equal(await page.locator('[name=visibility]').inputValue(),'draft');
+   if(fields.body)await page.locator('[contenteditable=true]').filter({hasText:type==='skill'?'收集资料':fields.body.slice(0,5)}).first().waitFor();
+   if(fields.subtype)assert.equal(await page.locator('[name=subtype]').inputValue(),fields.subtype);
+   await page.goto(origin+'/workspace');
+  }
+  globalThis.fetch=originalFetch;
+  if(originalKey===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=originalKey;
   if(process.env.ADS_STUDIO_EVIDENCE&&width===1440){
    await page.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/studio-'+round+'.png'});
    if(round>=2){await page.goto(edit);await page.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/editor-'+round+'.png',fullPage:true});}
@@ -156,45 +260,52 @@ try{
    await page.getByText('资产已删除，记录仅管理员可查。').waitFor();
    assert.equal(await page.getByRole('link',{name:/场景演练/}).count(),0);
    await page.goto(origin+'/discover?view=list');
-   assert.equal(await page.locator('.asset-row').filter({hasText:'场景演练'}).count(),0);
+   assert.equal(await page.locator('.asset-row').filter({hasText:'场景演练 | Scenario'}).count(),0);
    assert.equal(await page.getByRole('button',{name:'仅看已删除'}).count(),0);
    const admin=await browser.newPage({viewport:{width,height:900},reducedMotion:'reduce'});
    await admin.addInitScript(()=>{Date.now=()=>Date.parse('2026-12-06T12:00:00Z');});
    admin.setDefaultTimeout(6500);admin.on('pageerror',e=>errors.push(e.message));
    const email=randomUUID()+'@example.test';
    await admin.goto(origin+'/register');
+  await admin.locator('[name=user_code]').fill('Test_'+Date.now());
    await admin.getByLabel('昵称').fill('恢复流程测试');
    await admin.getByLabel('邮箱').fill(email);
    await admin.getByLabel('密码',{exact:true}).fill('a');
    await admin.getByRole('button',{name:'创建账号'}).click();
    await admin.waitForURL(/\/settings$/);
    await db.query("UPDATE users SET role='admin' WHERE email=$1",[email]);
-   await admin.goto(origin+'/discover?view=list&q='+encodeURIComponent('场景演练'));
+   await admin.goto(origin+'/discover?view=list&q='+encodeURIComponent('场景演练 | Scenario'));
    await admin.locator('#discovery[data-ready=true]').waitFor();
    assert.equal(await admin.getByRole('link',{name:'资产管理',exact:true}).count(),0);
    const filter=admin.getByRole('button',{name:'仅看已删除'});
    await filter.click();
    await admin.locator('#status').getByText('1 条已删除资产',{exact:true}).waitFor();
-   const deleted=admin.locator('.asset-row.is-deleted').filter({hasText:'场景演练'});
+   const deleted=admin.locator('.asset-row.is-deleted').filter({hasText:'场景演练 | Scenario'});
    await deleted.getByText('已删除',{exact:true}).waitFor();
    await deleted.getByRole('button',{name:'查看资产',exact:true}).waitFor();
    assert.equal(await deleted.getByText('查看并恢复',{exact:true}).count(),0);
    if(process.env.ADS_STUDIO_EVIDENCE)await admin.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/recovery-list-'+width+'.png'});
+   let focusRequests=0;
+   admin.on('request',request=>{if(new URL(request.url()).pathname.startsWith('/discovery-focus/'))focusRequests++;});
    await deleted.getByRole('button',{name:'在星图定位'}).click();
    await admin.locator('#inspector').getByText('已删除',{exact:true}).waitFor();
    await admin.locator('#universe').scrollIntoViewIfNeeded();
-   // The new topology uses yellow for deleted assets; require a solid core.
-   await admin.waitForFunction(()=>{
-    const c=document.querySelector('#universe'),{width:w,height:h}=c;
-    if(w<20||h<20)return false;
-    const pixels=c.getContext('2d').getImageData(0,0,w,h).data;
-    const yellow=(x,y)=>{const i=(y*w+x)*4;return Math.abs(pixels[i]-231)<=3&&Math.abs(pixels[i+1]-219)<=3&&Math.abs(pixels[i+2]-147)<=3&&pixels[i+3]>=250;};
-    for(let y=2;y<h-2;y++)for(let x=2;x<w-2;x++)if(yellow(x,y)&&yellow(x-2,y)&&yellow(x+2,y)&&yellow(x,y-2)&&yellow(x,y+2))return true;
-    return false;
-   });
+   // Deleted stars keep a solid status-colored core in both themes.
+   for(const [theme,color] of [['亮色',[184,117,38]],['暗色',[231,219,147]]]){
+    await admin.getByRole('group',{name:'外观主题'}).getByRole('button',{name:theme,exact:true}).click();
+    await waitForDom(admin,([r,g,b])=>{
+     const c=document.querySelector('#universe'),{width:w,height:h}=c;
+     if(w<20||h<20)return false;
+     const pixels=c.getContext('2d').getImageData(0,0,w,h).data;
+     const core=(x,y)=>{const i=(y*w+x)*4;return Math.abs(pixels[i]-r)<=3&&Math.abs(pixels[i+1]-g)<=3&&Math.abs(pixels[i+2]-b)<=3&&pixels[i+3]>=250;};
+     for(let y=2;y<h-2;y++)for(let x=2;x<w-2;x++)if(core(x,y)&&core(x-2,y)&&core(x+2,y)&&core(x,y-2)&&core(x,y+2))return true;
+     return false;
+    },color);
+   }
+   assert.equal(focusRequests,0,'deleted assets must not request relations');
    if(process.env.ADS_STUDIO_EVIDENCE&&width===1440)await admin.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/recovery-map.png'});
    await admin.locator('#inspector').getByRole('button',{name:'查看资产',exact:true}).click();
-   await admin.getByRole('heading',{name:'场景演练'}).waitFor();
+   await admin.getByRole('heading',{name:'场景演练 | Scenario'}).waitFor();
    assert.equal(await admin.locator('#main textarea,#main select').count(),0);
    assert.equal(await admin.getByRole('button',{name:'保存并恢复'}).count(),0);
    await admin.getByRole('link',{name:'编辑资产',exact:true}).click();
@@ -210,7 +321,7 @@ try{
    await admin.getByRole('button',{name:'保存并恢复'}).click();
    await admin.getByText('资产已恢复为私有，原所有者不变。').waitFor();
    await page.goto(origin+'/workspace');
-   await page.locator('.atlas-row').filter({hasText:'场景演练'}).getByText('私有',{exact:true}).waitFor();
+   await page.locator('.atlas-row').filter({hasText:'场景演练 | Scenario'}).getByText('私有',{exact:true}).waitFor();
    await admin.goto(origin+'/workspace/new');
    await admin.getByLabel('名称',{exact:true}).fill('本人删除测试');
    await admin.getByRole('button',{name:'保存资产'}).click();
@@ -232,9 +343,15 @@ try{
    const tagRow=admin.locator('.tag-library details').filter({hasText:'标签验收'+width});
    await tagRow.locator('summary').click();
    const tagSearch=admin.getByLabel('搜索标签',{exact:true});
+   await tagSearch.fill('验收'+width);
+   assert.equal(await admin.locator('.tag-library details:visible').count(),1);
+   await tagRow.locator('summary').waitFor();
+   await tagSearch.fill('使用中');
+   assert.equal(await admin.locator('.tag-library details:visible').count(),0,'search by tag name, not status');
    await tagSearch.fill('没有这个标签999');
    await admin.getByText('未找到标签',{exact:true}).waitFor();
    await tagSearch.fill('');
+   await admin.getByText('未找到标签',{exact:true}).waitFor({state:'hidden'});
    await tagRow.getByRole('button',{name:'停用',exact:true}).click();
    await tagRow.locator('summary').getByText(/已停用/).waitFor();
    await admin.goto(origin+'/admin/topics');
@@ -257,9 +374,10 @@ try{
    await admin.goto(origin+'/discover?view=graph');
    const label=admin.locator('.topic-label').first();
    await label.waitFor();
+   await admin.getByRole('group',{name:'外观主题'}).getByRole('button',{name:'暗色',exact:true}).click();
    assert.equal(await admin.locator('.feed-tabs').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(17, 20, 22)','authenticated navigation must not show a white strip');
    await admin.getByRole('group',{name:'外观主题'}).getByRole('button',{name:'亮色',exact:true}).click();
-   assert.equal(await admin.locator('.feed-tabs').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(243, 245, 243)');
+   assert.equal(await admin.locator('.feed-tabs').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(245, 248, 250)');
    if(process.env.ADS_STUDIO_EVIDENCE)await admin.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/admin-light-'+width+'.png'});
    await admin.getByRole('group',{name:'外观主题'}).getByRole('button',{name:'暗色',exact:true}).click();
    assert.deepEqual(await label.evaluate(el=>{const s=getComputedStyle(el);return [s.backgroundColor,s.backdropFilter];}),['rgb(25, 29, 32)','none']);

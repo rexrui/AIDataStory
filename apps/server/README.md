@@ -19,15 +19,25 @@ ADS_MARKETING_DIR=.data/marketing npm start
 ## 独立 PostgreSQL 路径
 
 - 本地验证：将 `ADS_TEST_DATABASE_URL` 指向专用的本机 `ads_test` 数据库，运行 `npm test`。测试只接受回环地址，在随机测试 schema 中执行并清理自己的 schema。无该变量时，测试使用独立临时 PGlite 目录。
-- 生产候选路径：用独立迁移账号按编号执行 `001` 至 `006`，再给非超级用户应用账号授予业务表最小读写权限。`NODE_ENV=production` 不自动执行迁移，要求 `DATABASE_URL` 和 HTTPS `APP_ORIGIN`。应用只监听回环，HTTPS 由反向代理终止；如启用 `ADS_TRUST_LOCAL_PROXY=1`，代理必须覆盖来路转发头。生产安装可 `npm ci --omit=dev`，传入预构建 `dist/`、迁移文件、`apps/web/` 静态资源，以及 `outputs/aidatastory-product-prototype/` 的 `index.html`、`styles/` 和 `src/`。服务只公开渲染需要的静态白名单，不公开原型模拟应用，不安装 PGlite 或 TypeScript 编译器。
+- 生产候选路径：用独立迁移账号按 `src/db.ts` 的清单执行 `001`–`008`、`010`–`014`（`009-knowledge.sql` 属于旧知识库，不在现行清单；存量库先按部署记录核对缺失项），再给非超级用户应用账号授予业务表最小读写权限。`NODE_ENV=production` 不自动执行迁移，要求 `DATABASE_URL` 和 HTTPS `APP_ORIGIN`。应用只监听回环，HTTPS 由反向代理终止；如启用 `ADS_TRUST_LOCAL_PROXY=1`，代理必须覆盖来路转发头。生产安装可 `npm ci --omit=dev`，传入预构建 `dist/`、迁移文件、`apps/web/` 静态资源，以及 `outputs/aidatastory-product-prototype/` 的 `index.html`、`styles/` 和 `src/`。服务只公开渲染需要的静态白名单，不公开原型模拟应用，不安装 PGlite 或 TypeScript 编译器。
 - 系统管理员不通过公开注册授予。由授权运维人员使用数据库管理账号核实账户后更新 `users.role`，并按上线流程记录操作者与目标；不要把提升角色的数据库权限暴露为公开网页路由。
 
 ## 当前边界
 
 访客只读取当前公开版；附件读取复核当前权限。发现、互动治理与 [只读 CLI](../cli/README.md) 已接入。在专用本机数据库上加 `ADS_TEST_HTTP=1 ADS_TEST_PERF=1` 可跑真实 HTTP CLI 和 1,000 条资产负载用例。
 
-私有 TOS 配置：`ADS_TOS_BUCKET`、`ADS_TOS_REGION`、`ADS_TOS_ENDPOINT`、`ADS_TOS_ACCESS_KEY`、`ADS_TOS_SECRET_KEY`，可选 `ADS_TOS_SESSION_TOKEN`。非开发环境不启用本地附件目录。2026-12-06 已完成 iceblueai 真实桶联调与服务器发布：五类资产共用单文件 5 MiB 附件，支持 PDF/MD/TXT/JSON/PNG/JPEG/WebP，Skill 另支持 ZIP；路径为 `assets/<topic>/<type>/<asset>/<attachment>/file.ext`。公开文件也通过应用授权下载；仅自己附件不随资产公开。详见[附件技术方案](../../docs/07-technical-architecture/03-五类资产字段与TOS附件方案.md)和[发布记录](../../docs/10-release-operations/11-TOS附件接入与品牌玩伴材料.md)。一次性恢复码在「个人设置 → 账号安全」生成。
+编辑器单文件上限 100 MiB（104857600 字节），每资产最多 10 个。浏览器上传超过 5 MiB 的文件时分成 4 MiB 的片，顺序上传，按账户、资产和临时票据验证。两分钟未继续则释放缓冲区，重试从头开始。最后一片校验成功后（或旧客户端带 Prefer: respond-async），服务端返回 202 与临时 ticket，原账户 GET /workspace/upload/:ticket 查询进度，收到 200 后才能附加文件。等待期间可继续编辑，请勿关闭页面。任务状态仅保存在单实例内存中，完成后保留 30 分钟，服务重启或失败时请重试。较慢的公网存储链路可能需要十多分钟；大 JSON 的嵌套深度上限为 512。大文件与 Office 转换输入共用一个大传输名额；繁忙时请稍后重试。全文解析输入仍限 5 MiB，Office 转换结果仍限 25 MiB，无法预览的文件请下载原件。Nginx 在 HTTPS server 中引入 [上传专用 location](../../ops/aidatastory/upload-location.inc)，其他路径保持原限额。发布前备份原配置，执行 nginx -t 后再 reload；回退时同时移除新增 include。
+
+私有 TOS 配置：`ADS_TOS_BUCKET`、`ADS_TOS_REGION`、`ADS_TOS_ENDPOINT`、`ADS_TOS_ACCESS_KEY`、`ADS_TOS_SECRET_KEY`，可选 `ADS_TOS_SESSION_TOKEN`。非开发环境不启用本地附件目录。2026-12-06 已完成 iceblueai 真实桶联调与服务器发布：五类资产共用附件字段，支持 PDF/MD/TXT/JSON/PNG/JPEG/WebP，Skill 另支持 ZIP；路径为 `assets/<topic>/<type>/<asset>/<attachment>/file.ext`。公开文件也通过应用授权下载；仅自己附件不随资产公开。详见[附件技术方案](../../docs/07-technical-architecture/03-五类资产字段与TOS附件方案.md)和[发布记录](../../docs/10-release-operations/11-TOS附件接入与品牌玩伴材料.md)。一次性恢复码在「个人设置 → 账号安全」生成。
 
 备份使用同主版本的 `pg_dump`/`pg_restore`，在受限环境配置 `PGHOST`、`PGPORT`、`PGUSER`、`PGDATABASE` 和标准密码文件，另设置 `ADS_BACKUP_KEY_FILE` 指向 0600 权限的 64 位十六进制密钥文件。在 `apps/server` 下运行 `node scripts/backup.mjs dump /安全目录/备份.ads`；恢复前改设一个独立空的 `ads_restore_*` 数据库，再用相同密钥运行 `node scripts/backup.mjs restore /安全目录/备份.ads`。实际目标环境操作见 [候选交接](../../docs/10-release-operations/01-AIDataStory-MVP候选交接.md)。
 
 Workbuddy 造数脚本仅供本地演示，不运行于生产、不迁移演示库到生产。
+
+## 目录检索版本的验收与回退
+
+此版本未新增数据库迁移。不批量更新资产。工作区按权限和查询取总数，默认每页 20 条，可选 50、100。常用筛选留在当前浏览器，按账号和页面区分。发现页只在管理员明确选择时列出已删除资产。星图可聚合超过 8 条的主题；二度关联展示最多 12 个可见目标，不经过隐藏或已删除的中间节点（可见性遵循当前查询范围）。
+
+1. 在 PR 对应的提交运行 Node 24 服务端和首页测试；本地 Chromium 验收使用临时库，配置 `ADS_PLAYWRIGHT_MODULE` 和 `ADS_CHROME`，分别运行 `node apps/server/scripts/topic-check.mjs`、`node apps/server/scripts/constellation-check.mjs`、`node apps/server/scripts/discovery-refine-check.mjs`。
+2. 发布需另行批准。构建前记录现网提交、静态资源与服务版本，确认备份可恢复。使用 `ADS_DISCOVER_URL=/discover ADS_REGISTER_URL=/register node apps/marketing/build.mjs` 构建首页；将服务、网页、首页、CLI 文件按同一提交打包。先在预发布验证已登录与匿名访问、分页、恢复稿上限、星图权限、CLI 下载及摘要；再切换线上版本，核对健康、两个列表、首页和 CLI 文档与脚本哈希。不要把测试库或本机配置带到线上。
+3. 如出现 5xx、权限异常或页面资源不一致，立即切回记录的上一完整版本并重新检查。不要清空数据库或回放旧迁移。已在独立服务分支实施的 Video Remix CORS（#28）只做源码整合，不随网站自动重启。保留原独立服务回退点。历史星图待办分支和琥珀色实验均未纳入本次发布范围。

@@ -24,11 +24,15 @@ const sprites=colors.map(color=>{const c=document.createElement('canvas');c.widt
 const stars=Array.from({length:6000},(_,i)=>({u:random(),off:normal()*(i%3===0?.011:.0035)+(i%2?.007:-.007),z:normal()*.016,r:random()<.055?2+random()*2.8:.25+random()*.85,color:random()<.15?3:Math.floor(random()*3),phase:random()*6.28,speed:.0009+random()*.0009,dx:0,dy:0,vx:0,vy:0}));
 const field=Array.from({length:250},()=>({x:random(),y:random(),r:.3+random()*.7,phase:random()*6.28}));
 const core=Array.from({length:130},()=>{const angle=random()*Math.PI*2,r=Math.pow(random(),2)*.038;return{x:Math.cos(angle)*r,y:Math.sin(angle)*r,r:.5+random()*2.4,phase:random()*6.28};});
-function resize(){w=hero.clientWidth;h=hero.clientHeight;dpr=Math.min(devicePixelRatio||1,1.75);canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);if(paused)draw(0);}
+// Measure the copy only on resize; keep the bright core above the text on narrow screens.
+let mobileCenter=0;
+function resize(){w=hero.clientWidth;h=hero.clientHeight;
+mobileCenter=Math.max(76,Math.min(h*.32,hero.querySelector('.hero-copy').offsetTop-84));
+dpr=Math.min(devicePixelRatio||1,1.75);canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);if(paused)draw(0);}
 // Shared camera terms are computed once per frame, not once per star.
 let viewSize=1,viewX=0,viewY=0,rotationCos=1,rotationSin=0;
 const projected={x:0,y:0};
-function prepareView(){viewSize=w<700?h*.91:Math.min(h*1.38,w*.92);viewX=w<700?w*.57:w*(.78-layout*.25);viewY=h*(w<700?.42:.56);const angle=Math.sin(time*.075)*.035+time*.008;rotationCos=Math.cos(angle);rotationSin=Math.sin(angle);}
+function prepareView(){viewSize=w<=900?Math.min(h*.82,w*1.75):Math.min(h*1.38,w*.92);viewX=w<=900?w*.62:w*(.78-layout*.25);viewY=w<=900?mobileCenter:h*.56;const angle=Math.sin(time*.075)*.035+time*.008;rotationCos=Math.cos(angle);rotationSin=Math.sin(angle);}
 function project(x,y,z){x-=.53;y-=.60;const rx=x*rotationCos-y*rotationSin,ry=x*rotationSin+y*rotationCos,scale=viewSize*(1+z*.7);projected.x=viewX+(rx+z*pointer.tiltX)*scale;projected.y=viewY+(ry+z*pointer.tiltY)*scale;return projected;}
 function sprite(x,y,r,color,alpha){ctx.globalAlpha=Math.min(1,Math.max(0,alpha));ctx.drawImage(sprites[color],x-r*5,y-r*5,r*10,r*10);}
 function draw(dt){ctx.globalCompositeOperation='source-over';ctx.globalAlpha=1;ctx.fillStyle='#050a0e';ctx.fillRect(0,0,w,h);ctx.globalCompositeOperation='lighter';

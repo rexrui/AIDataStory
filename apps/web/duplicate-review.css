@@ -1,0 +1,18 @@
+.dup-admin,.dup-panel{color:var(--ui-text);font-size:14px;line-height:1.6;overflow-wrap:anywhere}
+.dup-panel{background:var(--ui-panel);border:1px solid var(--ui-line);border-radius:12px;padding:16px 20px;margin:14px auto;max-width:1080px;box-sizing:border-box}
+.dup-panel[role=alert]{border-inline-start:4px solid var(--ui-accent)}
+.dup-panel header,.dup-form{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:12px}
+.dup-panel small,.dup-panel p,.dup-admin>p{color:var(--ui-muted);font-size:13px;margin:6px 0}
+.dup-panel summary,.dup-panel a,.dup-admin nav a{cursor:pointer;color:var(--ui-accent);font-weight:600}
+.dup-panel details{border-top:1px solid var(--ui-line);margin-top:10px;padding-top:10px}
+.dup-panel summary:focus-visible,.dup-admin a:focus-visible{outline:2px solid var(--ui-accent);outline-offset:3px}
+.dup-scroll{max-height:38vh;overflow:auto}
+.dup-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,285px),1fr));gap:14px;margin:14px 0}
+.dup-card{min-width:0;padding:14px 16px;border-radius:8px;border:1px solid var(--ui-line)}
+.dup-card strong{display:block;font-size:16px}
+.dup-card::before{content:'A';font-weight:700;margin-right:10px;color:var(--ui-accent)}
+.dup-card+.dup-card::before{content:'B'}
+.dup-form{gap:8px}
+.dup-form :is(select,input[name=reason]){min-width:0;max-width:100%;flex:1 1 140px}
+.dup-form label{font-size:13px;display:flex;align-items:center;gap:6px}
+@media(max-width:600px){.dup-panel{padding:12px}.dup-form :is(select,input[name=reason]){flex-basis:100%}}

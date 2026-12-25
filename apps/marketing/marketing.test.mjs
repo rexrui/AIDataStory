@@ -33,7 +33,27 @@ test('deployment build accepts both explicit destinations and escapes query para
   const html = readFileSync(join(out, 'index.html'), 'utf8');
   assert.match(html, /href="https:\/\/product.example\/discover\?via=web&amp;layout=atlas"/);
   assert.match(html, /href="https:\/\/product.example\/register"[^>]*>注册/);
+  assert.match(html,/href="https:\/\/product.example\/login"/);
+  assert.doesNotMatch(html,/只读 CLI|READ-ONLY CLI/);
+  assert.match(html,/按授权读写/);
   assert.doesNotMatch(html, /注册体验（演示）/);
+  assert.doesNotMatch(html.match(/<header class="site-header">[\s\S]*?<\/header>/)[0], /wechat-open/);
+  assert.match(html.match(/<section [^>]*id="flow"[\s\S]*?<\/section>/)[0], /aria-controls="wechat-card"[\s\S]*?如何联系/);
+  assert.match(html, /<dialog id="wechat-card"[\s\S]*?src="\.\/iceblue-wechat.jpg"/);
+  assert.deepEqual(readFileSync(join(out, 'iceblue-wechat.jpg')),
+    readFileSync(new URL('../../outputs/aidatastory-homepage/iceblue-wechat.jpg', import.meta.url)));
+});
+
+test('marketing always renders dark without the application preference or switcher', t => {
+  for (const env of [{}, { ADS_DISCOVER_URL: '/discover', ADS_REGISTER_URL: '/register' }]) {
+    const { run, out } = build(t, env);
+    assert.equal(run.status, 0, run.stderr);
+    const html = readFileSync(join(out, 'index.html'), 'utf8');
+    assert.ok(html.includes('data-theme="dark"'), 'the first paint must be dark');
+    assert.ok(html.includes('name="theme-color" content="#050a0e"'));
+    assert.doesNotMatch(html, /app-theme\.js|theme-switch|manualTheme|data-theme-choice/);
+    assert.doesNotMatch(source('galaxy.js'), /dataset\.theme|app-theme-change/);
+  }
 });
 
 test('rejects half-configured or executable deployment links', t => {

@@ -1,3 +1,4 @@
+import {maxFileBytes,smallFileBytes,reserveTransfer} from './file-limits.js';
 import {constants} from 'node:fs';
 import {open} from 'node:fs/promises';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
@@ -32,11 +33,17 @@ export function attachmentPreviews(app:FastifyInstance,files:AttachmentStorage|u
    if(++limit.count>90||limits.size>1024)return reply.code(429).header('retry-after','30').send({error:'请求较多，请稍后再试。'});limits.set(req.ip,limit);
    const {file}=access,type=kind(file.name);if(type==='unsupported')return reply.code(415).send({error:'此文件可下载使用，暂不支持站内预览。'});
    if(reads>=2)return reply.code(429).header('retry-after','3').send({error:'附件正在载入，请稍后重试。'});
+   if(file.size>maxFileBytes)return reply.code(413).send();
+   const streamLarge=file.size>smallFileBytes&&type!=='office'&&files.stream;
+   const release=reserveTransfer(streamLarge?0:file.size);
    reads++;
    try{
+    const ext=file.name.split('.').pop()?.toLowerCase();
+    const mime=type==='pdf'?'application/pdf':type==='image'?(ext==='jpg'||ext==='jpeg'?'image/jpeg':'image/'+ext):'text/plain; charset=utf-8';
+    if(streamLarge)return reply.type(mime).send(await files.stream!(file));
     for(const [id,value]of bytesCache)if(value.until<now)bytesCache.delete(id);
     let bytes=bytesCache.get(file.id)?.bytes;
-    if(!bytes){bytes=await files.read(file);if(bytes.length>5*1024*1024||bytes.length!==file.size)throw Error('Attachment size changed');if(bytesCache.size>=2)bytesCache.delete(bytesCache.keys().next().value!);bytesCache.set(file.id,{bytes,until:now+60000});}
+    if(!bytes){bytes=await files.read(file);if(bytes.length>maxFileBytes||bytes.length!==file.size)throw Error('Attachment size changed');if(bytes.length<=smallFileBytes){if(bytesCache.size>=2)bytesCache.delete(bytesCache.keys().next().value!);bytesCache.set(file.id,{bytes,until:now+60000});}}
     if(type==='office'){
      if(!cache)return reply.code(503).send({error:'Office 预览服务暂不可用，可下载原件查看。'});
      const result=await cache.ensure(file,bytes);
@@ -46,10 +53,8 @@ export function attachmentPreviews(app:FastifyInstance,files:AttachmentStorage|u
      const info=await handle.stat();if(!info.isFile()||info.size>25*1024*1024){await handle.close();throw Error('Invalid preview output');}
      return reply.type('application/pdf').send(handle.createReadStream());
     }
-    if(type==='pdf')return reply.type('application/pdf').send(bytes);
-    if(type==='image'){const ext=file.name.split('.').pop()?.toLowerCase();return reply.type(ext==='jpg'||ext==='jpeg'?'image/jpeg':'image/'+ext).send(bytes);}
-    return reply.type('text/plain; charset=utf-8').send(bytes);
-   }catch{return reply.code(502).send({error:'附件预览暂不可用，原件仍可下载。'});}finally{reads--;}
+    return reply.type(mime).send(bytes);
+   }catch{return reply.code(502).send({error:'附件预览暂不可用，原件仍可下载。'});}finally{release();reads--;}
   });
  }
 }

@@ -1,0 +1,37 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>同款复刻 · IceBlueAI</title><link rel="stylesheet" href="./style.css"></head>
+<body><header><a href="/discover">✦ IceBlueAI</a><b>视频工作台</b><button id="records" disabled>历史记录</button><button id="theme">切换明暗</button></header>
+<main><section class="auth"><div><strong>连接工作台</strong><small>使用独立服务令牌，不是网站密码或方舟密钥。</small></div><input aria-label="服务令牌" type="password" id="token" autocomplete="new-password" placeholder="输入服务令牌"><button class="primary" id="connect">连接</button></section>
+<div role="status" id="msg">连接后可以检查素材和查看历史任务。</div>
+<dialog id="drawer" aria-label="历史记录"><div class="row bar"><h2>历史记录</h2><button id="close">关闭</button></div>
+<section><div class="row"><small id="sync">北京时间</small><button id="refresh">刷新</button></div><div id="history"></div><div class="row"><button id="prev">上一页</button><span id="page">1</span><button id="next">下一页</button></div></section></dialog>
+<section id="compare" hidden>
+<div class="row bar"><h1>成片对比</h1><button id="back">返回编辑</button></div>
+<div class="pair">
+<div><h2>原片</h2><div class="stage"><video controls playsinline preload="metadata" id="original" aria-label="原片"></video></div><small id="originalState"></small></div>
+<div><h2>成片</h2><div class="stage"><video controls playsinline preload="metadata" id="output" aria-label="成片"></video></div><small id="outputState"></small></div>
+</div>
+<div class="row bar"><button id="retry">重新加载</button><a id="download" class="button" download hidden>下载成片 ↓</a></div>
+</section>
+<div class="grid" id="workspace"><section class="media">
+<div class="row bar"><h2>原片预览</h2><label class="button" for="source">选择原视频</label><input class="file" type="file" id="source" accept="video/mp4,video/quicktime"></div>
+<div class="stage"><span id="hint">选择 MP4 或 MOV · 最大 200 MiB</span><video id="video" playsinline controls hidden></video></div>
+<small id="meta">仅编辑所选区间 · 原片可随时预览</small>
+<div class="row"><label>开始 / 秒<input form="edit" type="number" id="start" step="0.001" min="0" value="0" required></label><label>结束 / 秒<input form="edit" type="number" id="end" step="0.001" min="4" placeholder="默认全片"></label></div>
+<div class="row"><button id="export" disabled>导出无声选段</button><small id="cut">编辑 4–30 秒，区间外保留原画面。</small></div>
+</section><section class="editor"><section id="job" aria-live="polite" hidden><h2 id="phase"></h2><progress max="100" id="progress" hidden></progress><p id="detail"></p><details><summary>任务详情</summary><small id="time"></small></details><small id="watch"></small><div class="row"><button id="render" class="primary" hidden>确认计费并生成</button></div></section>
+<div class="row bar"><h1>同款复刻</h1><span class="model">Seedance 2.6 Flash · 视频编辑</span></div>
+<form id="edit" novalidate><fieldset id="fields" disabled>
+<label>替换对象<select id="target"><option value="person">人物</option><option value="product">商品</option><option value="company">公司</option></select></label>
+<div id="voiceBox"><label>人物声线<select id="voice"><option value="auto">自动匹配</option><option value="lower">偏男声 · 调低</option><option value="higher">偏女声 · 调高</option><option value="original">保留原声</option></select></label>
+<small id="voiceHint"></small></div>
+<h3>01　参考图片</h3>
+<div class="pick"><img id="thumbnail" alt="替换图片预览" hidden><div><label class="button" for="image">选择参考图片</label><input class="file" aria-label="替换参考图片" id="image" type="file" accept="image/jpeg,image/png,image/webp"><button type="button" id="clearImage" hidden>移除</button>
+<small id="size">JPG、PNG、WebP · 最多 12 MiB</small></div></div>
+<small id="imageHelp"></small>
+<label class="check" id="compress" hidden><input type="checkbox" id="optimize">缩小普通商品或场景图片（不含人脸）</label>
+<h3>02　替换说明 <small>选填 · 留空按参考图自动替换</small></h3>
+<textarea aria-label="替换要求" id="brief" maxlength="600" rows="3" placeholder="例如：用参考图中的人物替换中央讲解员，保留商品、动作和背景。"></textarea>
+<div id="notice" role="alert" hidden></div>
+<button class="primary full">上传并检查素材</button><small>创建任务不扣费。确认生成后方舟读取所选画面，原声留在工作台合成。</small></fieldset></form></section></div>
+<div id="summary"></div>
+</main><script src="./studio.js"></script></body></html>
