@@ -438,7 +438,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       } catch(error){
         if(error instanceof ReviewUnavailable)return render('查重暂时不可用，内容未提交。请稍后重试。',503);
         if(error===staleWrite)return conflict();
-        if(error instanceof TagPolicyError)return render(error.message+(error.candidates?.length?' 请从候选中按 ID 选择同名标签。':''),400);
+        if(error instanceof TagPolicyError)return render(error.message,400);
         if((error as {code?:string}).code==='23503')return render('主题已变更，请重新选择。',409);throw error;}
       finally {if(persisted&&!committed&&file&&files) await files.remove(file);}
     } finally {release();if(multipartRequest) uploadSlots--;}
