@@ -21,6 +21,8 @@ export const shellStyles={
  discovery:styles('discovery',['discovery-polish','app-theme','knowledge']),
  document:styles('document',['app-theme','document-workspace','knowledge'])
 };
+export const discoveryScript=bundle('/shell-product-discovery.mjs',
+ readFileSync(new URL('../assets/discovery-client.mjs',import.meta.url),'utf8'));
 const dialogCSS=bundle('/shell-chat.css',read('capture-chat.css'));
 const dialogJS=bundle('/shell-chat.mjs',read('capture-chat.mjs'));
 const launch=read('assistant.mjs').replace("'/capture-chat.mjs'",JSON.stringify(dialogJS)).replace("'/capture-chat.css'",JSON.stringify(dialogCSS));

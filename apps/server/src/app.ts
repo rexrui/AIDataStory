@@ -1,4 +1,4 @@
-import {registerShellResources} from './identity/shell-resources.js';
+import {discoveryScript,registerShellResources} from './identity/shell-resources.js';
 import {createHash} from 'node:crypto';
 import {periods,sorts,tooLong,queryHint} from './assets/catalog.js';
 import {maxFileBytes,reserveTransfer} from './assets/file-limits.js';
@@ -257,7 +257,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       topics:found.topics,total:found.total,next:found.next_cursor,mixed:found.mixed,
       canRecover:found.canRecover,onlyDeleted:found.onlyDeleted,tabs,notice,account:actor?.id??'guest'
     });
-    return send(reply,page('发现',markup,actor,csrf,'<script type="module" src="/product-discovery.mjs"></script>','discovery'));
+    return send(reply,page('发现',markup,actor,csrf,'<script type="module" src="'+discoveryScript+'" ></script>','discovery'));
   });
   app.get('/copy-code.js',async(_req,reply)=>reply.type('text/javascript').send(copyCodeScript));
   const invalidCode='用户名 Code 格式不正确或为系统保留名，请换一个。';

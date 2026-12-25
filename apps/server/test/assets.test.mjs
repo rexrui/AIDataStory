@@ -35,11 +35,17 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   const discovery=await get('/discover');
   assert.match(discovery.body,/<canvas id="universe"/);
   assert.match(discovery.body,/id="search-form"/);
-  assert.match(discovery.body,/\/product-discovery\.mjs/);
+  const client=discovery.body.match(/src="(\/shell-product-discovery\.mjs\?v=[a-f0-9]{20})"/)[1];
+  const bundle=await get(client);
+  assert.equal(bundle.statusCode,200);
+  assert.match(bundle.headers['cache-control'],/immutable/);
+  assert.doesNotMatch(bundle.body,/from ["']\/[^"']+\.mjs/);
+  assert.doesNotMatch(discovery.body,/src="\/knowledge\.mjs"/);
   assert.doesNotMatch(discovery.body,/\/discover-map\.js/);
   for(const url of ['/prototype/styles/app.css','/prototype/src/graph.mjs','/prototype/src/nebula.mjs','/product-discovery.mjs'])assert.equal((await get(url)).statusCode,200);
   assert.equal((await get('/prototype/src/app.mjs')).statusCode,404);
-  const resources=new Set();
+  // Cached pages must still be able to import the original module tree.
+  const resources=new Set(['/product-discovery.mjs']);
   for(const [url,cookie] of [['/discover?view=graph'],['/discover?view=list',owner],['/login'],['/workspace',owner]]){
     const page=await get(url,cookie);
     assert.equal(page.statusCode,200,url);
