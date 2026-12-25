@@ -122,6 +122,10 @@ test('IB-32 upgrade from 019 and fail closed on missing Star schema with migrati
  await checked.query('ALTER TABLE asset_stars DROP CONSTRAINT asset_stars_pkey');
  await checked.close();
  await assert.rejects(openDb({dataDir,migrate:false}),/Star schema/);
+ const missing=new PGlite(dataDir);
+ await missing.exec('DROP TABLE asset_stars');
+ await missing.close();
+ await assert.rejects(openDb({dataDir,migrate:false}),/asset_stars/);
 });
 
 test('PostgreSQL social writes do not hold the assistant asset lock while waiting for author revalidation',{skip:!process.env.ADS_TEST_DATABASE_URL},async t=>{

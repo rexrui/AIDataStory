@@ -7,7 +7,6 @@ import {fileURLToPath} from 'node:url';
 import pg from 'pg';
 import {openDb} from '../dist/db.js';
 import {createApp} from '../dist/app.js';
-import {userAdminRoutes} from '../dist/identity/admin.js';
 import {identityStore} from '../dist/identity/store.js';
 import {sessionToken,csrfFor,hashPassword} from '../dist/identity/security.js';
 
@@ -25,10 +24,7 @@ test('IB-33 sole site owner, audit, credentials and concurrent suspension',async
   }
   const db=await openDb(opts),store=identityStore(db),origin='http://127.0.0.1:60555';
   const app=createApp(db,{origin}),root='/admin/users';
-  if(!app.hasRoute({method:'GET',url:root}))userAdminRoutes(db,app,async req=>{
-    const token=sessionToken(req.headers.cookie);
-    return {actor:await store.actor(token),csrf:csrfFor(token)};
-  });
+  assert.ok(app.hasRoute({method:'GET',url:root}));
   t.after(async()=>{await app.close();await db.close();});
   const url=await app.listen({host:'127.0.0.1',port:0});
   const password='only-for-this-test',hash=await hashPassword(password);
