@@ -282,7 +282,7 @@ test('IB21-09 fresh start registers 016 and restart is stable', async t => {
   const db = await openDb({ dataDir: dir });
   const health = await verifyTagSchema(db);
   assert.equal(health.ok, true, health.issues.join('; '));
-  assert.equal(health.version, '019-usage.sql');
+  assert.equal(health.version, '020-asset-stars.sql');
   const ledger = (await db.query('SELECT count(*)::int n FROM ads_schema_migrations')).rows[0].n;
   await db.close();
   const again = await openDb({ dataDir: dir });

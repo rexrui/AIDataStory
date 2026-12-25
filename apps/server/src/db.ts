@@ -10,7 +10,7 @@ export interface Db {
 
 // 009-knowledge.sql is the retired pre-asset knowledge tree and stays intentionally
 // unregistered; never auto-scan the migrations directory (IB-02 / QA05 audit Q1).
-export const migrationFiles=['001-identity.sql','002-assets.sql','003-discovery.sql','004-community.sql','005-machine.sql','006-account-safety.sql','007-editor-tags.sql','008-documents.sql','010-asset-knowledge.sql','011-relationship-ai.sql','012-cli.sql','013-duplicates.sql','014-user-code.sql','015-owner-tags.sql','016-platform-tags.sql','017-assistant.sql','018-assistant-search.sql','019-usage.sql'] as const;
+export const migrationFiles=['001-identity.sql','002-assets.sql','003-discovery.sql','004-community.sql','005-machine.sql','006-account-safety.sql','007-editor-tags.sql','008-documents.sql','010-asset-knowledge.sql','011-relationship-ai.sql','012-cli.sql','013-duplicates.sql','014-user-code.sql','015-owner-tags.sql','016-platform-tags.sql','017-assistant.sql','018-assistant-search.sql','019-usage.sql','020-asset-stars.sql'] as const;
 // The 8d32168 baseline already applied 001-008 and 010-014 (idempotent replay on
 // every old boot). When that full baseline is detected we stamp these as applied
 // once instead of replaying them — in particular 007's global backfill/trigger.
@@ -29,6 +29,13 @@ async function assertReady(db:Db):Promise<TagHealth>{
     EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='asset_usage'::regclass AND contype='p'
       AND pg_get_constraintdef(oid)='PRIMARY KEY (asset_id, user_id)') AS ok`);
   if(!usage.rows[0]?.ok)throw new Error('Usage schema or permissions incomplete; refusing to start.');
+  await db.query('SELECT asset_id,user_id,created_at FROM asset_stars LIMIT 0');
+  const stars=await db.query<{ok:boolean}>(`SELECT
+    has_table_privilege(current_user,'asset_stars','INSERT') AND
+    has_table_privilege(current_user,'asset_stars','DELETE') AND
+    EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='asset_stars'::regclass AND contype='p'
+      AND pg_get_constraintdef(oid)='PRIMARY KEY (asset_id, user_id)') AS ok`);
+  if(!stars.rows[0]?.ok)throw new Error('Star schema or permissions incomplete; refusing to start.');
   await db.query('SELECT owner_id,op,request_id,chat_id,digest,result,expires_at FROM assistant_requests LIMIT 0');
   const {rows}=await db.query<{ok:boolean}>(`SELECT
     has_table_privilege(current_user,'assistant_requests','INSERT') AND
@@ -54,7 +61,7 @@ async function assertReady(db:Db):Promise<TagHealth>{
   const health=await verifyTagSchema(db);
   if(!health.ok){
     process.stderr.write(formatTagHealth(health)+'\n');
-    throw new Error('Tag schema self-check failed; refusing to start. Apply migrations 015 through 019 and reconcile bindings.');
+    throw new Error('Tag schema self-check failed; refusing to start. Apply migrations 015 through 020 and reconcile bindings.');
   }
   return health;
 }
