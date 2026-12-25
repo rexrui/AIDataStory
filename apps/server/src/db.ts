@@ -10,7 +10,7 @@ export interface Db {
 
 // 009-knowledge.sql is the retired pre-asset knowledge tree and stays intentionally
 // unregistered; never auto-scan the migrations directory (IB-02 / QA05 audit Q1).
-export const migrationFiles=['001-identity.sql','002-assets.sql','003-discovery.sql','004-community.sql','005-machine.sql','006-account-safety.sql','007-editor-tags.sql','008-documents.sql','010-asset-knowledge.sql','011-relationship-ai.sql','012-cli.sql','013-duplicates.sql','014-user-code.sql','015-owner-tags.sql','016-platform-tags.sql','017-assistant.sql'] as const;
+export const migrationFiles=['001-identity.sql','002-assets.sql','003-discovery.sql','004-community.sql','005-machine.sql','006-account-safety.sql','007-editor-tags.sql','008-documents.sql','010-asset-knowledge.sql','011-relationship-ai.sql','012-cli.sql','013-duplicates.sql','014-user-code.sql','015-owner-tags.sql','016-platform-tags.sql','017-assistant.sql','018-assistant-search.sql'] as const;
 // The 8d32168 baseline already applied 001-008 and 010-014 (idempotent replay on
 // every old boot). When that full baseline is detected we stamp these as applied
 // once instead of replaying them — in particular 007's global backfill/trigger.
@@ -30,10 +30,24 @@ async function assertReady(db:Db):Promise<TagHealth>{
     EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='assistant_requests'::regclass
       AND contype='p' AND pg_get_constraintdef(oid)='PRIMARY KEY (owner_id, op, request_id)') AS ok`);
   if(!rows[0]?.ok)throw new Error('Assistant receipt schema or permissions incomplete; refusing to start.');
+  const pending=await db.query<{ok:boolean}>(`SELECT
+    has_table_privilege(current_user,'duplicate_pending','SELECT') AND
+    has_table_privilege(current_user,'duplicate_pending','INSERT') AND
+    has_table_privilege(current_user,'duplicate_pending','UPDATE') AND
+    has_table_privilege(current_user,'duplicate_pending','DELETE') AND
+    has_function_privilege(current_user,'ads_title_pairs(text)','EXECUTE') AND
+    EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='asset_revisions'::regclass
+      AND tgtype=5 AND NOT tgisinternal AND tgqual IS NULL AND tgname='ads_pending_insert' AND tgenabled IN ('O','A') AND tgfoid='ads_pending_revision()'::regprocedure) AND
+    EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='duplicate_pending'::regclass AND contype='p'
+      AND pg_get_constraintdef(oid)='PRIMARY KEY (revision)') AND
+    EXISTS (SELECT 1 FROM pg_index WHERE indexrelid='assistant_title_pairs'::regclass
+      AND indrelid='asset_revisions'::regclass AND indisvalid AND indisready AND indpred IS NULL
+      AND pg_get_indexdef(indexrelid) LIKE '% USING gin (ads_title_pairs((content ->> ''title''::text)))%') AS ok`);
+  if(!pending.rows[0]?.ok)throw new Error('Assistant search schema or permissions incomplete; refusing to start.');
   const health=await verifyTagSchema(db);
   if(!health.ok){
     process.stderr.write(formatTagHealth(health)+'\n');
-    throw new Error('Tag schema self-check failed; refusing to start. Apply migrations 015 through 017 and reconcile bindings.');
+    throw new Error('Tag schema self-check failed; refusing to start. Apply migrations 015 through 018 and reconcile bindings.');
   }
   return health;
 }

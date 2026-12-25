@@ -42,10 +42,12 @@ export function workspace(list:Asset[],f:{q:string;status:string;type:string;sor
     <path d="M25 0Q26 6 32 7Q26 8 25 14Q24 8 18 7Q24 6 25 0Z"/>
    </svg><span>AI 资产助手</span>
   </label>
-  <textarea id="atlas-note" name="note" required maxlength="4000" rows="1" aria-label="AI 资产助手" aria-describedby="capture-help" placeholder="记个想法，或描述一项技能…"></textarea>
+  <textarea id="atlas-note" name="note" required maxlength="4000" rows="1" aria-label="AI 资产助手" aria-describedby="capture-help" placeholder="记个想法，或搜「找巡检」…"></textarea>
   <span class="capture-preview" aria-hidden="true"></span>
   <div class="capture-meta">
-   <small id="capture-help">默认站内整理 · 仅你可见</small>
+   <button type="button" data-intent="记一下">记录</button>
+   <button type="button" data-intent="找">查资产</button>
+   <small id="capture-help">站内处理 · 仅自己可见</small>
    <small role="status"></small>
    <small class="capture-keys">⌘ / Ctrl + Enter</small>
   </div>
@@ -72,8 +74,8 @@ export function workspace(list:Asset[],f:{q:string;status:string;type:string;sor
    <div class="chat-log" role="log" aria-label="对话消息" tabindex="0"></div>
    <div class="chat-bottom">
     <div class="chat-status" role="status"></div>
-    <div class="chat-tools"><button type="button" class="chat-ai">✦ AI 整理本轮</button></div><form class="chat-compose">
-     <textarea rows="2" aria-label="对话内容" placeholder="描述需求，或告诉我想改哪里…" maxlength="4000" required></textarea>
+    <div class="chat-tools"><small>默认站内处理</small><button type="button" class="chat-ai">✦ AI 整理本轮</button></div><form class="chat-compose">
+     <textarea rows="2" aria-label="对话内容" placeholder="找我的资产、看公开库，或记个想法…" maxlength="4000" required></textarea>
      <button class="chat-primary" type="submit" aria-label="发送消息">↑</button>
     </form>
     <small>默认站内处理 · 仅主动选择 AI 整理时发送本轮文字</small>

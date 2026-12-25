@@ -118,10 +118,16 @@ test('Node CLI over real HTTP: tool login, CRUD, consent, conflict and revocatio
  const version=v=>['--version',String(v.version)];
  const update=['asset','update',id,...version(a)];
  await check(['asset','update',id],2,'{"title":"新标题"}');
+ const before=await check(['asset','get',id]);
+ await check(['asset','check',id,...version(a)],0,'{"summary":"只预览，不提交"}');
+ assert.deepEqual(await check(['asset','get',id]),before);
  const b=await check([...update,'--file','-'],0,'{"title":"New Title｜新标题","status":"private"}');
  assert.equal(b.status,'private');
  assert.equal((await check(['asset','get',id])).body,'请生成一份提纲');
  assert.equal((await check(update,7,'{"title":"旧版"}')).error.code,'CONFLICT');
+ const afterConflict=await check(['asset','get',id]);
+ assert.equal(afterConflict.version,b.version);
+ assert.equal(afterConflict.title,'新标题 | New Title');
  const action=(verb,record)=>['asset',verb,id,...version(record)];
  for(const verb of ['publish','withdraw','delete'])await check(action(verb,b),2);
  const published=await check([...action('publish',b),'--confirm']);
