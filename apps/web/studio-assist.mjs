@@ -20,11 +20,21 @@ const add=button('添加标签',async()=>{if(!ready)return;const n=query.value.t
 query.oninput=sync;query.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();add.click();}};row.className='tag-picker';chips.className='tag-chips';row.append(chips,query,options,add,status);
 fetch('/studio/tags').then(r=>{if(!r.ok)throw Error();return r.json();}).then(data=>{catalog=data;ready=true;tags.type='hidden';tags.parentElement.after(row);paint();}).catch(()=>{});
 const run=document.querySelector('#quick-run'),result=document.querySelector('#quick-result'),text=document.querySelector('#quick-text');
-run.onclick=async()=>{if(!text.value.trim()){text.focus();return;}run.disabled=true;result.textContent='正在整理…';try{const {suggestions}=await post('/studio/suggest',{type:field('type').value,text:text.value});result.replaceChildren();const picks=[];
+run.onclick=async()=>{if(!text.value.trim()){text.focus();return;}run.disabled=true;result.textContent='正在整理…';try{const {suggestions}=await post('/studio/suggest',{type:field('type').value,text:text.value});showSuggestions(suggestions);}catch{result.textContent='暂时无法整理，请稍后重试，也可以继续手动填写。';}finally{run.disabled=false;}};
+function showSuggestions(suggestions){
+ result.replaceChildren();const picks=[];
  for(const [k,v] of Object.entries(suggestions)){const node=field(k);if(!node||typeof v!=='string'||node.value===v)continue;if(k==='tags'){for(const name of split(v)){if(split(tags.value).some(s=>s.toLowerCase()===name.toLowerCase()))continue;result.append(button('建议标签：'+name,()=>{if(!ready){status.textContent='标签列表未加载';return;}query.value=name;sync();query.focus();}));}continue;}
  const label=el('label'),check=el('input');check.type='checkbox';check.checked=!node.value;const display=x=>node.tagName==='SELECT'?(Array.from(node.options).find(o=>o.value===x)?.text||x):x;label.append(check,document.createTextNode((node.dataset.fieldLabel||node.labels?.[0]?.textContent?.trim().split('\n')[0]?.slice(0,16)||k)+(node.value?'：'+display(node.value)+' → ':'：')+display(v)));result.append(label);picks.push([check,node,v]);}
- if(picks.length)result.append(button('填入勾选字段',()=>{for(const [check,node,v] of picks)if(check.checked){node.value=v;node.dispatchEvent(new Event('input',{bubbles:true}));}result.replaceChildren(el('p','已填入表单，尚未保存。'));}));if(!result.childElementCount)result.textContent='没有可补充的字段。';}catch{result.textContent='暂时无法整理，请稍后重试，也可以继续手动填写。';}finally{run.disabled=false;}};
+ if(picks.length)result.append(button('填入勾选字段',()=>{for(const [check,node,v] of picks)if(check.checked){node.value=v;node.dispatchEvent(new Event('input',{bubbles:true}));}result.replaceChildren(el('p','已填入表单，尚未保存。'));}));if(!result.childElementCount)result.textContent='没有可补充的字段。';
+}
 // Transfer only a deliberate form POST; never place the user's note in a URL or local storage.
 text.addEventListener('keydown',event=>{if((event.metaKey||event.ctrlKey)&&event.key==='Enter'&&!event.isComposing){event.preventDefault();if(!run.disabled)run.click();}});
 run.title='整理为字段（⌘ / Ctrl + Enter）';
-const transfer=document.querySelector('#atlas-transfer');if(transfer){transfer.remove();const panel=text.closest('details');if(panel)panel.open=true;run.click();}
+const transfer=document.querySelector('#atlas-transfer');
+if(transfer){
+ const data=transfer.content.textContent;
+ transfer.remove();
+ text.closest('details').open=true;
+ if(data)showSuggestions(JSON.parse(data));
+ else run.click(); // Older workspace pages submit an explicit type without suggestions.
+}

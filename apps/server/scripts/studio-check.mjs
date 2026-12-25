@@ -144,9 +144,28 @@ try{
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'workspace width '+width);
   const controls=await page.locator('.atlas-filter :is(input,select,button):visible').evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect().height));
   assert.ok(controls.length>=3&&controls.every(height=>height>=43),'filter hit targets');
-  await page.locator('#atlas-note').fill('测试段落一\n测试段落二');
+  const captureNote=page.locator('#atlas-note');
+  let attempts=0;
+  await page.route('**/studio/suggest',route=>{
+   assert.equal(route.request().postDataJSON().type,'auto');
+   attempts++;
+   return attempts===1?route.fulfill({status:502}):route.fulfill({json:{type:'agent',suggestions:{goal:'整理会议要点'}}});
+  });
+  await captureNote.fill('测试段落一\n测试段落二');
+  await captureNote.dispatchEvent('keydown',{key:'Enter',ctrlKey:true,isComposing:true});
+  assert.equal(attempts,0);
   await page.getByRole('button',{name:'整理笔记'}).click();
+  await page.locator('.atlas-capture [role=status]').filter({hasText:'重试'}).waitFor();
+  assert.equal(await captureNote.inputValue(),'测试段落一\n测试段落二');
+  await captureNote.press('Control+Enter');
+  await page.getByRole('heading',{name:'新建资产 · Agent'}).waitFor();
   assert.equal(await page.getByLabel('快速记录原文').inputValue(),'测试段落一\n测试段落二');
+  await page.locator('#quick-result').filter({hasText:'整理会议要点'}).waitFor();
+  assert.equal(attempts,2);
+  assert.equal(await page.locator('[name=goal]').inputValue(),'');
+  await page.getByText('填入勾选字段',{exact:true}).click();
+  assert.equal(await page.locator('[name=goal]').inputValue(),'整理会议要点');
+  page.once('dialog',dialog=>dialog.accept());
   await page.goto(origin+'/workspace');
   if(process.env.ADS_STUDIO_EVIDENCE&&width===1440){
    await page.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/studio-'+round+'.png'});

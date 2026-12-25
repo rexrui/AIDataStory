@@ -7,6 +7,7 @@ import {assetStore} from '../dist/assets/store.js';
 import {contentFrom} from '../dist/assets/model.js';
 import {openDb} from '../dist/db.js';
 import {auditContrast} from './contrast-audit.mjs';
+import {waitForDom} from './wait-for-dom.mjs';
 
 const {chromium}=await import(process.env.ADS_PLAYWRIGHT_MODULE?pathToFileURL(process.env.ADS_PLAYWRIGHT_MODULE).href:'playwright');
 const db=await openDb({dataDir:'memory://'}),origin='http://127.0.0.1';
@@ -75,6 +76,15 @@ try{
       const preview=p.locator('.catalog-preview:visible');
       for(const field of ['.catalog-tags','.catalog-description']){
        const target=row.locator(field);
+       // Let scrolling settle before opening a preview: scroll deliberately dismisses it.
+       await target.evaluate(async el=>{
+        el.scrollIntoView({block:'center',behavior:'instant'});
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+       });
+       assert.ok(await target.evaluate(el=>{
+        const r=el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+       }),key+' '+field+' must be reachable');
        await target.click();
        if(field==='.catalog-tags'&&!await target.locator('.tag-more').isVisible()){
         assert.equal(await target.locator('span:visible').count(),7);
@@ -195,13 +205,42 @@ try{
     if(key==='workspace'){
      const capture=p.locator('.atlas-capture'),note=p.locator('#atlas-note');
      const compact=await capture.boundingBox();
+     assert.equal(await capture.locator('select').count(),0);
+     const list=p.locator('.atlas-scroll');
+     const before=await list.boundingBox(),scroll=await list.evaluate(el=>el.scrollTop);
      assert.ok(compact.height<=64,'compact capture');
      await note.fill('测试笔记\n'.repeat(10));
      assert.ok((await capture.boundingBox()).height>compact.height+40);
-     assert.ok(await capture.evaluate(el=>document.querySelector('.atlas-scroll').getBoundingClientRect().bottom<=el.getBoundingClientRect().top));
+     assert.deepEqual(await list.boundingBox(),before);
+     assert.equal(await list.evaluate(el=>el.scrollTop),scroll);
+     if(process.env.ADS_STUDIO_EVIDENCE)await p.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/capture-'+width+'-'+theme+'.png'});
      await note.blur();
      assert.equal((await capture.boundingBox()).height,compact.height);
+     const preview=capture.locator('.capture-preview');
+     assert.equal(await preview.isVisible(),true);
+     assert.equal(await preview.textContent(),Array(10).fill('测试笔记').join(' '));
+     assert.equal(await preview.evaluate(el=>getComputedStyle(el).whiteSpace),'nowrap');
      assert.equal(await note.inputValue(),'测试笔记\n'.repeat(10));
+     await p.emulateMedia({reducedMotion:'no-preference'});
+     const motion=await note.evaluate(async el=>{
+       const measure=()=>el.getBoundingClientRect().height;
+       const a=measure();
+       el.focus();
+       const transition=el.getAnimations().find(t=>t.transitionProperty==='height');
+       if(!transition)return false;
+       transition.pause();
+       transition.currentTime=transition.effect.getTiming().duration/2;
+       const mid=measure();
+       transition.finish();
+       return a<mid&&mid<measure();
+     });
+     assert.ok(motion,'should animate through intermediate heights');
+     assert.equal(await preview.isVisible(),false);
+     await p.mouse.move(2,2);
+     assert.ok(await note.evaluate(el=>el.matches(':focus')));
+     await note.press('Escape');
+     await waitForDom(p,h=>document.querySelector('.atlas-capture').offsetHeight===h,Math.round(compact.height));
+     await p.emulateMedia({reducedMotion:'reduce'});
      const edit=p.locator('.atlas-edit').last();
      await edit.evaluate(el=>el.scrollIntoView({block:'nearest'}));
      assert.ok(await edit.evaluate(el=>{

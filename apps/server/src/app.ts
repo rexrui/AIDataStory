@@ -32,7 +32,7 @@ import { community } from './community/routes.js';
 import { machine, machineError } from './machine/routes.js';
 import {inspect,ReviewUnavailable,type Review} from './assets/duplicates.js';
 import {decide,moderationPage,reviewPanel} from './assets/duplicate-panel.js';
-import {assist,checkSubmission} from './assets/assist.js';
+import {assist,checkSubmission,filterSuggestions} from './assets/assist.js';
 import {managementWrites} from './machine/management.js';
 import { accountRoutes } from './identity/account.js';
 import {attachmentPreviews,documentCsp} from './assets/preview-routes.js';
@@ -423,13 +423,22 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     if(!list.length&&current>1)list=await getPage(current=1);
     return send(reply,page('我的资产',workspace(list,{q,status,type,sort,topic_id,tag,days,page:String(current),page_size:String(size)},actor.id,topics,statuses,csrf,extras.removed==='1',await draftLinks(db,actor.id)),actor,csrf,'<script type="module" src="/atlas.mjs"></script>','library'));
   });
-  app.post('/workspace/capture',{bodyLimit:52000},async(req,reply)=>{
+  app.post('/workspace/capture',{bodyLimit:768*1024},async(req,reply)=>{
     const {actor,csrf}=await context(req);if(!actor)return reply.redirect('/login',303);
     const form=req.body as Form;if(!equalHex(field(form,'csrf'),csrf))return reply.code(403).send();
-    const note=field(form,'note').trim(),type=field(form,'type');if(!isType(type)||!note||note.length>4000)return reply.code(400).send();
-    const draft=editor({type,content:contentFrom(type,{}),csrf,canUpload:!!files,available:choices(await readTopics(db))});
+    const note=typeof form.note==='string'?form.note:'',type=field(form,'type');
+    if(!isType(type)||!note.trim()||note.length>4000)return reply.code(400).send();
+    const topics=await readTopics(db);
+    let transfer='';
+    if(form.suggestions!==undefined){
+      try{
+        const values=filterSuggestions(type,JSON.parse(field(form,'suggestions')),note,topics);
+        transfer=esc(JSON.stringify(values));
+      }catch{return reply.code(400).send();}
+    }
+    const draft=editor({type,content:contentFrom(type,{}),csrf,canUpload:!!files,available:choices(topics)});
     const filled=draft.replace(/(<textarea id="quick-text"[^>]*>)(<\/textarea>)/,(_m,start,end)=>start+'\n'+esc(note)+end);
-    return send(reply,page('新建资产',filled+'<template id="atlas-transfer"></template>',actor,csrf));
+    return send(reply,page('新建资产',filled+'<template id="atlas-transfer">'+transfer+'</template>',actor,csrf));
   });
   app.get('/workspace/new',async(req,reply)=>{
     const {actor,csrf}=await context(req);
