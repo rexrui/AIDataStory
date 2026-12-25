@@ -12,7 +12,7 @@
 export AIDATASTORY_URL=https://iceblueai.com
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
 shasum -a 256 aidatastory.mjs
-# SHA-256: 6e07a0228d89aec80b1d0346f879bec8616bca5a710c7a8f89ec0c42beb28886
+# SHA-256: 18bf0f401322deb685f65046d37de516438e72ad074b15ec9dcb566953b5708c
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 ```
@@ -173,6 +173,17 @@ node ./aidatastory.mjs show "$ASSET_ID" --json
 公开 `show` 附加 stats。views、downloads、reuses 分别是打开公开网页详情、完整下载公开附件、在网页明确确认复用的登录非作者人数，同一资产每项终身只计一次。rating_count、rating_sum、rating_average 为有效票数、总分和均分，零票均分为 null。确认复用后在网页可评 1–5 分、改分、撤销评分，撤销保留复用。
 
 仅取清单不计浏览或下载。`pull` 和 `export` 使用有效登录凭证时，服务端完整发送与声明大小一致的附件后计下载，重试或换附件不重复计数，不推断复用。匿名请求无法识别用户，不计入人数。服务端无法确认本地落盘结果。
+
+### 本地语义检索
+
+```sh
+node ./aidatastory.mjs search "合同审核" --mode semantic --limit 10 --json
+node ./aidatastory.mjs search "合同审核" --mode semantic --limit 10 --cursor "$NEXT_CURSOR" --json
+```
+
+显式 `--mode semantic` 在服务端本地使用固定中英概念词表（bilingual-concepts-1）。例如“合同审核”也能找到 “contract review”。默认保留全文原词结果的顺序，随后按标题覆盖的概念数、修订时间和 ID 排序。仅查询当前可见标题与正文，不向外部模型发送数据。词表外的词仍须原文命中，无法理解任意改写或区分所有多义词。无原词命中时 matched_fields 为空数组，snippet 给出可见上下文。不传模式仍使用原搜索。
+
+显式模式返回 requested_mode、effective_mode、fallback_reason 和 pagination_reset。语义不可用时实际模式为 fulltext，原因为 unavailable。若 pagination_reset 为 true，丢弃之前的页，当前结果为新的第一页。续页仍传 `--mode semantic` 和新游标，保持全文结果；需要重试语义时移除游标。切换用户、模式、条件或算法版本后请重新搜索。非 JSON 模式在标准错误流提示实际模式。
 
 ### 查看直接关系
 

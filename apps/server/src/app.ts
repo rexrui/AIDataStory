@@ -165,7 +165,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const [label,sub='']=(typeof raw.type==='string'?raw.type:'').split(':');
     const type=({'Prompt':'prompt','Skill':'skill','Tool':'tool','Agent':'agent','AI App':'ai_app'} as Record<string,string>)[label]??'';
     const subtype=({'MCP Server':'mcp_server',API:'api',CLI:'cli','插件':'plugin','其他':'other'} as Record<string,string>)[sub]??'';
-    const full=raw.mode==='fulltext';
+    const full=raw.mode==='fulltext'||raw.mode==='semantic';
     const sort=raw.sort&&raw.sort!=='relevance'?raw.sort:full?'updated':'recommended';
     const f=filters({mode:raw.mode,q:raw.q,type,subtype,tag:raw.tag,topic_id:all.find(t=>t.name===raw.topic)?.id,days:raw.days,status:raw.status,sort,cursor:raw.cursor,
       limit:focused||full?raw.limit:undefined},focused?50:full?100:300,focused?12:full?20:300);
@@ -229,6 +229,8 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const restored=(req.query as {restored?:string}).restored;
     const notice=found.canRecover&&['draft','private','public'].includes(restored??'')?`<p class="atlas-recovery-notice" role="status">资产已恢复为${restored==='public'?'公开':restored==='private'?'私有':'草稿'}，原所有者不变。</p>`:'';
     const markup=discoveryView(discoveryData(found.items),found.mixed?fallback:assetList(rows,false),{
+      ...{search:{requested_mode:found.requested_mode,effective_mode:found.effective_mode,
+        fallback_reason:found.fallback_reason,pagination_reset:found.pagination_reset}},
       topics:found.topics,total:found.total,next:found.next_cursor,mixed:found.mixed,
       canRecover:found.canRecover,onlyDeleted:found.onlyDeleted,tabs,notice,account:actor?.id??'guest'
     });
@@ -468,8 +470,8 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const topics=[['','全部主题'],...(await readTopics(db)).map(t=>[t.id,t.name]),['__unassigned','未分类']];
     const requested=(req.query as Form).topic_id;
     const topic_id=topics.find(([id])=>id===requested)?.[0]??'';
-    if(query.mode==='fulltext'){
-      const params=new URLSearchParams({scope:'mine',view:'list',mode:'fulltext',limit:String(size)});
+    if(query.mode==='fulltext'||query.mode==='semantic'){
+      const params=new URLSearchParams({scope:'mine',view:'list',mode:query.mode,limit:String(size)});
       const topic=topics.find(([id])=>id===topic_id)?.[1];
       const order=sort==='recent'?'updated':sort==='name'?'title':sort;
       for(const [k,v] of Object.entries({q,tag,days,type:type?types[type]:'',topic:topic_id?topic:'',sort:order,

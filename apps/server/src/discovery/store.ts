@@ -1,3 +1,4 @@
+import {concepts,modelVersion} from './concepts.js';
 import {publishedTagsSql as published} from '../assets/catalog.js';
 import {tooLong,queryHint,recent,periods,sortKey,sorts,stateSql,tagSql} from '../assets/catalog.js';
 import {assetMatches} from '../knowledge/search.js';
@@ -26,7 +27,7 @@ export function filters(raw:unknown,max=100,defaultLimit=20):Filters{
  const s=(k:string)=>{const v=r[k];if(v==null)return '';if(typeof v!=='string')throw new BadQuery();return v;};
  const q=s('q').trim(),type=s('type'),subtype=s('subtype'),topic=s('topic_id'),tag=s('tag').trim().toLowerCase(),sort=s('sort')||'updated',cursor=s('cursor'),v=s('limit'),limit=v?Number(v):defaultLimit;
  const mode=s('mode');
- if(mode&&mode!=='fulltext')throw new BadQuery();
+ if(mode&&mode!=='fulltext'&&mode!=='semantic')throw new BadQuery();
  const days=s('days'),status=s('status');
  if(tooLong(q))throw new BadQuery(queryHint);
  if(!periods.includes(days)||!['','draft','private','public','hidden'].includes(status)||type&&!isType(type)||subtype&&(!Object.hasOwn(subtypes,subtype)||type&&type!=='tool')||topic.length>64||tag.length>80||!['recommended',...sorts].includes(sort)||!Number.isInteger(limit)||limit<1||limit>max||cursor.length>1200)throw new BadQuery();
@@ -74,25 +75,55 @@ export async function discoveryScope(db:Db,f:Filters,access:Access,origins?:Read
  const scopeArgs=[access.viewer??access.owner??access.following??null,f.type,f.subtype,f.topic,f.tag];
  const words=f.q.toLowerCase().split(/\s+/).filter(Boolean);
  const ownerCheck=access.viewer||access.owner?'a.owner_id=$1':'false';
- const hits=await legacyHits(db,where,scopeArgs,words,origins,ownerCheck);
- const source=`${where} AND NOT EXISTS(SELECT 1 FROM unnest($6::text[]) word
- WHERE NOT ${assetMatches('word',ownerCheck,'$7','t.name',access.viewer?'$1':'NULL',labels,f.mode==='fulltext')})`;
- return {source,args:[...scopeArgs,words,hits],projection,labels};
+ const groups=f.mode==='semantic'&&process.env.ADS_SEMANTIC!=='off'?concepts(f.q):[];
+ const terms=[...new Set([...words,...groups.flat()])];
+ const hits=await legacyHits(db,where,scopeArgs,terms,origins,ownerCheck);
+ const matches=assetMatches('word',ownerCheck,'$7','t.name',access.viewer?'$1':'NULL',labels,!!f.mode);
+ const literal=`NOT EXISTS(SELECT 1 FROM unnest($6::text[]) word WHERE NOT ${matches})`;
+ if(!groups.length)return {source:where+' AND '+literal,args:[...scopeArgs,words,hits],projection,labels,literal};
+ // One binary dimension per query concept. Every dimension must be
+ // represented in the visible title/body; aliases never relax other terms.
+ const dimensions="jsonb_array_elements($7::jsonb->'concepts') AS features(aliases)";
+ const aliases="jsonb_array_elements_text(aliases) AS terms(word)";
+ const expanded=`NOT EXISTS(SELECT 1 FROM ${dimensions} WHERE NOT EXISTS(
+   SELECT 1 FROM ${aliases} WHERE ${matches}))`;
+ return {source:where+' AND ('+literal+' OR '+expanded+')',args:[...scopeArgs,words,JSON.stringify({...JSON.parse(hits),concepts:groups})],
+   projection,labels,literal,dimensions,aliases,terms};
 }
 export async function discover(db:Db,f:Filters,access:Access={},origins?:ReadonlySet<string>){
+ const scope=f.mode&&!access.viewer&&!access.owner&&!access.following?{}:access;
+ const semantic=f.mode==='semantic';
+ const bind=(actual?:string)=>createHash('sha256').update(JSON.stringify([f.q,f.type,f.subtype,f.topic,f.tag,f.sort,f.days,f.status,scope,
+   ...(f.mode?[f.mode]:[]),...(semantic?[modelVersion,actual]:[])])).digest('hex');
+ let after:string|null=null,id:string|null=null;
+ let fallback=semantic&&process.env.ADS_SEMANTIC==='off',reset=false;
+ if(f.cursor){
+  try{
+   const c=JSON.parse(Buffer.from(f.cursor,'base64url').toString());
+   if(!Array.isArray(c)||c.length!==3||typeof c[1]!=='string'||c[1].length>240||typeof c[2]!=='string'||!/^([a-f0-9]{8}-)([a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(c[2]))throw new BadQuery();
+   // Validate scope before discarding a cursor on a service transition.
+   if(semantic&&c[0]===bind('fulltext'))fallback=true;
+   else if(c[0]!==bind(f.mode))throw new BadQuery();
+   else if(fallback)reset=true;
+   if(!reset)[,after,id]=c;
+  }catch{throw new BadQuery();}
+ }
+ const actual=fallback?'fulltext':f.mode;
+ const binding=bind(actual);
+ const metadata=f.mode?{requested_mode:f.mode,effective_mode:actual,fallback_reason:fallback?'unavailable':null,pagination_reset:reset}:{};
+ const {source,args:scopeArgs,projection,literal,dimensions,aliases,terms}=await discoveryScope(db,{...f,mode:actual},access,origins);
  const order=sortKey(f.sort);
- const rank=f.mode==='fulltext'&&f.q&&['updated','recommended'].includes(f.sort);
+ const rank=f.mode&&f.q&&['updated','recommended'].includes(f.sort);
  const recommended=f.sort==='recommended'&&!rank;
  const title="lower(coalesce(r.content->>'title',''))";
- const key=rank?`(CASE WHEN ${title}=lower($11::text) THEN '3'
+ // Preserve the full-text top results exactly. In the expansion tier,
+ // the title dot product orders binary vectors by covered dimensions.
+ const extra=dimensions?`WHEN NOT (${literal}) THEN '0'||(SELECT lpad(count(*)::text,3,'0') FROM ${dimensions}
+    WHERE EXISTS(SELECT 1 FROM ${aliases} WHERE strpos(${title},word)>0))`:'';
+ const key=rank?`(CASE ${extra} WHEN ${title}=lower($11::text) THEN '3'
    WHEN EXISTS (SELECT 1 FROM unnest($6::text[]) word WHERE strpos(${title},word)>0) THEN '2'
    ELSE '1' END)||${order.key}`:recommended?`(CASE WHEN r.content->>'topic'=ANY($11::text[]) THEN '1' ELSE '0' END)||${order.key}`:order.key;
  const dir=f.sort==='recommended'?'DESC':order.dir, op=dir==='ASC'?'>':'<';
- const scope=f.mode&&!access.viewer&&!access.owner&&!access.following?{}:access;
- const binding=createHash('sha256').update(JSON.stringify([f.q,f.type,f.subtype,f.topic,f.tag,f.sort,f.days,f.status,scope,...(f.mode?[f.mode]:[])])).digest('hex');
- let after:string|null=null,id:string|null=null;
- if(f.cursor){try{const c=JSON.parse(Buffer.from(f.cursor,'base64url').toString());if(!Array.isArray(c)||c[0]!==binding||typeof c[1]!=='string'||c[1].length>240||typeof c[2]!=='string'||!/^([a-f0-9]{8}-)([a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(c[2]))throw Error();[,after,id]=c;}catch{throw new BadQuery();}}
- const {source,args:scopeArgs,projection}=await discoveryScope(db,f,access,origins);
  const args=[...scopeArgs,after,id,f.limit+1,rank?f.q:access.interests??[]];
  const {rows}=await db.query<Item>(`WITH matched AS (SELECT ${fields}${projection},${key} AS key ${source}),
  counted AS (SELECT count(*)::int AS total FROM matched)
@@ -110,10 +141,14 @@ export async function discover(db:Db,f:Filters,access:Access={},origins?:Readonl
    item.matched_fields=[];
    if(words.some(word=>title.toLowerCase().includes(word)))item.matched_fields.push('title');
    if(offsets.length)item.matched_fields.push('body');
+   if(!item.matched_fields.length&&terms){
+    const index=terms.map(term=>lower.indexOf(term)).filter(n=>n>=0);
+    if(index.length)offsets.push(Math.min(...index));
+   }
    const text=offsets.length?body:title;
    const start=offsets.length?Math.max(0,Math.min(...offsets)-40):0;
    item.snippet=words.length?(start?'…':'')+text.slice(start,start+160)+(text.length>start+160?'…':''):'';
   }
  }
- return {items,total,next_cursor:rows.length>f.limit&&last?Buffer.from(JSON.stringify([binding,last.key,last.id])).toString('base64url'):null};
+ return {...metadata,items,total,next_cursor:rows.length>f.limit&&last?Buffer.from(JSON.stringify([binding,last.key,last.id])).toString('base64url'):null};
 }

@@ -90,7 +90,7 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
     const names=await publicLabelsBatch(db,result.items.map(a=>a.revision));
     for(const a of result.items)applyPublicNames(a.content,a.revision,names);
    }
-   return {items:result.items.map(a=>{const {payload,files,links,...summary}=manifest(a);return a.matched_fields?{...summary,matched_fields:a.matched_fields,snippet:a.snippet}:summary;}),total:result.total,next_cursor:result.next_cursor};
+   return {...result,items:result.items.map(a=>{const {payload,files,links,...summary}=manifest(a);return a.matched_fields?{...summary,matched_fields:a.matched_fields,snippet:a.snippet}:summary;})};
   }
   catch(error){if(error instanceof BadQuery)return machineError(req,reply,'INVALID_ARGUMENT');throw error;}
  });
