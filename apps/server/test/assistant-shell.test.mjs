@@ -5,8 +5,12 @@ import {openDb} from '../dist/db.js';
 
 test('assistant is lazy, public files revalidate and session responses stay private',async t=>{
  const db=await openDb({dataDir:'memory://'});
- const app=createApp(db,{origin:'http://127.0.0.1'});
+ const app=createApp(db,{origin:'http://127.0.0.1',marketingDir:new URL('../../../outputs/aidatastory-homepage/',import.meta.url).pathname});
  t.after(async()=>{await app.close();await db.close();});
+ const home=await app.inject("/");
+ assert.equal(home.statusCode,200);
+ assert.doesNotMatch(home.body,/data-assistant-toggle|capture-chat|assistant\.mjs|assistant\/bootstrap/);
+ assert.doesNotMatch(home.headers["content-security-policy"],/connect-src/);
  for(const url of ['/login','/discover']){
   const page=await app.inject(url);
   assert.equal(page.body.match(/data-assistant-toggle/g)?.length,1);

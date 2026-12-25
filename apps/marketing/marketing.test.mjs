@@ -69,11 +69,8 @@ test('rejects half-configured or executable deployment links', t => {
   assert.match(build(t, { ADS_DISCOVER_URL:'javascript:alert(1)', ADS_REGISTER_URL:'/register' }).run.stderr, /invalid route/i);
 });
 
-test('the live assistant has a static discovery fallback without embedded account state',t=>{
+test('the promotional homepage has no assistant markup, styles or scripts',t=>{
  const {out}=build(t);
  const html=readFileSync(join(out,'index.html'),'utf8');
- assert.equal(html.match(/data-assistant-toggle/g)?.length,1);
- assert.match(html,/href="\/discover#assistant"/);
- assert.match(html,/src="\/assistant.mjs"/);
- assert.doesNotMatch(html,/data-account=|name="csrf"|\/workspace\/chats/);
+ assert.doesNotMatch(html,/data-assistant-toggle|capture-chat|assistant\.mjs|assistant\/bootstrap|workspace\/chats/);
 });
