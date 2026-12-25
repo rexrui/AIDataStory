@@ -87,7 +87,7 @@ export async function lookup(db:Db,owner:string,input:string,prior?:Search):Prom
  const insensitive=term.toLowerCase()!==term.toUpperCase();
  const field=insensitive?"lower(r.content->>'title')":"(r.content->>'title')";
  const hits=await db.query<Ref>('SELECT a.id,r.id AS revision'+from(pub)+`
-   ${Array.from(term).length>=2?"AND ads_title_pairs(r.content->>'title') @> ads_title_pairs($2)":""}
+   ${Array.from(term).length>=3?"AND ads_title_pairs(r.content->>'title') @> ads_title_pairs($2)":""}
    AND strpos(${field},$2)>0 AND ($3::text IS NULL OR a.type=$3)
    ORDER BY ${field}=$2 DESC,r.created_at DESC,a.id LIMIT 10`,[owner,term.toLowerCase(),type??null]);
  const items=hits.rows.map(r=>({...r,public:pub})),shown=Math.min(5,items.length);

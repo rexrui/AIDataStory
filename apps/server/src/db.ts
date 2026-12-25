@@ -33,6 +33,7 @@ async function assertReady(db:Db):Promise<TagHealth>{
   const pending=await db.query<{ok:boolean}>(`SELECT
     has_table_privilege(current_user,'duplicate_pending','SELECT') AND
     has_table_privilege(current_user,'duplicate_pending','INSERT') AND
+    has_table_privilege(current_user,'duplicate_pending','UPDATE') AND
     has_table_privilege(current_user,'duplicate_pending','DELETE') AND
     has_function_privilege(current_user,'ads_title_pairs(text)','EXECUTE') AND
     EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='asset_revisions'::regclass

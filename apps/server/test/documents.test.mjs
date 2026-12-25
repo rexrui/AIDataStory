@@ -321,7 +321,7 @@ test('assistant: scoped title search, compare, explicit excerpt, revoked and ver
  assert.doesNotMatch(JSON.stringify(chat),/first body/);
  chat=await send(other,'用第一个另存',chat);
  assert.ok(!last(chat).card);
- for(const text of ['确认。','好','取消','确定！']){
+ for(const text of ['确认。','确认另存为我的草稿','请保存','保存草稿','。','好','取消','确定！']){
    const r=await other.post(root+'turn',{protocol:2,requestId:randomUUID(),id:chat.id,seq:chat.seq,text});
    assert.equal(r.statusCode,422,r.body);
  }

@@ -87,7 +87,11 @@ async function checkedSource(db:Db,owner:string,source:Ref,lock=false){
  if(!row)throw new Reject(status,status===409?'SOURCE_CHANGED':'SOURCE_UNAVAILABLE');
  return row;
 }
-const isNote=(s:string)=>!!s.trim()&&!/^(?:好[的啊吧]?|确认|确定|另存|保存|取消|提交|是|行|可以|ok|同意|继续|确认保存|确认另存|发布)[\p{P}\s]*$/iu.test(s.trim());
+const isNote=(s:string)=>{
+ const words=s.normalize('NFKC').replace(/[\p{P}\s]/gu,'');
+ return /[\p{L}\p{N}]/u.test(words)&&
+   !/^(?:请|帮我|麻烦|好[的啊吧]?|确认|确定|另存|保存|取消|提交|是|行|可以|ok|同意|继续|发布|为|到|我的|草稿|吧|一下)+$/iu.test(words);
+};
 // A stored card carries only the author's input. Reconstruct any quoted
 // fields from the exact authorized revision, never from the conversation.
 function project(card:Card,row:Row):Card{
