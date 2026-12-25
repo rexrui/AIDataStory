@@ -35,6 +35,8 @@ import {decide,moderationPage,reviewPanel} from './assets/duplicate-panel.js';
 import {assist,checkSubmission,filterSuggestions} from './assets/assist.js';
 import {chatCard,readChat} from './assets/capture-chat.js';
 import {managementWrites} from './machine/management.js';
+import {planTags,TagPolicyError,publicLabels,publicLabelsBatch,applyPublicNames,type PlannedTag} from './tags/store.js';
+import {verifyTagSchema,formatTagHealth} from './tags/health.js';
 import { accountRoutes } from './identity/account.js';
 import {attachmentPreviews,documentCsp} from './assets/preview-routes.js';
 
@@ -114,6 +116,12 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   }
   accountRoutes(db,app,context,secure,ip=>{if(!allowAuth(ip))return null;hashes++;return ()=>{hashes--;};});
   app.get('/healthz',async()=>({status:'ok'}));
+  // IB-05 compatibility result for operators/QA; liveness stays on /healthz.
+  app.get('/readyz',async(_req,reply)=>{
+    const health=await verifyTagSchema(db);
+    reply.code(health.ok?200:503).header('content-type','application/json; charset=utf-8');
+    return {ready:health.ok,version:health.version,applied:health.applied,checks:health.checks,issues:health.issues,report:formatTagHealth(health)};
+  });
   for(const file of ['duplicate-review.css','knowledge.css','knowledge.mjs','relationship-ai.mjs','atlas.css','atlas.mjs','capture-chat.mjs','capture-chat.css','catalog-columns.mjs','tag-library.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
   app.get('/document-editor.mjs',async(req,reply)=>{
     if(req.url===editorURL)reply.header('cache-control','public, max-age=31536000, immutable');
@@ -158,7 +166,14 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   }
   async function discoveryResult(req:FastifyRequest,actor:Awaited<ReturnType<typeof store.actor>>){
     const {f,access,...meta}=await discoveryQuery(req,actor);
-    return {...await discover(db,f,access,postOrigins),...meta};
+    const result=await discover(db,f,access,postOrigins);
+    // Public surfaces show admin display names; an owner's own working revision keeps original text.
+    const names=await publicLabelsBatch(db,result.items.map(a=>a.revision));
+    for(const item of result.items){
+      if(access.viewer&&item.owner===access.viewer)continue;
+      applyPublicNames(item.content,item.revision,names);
+    }
+    return {...result,...meta};
   }
   app.get('/discovery-focus/:id',async(req,reply)=>{
     const {id}=req.params as {id:string};
@@ -377,12 +392,27 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
           [action,visibility,publish,unpublish].join(':'),current?.version??0,assetField(form,'confirm_duplicate'),true,actor.id,docId||current?.id||'');
         if(review.confirmation)return false;
         if(upload&&file&&files){await files.write(file,upload);persisted=true;}
+        // Resolve the editor tag picker (names plus aligned tag_ids) to stable ids.
+        // Runs in the same transaction as revision and binding writes.
+        const tagOwner=recovery&&current?.owner?current.owner:actor.id;
+        const tagNames=content.tags.split(/[,，、]/u).map(s=>s.trim()).filter(Boolean);
+        // Keep empty slots: tag_ids[i] is position-aligned with tagNames[i], so never compact it.
+        const rawIdSlots=assetField(form,'tag_ids').split(',');
+        const tagSelections=tagNames.map((name,i)=>{
+          const id=(rawIdSlots[i]??'').trim();
+          // A non-empty slot is an explicit choice: even a malformed/unknown id must reject,
+          // never silently fall back to name-based creation (AC06).
+          return id?{id}:{name};
+        });
+        const tagPlan=await planTags(conn,tagOwner,tagSelections,current?.working_revision_id??null);
+        content.tags=tagPlan.labels.join(', ');
+        const tagBindings:PlannedTag[]=tagPlan.bindings;
         const writer=assetStore(conn,postOrigins);
         if(current){
-          if(!await writer.update(actor.id,current.id,expected,content,status,publish,unpublish,recovery))return false;
+          if(!await writer.update(actor.id,current.id,expected,content,status,publish,unpublish,recovery,tagBindings))return false;
         }else{
           if((await conn.query('SELECT id FROM assets WHERE id=$1',[assetId])).rows.length)return false;
-          await writer.create(actor.id,type,content,status,publish,assetId);
+          await writer.create(actor.id,type,content,status,publish,assetId,tagBindings);
         }
         if(recovery)await conn.query(`INSERT INTO duplicate_decisions(id,actor,first_id,second_id,first_version,second_version,operation,target,reason,first_revision,second_revision)
           SELECT $1,$2,id,id,$4,$4,'restore',id,$5,$6,working_revision_id FROM assets WHERE id=$3`,[randomUUID(),actor.id,assetId,expected,'管理员恢复资产：'+visibility,current!.working_revision_id]);
@@ -398,6 +428,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
         return reply.redirect(recovery?'/discover?view=list&restored='+encodeURIComponent(publish?'public':status):'/workspace/'+assetId+feedback,303);
       } catch(error){
         if(error instanceof ReviewUnavailable)return render('查重暂时不可用，内容未提交。请稍后重试。',503);
+        if(error instanceof TagPolicyError)return render(error.message+(error.candidates?.length?' 请从候选中按 ID 选择同名标签。':''),400);
         if((error as {code?:string}).code==='23503')return render('主题已变更，请重新选择。',409);throw error;}
       finally {if(persisted&&!committed&&file&&files) await files.remove(file);}
     } finally {release();if(multipartRequest) uploadSlots--;}
@@ -544,6 +575,11 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const current=list[0];
     if(!current) return send(reply,page('未找到','<p>该资产不存在或未公开。</p>',actor,csrf),404);
     const displayContent=attached({...current.content,materials:current.content.materials?.filter(m=>m.access==='follow'||actor?.id===current.owner)},fileList(current.content).filter(f=>f.access!=='private'||actor?.id===current.owner||actor?.role==='admin'));
+    // Public detail shows admin-governed display names; revision original text is untouched.
+    if(displayContent.tags.trim()){
+      const rawTags=displayContent.tags.split(/[,，、]/u).map(t=>t.trim()).filter(Boolean);
+      displayContent.tags=(await publicLabels(db,current.published_revision_id??current.working_revision_id,rawTags)).join(', ');
+    }
     const fileUrl=displayContent.attachment?`/assets/${id}/files/${displayContent.attachment.id}`:undefined;
     const from=(req.query as {from?:string}).from;
     const back=typeof from==='string'&&/^\/discover(?:\?[^\r\n]{0,1000})?$/.test(from)?from:'/discover';

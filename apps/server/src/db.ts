@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import pg from 'pg';
+import { verifyTagSchema, formatTagHealth, type TagHealth } from './tags/health.js';
 
 export interface Db {
   query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
@@ -7,29 +8,120 @@ export interface Db {
   close(): Promise<void>;
 }
 
+// 009-knowledge.sql is the retired pre-asset knowledge tree and stays intentionally
+// unregistered; never auto-scan the migrations directory (IB-02 / QA05 audit Q1).
+const migrationFiles=['001-identity.sql','002-assets.sql','003-discovery.sql','004-community.sql','005-machine.sql','006-account-safety.sql','007-editor-tags.sql','008-documents.sql','010-asset-knowledge.sql','011-relationship-ai.sql','012-cli.sql','013-duplicates.sql','014-user-code.sql','015-owner-tags.sql'] as const;
+// The 8d32168 baseline already applied 001-008 and 010-014 (idempotent replay on
+// every old boot). When that full baseline is detected we stamp these as applied
+// once instead of replaying them — in particular 007's global backfill/trigger.
+const baselineFiles=migrationFiles.slice(0,13);
+const ledgerTable='ads_schema_migrations';
+const migrationLockKey='ads_schema_migrations';
+
+// Read-only probe proving the complete 8d32168 baseline schema is present.
+const baselineProbe=`SELECT users.user_code,users.disabled_at,assets.published_topic_id,machine_tokens.manage_assets,machine_tokens.can_publish,machine_tokens.can_withdraw,machine_tokens.can_delete FROM users,assets,topics,follows,machine_tokens,account_recovery,document_drafts,document_uploads,asset_documents,asset_links,knowledge_files,relationship_settings,relationship_previews,relationship_jobs,relationship_suggestions,duplicate_index,duplicate_decisions LIMIT 0`;
+
+async function assertReady(db:Db):Promise<TagHealth>{
+  const health=await verifyTagSchema(db);
+  if(!health.ok){
+    process.stderr.write(formatTagHealth(health)+'\n');
+    throw new Error('Tag schema self-check failed; refusing to start. Apply migration 015-owner-tags.sql and reconcile bindings.');
+  }
+  return health;
+}
+
+async function ensureLedger(db:Db){
+  await db.query(`CREATE TABLE IF NOT EXISTS ${ledgerTable}(filename text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`);
+}
+async function appliedSet(db:Db):Promise<Set<string>>{
+  return new Set((await db.query<{filename:string}>(`SELECT filename FROM ${ledgerTable}`)).rows.map(r=>r.filename));
+}
+async function stampBaseline(db:Db){
+  for(const file of baselineFiles){
+    await db.query(`INSERT INTO ${ledgerTable}(filename) VALUES($1) ON CONFLICT(filename) DO NOTHING`,[file]);
+  }
+}
+
 export async function openDb({databaseUrl, dataDir, migrate=true}: {databaseUrl?: string; dataDir?: string;migrate?:boolean}): Promise<Db> {
   if (!databaseUrl && !dataDir) throw new Error('Configure DATABASE_URL or an explicit local development data directory.');
-  const migrations = await Promise.all(['001-identity.sql','002-assets.sql','003-discovery.sql','004-community.sql','005-machine.sql','006-account-safety.sql','007-editor-tags.sql','008-documents.sql','010-asset-knowledge.sql','011-relationship-ai.sql','012-cli.sql','013-duplicates.sql','014-user-code.sql'].map(file=>readFile(new URL('../migrations/'+file,import.meta.url),'utf8')));
+  const migrations = await Promise.all(migrationFiles.map(file=>readFile(new URL('../migrations/'+file,import.meta.url),'utf8')));
+  const sqlFor=Object.fromEntries(migrationFiles.map((file,i)=>[file,migrations[i]])) as Record<string,string>;
   if (databaseUrl) {
     const pool = new pg.Pool({connectionString:databaseUrl, max:5, connectionTimeoutMillis:3000, statement_timeout:5000});
     pool.on('error', () => process.stderr.write('Idle PostgreSQL connection failed.\n'));
-    try { if(migrate) { for(const sql of migrations) await pool.query(sql); } else await pool.query('SELECT users.user_code,users.disabled_at,assets.published_topic_id,machine_tokens.manage_assets,machine_tokens.can_publish,machine_tokens.can_withdraw,machine_tokens.can_delete FROM users,assets,topics,follows,machine_tokens,account_recovery,document_drafts,document_uploads,asset_documents,asset_links,knowledge_files,relationship_settings,relationship_previews,relationship_jobs,relationship_suggestions,duplicate_index,duplicate_decisions LIMIT 0'); } catch (error) { await pool.end(); throw error; }
-    return {query:async <T>(query:string,params:unknown[] = []) => ({rows:(await pool.query(query,params)).rows as T[]}), close:()=>pool.end(),
-      async serialized(key,work){
+    try {
+      if(migrate){
+        // Migrations run on one lock-held client without the 5s request statement timeout.
         const client=await pool.connect();
+        let locked=false;
         try{
-          await client.query('BEGIN');
-          await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[key]);
-          const result=await work({query:async<T>(sql:string,args:unknown[]=[])=>({rows:(await client.query(sql,args)).rows as T[]}),close:async()=>{}});
-          await client.query('COMMIT');
-          return result;
-        }catch(err){await client.query('ROLLBACK');throw err;}
-        finally{client.release();}
-      }};
+          // Session-local on this dedicated client only; reset before returning it to the pool.
+          await client.query('SET statement_timeout=0');
+          await client.query('SELECT pg_advisory_lock(hashtextextended($1,0))',[migrationLockKey]);
+          locked=true;
+          const exec:Db['query']=async<T>(sql:string,params:unknown[]=[]) => ({rows:(await client.query(sql,params)).rows as T[]});
+          await ensureLedger({query:exec} as Db);
+          const applied=await appliedSet({query:exec} as Db);
+          if(applied.size===0){
+            let baseline=false;
+            try{ await client.query(baselineProbe); baseline=true; }catch{ baseline=false; }
+            // Full 8d32168/production baseline: one-time explicit stamp, no 007 replay.
+            if(baseline)await stampBaseline({query:exec} as Db);
+          }
+          const done=await appliedSet({query:exec} as Db);
+          for(const file of migrationFiles){
+            if(done.has(file))continue;
+            await client.query(sqlFor[file]);
+            await client.query(`INSERT INTO ${ledgerTable}(filename) VALUES($1) ON CONFLICT(filename) DO NOTHING`,[file]);
+          }
+        } finally {
+          if(locked)await client.query('SELECT pg_advisory_unlock(hashtextextended($1,0))',[migrationLockKey]).catch(()=>{});
+          await client.query('RESET statement_timeout').catch(()=>{});
+          client.release();
+        }
+      } else {
+        // Skip-migrate path is strictly read-only: probe the baseline and verify the tag schema.
+        await pool.query(baselineProbe);
+      }
+      const db:Db={query:async <T>(query:string,params:unknown[] = []) => ({rows:(await pool.query(query,params)).rows as T[]}), close:()=>pool.end(),
+        async serialized(key,work){
+          const client=await pool.connect();
+          try{
+            await client.query('BEGIN');
+            await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[key]);
+            const result=await work({query:async<T>(sql:string,args:unknown[]=[])=>({rows:(await client.query(sql,args)).rows as T[]}),close:async()=>{}});
+            await client.query('COMMIT');
+            return result;
+          }catch(err){await client.query('ROLLBACK');throw err;}
+          finally{client.release();}
+        }};
+      await assertReady(db);
+      return db;
+    } catch(error) {
+      await pool.end().catch(()=>{});
+      throw error;
+    }
   }
   const {PGlite} = await import('@electric-sql/pglite');
   const engine = new PGlite(dataDir!);
-  try { for(const sql of migrations) await engine.exec(sql); } catch (error) { await engine.close(); throw error; }
-  return {query:<T>(query:string,params:unknown[] = []) => engine.query<T>(query,params), close:()=>engine.close(),
-    serialized:(_key,work)=>engine.transaction(tx=>work({query:<T>(sql:string,args:unknown[]=[])=>tx.query<T>(sql,args),close:async()=>{}}))};
+  try {
+    const pdb:Db={query:<T>(query:string,params:unknown[]=[])=>engine.query<T>(query,params),close:async()=>{}};
+    await ensureLedger(pdb);
+    const applied=await appliedSet(pdb);
+    if(applied.size===0){
+      let baseline=false;
+      try{ await engine.query(baselineProbe); baseline=true; }catch{ baseline=false; }
+      if(baseline)await stampBaseline(pdb);
+    }
+    const done=await appliedSet(pdb);
+    for(const file of migrationFiles){
+      if(done.has(file))continue;
+      await engine.exec(sqlFor[file]);
+      await engine.query(`INSERT INTO ${ledgerTable}(filename) VALUES($1) ON CONFLICT(filename) DO NOTHING`,[file]);
+    }
+    const db:Db={query:<T>(query:string,params:unknown[] = []) => engine.query<T>(query,params), close:()=>engine.close(),
+      serialized:(_key,work)=>engine.transaction(tx=>work({query:<T>(sql:string,args:unknown[]=[])=>tx.query<T>(sql,args),close:async()=>{}}))};
+    await assertReady(db);
+    return db;
+  } catch (error) { await engine.close(); throw error; }
 }

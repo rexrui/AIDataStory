@@ -20,7 +20,8 @@ export async function parseAssetForm(req:FastifyRequest):Promise<{form:Form;uplo
   if(!req.isMultipart()) return {form:(req.body??{}) as Form};
   const form:Form=Object.create(null);
   let upload:Upload|undefined;
-  for await(const part of req.parts({limits:{fileSize:maxFileBytes,files:1,fields:36,fieldSize:192*1024,parts:37}})){
+  // fields/parts headroom includes the IB-04 aligned tag_ids hidden field.
+  for await(const part of req.parts({limits:{fileSize:maxFileBytes,files:1,fields:42,fieldSize:192*1024,parts:44}})){
     if(part.type==='file') {
       // Avoid concatenating a second full copy. Chunked bodies grow on demand.
       const length=Number(req.headers['content-length']);

@@ -15,4 +15,10 @@ export const periods=['','7','30','90'];
 export function recent(days:string,column:'a.updated_at'|'r.created_at'){
  return days&&periods.includes(days)?" AND "+column+" >= now() - interval '"+days+" days'":'';
 }
-export const tagSql=(param:'$5'|'$7')=>`EXISTS (SELECT 1 FROM regexp_split_to_table(coalesce(r.content->>'tags',''),'[,，、]') tag WHERE lower(btrim(tag))=${param})`;
+// Match the author's original tag text OR the admin-governed public display name
+// resolved through the stable binding (renames must keep discovery/filter/count consistent).
+export const tagSql=(param:'$5'|'$7')=>`(
+  EXISTS (SELECT 1 FROM regexp_split_to_table(coalesce(r.content->>'tags',''),'[,，、]') tag WHERE lower(btrim(tag))=${param})
+  OR EXISTS (SELECT 1 FROM asset_revision_tags art JOIN tags t ON t.id=art.tag_id
+    WHERE art.revision_id=r.id AND lower(t.display_name)=${param})
+)`;
