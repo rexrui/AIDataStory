@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {periods,sorts,tooLong,queryHint} from './assets/catalog.js';
 import {maxFileBytes,reserveTransfer} from './assets/file-limits.js';
 import {editorBytes,editorURL} from './assets/editor-resource.js';
@@ -24,7 +25,7 @@ import { authForm, copyCodeScript, esc, page, settingsForm } from './identity/vi
 import { assetStore } from './assets/store.js';
 import {workspace} from './assets/workspace.js';
 import {recordView,trackDownload} from './community/usage.js';
-import { types,fileList,contentFrom, field as assetField, isType, uuid, validate, type AssetType } from './assets/model.js';
+import { types,subtypes,fileList,contentFrom, field as assetField, isType, uuid, validate, type AssetType } from './assets/model.js';
 import { attachmentFor, locateAttachment, diskAttachments, parseAssetForm, type AttachmentStorage } from './assets/files.js';
 import { assetDetail, assetList, assetPreview, editor } from './assets/views.js';
 import { discoveryView, discoveryData, registerProductAssets } from './assets/discovery.js';
@@ -63,7 +64,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   app.register(formbody);
   app.register(multipart,{limits:{fileSize:maxFileBytes,files:1}});
   app.addHook('onRequest',async (req,reply)=>{
-    reply.headers({'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'same-origin','content-security-policy':"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"});
+    reply.headers({'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'same-origin','content-security-policy':"default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"});
     if(req.url.startsWith('/workspace')||req.url.startsWith('/assets/')&&req.url.includes('/docs/'))reply.header('content-security-policy',"default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
     if(req.method==='POST'&&managementWrites.has(req.routeOptions.url??'')){
       if(req.headers.origin!==undefined&&!postOrigins.has(req.headers.origin))return machineError(req,reply,'INVALID_ORIGIN');
@@ -71,6 +72,17 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     }
     if(req.url.startsWith('/api/v1/')&&!['GET','HEAD'].includes(req.method))return machineError(req,reply,'ASSET_NOT_FOUND');
     if(req.method==='POST' && (!req.headers.origin || !postOrigins.has(req.headers.origin))) return send(reply,page('请求来源不符','<p>请重新打开本站登录页后再提交。</p><a href="/login">返回登录</a>'),403);
+  });
+  // Only fixed, same-origin UI files can be revalidated. Never cache API, HTML or user files.
+  app.addHook('onSend',async(req,reply,payload)=>{
+    const route=req.routeOptions.url??'';
+    if(req.method!=='GET'||reply.statusCode!==200||!Buffer.isBuffer(payload)||
+       !/^\/(?:[a-z0-9-]+\.(?:m?js|css)|atlas-media\/[A-Za-z]+\.png|iceblue-wechat\.jpg)$/.test(route)||
+       reply.hasHeader('set-cookie')||req.url===editorURL)return payload;
+    const tag='"'+createHash('sha256').update(payload).digest('base64url')+'"';
+    reply.headers({'cache-control':'public, no-cache',etag:tag});
+    if(req.headers['if-none-match']===tag){reply.code(304);return null;}
+    return payload;
   });
   app.setNotFoundHandler((req,reply)=>req.url.startsWith('/api/v1/')?machineError(req,reply,'ASSET_NOT_FOUND'):reply.code(404).send());
   app.setErrorHandler((error,req,reply)=>{
@@ -129,7 +141,12 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       return reply.code(503).send({ready:false,issues:['database']});
     }
   });
-  for(const file of ['duplicate-review.css','knowledge.css','knowledge.mjs','relationship-ai.mjs','atlas.css','atlas.mjs','capture-chat.mjs','capture-chat.css','catalog-columns.mjs','tag-library.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
+  app.get('/assistant/bootstrap',async(req,reply)=>{
+    const {actor,csrf}=await context(req);
+    reply.header('cache-control','private, no-store');
+    return {types,subtypes,account:actor?.id??'guest',csrf:actor?csrf:'',topics:actor?Object.fromEntries(choices(await readTopics(db))):{}};
+  });
+  for(const file of ['assistant.mjs','assistant-memory.mjs','duplicate-review.css','knowledge.css','knowledge.mjs','relationship-ai.mjs','atlas.css','atlas.mjs','capture-chat.mjs','capture-chat.css','catalog-columns.mjs','tag-library.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
   app.get('/document-editor.mjs',async(req,reply)=>{
     if(req.url===editorURL)reply.header('cache-control','public, max-age=31536000, immutable');
     return reply.type('text/javascript').send(editorBytes);
@@ -140,7 +157,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   app.get('/asset-copy.mjs',async(_req,reply)=>reply.type('text/javascript').send(await readFile(new URL('../../web/asset-copy.mjs',import.meta.url))));
   app.get('/',async(req,reply)=>{
     if(!marketingDir) return reply.redirect('/discover');
-    reply.header('content-security-policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    reply.header('content-security-policy',"default-src 'none'; style-src 'self' 'unsafe-inline'; connect-src 'self'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
     reply.header('cache-control','private, no-store');
     const html=await readFile(join(marketingDir,'index.html'),'utf8');
     const {actor}=await context(req);
@@ -153,7 +170,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       examples[key]={id,title,copy:summary,code:type.replace('_',' ').toUpperCase(),tags:tags.split(/[,，、]/).map(t=>t.trim()).filter(Boolean).slice(0,3)};
     }
     const entry=actor?html.replace('class="account-entry" href="/login">登录','class="account-entry" href="/workspace">我的资产'):html;
-    return send(reply,entry.replace('<body>',()=>'<body><script type="application/json" id="public-examples">'+JSON.stringify(examples).replace(/</g,'\\u003c')+'</script>'));
+    return send(reply,entry.replace('data-assistant-toggle ',()=>`data-assistant-toggle data-account="${actor?.id??'guest'}" `).replace('<body>',()=>'<body><script type="application/json" id="public-examples">'+JSON.stringify(examples).replace(/</g,'\\u003c')+'</script>'));
   });
   app.get('/galaxy.js',async(_req,reply)=>marketingDir?reply.type('text/javascript').send(await readFile(join(marketingDir,'galaxy.js'))):reply.code(404).send());
   app.get('/iceblue-wechat.jpg',async(_req,reply)=>marketingDir?reply.type('image/jpeg').send(await readFile(join(marketingDir,'iceblue-wechat.jpg'))):reply.code(404).send());
@@ -188,7 +205,9 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   app.get('/discovery-focus/:id',async(req,reply)=>{
     const {id}=req.params as {id:string};
     try{
-      const {f,access}=await discoveryQuery(req,(await context(req)).actor,true);
+      const {actor}=await context(req);
+      reply.header('x-catalog-account',actor?.id??'guest');
+      const {f,access}=await discoveryQuery(req,actor,true);
       const result=uuid.test(id)&&await focus(db,id,f,access,postOrigins,(req.query as Form).depth==='2');
       return result||reply.code(404).send({error:'NOT_FOUND'});
     }catch(error){if(error instanceof BadQuery)return reply.code(400).send({error:'INVALID_QUERY',...(error.message===queryHint?{message:queryHint}:{})});throw error;}
@@ -229,7 +248,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const restored=(req.query as {restored?:string}).restored;
     const notice=found.canRecover&&['draft','private','public'].includes(restored??'')?`<p class="atlas-recovery-notice" role="status">资产已恢复为${restored==='public'?'公开':restored==='private'?'私有':'草稿'}，原所有者不变。</p>`:'';
     const markup=discoveryView(discoveryData(found.items),found.mixed?fallback:assetList(rows,false),{
-      ...{search:{requested_mode:found.requested_mode,effective_mode:found.effective_mode,
+      ...{query:req.url.split('?')[1]??'',search:{requested_mode:found.requested_mode,effective_mode:found.effective_mode,
         fallback_reason:found.fallback_reason,pagination_reset:found.pagination_reset}},
       topics:found.topics,total:found.total,next:found.next_cursor,mixed:found.mixed,
       canRecover:found.canRecover,onlyDeleted:found.onlyDeleted,tabs,notice,account:actor?.id??'guest'
@@ -240,9 +259,13 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   const invalidCode='用户名 Code 格式不正确或为系统保留名，请换一个。';
   for(const kind of ['register','login'] as const) {
     const title=kind==='register'?'注册':'登录';
-    app.get(`/${kind}`,async(req,reply)=> (await context(req)).actor?reply.redirect('/settings'):send(reply,page(title,authForm(kind))));
+    const target=(req:FastifyRequest)=>{
+      const id=(req.query as Form).asset;
+      return kind==='login'&&typeof id==='string'&&uuid.test(id)?id:'';
+    };
+    app.get(`/${kind}`,async(req,reply)=> (await context(req)).actor?reply.redirect(target(req)?'/assets/'+target(req):'/settings'):send(reply,page(title,authForm(kind,'',target(req)))));
     app.post<{Body:Form}>(`/${kind}`,async(req,reply)=>{
-      const fail=(message:string,code:number)=>send(reply,page(title,authForm(kind,message)),code);
+      const fail=(message:string,code:number)=>send(reply,page(title,authForm(kind,message,target(req))),code);
       if(!req.headers['content-type']?.startsWith('application/x-www-form-urlencoded')) return fail('请从网页表单提交。',415);
       const form=req.body??{};
       const email=field(form,'email').trim().toLowerCase(),password=field(form,'password'),nickname=field(form,'nickname').trim();
@@ -261,7 +284,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
         const account=await store.credential(email);
         if(!await checkPassword(password,account?.password_hash)||!account) return fail('邮箱或密码不正确。',401);
         const token=await store.issue(account.id,sessionToken(req.headers.cookie));
-        return reply.header('set-cookie',setSessionCookie(token,secure)).redirect('/discover',303);
+        return reply.header('set-cookie',setSessionCookie(token,secure)).redirect(target(req)?'/assets/'+target(req):'/discover',303);
       } finally { hashes--; }
     });
   }
@@ -481,7 +504,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const getPage=(page:number)=>assets.owned(actor.id,undefined,{q,status,type,sort,tag,days,size,page,topic:topic_id,includeDeleted:status==='deleted'&&actor.role==='admin'});
     let list=await getPage(current);
     if(!list.length&&current>1)list=await getPage(current=1);
-    return send(reply,page('我的资产',workspace(list,{q,status,type,sort,topic_id,tag,days,page:String(current),page_size:String(size)},actor.id,topics,statuses,csrf,extras.removed==='1',await draftLinks(db,actor.id)),actor,csrf,'<script type="module" src="/atlas.mjs"></script><link rel="stylesheet" href="/capture-chat.css">','library'));
+    return send(reply,page('我的资产',workspace(list,{q,status,type,sort,topic_id,tag,days,page:String(current),page_size:String(size)},actor.id,topics,statuses,csrf,extras.removed==='1',await draftLinks(db,actor.id)),actor,csrf,'<script type="module" src="/atlas.mjs"></script>','library'));
   });
   app.post('/workspace/capture',{bodyLimit:768*1024},async(req,reply)=>{
     const {actor,csrf}=await context(req);if(!actor)return reply.redirect('/login',303);

@@ -246,7 +246,7 @@ body:has(.atlas-scroll){display:flex;flex-direction:column;height:100dvh;overflo
 body:has(.atlas-scroll)>.header{flex:none}
 #main:has(.atlas-scroll){flex:1;min-height:0;padding:0}
 #main .atlas-space{height:100%;min-height:0;position:relative;--dock-bottom:calc(clamp(12px,3.5dvh,36px) + env(safe-area-inset-bottom))}
-.atlas-scroll{height:100%;overflow:auto;padding-bottom:calc(120px + var(--dock-bottom));scroll-padding-block:10px calc(120px + var(--dock-bottom))}
+.atlas-scroll{height:100%;overflow:auto;padding-bottom:calc(24px + env(safe-area-inset-bottom));scroll-padding-block:10px calc(24px + env(safe-area-inset-bottom))}
 .atlas-capture{
  position:absolute;z-index:6;inset-inline:0;bottom:calc(var(--dock-bottom) + var(--keyboard-inset,0px));
  width:min(840px,94%);margin-inline:auto;padding:7px 8px 7px 14px;
