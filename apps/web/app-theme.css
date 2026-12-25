@@ -77,7 +77,6 @@ html[data-theme] :is(.secondary,.studio-button,.atlas-filter button,.atlas-picke
 html[data-theme] :is(.primary,.search-submit,#studio-save,#quick-run,.atlas-capture>button){background:var(--ui-accent)!important;color:var(--ui-on-accent)!important;border-color:var(--ui-accent)!important;border-radius:8px}
 html[data-theme] :is(.atlas-row,.asset-row,.asset-extra>div,.reading-bar){border-color:var(--ui-line)!important}
 html[data-theme] .atlas-row{padding-block:12px;min-height:78px}
-html[data-theme] .atlas-row:hover{background:var(--ui-soft)}
 html[data-theme] .atlas-title{font-size:16px;font-weight:600;line-height:1.5}
 html[data-theme] .atlas-info p{font-size:13px;line-height:1.6;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-top:4px}
 html[data-theme] :is(.atlas-menu,.compact-options){background:var(--ui-panel)!important;border-color:var(--ui-line)!important;color:var(--ui-text);box-shadow:0 8px 28px #0002}
@@ -92,8 +91,7 @@ html[data-theme] #discovery :is(.searchbar,.contextbar,.demo-footer,#graph-panel
 html[data-theme] #discovery :is(#search-form,.view-switch,.compact-trigger,.map-tools,#inspector,#context>*,.topology-legend button){background:var(--ui-panel)!important;color:var(--ui-text)!important;border-color:var(--ui-line)!important}
 html[data-theme] #discovery :is(.searchbar,.contextbar) :is(button,input){color:var(--ui-text)!important;background:var(--ui-panel)!important}
 html[data-theme] #discovery :is(.search-submit,.view-switch button[aria-pressed=true]){background:var(--ui-accent)!important;color:var(--ui-on-accent)!important;border-color:var(--ui-accent)!important}
-html[data-theme] #discovery #asset-list .asset-row{background:var(--ui-panel)!important;border-color:var(--ui-line)!important}
-html[data-theme] #discovery #asset-list .asset-row:is(:hover,:focus-within,.selected){background:var(--ui-soft)!important}
+html[data-theme] #discovery #asset-list .asset-row{background:var(--row-bg,var(--ui-panel))!important;border-color:var(--ui-line)!important}
 html[data-theme] #discovery :is(.asset-row h2,.asset-row h2 a,.list-heading h1,#inspector h2,.map-intro h1){color:var(--ui-text)!important}
 html[data-theme] #discovery :is(.asset-row-content>p,#inspector p,.row-meta,.map-caption,.map-intro p,.topology-hud){color:var(--ui-muted)!important}
 html[data-theme] #discovery #inspector button:not(.primary){color:var(--ui-text)!important;background:var(--ui-soft)!important}
@@ -170,7 +168,6 @@ html[data-theme=light] .atlas-layout{padding-top:0;align-items:start}
 html[data-theme=light] .atlas-layout :is(.atlas-nav,.atlas-library){min-width:0;border:1px solid var(--ui-line);border-radius:14px;padding:12px;box-shadow:var(--ui-shadow)}
 html[data-theme=light] .atlas-library .atlas-head{background:#f1f5f8!important;font-weight:550;font-size:13px}
 html[data-theme=light] .atlas-library .atlas-row time{color:var(--ui-muted)!important;font-size:13px}
-html[data-theme=light] .atlas-library .atlas-row:hover{background:#f5faf9}
 html[data-theme=light] .atlas-space .atlas-nav a[aria-current]{color:var(--ui-accent)}
 html[data-theme=light] .atlas-space .atlas-capture{border-color:#c7dadf;box-shadow:0 6px 28px #18374614}
 @media(min-width:821px){

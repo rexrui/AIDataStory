@@ -109,3 +109,45 @@ body:has(#capture-chat[open]){overflow:hidden}
 .chat-result a{color:inherit;font-weight:650}
 .chat-result small{display:block;opacity:.8;margin:.35rem 0}
 .chat-result p{font-size:.92em;line-height:1.65}
+
+/* Both composers reflect the active conversation's authorization. */
+#main .atlas-capture #capture-help{
+ width:auto;min-width:0;padding:0 4px;font-size:13px;line-height:1.35;
+ background:transparent;color:var(--ui-accent);border-radius:6px
+}
+#main .atlas-capture #capture-help:hover{text-decoration:underline}
+#capture-chat .chat-tools{justify-content:space-between;gap:0}
+#capture-chat .chat-tools button{padding-inline:4px}
+#capture-chat .chat-tools .chat-search{background:var(--tint);padding-inline:10px}
+#capture-chat .chat-bottom{min-width:0;min-height:0;max-height:100%;overflow:auto}
+#capture-chat .chat-room{grid-template-rows:minmax(0,1fr) minmax(0,max-content)}
+#capture-chat .chat-compose textarea{background:transparent;color:var(--ui-text)}
+#capture-chat .chat-compose button{flex:none}
+#chat-consent{
+ position:relative;margin:8px 0;padding:14px 16px;border-radius:14px;
+ background:var(--tint);border:1px solid var(--ui-line);font-size:14px
+}
+#chat-consent strong{display:block;padding-right:32px}
+#chat-consent p{margin:6px 0 10px;color:var(--ui-muted)}
+#capture-chat .consent-close{position:absolute;top:2px;right:2px;width:40px;font-size:20px}
+#capture-chat .chat-card h3 a{color:var(--ui-accent);text-decoration:underline}
+.card-diff{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 14px;margin:12px 0}
+.card-diff>strong{grid-column:1/-1}
+.card-diff .diff-value:last-child{border-inline-start:2px solid var(--ink);padding-inline-start:10px}
+.diff-value:has(details[open]) .card-excerpt{display:none}
+@media(max-width:720px){
+ #capture-chat[open]{inset:var(--chat-top,0px) 0 auto;margin:0;height:var(--chat-height,100dvh);grid-template-rows:52px minmax(0,1fr)}
+ #capture-chat .chat-log,#capture-chat .chat-bottom{padding-inline:16px}
+ #capture-chat .chat-compose textarea{max-height:min(16dvh,96px)}
+ #capture-chat .chat-compose button{width:44px;height:44px}
+ #capture-chat .chat-top button{flex:none}
+ #capture-chat .chat-tools button,#main .atlas-capture #capture-help{font-size:12px}
+ #capture-chat .chat-tools .chat-search{padding-inline:6px}
+ #capture-chat .chat-bottom>small{display:none}
+ #chat-consent{padding:10px 12px;font-size:13px;line-height:1.5}
+ .card-diff{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:420px){
+ #main .atlas-capture .capture-meta{grid-column:1/-1;padding:0}
+ #main .atlas-capture :is(.capture-history,button[type=submit]){grid-row:1}
+}

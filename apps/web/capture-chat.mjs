@@ -20,10 +20,37 @@ const layouts={
  ai_app:[['audience','面向用户'],['body','应用展示'],['url','访问入口']]
 };
 const required={prompt:['body'],skill:['body'],tool:['subtype','url','permissions','dependencies','risks'],agent:['goal','bounds'],ai_app:['audience']};
-function renderCard(card,labels,revise,transfer){
- const {type,fields:f,version,changed}=card;
+function difference(label,text){
+ const part=node('div','diff-value');
+ part.append(node('strong','',label));
+ const value=node('div','card-value',text||(label==='修改后'?'清空':'（空）'));
+ if(text?.length>240||text?.split('\n').length>6){
+   const details=node('details');
+   details.append(node('summary','','查看全文 · '+text.length+' 字'),value);
+   part.append(node('div','card-excerpt',text.slice(0,120)+'…'),details);
+ }else part.append(value);
+ return part;
+}
+function renderCard(card,labels){
+ const {type,fields:f,version,changed,target}=card;
  const box=node('article','chat-card');
  box.dataset.kind=type;
+ if(card.action==='update'){
+   const link=node('a','',target.title);
+   link.href='/workspace/'+encodeURIComponent(target.id)+'?read=1';
+   link.target='_blank';link.rel='noopener';
+   const heading=node('h3','','修改草稿 · ');
+   heading.append(link);
+   box.append(heading,node('div','card-summary',labels.types[type]+' · 当前工作版 v'+target.version));
+   const names={title:'名称',summary:'摘要',body:'正文'};
+   for(const key of changed){
+     const diff=node('div','card-field card-diff');
+     diff.append(node('strong','',names[key]||key),difference('原内容',card.before[key]),difference('修改后',f[key]));
+     box.append(diff);
+   }
+   return box;
+ }
+ box.append(node('strong','','新建草稿'));
  const head=node('div','card-heading'),icon=node('img');
  icon.alt='';
  icon.src='/atlas-media/'+(type==='ai_app'?'App':labels.types[type])+'.png';
@@ -61,16 +88,13 @@ function renderCard(card,labels,revise,transfer){
    for(const tag of f.tags.split(/[,，、]/).map(t=>t.trim()).filter(Boolean))tags.append(node('span','',tag));
    box.append(tags);
  }
- const actions=node('div','card-actions');
- actions.append(button('基于此版修改',()=>revise(version)),button('确认并带入新增',()=>transfer(version),'chat-primary'));
- box.append(actions);
  return box;
 }
 const problems={
  400:'请检查消息长度和版本。',403:'登录已失效，请先复制未发送的文字再登录。',
  404:'对话已不存在，请刷新历史。',409:'会话有更新，请重新打开历史再继续。',
  413:'会话已满，请新建对话。',422:'最多保留 100 个会话，请先删除不需要的会话。',
- 429:'请求较多，请稍后重试。',502:'AI 暂时无法整理。',503:'AI 服务尚不可用。'
+ 429:'请求较多，请稍后重试。',502:'未能回复，请重试。',503:'AI 服务尚不可用。'
 };
 
 export function mountChat(dialog,csrf){
@@ -80,6 +104,8 @@ export function mountChat(dialog,csrf){
  const composer=get('.chat-compose'),entry=get('textarea'),send=composer.querySelector('button'),status=get('.chat-status');
  const mobile=matchMedia('(max-width: 720px)');
  const drafts=new Map();
+ const consent=get('#chat-consent'),ai=get('.chat-ai'),grant=get('.chat-grant'),dock=document.querySelector('#capture-help');
+ let generation=0,sending=false;
  let chat={turns:[]},base,waiting=false,listRequest=0;
  async function request(path,data){
    if(data)data={protocol:2,...data};else path+=(path.includes('?')?'&':'?')+'protocol=2';
@@ -88,7 +114,9 @@ export function mountChat(dialog,csrf){
    if(!res.ok){
     const info=await res.json().catch(()=>({}));
     const code=info.error?.code;
-    const labels={SOURCE_CHANGED:'来源已更新，请重新查找后选择。',SOURCE_UNAVAILABLE:'来源已不可用，请重新查询。',NOTE_REQUIRED:'请先补充自己的摘记。',PREVIEW_EXPIRED:'预览已过期，请重新生成。',PROPOSAL_CONSUMED:'已经保存，请从历史打开草稿。',TAG_DISABLED:'标签已停用，请换个标签。',FORBIDDEN:'请检查登录状态。含链接或敏感内容请使用站内整理。',INVALID_CARD:'字段过长或格式有误，请修改后再试。',REQUEST_IN_FLIGHT:'正在处理，请稍后从历史查看。'};
+    const labels={
+      STALE_SEQ:'会话有更新，请核对最新内容。',MODEL_ERROR:'未能回复，请重试。',ASSIST_UNAVAILABLE:'AI 服务尚不可用。',RATE_LIMITED:'请求较多，请稍后重试。',
+      SOURCE_CHANGED:'来源已更新，请重新查找后选择。',SOURCE_UNAVAILABLE:'来源已不可用，请重新查询。',NOTE_REQUIRED:'请先补充自己的摘记。',PREVIEW_EXPIRED:'预览已过期，请重新生成。',PROPOSAL_CONSUMED:'已经保存，请从历史打开草稿。',TAG_DISABLED:'标签已停用，请换个标签。',FORBIDDEN:'请检查登录状态，请勿向模型发送链接或敏感内容。',INVALID_CARD:'字段过长或格式有误，请修改后再试。',REQUEST_IN_FLIGHT:'正在处理，请稍后从历史查看。'};
     throw Object.assign(Error(labels[code]||problems[res.status]||'暂时无法完成，请稍后再试。'),{info,code});
    }
    return res.json();
@@ -107,8 +135,12 @@ export function mountChat(dialog,csrf){
  function ready(){
    entry.readOnly=waiting;
    send.disabled=waiting||!entry.value.trim();
-   get('.chat-ai').disabled=send.disabled||!!chat.turns.at(-1)?.derived;
-   for(const b of dialog.querySelectorAll('.card-actions button,.chat-new,.chat-list button'))b.disabled=waiting;
+   ai.textContent=dock.textContent=chat.modelEnabled?'AI 对话 · 火山方舟 · 撤销授权':'站内模式 · 开启 AI 对话';
+   ai.disabled=waiting&&!(sending&&chat.modelEnabled);
+   ai.setAttribute('aria-expanded',String(!consent.hidden));
+   grant.disabled=send.disabled;
+   get('.chat-search').disabled=waiting;
+   for(const b of dialog.querySelectorAll('.chat-empty button,.chat-status button,.card-actions button,.chat-new,.chat-list button'))b.disabled=waiting;
  }
  function hint(){
    status.replaceChildren();
@@ -149,22 +181,46 @@ export function mountChat(dialog,csrf){
        catch(e){
          if(e.code!=='DUPLICATE_REVIEW')throw e;
          const names=e.info.matches.map(m=>m.title).filter(Boolean).join('、');
-         if(!confirm('发现相似资产 '+names+'。仍要创建独立草稿吗？'))return;
+         if(!confirm('发现相似资产 '+names+(turn.card.action==='update'?'。仍要更新当前工作版吗？':'。仍要创建独立草稿吗？')))return;
          chat=await submit('save-draft',{...payload,confirmation:e.info.confirmation,requestId:crypto.randomUUID()});
        }
      }
-     render();hint();
-     status.textContent=save?'已存入我的草稿。':'已取消预览，未创建资产。';
-     log.querySelector('.draft-link:last-child')?.focus();
-   }catch(e){status.textContent=message(e);}finally{waiting=false;ready();}
+     base=undefined;render();hint();
+     status.textContent=save?(turn.card.action==='update'?'已更新工作版，公开版本不变。':'已存入我的草稿。'):'已取消，未写入资产。';
+     if(save)[...log.querySelectorAll('.draft-link')].at(-1)?.focus();
+   }catch(e){
+     if(e.code==='STALE_SEQ')await reloadChat();
+     if(['SOURCE_CHANGED','SOURCE_UNAVAILABLE','PREVIEW_EXPIRED'].includes(e.code)){
+       turn.cancelled=true;render();
+     }
+     status.textContent=e.code==='SOURCE_CHANGED'?'资产已更新，请重新查看差异。':message(e);
+   }finally{waiting=false;ready();}
+ }
+ function proposal(turn){
+   const update=turn.card.action==='update';
+   if(turn.saved){
+     const link=node('a','draft-link',update?'已保存 · 查看工作版':'已保存 · 查看草稿');
+     link.href='/workspace/'+encodeURIComponent(turn.saved);
+     return link;
+   }
+   if(turn.cancelled||turn!==chat.turns.at(-1))return node('small','','预览已取消或更新');
+   if(!turn.proposalId||!(turn.expires>Date.now()))return node('small','','预览已过期，请重新生成。');
+   const card=renderCard(turn.card,labels);
+   const actions=node('div','card-actions');
+   if(!update&&!turn.derived)actions.append(button('带入新增页',()=>transfer(turn.card.version)));
+   actions.append(button('取消',()=>decide(turn,false)),button('继续调整',()=>revise(turn.card.version)),
+     button(update?'确认保存修改':'确认另存为我的草稿',()=>decide(turn,true),'chat-primary'));
+   if(turn.card.fields.tags)card.append(node('small','','标签名全平台共用。'));
+   card.append(node('small','',update?'仅更新工作版，公开版本不变':'仅保存草稿，公开版本不变'),actions);
+   return card;
  }
  function render(){
    get('.chat-top strong').textContent=chat.turns[0]?.text.slice(0,80)||'AI 资产助手';
    log.replaceChildren();
    if(!chat.turns.length){
      const intro=node('div','chat-empty');
-     intro.append(node('strong','','想记录还是查找？'),node('p','','用一句话开始，随时补充细节。只有点击确认才会创建草稿。'));
-     for(const example of ['记成 Skill，闭店前检查冷柜并登记温度','找巡检','看公开库']){
+     intro.append(node('strong','','今天想聊什么？'));
+     for(const example of ['帮我理清这个想法','找最近更新的 Skill']){
        intro.append(button(example,()=>{entry.value=example;entry.focus();ready();}));
      }
      log.append(intro);
@@ -180,7 +236,7 @@ export function mountChat(dialog,csrf){
    }));
    for(const turn of chat.turns){
      const response=node('section','chat-response');
-     response.append(node('div','chat-stamp','✦  AIDataStory　'+date.format(new Date(turn.at))+(turn.base?'　基于 v'+turn.base:'')),node('div','chat-reply',turn.reply));
+     response.append(node('div','chat-stamp',(turn.model?'✦ 火山方舟':turn.results?'站内查询':'站内助手')+'　'+date.format(new Date(turn.at))+(turn.base?'　基于 v'+turn.base:'')),node('div','chat-reply',turn.reply));
      if(turn.results?.length){
        const list=node('div','chat-results');
        const ask=text=>{if(waiting||entry.value.trim()&&!confirm('替换尚未发送的输入？'))return;entry.value=text;sendTurn();};
@@ -205,26 +261,13 @@ export function mountChat(dialog,csrf){
          }
        }
      }
-     if(turn.card){
-       const card=renderCard(turn.card,labels,revise,transfer);
-       const actions=card.querySelector('.card-actions');
-       actions.lastChild.textContent='在编辑器打开';
-       if(turn.derived)actions.lastChild.remove();
-       if(turn.saved){
-         const a=node('a','draft-link','已保存 · 打开我的草稿 →');
-         a.href='/workspace/'+turn.saved;
-         actions.replaceChildren(a);
-       }else if(turn.proposalId&&!turn.cancelled&&turn.expires>Date.now()){
-         if(turn.card.fields.tags)actions.before(node('small','','标签名全平台共用，草稿仅你可见。'));
-         actions.append(button('取消预览',()=>decide(turn,false)),button('确认另存为我的草稿',()=>decide(turn,true),'chat-primary'));
-       }else if(turn.proposalId)actions.append(node('small','',turn.cancelled?'预览已取消或更新':'预览已过期'));
-       response.append(card);
-     }
+     if(turn.card)response.append(proposal(turn));
      log.append(node('div','chat-user',turn.text),response);
    }
    log.scrollTop=log.scrollHeight;
  }
  function select(next){
+   consent.hidden=true;
    drafts.set(chat.id,{text:entry.value,base});
    chat=next;
    const draft=drafts.get(chat.id);
@@ -273,66 +316,152 @@ export function mountChat(dialog,csrf){
      if(current===listRequest)list.replaceChildren(node('p','',message(err)),button('重试加载',refresh));
    }
  }
- async function sendTurn(useAI=false){
+ async function reloadChat(){
+   if(!chat.id)return;
+   try{
+     chat=await request('/'+chat.id);
+     base=undefined;render();
+   }catch{chat.modelEnabled=false;}
+ }
+ function showConsent(open){
+   consent.hidden=!open;
+   ready();
+   if(dialog.open)(open&&!grant.disabled?grant:entry).focus({preventScroll:true});
+ }
+ async function permission(enabled){
+   if(enabled&&(waiting||consent.hidden||!entry.value.trim()))return;
+   if(!enabled&&(!chat.modelEnabled||waiting&&!sending))return;
+   // A revoked in-flight turn must never replace the post-revocation conversation.
+   const token=++generation;
+   const previous=chat.id;
+   sending=false;waiting=true;consent.hidden=true;
+   hint();ready();
+   try{
+     chat=await request('/consent',{enabled,id:chat.id,seq:chat.seq});
+     if(previous!==chat.id)drafts.delete(previous);
+     render();
+     if(!side.hidden)refresh();
+     if(enabled&&chat.modelEnabled){
+       waiting=false;
+       return sendTurn();
+     }
+     status.textContent='已撤销授权。已发送的内容无法收回。';
+   }catch(err){
+     if(err.code==='STALE_SEQ')await reloadChat();
+     status.textContent=(enabled?'授权未完成。':'未确认撤销成功，请重新撤销。')+message(err);
+     render();
+   }finally{
+     if(generation===token){waiting=false;ready();}
+   }
+ }
+ function search(){
+   if(waiting)return;
+   showConsent(false);
+   const query=entry.value.trim();
+   // This explicit control always requests a lookup, even for a question or an orphaned follow-up.
+   const keyword=query.replace(/^(?:查找|搜索|搜一下|找)\s*/,'');
+   if(keyword.length+2>entry.maxLength){status.textContent='查找内容过长，请缩短后重试。';return;}
+   entry.value='找 '+keyword;
+   base=undefined;hint();
+   ready();
+   if(query)sendTurn();
+ }
+ async function sendTurn(){
    const text=entry.value;
    if(waiting||!text.trim())return;
-   if(useAI===true&&!confirm('是否仅将下列文字发给火山方舟整理一次？不会发送历史记录和资产内容。请勿提交私人材料。\n\n'+text))return;
-   waiting=true;ready();
-   entry.value='';
+   const token=++generation;
+   waiting=sending=true;consent.hidden=true;ready();
    status.replaceChildren();
    get('.chat-empty')?.remove();
-   const bubble=node('div','chat-user',text),pending=node('div','chat-pending',/^(找|查|搜|看|比较|展开)/.test(text)?'正在查找…':'正在整理…');
+   const bubble=node('div','chat-user',text),pending=node('div','chat-pending',/^(找|查|搜|看公开库|比较|展开|打开第)/.test(text.trim())?'正在查找…':'正在回复…');
    log.append(bubble,pending);log.scrollTop=log.scrollHeight;
    try{
-     const input={id:chat.id,seq:chat.seq,text};
-     const permit=useAI===true?(await request('/permit',input)).permit:undefined;
-     const result=await submit('turn',{...input,base,permit,requestId:crypto.randomUUID()});
+     const result=await submit('turn',{id:chat.id,seq:chat.seq,text,action:'chat',base,requestId:crypto.randomUUID()});
+     if(token!==generation)return;
      drafts.delete(chat.id);
-     chat=result;base=undefined;
+     entry.value='';chat=result;base=undefined;
      render();hint();
      if(!side.hidden)refresh();
    }catch(err){
-     bubble.remove();pending.remove();
-     entry.value=text;
-     hint();status.append(node('span','',message(err)),button('重试',sendTurn));
+     if(token!==generation)return;
+     sending=false;ready();
+     render();hint();
+     if(err.code==='CONSENT_REQUIRED'){
+       chat.modelEnabled=false;
+       consent.hidden=!dialog.open;
+     }else if(err.code==='STALE_SEQ'){
+       await reloadChat();
+       status.textContent=message(err);
+     }else{
+       status.append(node('span','',message(err)),button('重试',sendTurn));
+     }
    }finally{
-     waiting=false;ready();
-     if(dialog.open&&!get('.chat-room').inert)entry.focus({preventScroll:true});
+     if(token===generation){
+       waiting=sending=false;ready();
+       if(dialog.open&&!get('.chat-room').inert)(consent.hidden?entry:grant).focus({preventScroll:true});
+     }
    }
  }
- get('.chat-ai').onclick=()=>sendTurn(true);
+ ai.onclick=()=>chat.modelEnabled?permission(false):showConsent(consent.hidden);
+ grant.onclick=()=>permission(true);
+ get('.consent-close').onclick=()=>showConsent(false);
+ get('.chat-local').onclick=()=>{showConsent(false);status.textContent='未开启 AI 对话。点击「站内查找」可搜索资产。';};
+ get('.chat-search').onclick=search;
  composer.onsubmit=e=>{e.preventDefault();sendTurn();};
  entry.onkeydown=e=>{
-   if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){
+   if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!e.isComposing&&e.keyCode!==229){
      e.preventDefault();sendTurn();
    }
  };
  entry.oninput=()=>{hint();ready();};
  get('.chat-close').onclick=()=>dialog.close();
- dialog.onclose=()=>{if(document.activeElement.closest('.atlas-capture'))document.activeElement.blur();};
+ dialog.oncancel=e=>{
+   if(!side.hidden&&mobile.matches){e.preventDefault();showHistory(false);entry.focus();}
+   else if(!consent.hidden){e.preventDefault();showConsent(false);}
+ };
+ dialog.onclose=()=>{
+   consent.hidden=true;
+   if(document.activeElement.closest('.atlas-capture'))document.activeElement.blur();
+ };
  get('.chat-new').onclick=()=>{
    if(!chat.id&&entry.value.trim()&&!confirm('新建对话将清空未发送的内容，继续吗？'))return;
    if(!chat.id)entry.value='';
    select({turns:[]});
    if(!side.hidden)refresh();
  };
- toggle.onclick=()=>showHistory(side.hidden);
+ toggle.onclick=()=>{
+   showHistory(side.hidden);
+   if(side.hidden)entry.focus();
+ };
+ const viewport=window.visualViewport;
+ function fitKeyboard(){
+   if(!viewport||!mobile.matches||!dialog.open)return;
+   dialog.style.setProperty('--chat-height',viewport.height+'px');
+   dialog.style.setProperty('--chat-top',viewport.offsetTop+'px');
+ }
+ viewport?.addEventListener('resize',fitKeyboard);
+ viewport?.addEventListener('scroll',fitKeyboard);
+ function open(history){
+   dialog.showModal();fitKeyboard();showHistory(history);
+   log.scrollTop=log.scrollHeight;
+ }
  render();ready();
  return {
-   history(){
-     dialog.showModal();
-     showHistory(true);
-     log.scrollTop=log.scrollHeight;
-   },
-   start(text){
-     dialog.showModal();showHistory(!mobile.matches);
-     if(waiting)return false;
-     select({turns:[]});
-     if(entry.value.trim()&&!confirm('新需求将替换之前未发送的文字，继续吗？')){
+   history(){open(true);},
+   start(text,mode){
+     open(!mobile.matches);
+     if(waiting){
+       if(mode==='permission'&&sending&&chat.modelEnabled)permission(false);
        return false;
      }
-     entry.value=text;
-     sendTurn();
+     if(mode==='permission'&&chat.modelEnabled){permission(false);return false;}
+     if(text.trim()&&entry.value.trim()&&entry.value!==text&&!confirm('替换尚未发送的输入？'))return false;
+     if(text.trim())entry.value=text;
+     ready();
+     if(mode==='permission')showConsent(true);
+     else if(mode==='search'&&!text.trim()&&entry.value.trim())entry.focus();
+     else if(mode==='search')search();
+     else sendTurn();
      return true;
    }
  };
