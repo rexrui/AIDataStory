@@ -62,3 +62,11 @@ if(controls){
   finally{busy(false);}
  }
 }
+
+document.querySelector('#copy-mcp')?.addEventListener('click',async()=>{
+ const status=document.querySelector('#mcp-status');
+ try{
+  await navigator.clipboard.writeText(document.querySelector('#mcp-example').textContent);
+  status.textContent='已复制配置示例';
+ }catch{status.textContent='未能访问剪贴板，请手动复制上方示例。';}
+});

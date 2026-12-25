@@ -55,7 +55,7 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
   asset update ID --version N [--file JSON_FILE|-] [--confirm-duplicate VALUE]
   asset publish ID --version N --confirm [--confirm-duplicate VALUE]
   asset withdraw|delete ID --version N --confirm
-  search [关键词] [--mode fulltext] [--mine] [--type TYPE] [--subtype SUBTYPE] [--topic ID] [--tag TAG] [--days 7|30|90] [--sort updated|old|title] [--limit N] [--cursor CURSOR]
+  search [关键词] [--mode fulltext|semantic] [--mine] [--type TYPE] [--subtype SUBTYPE] [--topic ID] [--tag TAG] [--days 7|30|90] [--sort updated|old|title] [--limit N] [--cursor CURSOR]
   show ID [--mine] [--relations [--limit 1-50] [--cursor TOKEN]]
   pull|export ID --out DIRECTORY [--revision UUID] [--mine]
 文档: https://iceblueai.com/cli/README.md`;
@@ -104,7 +104,7 @@ async function main(){
  const command=group?first+' '+parts.shift():first;
  const arg=parts[0];
  if(!Object.hasOwn(usage,command)||parts.length>1||Object.keys(v).some(k=>!['url','json',...usage[command]].includes(k)))fail(2,commands);
- if(v.mode!==undefined&&v.mode!=='fulltext')fail(2,'全文检索请使用 --mode fulltext。');
+ if(v.mode!==undefined&&!['fulltext','semantic'].includes(v.mode))fail(2,'检索模式须为 fulltext 或 semantic。');
  if(command==='show'&&((v.cursor!==undefined||v.limit!==undefined)&&!v.relations||
    v.limit!==undefined&&!/^(?:[1-9]|[1-4]\d|50)$/.test(v.limit)||v.cursor!==undefined&&!/^[\w-]{1,1200}$/.test(v.cursor)))
    fail(2,'关系分页需要 --relations，有效游标及 1–50 的条数。');
@@ -234,7 +234,11 @@ async function main(){
   const suffix=arg?'/'+command.slice('asset '.length):'';
   print(await request(path+suffix,{},false,payload));return;
  }
- if(command==='search'){print(await request('',{q:arg,mode:v.mode,type:v.type,subtype:v.subtype,topic_id:v.topic,tag:v.tag,days:v.days,sort:v.sort,limit:v.limit,cursor:v.cursor}));return;}
+ if(command==='search'){
+  const result=await request('',{q:arg,mode:v.mode,type:v.type,subtype:v.subtype,topic_id:v.topic,tag:v.tag,days:v.days,sort:v.sort,limit:v.limit,cursor:v.cursor});
+  if(!v.json&&result.requested_mode==='semantic')console.error(result.fallback_reason?'语义检索暂不可用，已用全文检索'+(result.pagination_reset?'，已从第一页开始':''):'正在使用语义检索');
+  print(result);return;
+ }
  if(!uuid.test(arg??'')||v.revision&&!uuid.test(v.revision))fail(2,'资产或修订 ID 格式错误。');
  if(command==='show'){
   const result=await request('/'+arg,v.relations?{include:'relations',limit:v.limit,cursor:v.cursor}:{});

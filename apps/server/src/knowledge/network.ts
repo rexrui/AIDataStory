@@ -1,7 +1,8 @@
+import {modelVersion} from '../discovery/concepts.js';
 import {createHash} from 'node:crypto';
 import type {Db} from '../db.js';
 import {uuid} from '../assets/model.js';
-import {BadQuery,discoveryScope,type filters,type Access} from '../discovery/store.js';
+import {BadQuery,discoveryScope,planSearch,type filters,type Access} from '../discovery/store.js';
 import {visible,visibleNodes,rootFields,columns,href,docURL,type Hit} from './search.js';
 import {labels} from './store.js';
 
@@ -85,9 +86,12 @@ export async function relations(db:Db,id:string,viewer:string|null,requested?:st
 export async function focus(db:Db,id:string,f:ReturnType<typeof filters>,access:Access,origins?:ReadonlySet<string>,two=false){
  const {cursor,limit,...filter}=f;
  const binding=[id,filter,access];
- const after=cursor?decode(cursor,1):null;
+ const semantic=f.mode==='semantic';
+ const after=cursor?decode(cursor,semantic?2:1):null;
+ if(after&&semantic&&!['semantic','fulltext'].includes(after[2]))throw new BadQuery();
+ const plan=planSearch(f,after?.[2]==='fulltext');
  if(after&&!uuid.test(after[1]))throw new BadQuery();
- const {source,args,labels}=await discoveryScope(db,f,access,origins);
+ const {source,args,labels}=await discoveryScope(db,f,access,origins,plan.groups);
  // Follow feeds use public revisions even for authenticated readers. Deleted
  // results in an admin list are recoverable records, not graph endpoints.
  const roots=`SELECT ${rootFields('$8')},r.id AS revision_id,r.content->>'topic' AS topic,${labels} AS tags
@@ -122,15 +126,15 @@ export async function focus(db:Db,id:string,f:ReturnType<typeof filters>,access:
    (SELECT json_agg(d ORDER BY src,dst,kind) FROM direct d
     WHERE neighbor IN (SELECT id FROM page ORDER BY id LIMIT $12)) AS edges,
    (SELECT json_agg(s) FROM (SELECT * FROM suggestions WHERE reason IS NOT NULL ORDER BY id LIMIT 3) s) AS similar${second}`,
-  [...args,access.viewer??null,id,after?.[1]??null,limit+1,limit]);
+  [...args,access.viewer??null,id,plan.metadata.pagination_reset?null:after?.[1]??null,limit+1,limit]);
  const {center,neighbors,edges,similar}=rows[0];
  if(!center)return null;
- const key=signature([...binding,center.revision_id]);
- if(after&&after[0]!==key)throw new BadQuery();
+ const key=(mode?:string)=>signature([...binding,center.revision_id,...(semantic?[modelVersion,mode]:[])]);
+ if(after&&after[0]!==key(after[2]))throw new BadQuery();
  const groups=groupEdges(id,(neighbors??[]).slice(0,limit).map(entry),edges??[]);
- return {center:entry(center),groups,total:rows[0].total,edge_count:rows[0].edge_count,
+ return {...plan.metadata,center:entry(center),groups,total:rows[0].total,edge_count:rows[0].edge_count,
    ...(two?{second:(rows[0].second??[]).slice(0,12).map(entry),second_more:(rows[0].second?.length??0)>12}:{}),
-   similar:(similar??[]).map(entry),next_cursor:neighbors?.length>limit?encode([key,groups.at(-1)!.id]):null};
+   similar:(similar??[]).map(entry),next_cursor:neighbors?.length>limit?encode([key(plan.actual),groups.at(-1)!.id,...(semantic?[plan.actual!]:[])]):null};
 }
 function groupEdges(id:string,neighbors:Star[],edges:Link[],manage=false){
  const groups:FocusGroup[]=neighbors.map(star=>({...star,edges:[]}));

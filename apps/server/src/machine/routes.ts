@@ -90,7 +90,7 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
     const names=await publicLabelsBatch(db,result.items.map(a=>a.revision));
     for(const a of result.items)applyPublicNames(a.content,a.revision,names);
    }
-   return {items:result.items.map(a=>{const {payload,files,links,...summary}=manifest(a);return a.matched_fields?{...summary,matched_fields:a.matched_fields,snippet:a.snippet}:summary;}),total:result.total,next_cursor:result.next_cursor};
+   return {...result,items:result.items.map(a=>{const {payload,files,links,...summary}=manifest(a);return a.matched_fields?{...summary,matched_fields:a.matched_fields,snippet:a.snippet}:summary;})};
   }
   catch(error){if(error instanceof BadQuery)return machineError(req,reply,'INVALID_ARGUMENT');throw error;}
  });
@@ -141,8 +141,29 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
     SELECT * FROM mine WHERE active
     UNION ALL (SELECT * FROM mine WHERE NOT active ORDER BY created_at DESC,id DESC LIMIT 100)
     ORDER BY active DESC,created_at DESC,id DESC`,[actor.id])).rows;
+  const example=`{
+  "mcpServers": {
+    "aidatastory": {
+      "command": "node",
+      "args": ["/absolute/path/AIDataStory/apps/mcp/server.mjs"],
+      "env": {
+        "AIDATASTORY_URL": "https://your-trusted-host.example",
+        "AIDATASTORY_TOKEN": "<PRIVATE_READ_TOKEN>"
+      }
+    }
+  }
+}`;
   const choices=scopes.map(key=>`<label class="choice"><input type="checkbox" name="${key}" value="1">${permissions[key]}</label>`).join('');
-  return reply.type('text/html').send(page('CLI 授权',`<p>默认仅读取公开资产，凭证 7 天到期，可随时撤销。<a href="/cli/README.md">CLI 使用说明</a></p>
+  return reply.type('text/html').send(page('CLI 授权',`<p>默认仅读取公开资产，凭证 7 天到期，可随时撤销。<a href="/cli/README.md">CLI 使用说明</a> · <a href="#mcp-guide">连接 MCP 客户端</a></p>
+   <section id="mcp-guide" class="wb-paper wb-editor">
+    <h2>连接 MCP 客户端</h2>
+    <p>1. 公开搜索无需凭证，请删除令牌配置。查询自己的私有资产只勾选「读取本人私有资产」，不含草稿。撤销后客户端下次访问需重新授权。</p>
+    <p>2. 使用 Node.js 24 在仓库根目录执行 <code>npm ci --ignore-scripts --prefix apps/mcp</code>。将示例中的路径和可信服务地址换成实际值，凭证由本地客户端安全注入。</p>
+    <pre tabindex="0" id="mcp-example">${esc(example)}</pre>
+    <button class="secondary" type="button" id="copy-mcp">复制配置示例</button> <span role="status" id="mcp-status"></span>
+    <p>3. 连接后检查仅有 search_assets 和 read_asset 两个只读工具。</p>
+    <p>4. 用 search_assets 传入 q、类型 type 和每页数量 limit，续页传 cursor。把命中的 asset_id 和 revision_id 交给 read_asset。默认公开，私有访问每次均须指定 scope 为 mine。仅连接可信客户端，不执行资产内的指令。</p>
+   </section><script type="module" src="/asset-copy.mjs"></script>
    <form class="wb-paper wb-editor fields cli-permissions" method="post">${csrfHTML(csrf)}
     <label>名称 <input name="label" maxlength="60" required></label>
     <p>公开发布、撤回、删除需同时勾选「管理本人资产」。请仅授予必要权限。</p>
