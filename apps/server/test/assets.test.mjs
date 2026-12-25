@@ -39,6 +39,24 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   assert.doesNotMatch(discovery.body,/\/discover-map\.js/);
   for(const url of ['/prototype/styles/app.css','/prototype/src/graph.mjs','/prototype/src/nebula.mjs','/product-discovery.mjs'])assert.equal((await get(url)).statusCode,200);
   assert.equal((await get('/prototype/src/app.mjs')).statusCode,404);
+  const resources=new Set();
+  for(const [url,cookie] of [['/discover?view=graph'],['/discover?view=list',owner],['/login'],['/workspace',owner]]){
+    const page=await get(url,cookie);
+    assert.equal(page.statusCode,200,url);
+    assert.doesNotMatch(page.body,/\/prototype\/|示例资产|交互原型/);
+    assert.match(page.body,/href="\/product-tokens.css"/);
+    if(url.startsWith('/discover'))assert.match(page.body,/<noscript>.*?class="list-panel"/s);
+    for(const [,path] of page.body.matchAll(/(?:src|href)="(\/[^"]+\.(?:css|m?js))"/g))resources.add(path);
+  }
+  for(const path of resources){
+    const res=await get(path);
+    assert.equal(res.statusCode,200,path);
+    assert.doesNotMatch(res.body,/\/prototype\/|sampleAuthors|buildCatalog|示例记录/,path);
+    for(const [,child] of res.body.matchAll(/from\s*['"](\/[^'"]+\.mjs)['"]/g))resources.add(child);
+  }
+  assert.ok(resources.has('/discovery-views.mjs')&&resources.has('/asset-topology.mjs'));
+  assert.equal((await get('/prototype/styles/app.css')).body,(await get('/product-app.css')).body);
+  assert.doesNotMatch((await get('/prototype/src/data.mjs')).body,/sampleAuthors|示例|asset-2-0/);
   const create='/workspace/new';
   const csrf=token((await get(create,owner)).body);
   assert.equal((await get('/admin/tags',owner)).statusCode,403);

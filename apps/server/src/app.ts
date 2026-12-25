@@ -9,7 +9,8 @@ import {knowledge,connections} from './knowledge/routes.js';
 import {relationshipRoutes} from './knowledge/relationship-routes.js';
 import {published} from './knowledge/relationship-queue.js';
 import type {RelationshipAI} from './knowledge/relationship-model.js';
-import {cleanUploads,documents,draftFor,draftToken,matchesDraft,materialSource,draftLinks,resolveFiles,attached,sendImage,historical,historyView} from './assets/documents.js';
+import {cleanUploads,documents,draftFor,draftToken,matchesDraft,materialSource,draftLinks,resolveFiles,attached,sendImage,historical} from './assets/documents.js';
+import {historyRoutes} from './assets/history.js';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import formbody from '@fastify/formbody';
 import multipart from '@fastify/multipart';
@@ -25,7 +26,7 @@ import {workspace} from './assets/workspace.js';
 import { fileList,contentFrom, field as assetField, isType, uuid, validate, type AssetType } from './assets/model.js';
 import { attachmentFor, locateAttachment, diskAttachments, parseAssetForm, type AttachmentStorage } from './assets/files.js';
 import { assetDetail, assetList, assetPreview, editor } from './assets/views.js';
-import { prototypeDiscovery, discoveryData, registerPrototypeAssets } from './assets/prototype.js';
+import { discoveryView, discoveryData, registerProductAssets } from './assets/discovery.js';
 import { BadQuery, changeTopic, choices, discover, filters, readTopics, type Access } from './discovery/store.js';
 import { topicManager } from './discovery/topic-views.js';
 import { community } from './community/routes.js';
@@ -155,7 +156,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   });
   app.get('/galaxy.js',async(_req,reply)=>marketingDir?reply.type('text/javascript').send(await readFile(join(marketingDir,'galaxy.js'))):reply.code(404).send());
   app.get('/iceblue-wechat.jpg',async(_req,reply)=>marketingDir?reply.type('image/jpeg').send(await readFile(join(marketingDir,'iceblue-wechat.jpg'))):reply.code(404).send());
-  registerPrototypeAssets(app);
+  registerProductAssets(app);
   async function discoveryQuery(req:FastifyRequest,actor:Awaited<ReturnType<typeof store.actor>>,focused=false){
     const raw=req.query as Record<string,string>, all=await readTopics(db);
     const mine=raw.scope==='mine',following=raw.feed==='following',mixed=!!actor&&!following;
@@ -223,7 +224,10 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const fallback=`<ul class="asset-list">${found.items.map(a=>`<li><a href="${a.mine||a.visibility==='deleted'?'/workspace/':'/assets/'}${a.id}${a.visibility==='deleted'?'?read=1':''}">${esc(a.content.title||'未命名资产')}</a> · ${esc(a.topic_name||'未分类')}${a.visibility==='deleted'?' · 已删除':''}</li>`).join('')}</ul>`;
     const restored=(req.query as {restored?:string}).restored;
     const notice=found.canRecover&&['draft','private','public'].includes(restored??'')?`<p class="atlas-recovery-notice" role="status">资产已恢复为${restored==='public'?'公开':restored==='private'?'私有':'草稿'}，原所有者不变。</p>`:'';
-    const markup=(await prototypeDiscovery(discoveryData(found.items),found.mixed?fallback:assetList(rows,false),found.topics,found.total,found.next_cursor,found.mixed,found.canRecover,found.onlyDeleted)).replace('<div class="contextbar">',tabs+notice+'<div class="contextbar" data-account="'+(actor?.id??'guest')+'">');
+    const markup=discoveryView(discoveryData(found.items),found.mixed?fallback:assetList(rows,false),{
+      topics:found.topics,total:found.total,next:found.next_cursor,mixed:found.mixed,
+      canRecover:found.canRecover,onlyDeleted:found.onlyDeleted,tabs,notice,account:actor?.id??'guest'
+    });
     return send(reply,page('发现',markup,actor,csrf,'<script type="module" src="/product-discovery.mjs"></script>','discovery'));
   });
   app.get('/copy-code.js',async(_req,reply)=>reply.type('text/javascript').send(copyCodeScript));
@@ -505,14 +509,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     return send(reply,page('新建资产',editor({type:assetType,content:contentFrom(assetType,{}),csrf,canUpload:!!files,available:choices(await readTopics(db))}),actor,csrf));
   });
   app.post('/workspace/new',{bodyLimit:768*1024},(req,reply)=>writeAsset(req,reply));
-  app.get('/workspace/:id/history',async(req,reply)=>{
-    const {actor,csrf}=await context(req);
-    const {id}=req.params as {id:string};
-    const offset=Number((req.query as {offset?:string}).offset??0);
-    const current=actor&&uuid.test(id)&&(await assets.owned(actor.id,id))[0];
-    if(!current||!Number.isSafeInteger(offset)||offset<0||offset>1000000)return notFound(reply);
-    return send(reply,page('历史版本',await historyView(db,current,offset,actor.id,postOrigins),actor,csrf));
-  });
+  historyRoutes(app,db,context,postOrigins,files);
   app.get('/workspace/:id',async(req,reply)=>{
     const {actor,csrf}=await context(req);
     if(!actor) return reply.redirect('/login');
@@ -520,7 +517,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     if(!uuid.test(id)) return notFound(reply);
     const current=await editable(actor,id);
     if(!current) return send(reply,page('未找到','<p>资产不存在或已被删除。</p>',actor,csrf),404);
-    const {saved,withdrawn,read,from,index,relationPage}=req.query as {saved?:string;withdrawn?:string;read?:string;from?:string;index?:string;relationPage?:string};
+    const {saved,restored,withdrawn,read,from,index,relationPage}=req.query as {saved?:string;restored?:string;withdrawn?:string;read?:string;from?:string;index?:string;relationPage?:string};
     const {revision,resume}=req.query as {revision?:string;resume?:string};
     if(revision!==undefined&&resume!==undefined)return reply.code(400).send();
     if(!current.deleted_at&&read==='1'){
@@ -534,7 +531,9 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       const file=current.content.attachment?endpoint+'/files/'+current.content.attachment.id:undefined;
       return send(reply,page('资产详情',`<div class="asset-studio asset-reading"><a class="editor-back" href="${back}">← 返回资产列表</a><div class="reading-bar"><div><p class="eyebrow">仅管理员可见</p><p class="reading-notice">已删除</p><p>所有者：${esc(current.author??'')}</p></div><a class="secondary studio-button" href="${endpoint}">编辑资产</a></div>`+assetDetail(current.type,await hydrate(db,null,{...current.content,materials:undefined}),file,undefined,undefined,current.topic_name??undefined)+'</div>',actor,csrf));
     }
-    const notice=saved==='published'&&current.published_revision_id===current.working_revision_id&&!current.hidden_at?'资产已公开，可通过公开版链接查看。':saved===current.working_status?`已保存${saved==='private'?'私有工作稿':'草稿'}。${current.published_revision_id?'当前公开版本没有改变。':withdrawn==='1'?'旧公开版本已下架。':''}`:'';
+    const notice=restored==='1'&&!current.deleted_at&&!current.hidden_at
+      ?'已恢复为新工作版'+(current.published_revision_id?'，公开版未改变':'')+'。'
+      :saved==='published'&&current.published_revision_id===current.working_revision_id&&!current.hidden_at?'资产已公开，可通过公开版链接查看。':saved===current.working_status?`已保存${saved==='private'?'私有工作稿':'草稿'}。${current.published_revision_id?'当前公开版本没有改变。':withdrawn==='1'?'旧公开版本已下架。':''}`:'';
     const d=current.deleted_at?undefined:await draftFor(db,actor.id,id);
     if(revision&&d)return send(reply,page('尚有恢复稿',`<div class="doc-recover">请先查看并处理恢复稿，再载入历史版本。<a href="/workspace/${id}?resume=1">查看恢复稿</a></div>`,actor,csrf),409);
     if(resume==='1'&&d&&d.base_version!==current.version){

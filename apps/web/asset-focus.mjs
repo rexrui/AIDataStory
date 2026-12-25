@@ -1,9 +1,9 @@
 import {labels} from '/knowledge.mjs';
-import {escapeHTML as esc,inspectorHTML} from '/prototype/src/views.mjs';
+import {escapeHTML as esc,inspectorHTML} from '/discovery-views.mjs';
 
 // Focus has its own request, cursor and path. The panorama and list keep
 // their original records, scroll position, filters and camera.
-export function mountFocus(inspector,{types,lookup,clean,onUpdate,onRevoked}){
+export function mountFocus(inspector,{types,lookup,onUpdate,onRevoked}){
  const summary=inspector.querySelector('[data-center]'),body=inspector.querySelector('[data-connections]');
  const path=[];
  const depth=document.createElement('button');
@@ -29,7 +29,7 @@ export function mountFocus(inspector,{types,lookup,clean,onUpdate,onRevoked}){
  const star=s=>({...s,type:types[s.type]??s.type});
  function showCenter(center){
   const previous=path.length?'<button data-back-center>上一步</button>':'';
-  summary.innerHTML=previous+clean(inspectorHTML(center));
+  summary.innerHTML=previous+inspectorHTML(center);
   summary.querySelector('[data-show-list]').hidden=!lookup(center.id);
  }
  function select(item,back=false){

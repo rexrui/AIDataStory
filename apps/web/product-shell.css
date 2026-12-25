@@ -1,4 +1,4 @@
-/* Adapter for server forms; prototype styles provide the shared visual system. */
+/* Adapter for server forms; product styles provide the shared visual system. */
 .workbench .cli-permissions.fields>label.choice{display:flex;align-items:flex-start;gap:10px;margin:0;line-height:1.55;cursor:pointer}
 .cli-permissions .choice input[type=checkbox]{flex:none;width:17px;height:17px;margin:2px 0;accent-color:var(--ui-accent)}
 .cli-permissions p{font-size:14px;margin:0;color:var(--ui-muted)}

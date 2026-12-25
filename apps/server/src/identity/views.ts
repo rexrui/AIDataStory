@@ -1,6 +1,6 @@
 import {editorURL} from '../assets/editor-resource.js';
 import { topics, type Profile } from './store.js';
-import { productStyles } from '../assets/prototype.js';
+import { productStyles } from '../assets/discovery.js';
 
 export const esc = (s:string) => s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const hidden=(token:string)=>`<input type="hidden" name="csrf" value="${esc(token)}">`;

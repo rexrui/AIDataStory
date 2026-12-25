@@ -16,7 +16,7 @@ type Session={actor?:Profile;csrf:string};
 const csrfHTML=(v:string)=>`<input type="hidden" name="csrf" value="${esc(v)}">`;
 const permissions:Record<keyof Grants,string>={
  private_read:'读取本人私有资产（旧版 --mine，不含草稿）',
- manage_assets:'管理本人资产（读取工作稿、新建、编辑草稿和私有资产）',
+ manage_assets:'管理本人资产（读取工作稿和历史、新建、编辑草稿和私有资产、恢复历史为工作版）',
  can_publish:'公开发布',
  can_withdraw:'撤回公开版本',
  can_delete:'删除资产',
@@ -75,7 +75,7 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
   const {user_id,nickname,expires_at}=token;
   return {user_id,nickname,expires_at,scopes:granted(token)};
  });
- management(app,db,origins,(req,reply)=>credential(req,reply,'manage'),machineError,afterPublish);
+ management(app,db,origins,(req,reply)=>credential(req,reply,'manage'),machineError,afterPublish,files);
  app.get(listPath,async(req,reply)=>{
   const scope=await access(req,reply);if(!scope)return;
   try{

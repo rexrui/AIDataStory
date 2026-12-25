@@ -1,5 +1,5 @@
 openapi: 3.1.0
-info: {title: AIDataStory Asset Read API, version: 1.0.0}
+info: {title: AIDataStory Asset API, version: 1.1.0}
 security: [{}, {Bearer: []}]
 paths:
   /api/v1/assets:
@@ -57,6 +57,78 @@ paths:
             application/octet-stream:
               schema: {type: string, format: binary}
         default: {$ref: '#/components/responses/Error'}
+  /api/v1/manage/assets/{id}/history:
+    get:
+      operationId: listHistory
+      description: Requires manage_assets on the current owner account.
+      security: [{Bearer: []}]
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 50, default: 10}}
+        - {name: cursor, in: query, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: "Owner revision metadata and current version"}
+        '400': {description: Invalid parameters}
+        '401': {description: Missing or invalid bearer}
+        '403': {description: Insufficient scope}
+        '404': {description: Missing or inaccessible revision or asset}
+  /api/v1/manage/assets/{id}/history/{revision}:
+    get:
+      operationId: getHistory
+      description: Requires manage_assets on the current owner account.
+      security: [{Bearer: []}]
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/Revision'}
+      responses:
+        '200': {description: "Authorized revision fields, files and materials"}
+        '400': {description: Invalid parameters}
+        '401': {description: Missing or invalid bearer}
+        '403': {description: Insufficient scope}
+        '404': {description: Missing or inaccessible revision or asset}
+  /api/v1/manage/assets/{id}/history/{revision}/compare:
+    get:
+      operationId: compareHistory
+      description: Requires manage_assets on the current owner account.
+      security: [{Bearer: []}]
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/Revision'}
+        - {name: against, in: query, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: "From selected revision to against or current working copy, with changes"}
+        '400': {description: Invalid parameters}
+        '401': {description: Missing or invalid bearer}
+        '403': {description: Insufficient scope}
+        '404': {description: Missing or inaccessible revision or asset}
+  /api/v1/manage/assets/{id}/history/{revision}/restore:
+    post:
+      operationId: restoreHistory
+      description: Requires manage_assets on the current owner account.
+      security: [{Bearer: []}]
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/Revision'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [version, confirm]
+              properties:
+                version: {type: integer, minimum: 1}
+                confirm: {const: true}
+                confirm_duplicate: {type: string}
+      responses:
+        '200': {description: "New working revision and version, preserving publication"}
+        '400': {description: Invalid parameters}
+        '401': {description: Missing or invalid bearer}
+        '403': {description: Insufficient scope}
+        '404': {description: Missing or inaccessible revision or asset}
+        '409': {description: Revision conflict or duplicate review required}
+        '503': {description: Restore temporarily unavailable}
 components:
   securitySchemes:
     Bearer: {type: http, scheme: bearer}

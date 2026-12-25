@@ -43,7 +43,11 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
     tag list 返回全平台共用标签的 id、name 和固定 scope=public（含未绑定、草稿和私有稿用词）。
     写入可用名称字符串或 {"id":"标签ID"}；旧版标签 ID 由服务端别名解析，失效/停用 ID 会被拒绝。
   asset list [--status draft|private|public] [--type TYPE] [--topic ID] [--tag TAG] [--days 7|30|90] [--sort updated|old|title] [--query TEXT] [--limit N] [--cursor CURSOR]
-  asset get ID
+  asset get ID [--revision UUID]
+  asset history ID [--limit 1-50] [--cursor UUID]
+  asset revision ID --revision UUID
+  asset compare ID --revision UUID [--against UUID]
+  asset restore ID --revision UUID --version N --confirm [--confirm-duplicate VALUE]
   asset check [ID --version N] [--file JSON_FILE|-]
   asset duplicates [--limit N] [--cursor CURSOR]
   asset create [--file JSON_FILE|-] [--confirm-duplicate VALUE]
@@ -57,7 +61,9 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
 const usage={
  search:['type','subtype','topic','tag','days','sort','limit','cursor','mine'],show:['mine'],pull:['revision','out','mine'],export:['revision','out','mine'],
  login:[],logout:[],whoami:[],'tag list':[],'topic list':[],
- 'asset list':['status','type','topic','tag','days','sort','query','limit','cursor'],'asset get':[],
+ 'asset list':['status','type','topic','tag','days','sort','query','limit','cursor'],'asset get':['revision'],
+ 'asset history':['limit','cursor'],'asset revision':['revision'],'asset compare':['revision','against'],
+ 'asset restore':['revision','version','confirm','confirm-duplicate'],
  'asset check':['file','version'],'asset duplicates':['limit','cursor'],
  'asset create':['file','confirm-duplicate'],'asset update':['file','version','confirm-duplicate'],
  'asset publish':['version','confirm','confirm-duplicate'],'asset withdraw':['version','confirm'],'asset delete':['version','confirm']
@@ -85,7 +91,7 @@ async function inputObject(file){
 }
 async function main(){
  let args;
- const options=Object.fromEntries(['url','type','subtype','topic','tag','days','sort','limit','cursor','revision','out','query','status','file','version','confirm-duplicate'].map(k=>[k,{type:'string'}]));
+ const options=Object.fromEntries(['url','type','subtype','topic','tag','days','sort','limit','cursor','revision','against','out','query','status','file','version','confirm-duplicate'].map(k=>[k,{type:'string'}]));
  for(const k of ['mine','json','help','confirm'])options[k]={type:'boolean'};
  try{args=parseArgs({allowPositionals:true,options,tokens:true});}catch{fail(2,commands);}
  const v=args.values;
@@ -101,7 +107,11 @@ async function main(){
  const duplicate=v['confirm-duplicate'];
  if(duplicate!==undefined&&!duplicate.trim())fail(2,'请提供有效的重复确认值。');
  if(preview&&arg===undefined&&v.version!==undefined)fail(2,'编辑预检需要同时传入资产 ID 和 --version。');
- const needsId=(preview&&arg!==undefined)||['show','pull','export','asset get','asset update','asset publish','asset withdraw','asset delete'].includes(command);
+ const needsId=(preview&&arg!==undefined)||['show','pull','export','asset history','asset revision','asset compare','asset restore','asset get','asset update','asset publish','asset withdraw','asset delete'].includes(command);
+ if(['asset revision','asset compare','asset restore'].includes(command)||command==='asset get'&&v.revision!==undefined){
+  if(!uuid.test(v.revision??'')||v.against!==undefined&&!uuid.test(v.against))fail(2,'需要有效的修订 UUID。');
+ }
+ if(command==='asset history'&&(v.cursor!==undefined&&!uuid.test(v.cursor)||v.limit!==undefined&&!/^(?:[1-9]|[1-4]\d|50)$/.test(v.limit)))fail(2,'请检查历史游标及每页条数（1–50）。');
  if(needsId&&!uuid.test(arg??''))fail(2,'资产 ID 格式错误。');
  if(!needsId&&command!=='search'&&parts.length)fail(2,'不接受额外参数或命令行凭证。');
  const keyword=(command==='search'?arg:v.query)?.trim()||'';
@@ -194,6 +204,10 @@ async function main(){
    print(await request('/duplicates',{limit:v.limit,cursor:v.cursor}));return;
   }
   const path='/assets'+(arg?'/'+arg:'');
+  const history=path+'/history',revision=history+'/'+v.revision;
+  if(command==='asset history'){print(await request(history,{limit:v.limit,cursor:v.cursor}));return;}
+  if(command==='asset revision'||command==='asset get'&&v.revision){print(await request(revision));return;}
+  if(command==='asset compare'){print(await request(revision+'/compare',{against:v.against}));return;}
   if(command==='asset get'){print(await request(path));return;}
   let payload;
   if(command==='asset create'||(preview&&!arg))payload=await inputObject(v.file);
@@ -211,6 +225,7 @@ async function main(){
    print(await request('/assets/check',{},false,payload));return;
   }
   if(duplicate)payload.confirm_duplicate=duplicate;
+  if(command==='asset restore'){print(await request(revision+'/restore',{},false,payload));return;}
   const suffix=arg?'/'+command.slice('asset '.length):'';
   print(await request(path+suffix,{},false,payload));return;
  }

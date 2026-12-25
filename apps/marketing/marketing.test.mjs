@@ -12,12 +12,12 @@ const source = name => readFileSync(new URL(`../../outputs/aidatastory-homepage/
 function build(t, env = {}) {
   const out = mkdtempSync(join(tmpdir(), 'aidatastory-marketing-'));
   t.after(() => rmSync(out, { recursive: true }));
-  const run = spawnSync(process.execPath, [script, out], { encoding: 'utf8', env: { ...process.env, ADS_DISCOVER_URL: '', ADS_REGISTER_URL: '', ...env } });
+  const run = spawnSync(process.execPath, [script, out], { encoding: 'utf8', env: { ...process.env, ADS_MARKETING_DEMO: '', ADS_DISCOVER_URL: '', ADS_REGISTER_URL: '', ...env } });
   return { run, out };
 }
 
 test('preview keeps the original three screens and star renderer, with distinct demo destinations', t => {
-  const { run, out } = build(t);
+  const { run, out } = build(t, {ADS_MARKETING_DEMO:'1'});
   assert.equal(run.status, 0, run.stderr);
   const html = readFileSync(join(out, 'index.html'), 'utf8');
   assert.deepEqual(html.match(/<section[^>]*class="screen[^>]*>/g), source('index.html').match(/<section[^>]*class="screen[^>]*>/g));
@@ -25,6 +25,14 @@ test('preview keeps the original three screens and star renderer, with distinct 
   assert.match(html, /href="[^"]*aidatastory-product-prototype\/index\.html#\/discover"[^>]*>进入资产宇宙/);
   assert.match(html, /href="[^"]*aidatastory-product-prototype\/index\.html#\/register"[^>]*>注册体验（演示）/);
   assert.match(html, /不创建真实账号/);
+});
+
+test('default build uses live same-origin pages without a preview tree', t => {
+  const { run, out } = build(t);
+  assert.equal(run.status, 0, run.stderr);
+  const html = readFileSync(join(out, 'index.html'), 'utf8');
+  for (const path of ['/discover','/register','/login']) assert.ok(html.includes('href="'+path+'"'));
+  assert.doesNotMatch(html, /product-prototype|demo-route-note|注册体验（演示）/);
 });
 
 test('deployment build accepts both explicit destinations and escapes query parameters', t => {
