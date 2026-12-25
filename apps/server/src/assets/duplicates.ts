@@ -72,24 +72,33 @@ export async function indexRevision(db:Db,revision:string,content:Content){
  ) DELETE FROM duplicate_pending WHERE revision=$1`,[revision,keys(content)]);
 }
 
-// Index only live revisions, in bounded batches. No asset text or URLs in the index.
-// Initial imports and changes from older application versions use the same path.
-export async function indexMissing(db:Db){
- // The usual path has no backlog. Avoid joining the whole revision history
- // when statistics still describe the pre-upgrade backfill.
- if(!(await db.query('SELECT revision FROM duplicate_pending LIMIT 1')).rows.length)return;
- for(;;){
-  const result=await db.query<{id:string;content:Content}>(`SELECT r.id,r.content FROM duplicate_pending p
-    JOIN asset_revisions r ON r.id=p.revision
-    JOIN assets a ON a.id=r.asset_id AND r.id IN(a.working_revision_id,a.published_revision_id)
-    WHERE a.deleted_at IS NULL AND a.hidden_at IS NULL ORDER BY p.revision LIMIT 512`);
-  if(!result.rows.length)return;
-  const rows=result.rows.map(r=>({id:r.id,keys:keys(r.content)}));
-  await db.query(`WITH batch AS (SELECT id,keys FROM jsonb_to_recordset($1::jsonb) x(id uuid,keys text[])),
-    indexed AS (INSERT INTO duplicate_index(revision,keys) SELECT id,keys FROM batch ORDER BY id ON CONFLICT DO NOTHING)
+// Each background transaction claims one bounded batch. A request never
+// drains a large backlog and never treats an incomplete review as a match-free result.
+async function pendingBatch(db:Db,limit:number){
+ const result=await db.query<{id:string;content:Content;current:boolean}>(`
+   WITH batch AS (SELECT revision FROM duplicate_pending ORDER BY revision
+      LIMIT $1 FOR UPDATE SKIP LOCKED)
+   SELECT r.id,r.content,r.id IN(a.working_revision_id,a.published_revision_id) AS current
+   FROM batch p JOIN asset_revisions r ON r.id=p.revision JOIN assets a ON a.id=r.asset_id`,[limit]);
+ if(!result.rows.length)return 0;
+ // Hidden current revisions can be restored. Their index keys are never
+ // exposed: queries independently restrict visibility and author access.
+ const rows=result.rows.map(r=>({id:r.id,keys:r.current?keys(r.content):null}));
+ await db.query(`WITH batch AS (SELECT id,keys FROM jsonb_to_recordset($1::jsonb) x(id uuid,keys text[])),
+    indexed AS (INSERT INTO duplicate_index(revision,keys) SELECT id,keys FROM batch WHERE keys IS NOT NULL ORDER BY id ON CONFLICT DO NOTHING)
     DELETE FROM duplicate_pending WHERE revision IN (SELECT id FROM batch)`,[JSON.stringify(rows)]);
-  if(rows.length<512)return;
- }
+ return rows.length;
+}
+const pending=async(db:Db)=>!!(await db.query('SELECT revision FROM duplicate_pending LIMIT 1')).rows.length;
+export async function indexMissing(db:Db){
+ if(!db.serialized)return ensureIndexed(db);
+ while(await db.serialized('duplicate-index',tx=>pendingBatch(tx,512))===512){}
+}
+async function ensureIndexed(db:Db){
+ if(!await pending(db))return;
+ if((await db.query('SELECT revision FROM duplicate_pending LIMIT 1 OFFSET 64')).rows.length)throw new ReviewUnavailable();
+ await pendingBatch(db,64);
+ if(await pending(db))throw new ReviewUnavailable();
 }
 type Row={id:string;author:string;owner:string;version:number;type:AssetType;topic_name:string|null;content:Content;revision:string;visible:boolean;status:string};
 const projection=`a.id,u.nickname AS author,a.owner_id AS owner,a.version,a.type,t.name AS topic_name,r.content,r.id AS revision,
@@ -147,7 +156,7 @@ export async function inspect(db:Db,owner:string,id:string,type:AssetType,conten
  let rows;
  try{
   if(write)await lockEvidence(db,[content]);
-  await indexMissing(db);
+  await ensureIndexed(db);
   // Decisions apply only to the exact saved versions, never to a new edit.
   let reviewedVersion=version;
   if(id&&action!=='read'){
@@ -172,7 +181,7 @@ export async function inspect(db:Db,owner:string,id:string,type:AssetType,conten
 }
 
 export async function duplicateGroups(db:Db,user:string,admin:boolean,cursor='',limit=20){
- await indexMissing(db);
+ await ensureIndexed(db);
  const items=[];
  let after=cursor;
  // Page by scanned assets, not by offset. An empty results page can still

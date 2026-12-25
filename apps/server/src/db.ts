@@ -36,8 +36,12 @@ async function assertReady(db:Db):Promise<TagHealth>{
     has_table_privilege(current_user,'duplicate_pending','DELETE') AND
     has_function_privilege(current_user,'ads_title_pairs(text)','EXECUTE') AND
     EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='asset_revisions'::regclass
-      AND tgname='ads_pending_insert' AND tgenabled IN ('O','A') AND tgfoid='ads_pending_revision()'::regprocedure) AND
-    EXISTS (SELECT 1 FROM pg_index WHERE indexrelid='assistant_title_pairs'::regclass AND indisvalid) AS ok`);
+      AND tgtype=5 AND NOT tgisinternal AND tgqual IS NULL AND tgname='ads_pending_insert' AND tgenabled IN ('O','A') AND tgfoid='ads_pending_revision()'::regprocedure) AND
+    EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='duplicate_pending'::regclass AND contype='p'
+      AND pg_get_constraintdef(oid)='PRIMARY KEY (revision)') AND
+    EXISTS (SELECT 1 FROM pg_index WHERE indexrelid='assistant_title_pairs'::regclass
+      AND indrelid='asset_revisions'::regclass AND indisvalid AND indisready AND indpred IS NULL
+      AND pg_get_indexdef(indexrelid) LIKE '% USING gin (ads_title_pairs((content ->> ''title''::text)))%') AS ok`);
   if(!pending.rows[0]?.ok)throw new Error('Assistant search schema or permissions incomplete; refusing to start.');
   const health=await verifyTagSchema(db);
   if(!health.ok){
