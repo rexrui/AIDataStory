@@ -112,6 +112,32 @@ export function assist(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Promise
  const auto=requested==='auto';
  const key=process.env.ARK_API_KEY;if(!key)return {status:503};const now=Date.now();for(const [k,v] of rates)if(v.at(-1)!<now-60000)rates.delete(k);const recent=(rates.get(actorId)||[]).filter(x=>x>now-60000);if(recent.length>=6||pending>=4)return {status:429};rates.set(actorId,[...recent,now]);pending++;
  try{
+ if(chat?.dialogue){
+   const compose=chat.compose;
+   const instruction=compose
+     ? '判断本轮是否明确要求将对话内容新建为 '+compose+' 草稿，或在已请求保存后补充类型。否定、假设、引用、仅咨询、目标或信息不足时只返回 JSON {"intent":"clarify","reply":"具体追问或直接答复"}。明确时仅依据用户提供的信息及对话返回 JSON {"intent":"create","title":"中文名 | English Name","summary":"用途摘要","body":"可直接复用的完整正文"}，Skill 包含适用条件、输入、步骤、输出和检查，Agent 可增加 goal、bounds。不要编造地址或声称已保存。'
+     : '你是 AIDataStory 的对话助手。直接回答用户的问题，支持创作、讨论和追问。意图不清时先询问，不要默认整理为资产。你无法访问站内资产、链接或操作账户，不得声称已创建、修改、保存或发布。仅返回自然语言正文。';
+   const input=[
+     {role:'system',content:instruction},
+     ...chat.history.flatMap(t=>[{role:'user',content:t.text},{role:'assistant',content:t.reply}]),
+     {role:'user',content:text}
+   ];
+   const response=await fetch(arkEndpoint,{method:'POST',signal:AbortSignal.timeout(30000),
+     headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
+     body:JSON.stringify({model:arkModel,stream:false,store:false,thinking:{type:'disabled'},input})});
+   if(response.status===429)return {status:429};
+   if(!response.ok)throw Error();
+   const data=await response.json() as {output?:{content?:{type:string;text:string}[]}[]};
+   const reply=data.output?.flatMap(o=>o.content??[]).filter(c=>c.type==='output_text'&&typeof c.text==='string').map(c=>c.text).join('').trim();
+   if(!reply)throw Error();
+   if(!compose)return {reply:reply.slice(0,12000)};
+   const result=JSON.parse(reply.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g,''));
+   if(result?.intent==='clarify'&&typeof result.reply==='string'&&result.reply.trim())return {reply:result.reply.trim().slice(0,4000)};
+   if(result?.intent!=='create')throw Error();
+   const suggestions=filterSuggestions(compose,{title:result.title,summary:result.summary,body:result.body,goal:result.goal,bounds:result.bounds},text,[]);
+   if(!suggestions.title||!suggestions.summary||!suggestions.body)return {reply:'请补充想保存的内容和用途。'};
+   return {type:compose,suggestions,reply:'已整理为新建草稿预览，请核对后再保存。'};
+ }
 const instruction=auto
   ? '判断原文中要记录的资产本身，必须返回 type 字段：prompt（可复用指令或提示词）、skill（可重复执行的方法和步骤）、tool（API、CLI、MCP 或插件）、agent（有目标、边界并自主执行任务的智能体）、ai_app（面向用户的完整 AI 应用）。只选一个小写值。不要把提到的工具当作记录对象；无法判断时 type 为 null。'
   : '从原文提取 '+requested+' 资产。';

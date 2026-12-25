@@ -46,3 +46,16 @@ Workbuddy 造数脚本仅供本地演示，不运行于生产、不迁移演示�
 1. 在 PR 对应的提交运行 Node 24 服务端和首页测试；本地 Chromium 验收使用临时库，配置 `ADS_PLAYWRIGHT_MODULE` 和 `ADS_CHROME`，分别运行 `node apps/server/scripts/topic-check.mjs`、`node apps/server/scripts/constellation-check.mjs`、`node apps/server/scripts/discovery-refine-check.mjs`。
 2. 发布需另行批准。构建前记录现网提交、静态资源与服务版本，确认备份可恢复。使用 `ADS_DISCOVER_URL=/discover ADS_REGISTER_URL=/register node apps/marketing/build.mjs` 构建首页；将服务、网页、首页、CLI 文件按同一提交打包。先在预发布验证已登录与匿名访问、分页、恢复稿上限、星图权限、CLI 下载及摘要；再切换线上版本，核对健康、两个列表、首页和 CLI 文档与脚本哈希。不要把测试库或本机配置带到线上。
 3. 如出现 5xx、权限异常或页面资源不一致，立即切回记录的上一完整版本并重新检查。不要清空数据库或回放旧迁移。已在独立服务分支实施的 Video Remix CORS（#28）只做源码整合，不随网站自动重启。保留原独立服务回退点。历史星图待办分支和琥珀色实验均未纳入本次发布范围。
+
+### 工作台对话助手
+
+沿用登录会话、Origin、CSRF 和 `protocol: 2`，不需要迁移。以下路径相对 `/workspace/chats`。机器令牌没有会话权限。
+
+- 发送消息用 `POST /turn`，传 `{csrf, protocol:2, action:"chat", text, requestId, id?, seq?}`。新会话省略 id、seq。站内查找、比较、指定工作版改动无需模型。普通对话未获授权返回 403 `CONSENT_REQUIRED`，不落消息。
+- 用户明确同意后用 `POST /consent`，传 `{csrf, protocol:2, enabled:true, id?, seq?}`。返回会话 id、新 seq、modelEnabled 和 turns。用返回的 id、seq 和新 UUID 发消息。撤回用同一路径传 enabled=false 和已有会话 id，允许旧 seq。旧会话默认关闭。旧版一次性 permit、编辑器建议接口仍独立，不能授予连续对话权限。
+- 模型使用服务端原有的火山方舟配置。只发本轮输入和同次授权下同一分支最近最多六轮纯问答，合计上限 8,000 字符，跳过卡片、查询、来源和敏感内容。不会自动发送资产、附件或其他会话。撤回后已发请求无法追回，迟到回复因版本变更丢弃，重新授权不会补发。请勿输入秘密或个人信息。未配置、限流和模型失败分别返回 503、429 和 502，客户端保留输入并等待手动重试。
+- 例如先讨论书店雨天活动，再说「把刚才的方案整理为 Skill」。模型只建议内容，服务端限制字段。修改可说「把我的《夜间巡检》摘要改为闭店前复核」，重名时按已展示编号选择。只允许替换标题、摘要和纯文本正文，涉及富文本或引用的正文请在编辑器处理。
+- 仅在用户核对后调用原 `POST /save-draft`，传 `{csrf, protocol:2, id, seq, proposalId, confirmed:true, requestId}`。提案 10 分钟有效，重复项须另带查重 confirmation。成功返回 asset_id，断线可用同一请求号重放或查询 `GET /requests/:requestId?protocol=2&op=save-draft`，回执保留 24 小时。文字确认没有写权限。新建固定为本人草稿，修改只推进本人工作修订，保留公开版、原状态、附件和标签。目标失权返回 404，版本变化或未提交编辑器快照返回 409，需重新核对。撤销预览调用原 /cancel。
+- 回退先停新客户端和对话流量，再恢复配套前后端。修改提案使用单独的 patch 字段，旧服务不会将其解释为新建卡。重新启用前应失效旧授权并重新征得同意。
+
+CLI：无需调整（仅扩展网页登录会话，机器命令、字段、权限、校验、错误和版本契约不变）。真实子进程测试通过 asset get 对照本人工作版，通过 show 对照原公开版。

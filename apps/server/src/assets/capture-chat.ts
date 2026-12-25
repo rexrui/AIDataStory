@@ -1,3 +1,6 @@
+import {decide,working,type Target,type Decision} from './chat-intent.js';
+import {draftFor} from './documents.js';
+import {checkSubmission} from './assist.js';
 import {lookup,visible,hydrate,resolve,type Row,type Trail,type Ref} from './chat-search.js';
 import {createHash,randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
@@ -10,11 +13,11 @@ import {inspect,ReviewUnavailable} from './duplicates.js';
 import {planTags,parseTagSelections,TagPolicyError} from '../tags/store.js';
 import {readTopics} from '../discovery/store.js';
 
-type Card={type:AssetType;version:number;fields:Record<string,string>;changed:string[]};
-type Turn=Trail&{text:string;reply:string;base:number;parent:number;card?:Card;at:string;
+type Card={action?:'create'|'update';target?:Target;type:AssetType;version:number;fields:Record<string,string>;changed:string[]};
+type Turn=Trail&{askType?:boolean;model?:boolean;epoch?:string;text:string;reply:string;base:number;parent:number;card?:Card;patch?:Card;at:string;
  proposalId?:string;expires?:number;cancelled?:boolean;saved?:string};
-type Chat={id:string;seq:string;turns:Turn[];protocol?:number};
-export type ChatContext={current?:Card;history:{text:string;reply:string}[]};
+type Chat={grant?:string;id:string;seq:string;turns:Turn[];protocol?:number};
+export type ChatContext={compose?:AssetType;dialogue?:boolean;current?:Card;history:{text:string;reply:string}[]};
 type Suggest=(actor:string,text:string,context:ChatContext)=>Promise<{
  status?:number;reply?:string;type?:AssetType;suggestions?:Record<string,string>
 }>;
@@ -29,11 +32,18 @@ class Reject extends Error{
 const ensure=(ok:unknown,status=400,code='INVALID_ARGUMENT')=>{if(!ok)throw new Reject(status,code);};
 export async function readChat(db:Db,owner:string,id:string){
  if(!valid(id))return;
- return (await db.query<Chat>(`SELECT doc_id AS id,seq::text,content->'turns' AS turns,content->'protocol' AS protocol
+ const chat=(await db.query<Chat>(`SELECT doc_id AS id,seq::text,content->'turns' AS turns,content->'protocol' AS protocol,content->>'grant' AS grant
    FROM document_drafts WHERE `+' '+scope+' AND doc_id=$2',[owner,id])).rows[0];
+ // Older servers accept only card as a create proposal. Store patches under a
+ // separate key so rolling back cannot reinterpret a patch as a new draft.
+ for(const turn of chat?.turns??[])if(turn.patch){
+   turn.card=turn.patch;
+   delete turn.patch;
+ }
+ return chat;
 }
 export function chatCard(chat:Chat|undefined,version:number){
- return chat?.turns.find(t=>!t.source&&t.card?.version===version)?.card;
+ return chat?.turns.find(t=>!t.source&&!t.card?.target&&t.card?.version===version)?.card;
 }
 function local(text:string,current?:Card):Awaited<ReturnType<Suggest>>{
  const note=text.trim(), prior=current?.fields;
@@ -56,7 +66,7 @@ function local(text:string,current?:Card):Awaited<ReturnType<Suggest>>{
  return {type,suggestions:fields,reply:prior?'已更新预览，原版本仍可查看。':'已整理为草稿预览。可以继续说“标题改为…”或“标签改为…”。'};
 }
 export function safeForModel(text:string){
- return !/(?:https?:|www\.|github\.com|[\w-]+\.[a-z]{2,}\b|[\w.+-]+@[\w.-]+|私密|机密|私有|密码|密钥|token|bearer|sk-|ads_|ghp_|BEGIN .*KEY)/i.test(text);
+ return !/(?:https?:|www\.|github\.com|[\w-]+\.[a-z]{2,}\b|[\w.+-]+@[\w.-]+|私密|机密|私有|密码|密钥|口令|凭据|password|secret|api[_ -]?key|access[_ -]?key|AKIA[0-9A-Z]{16}|github_pat_|gh[pousr]_|token|bearer|sk-|ads_|ghp_|BEGIN .*KEY)/i.test(text);
 }
 const consentHash=(id:string,text:string)=>hash(JSON.stringify(['ark',id,text]));
 export async function consume(db:Db,owner:string,id:string,text:string,permit:unknown){
@@ -65,7 +75,8 @@ export async function consume(db:Db,owner:string,id:string,text:string,permit:un
  AND digest=$3 AND expires_at>now() RETURNING request_id`,[owner,permit,consentHash(id,text)])).rows.length;
 }
 async function persist(db:Db,owner:string,c:Chat){
- const content=JSON.stringify({title:c.turns[0].text.replace(/\s+/g,' ').slice(0,80),turns:c.turns,protocol:c.protocol});
+ const turns=c.turns.map(t=>t.card?.target?{...t,card:undefined,patch:t.card}:t);
+ const content=JSON.stringify({grant:c.grant,title:c.turns[0]?.text.replace(/\s+/g,' ').slice(0,80)||'新对话',turns,protocol:c.protocol});
  ensure(Buffer.byteLength(content)<=2*1024*1024,413,'LIMIT_EXCEEDED');
  const fresh=c.seq==='0';
  if(fresh){
@@ -104,13 +115,24 @@ function project(card:Card,row:Row):Card{
 async function page(db:Db,owner:string,c:Chat,before?:string){
  const cursor=(i:number)=>hash([owner,c.id,c.seq,i].join(':'));
  const end=before?c.turns.findIndex((_,i)=>cursor(i)===before):c.turns.length;
- ensure(end>0);
+ ensure(end>0||!before&&!c.turns.length);
  const start=Math.max(end-20,0);
  const turns:(Turn&{results?:unknown;more?:boolean;derived?:boolean})[]=[];
  const view=c.turns.slice(start,end);
  const get=await hydrate(db,owner,view);
  for(const original of view){
-   const {search,source,needsNote,...t}=original;
+   const {search,source,needsNote,epoch,askType,...t}=original;
+   if(t.card?.target){
+     const {id,revision,version}=t.card.target;
+     const a=await working(db,owner,id);
+     if(!a||!t.saved&&(a.version!==version||a.working_revision_id!==revision)){
+       delete t.card;
+       if(!t.saved){t.cancelled=true;t.reply='资产已更新或不可用，请重新核对。';}
+     }else{
+       const before=t.saved?undefined:Object.fromEntries(t.card.changed.map(k=>[k,a.content[k as 'title'|'summary'|'body']]));
+       t.card=Object.assign({},t.card,{before,target:{id,revision,version,title:a.content.title,status:a.working_status}});
+     }
+   }
    const results=search?visible(get,search):undefined;
    if(source&&!get(source)){
      turns.push({text:t.text,at:t.at,base:0,parent:-1,reply:'来源已变更或不可用，请重新查询。'});
@@ -122,7 +144,7 @@ async function page(db:Db,owner:string,c:Chat,before?:string){
  for(const t of turns)if(t.saved&&!((await db.query('SELECT id FROM assets WHERE id=$1 AND owner_id=$2 AND deleted_at IS NULL AND hidden_at IS NULL',[t.saved,owner])).rows.length)){
    delete t.saved;t.cancelled=true;
  }
- return {...c,turns,before:start?cursor(start):undefined};
+ return {id:c.id,seq:c.seq,protocol:c.protocol,modelEnabled:!!c.grant,turns,before:start?cursor(start):undefined};
 }
 type Receipt={digest:string;chat_id:string;result:{asset_id?:string;retryable?:boolean;deleted?:boolean}|null};
 async function receipt(db:Db,owner:string,op:string,key:unknown){
@@ -168,14 +190,15 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
  });
  const common=['csrf','id','seq','protocol'];
  const allowed:Record<string,string[]>={
-   'delete':[],permit:['text'],turn:['text','base','requestId','permit','action'],
+   consent:['enabled'],'delete':[],permit:['text'],turn:['text','base','requestId','permit','action'],
    'save-draft':['requestId','proposalId','confirmed','confirmation'],cancel:['proposalId']
  };
  for(const op of Object.keys(allowed))app.post(root+'/'+op,{bodyLimit:24576},async(r,p)=>{
   const {actor,csrf}=await ctx(r),b=r.body as Body;
   if(!actor||typeof b?.csrf!=='string'||!equalHex(b.csrf,csrf))return failure(p,403,'FORBIDDEN');
   const owner=actor.id,modern=b.protocol===2;
-  const fresh=b.id===undefined&&(op==='turn'||op==='permit');
+  const dialogue=op==='turn'&&modern&&b.action==='chat';
+  const fresh=b.id===undefined&&(op==='consent'&&b.enabled===true||op==='turn'||op==='permit');
   const id=fresh?randomUUID():String(b.id);
   const text=typeof b.text==='string'?b.text:'';
   const keyed=modern&&(op==='turn'||op==='save-draft');
@@ -199,7 +222,7 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
     if(!c)throw new Reject(404,'SOURCE_UNAVAILABLE');
     ensure(modern||c.protocol!==2,409,'UPGRADE_REQUIRED');
     if(op==='save-draft'&&c.turns.some(t=>t.proposalId===b.proposalId&&t.saved))throw new Reject(409,'PROPOSAL_CONSUMED');
-    ensure(fresh?b.seq===undefined:c.seq===b.seq,409,'STALE_SEQ');
+    ensure(fresh?b.seq===undefined:op==='consent'&&b.enabled===false||c.seq===b.seq,409,'STALE_SEQ');
     if(modern)c.protocol=2;
     return c;
   };
@@ -209,7 +232,8 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
    ensure(Object.keys(b).every(k=>[...common,...keys].includes(k)));
    if(keyed)ensure(valid(b.requestId));
    if(op==='turn'||op==='permit')ensure(text.trim()&&text.length<=4000);
-   if(op==='turn')ensure(!b.action||b.action==='message');
+   if(op==='turn')ensure(!b.action||b.action==='message'||dialogue&&b.permit===undefined);
+   if(op==='consent')ensure(typeof b.enabled==='boolean');
    if(op==='permit'||b.permit!==undefined){
     ensure(safeForModel(text),403,'FORBIDDEN');
     if(op==='permit'){
@@ -221,19 +245,43 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
     }
    }
    let model:Awaited<ReturnType<Suggest>>|undefined;
-   if(b.permit!==undefined){
+   let decision:Decision|undefined,grant:string|undefined;
+   const history:ChatContext['history']=[];
+   if(dialogue||b.permit!==undefined){
     const previous=await tx(async conn=>{
       const replayed=await acquire(conn);
       if(replayed)return replayed;
       const c=await check(conn);
+      if(dialogue){
+        ensure(c.turns.length<100,413,'LIMIT_EXCEEDED');
+        const index=b.base===undefined?c.turns.length-1:c.turns.findIndex(t=>t.card?.version===b.base);
+        ensure(b.base===undefined||index>=0);
+        let budget=8000-text.length;
+        for(let i=index;i>=0&&history.length<6;i=c.turns[i].parent){
+          const t=c.turns[i];
+          if(t.card||!t.model||!c.grant||t.epoch!==c.grant)continue;
+          if(!safeForModel(t.text)||!safeForModel(t.reply))continue;
+          budget-=t.text.length+t.reply.length;
+          if(budget<0)break;
+          history.unshift({text:t.text,reply:t.reply});
+        }
+        decision=await decide(conn,owner,text,c.turns[index],history.at(-1)?.reply);
+        if(decision&&!decision.compose)return;
+        ensure(c.grant,403,'CONSENT_REQUIRED');
+        ensure(safeForModel(text),403,'FORBIDDEN');
+        grant=c.grant;
+        return;
+      }
       ensure(!c.turns.at(-1)?.source&&!c.turns.some(t=>t.source&&t.card&&t.card.version===b.base),403,'FORBIDDEN');
       ensure(c.turns.length<100,413,'LIMIT_EXCEEDED');
       ensure(await consume(conn,owner,fresh?'':id,text,b.permit),403,'FORBIDDEN');
     });
     if(previous)return previous;
     reserved=true;
-    model=await suggest(owner,text,{history:[]});
-    if(model.status)throw new Reject(model.status,model.status===429?'RATE_LIMITED':model.status===502?'MODEL_ERROR':'ASSIST_UNAVAILABLE');
+    if(!decision||decision.compose){
+      model=await suggest(owner,text,{history,dialogue,compose:decision?.compose});
+      if(model.status)throw new Reject(model.status,model.status===429?'RATE_LIMITED':model.status===502?'MODEL_ERROR':'ASSIST_UNAVAILABLE');
+    }
    }
    const result=await tx(async conn=>{
     await conn.query('DELETE FROM assistant_requests WHERE expires_at<=now()');
@@ -242,6 +290,15 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
       if(replayed)return replayed;
     }
     const c=await check(conn);
+    if(op==='consent'){
+      c.grant=b.enabled?randomUUID():undefined;
+      await persist(conn,owner,c);
+      return page(conn,owner,c);
+    }
+    if(grant){
+      ensure(c.grant===grant,403,'CONSENT_REQUIRED');
+      ensure((await conn.query('SELECT id FROM users WHERE id=$1 AND disabled_at IS NULL',[owner])).rows.length,403,'FORBIDDEN');
+    }
     if(op==='delete'){
       const removed=await conn.query('DELETE FROM document_drafts WHERE '+scope+' AND doc_id=$2 AND seq=$3 RETURNING doc_id',[owner,id,c.seq]);
       ensure(removed.rows.length,409,'STALE_SEQ');
@@ -254,15 +311,15 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
       const index=b.base===undefined?c.turns.length-1:c.turns.findIndex(t=>t.card?.version===b.base);
       ensure(b.base===undefined||index>=0);
       const origin=c.turns[index];
-      if(origin?.source&&model)throw new Reject(403,'FORBIDDEN');
-      const found=modern&&!model&&b.base===undefined&&(!origin?.needsNote||/^(取消来源|放弃来源|取消选择|找|看公开库)/.test(text.trim()))
+      if(!dialogue&&origin?.source&&model)throw new Reject(403,'FORBIDDEN');
+      const found=dialogue?decision:modern&&!model&&b.base===undefined&&(!origin?.needsNote||/^(取消来源|放弃来源|取消选择|找|看公开库)/.test(text.trim()))
         ?await lookup(conn,owner,text,origin?.search):undefined;
-      const resume=!found&&!model&&origin?.source&&(origin.needsNote||!/^(新建|记成|记一下)/.test(text));
+      const resume=!dialogue&&!found&&!model&&origin?.source&&(origin.needsNote||!/^(新建|记成|记一下)/.test(text));
       const source=found?.source??(resume?origin.source:undefined);
       const row=source?await checkedSource(conn,owner,source):undefined;
-      const current=found||origin?.search&&!resume||origin?.source&&!source?undefined:origin?.card??chatCard(c,origin?.base??0);
-      let response:Awaited<ReturnType<Suggest>>=model??found??local(text,current);
-      if(row&&found?.source&&!row.mine){
+      const current=dialogue||origin?.card?.target||found||origin?.search&&!resume||origin?.source&&!source?undefined:origin?.card??chatCard(c,origin?.base??0);
+      let response:Awaited<ReturnType<Suggest>>=decision?.preview?{type:decision.preview.type,suggestions:decision.preview.fields,reply:decision.reply}:model??found??local(text,current);
+      if(row&&found?.source&&!row.mine&&!(dialogue&&origin?.needsNote&&origin.source?.id===row.id&&!/另存/.test(text))){
         found.needsNote=true;
         response={reply:'仅引用公开标题和摘要。请补充你的摘记，再确认另存。'};
       }else if(row&&!current){
@@ -273,10 +330,14 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
           body:row.mine?found?.addition||'':note
         }};
       }
-      const turn:Turn={search:found?.search??(resume?origin.search:undefined),source,needsNote:found?.needsNote,text,reply:response.reply||'已整理为资产预览。',at:new Date().toISOString(),parent:index,base:current?.version??0};
+      const turn:Turn={askType:decision?.askType,model:grant?true:undefined,epoch:grant,search:found?.search??(resume?origin.search:undefined),source,needsNote:found?.needsNote,text,reply:response.reply||'已整理为资产预览。',at:new Date().toISOString(),parent:index,base:current?.version??0};
       if(response.type&&response.suggestions){
         const fields={...(current?.type===response.type?current.fields:{}),...response.suggestions};
-        if(!source&&!fields.source&&origin&&!current&&/^https?:\/\/\S+$/.test(origin.text))fields.source=origin.text;
+        if(dialogue&&!source&&!decision?.preview?.target){
+          const clean=contentFrom(response.type,fields);
+          for(const k of contentKeys(response.type))if(k in fields)fields[k]=clean[k];
+        }
+        if(!dialogue&&!source&&!fields.source&&origin&&!current&&/^https?:\/\/\S+$/.test(origin.text))fields.source=origin.text;
         const type=response.type;
         const topics=(await readTopics(conn)).map(t=>[t.id,t.name] as const);
         if(row&&current){
@@ -285,7 +346,7 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
         }
         const preview=row?project({type,fields,version:0,changed:[]},row).fields:fields;
         ensure(!validate(type,contentFrom(type,preview),false,topics),422,'INVALID_CARD');
-        turn.card={type,version:(c.turns.findLast(t=>t.card)?.card?.version??0)+1,fields,
+        turn.card={type,action:dialogue?decision?.preview?.target?'update':'create':undefined,target:decision?.preview?.target,version:(c.turns.findLast(t=>t.card)?.card?.version??0)+1,fields,
           changed:Object.keys(fields).filter(k=>fields[k]!==current?.fields[k])};
         if(modern){turn.proposalId=randomUUID();turn.expires=Date.now()+600000;}
       }
@@ -300,19 +361,37 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
       if(op==='cancel')proposal.cancelled=true;
       else{
         ensure(b.confirmed===true&&(!b.confirmation||typeof b.confirmation==='string'));
-        const origin=proposal.source?await checkedSource(conn,owner,proposal.source,true):undefined;
-        if(origin&&!origin.mine)ensure(isNote(proposal.card.fields.body||''),422,'NOTE_REQUIRED');
-        const {type,fields}=origin?project(proposal.card,origin):proposal.card;
-        const content=contentFrom(type,fields);
-        const topics=(await readTopics(conn)).map(t=>[t.id,t.name] as const);
-        ensure(!validate(type,content,false,topics),422,'INVALID_CARD');
-        const review=await inspect(conn,owner,'',type,content,'assistant',0,String(b.confirmation||''),true,owner,proposal.proposalId);
-        if(review.confirmation)throw new Reject(409,'DUPLICATE_REVIEW',review);
-        const plan=await planTags(conn,owner,parseTagSelections(content.tags));
-        content.tags=plan.labels.join(', ');
-        asset_id=randomUUID();
-        await assetStore(conn).create(owner,type,content,'draft',false,asset_id,plan.bindings,!!origin);
-        proposal.saved=asset_id;
+        if(proposal.card.target){
+          const {id:target,revision,version}=proposal.card.target;
+          const a=await working(conn,owner,target,true);
+          if(!a)throw new Reject(404,'SOURCE_UNAVAILABLE');
+          ensure(a.version===version&&a.working_revision_id===revision&&a.type===proposal.card.type&&!await draftFor(conn,owner,target),409,'SOURCE_CHANGED');
+          const fields=proposal.card.fields;
+          ensure(Object.keys(fields).length&&Object.keys(fields).every(k=>['title','summary','body'].includes(k)),422,'INVALID_CARD');
+          ensure(!fields.body||!a.content.bodyHtml&&!a.content.refs?.length&&!fields.body.includes('[['),422,'INVALID_CARD');
+          const content={...a.content,...fields};
+          const topics=(await readTopics(conn)).map(t=>[t.id,t.name] as const);
+          ensure(!validate(a.type,content,a.working_status==='private',topics)&&!await checkSubmission(conn,content,false,a.content),422,'INVALID_CARD');
+          const review=await inspect(conn,owner,target,a.type,content,'assistant',version,String(b.confirmation||''),true,owner,proposal.proposalId);
+          if(review.confirmation)throw new Reject(409,'DUPLICATE_REVIEW',review);
+          const plan=await planTags(conn,owner,parseTagSelections(content.tags),revision);
+          ensure(await assetStore(conn).update(owner,target,version,content,a.working_status,false,false,false,plan.bindings,true),409,'SOURCE_CHANGED');
+          proposal.saved=asset_id=target;
+        }else{
+          const origin=proposal.source?await checkedSource(conn,owner,proposal.source,true):undefined;
+          if(origin&&!origin.mine)ensure(isNote(proposal.card.fields.body||''),422,'NOTE_REQUIRED');
+          const {type,fields}=origin?project(proposal.card,origin):proposal.card;
+          const content=contentFrom(type,fields);
+          const topics=(await readTopics(conn)).map(t=>[t.id,t.name] as const);
+          ensure(!validate(type,content,false,topics)&&!await checkSubmission(conn,content,false),422,'INVALID_CARD');
+          const review=await inspect(conn,owner,'',type,content,'assistant',0,String(b.confirmation||''),true,owner,proposal.proposalId);
+          if(review.confirmation)throw new Reject(409,'DUPLICATE_REVIEW',review);
+          const plan=await planTags(conn,owner,parseTagSelections(content.tags));
+          content.tags=plan.labels.join(', ');
+          asset_id=randomUUID();
+          await assetStore(conn).create(owner,type,content,'draft',false,asset_id,plan.bindings,!!origin||proposal.card.action==='create');
+          proposal.saved=asset_id;
+        }
       }
     }
     await persist(conn,owner,c);
