@@ -1,3 +1,5 @@
+import { anotherAdmin,revokeAssistant,withIdentity } from './access.js';
+import { sessionToken } from './security.js';
 import type { FastifyInstance,FastifyReply,FastifyRequest } from 'fastify';
 import type { Db } from '../db.js';
 import { checkPassword,digest,equalHex,hashPassword,randomToken,setSessionCookie } from './security.js';
@@ -48,13 +50,21 @@ export function accountRoutes(db:Db,app:FastifyInstance,context:(req:FastifyRequ
    await db.query('INSERT INTO account_recovery(user_id,code_hash) VALUES($1,$2) ON CONFLICT(user_id) DO UPDATE SET code_hash=excluded.code_hash,issued_at=now()',[id,digest(raw)]);
    return send(r,'恢复码已生成',`<p>本页只显示一次，请离线保存。</p><pre>${raw}</pre><a href="/settings/security">返回账号安全</a>`,s);
   }
-  await db.query(`WITH disabled AS (UPDATE users SET disabled_at=now(),nickname='已删除账号',bio='',interests='{}' WHERE id=$1 AND disabled_at IS NULL RETURNING id),
+  const deleted=await withIdentity(db,sessionToken(req.headers.cookie),id,async(tx,role)=>{
+   if(role==='admin'&&!await anotherAdmin(tx,id))return false;
+   const result=await tx.query(`WITH disabled AS (UPDATE users SET disabled_at=now(),nickname='已删除账号',bio='',interests='{}' WHERE id=$1 AND disabled_at IS NULL RETURNING id),
    hidden AS (UPDATE assets SET deleted_at=now(),published_revision_id=NULL,published_topic_id=NULL,version=version+1 WHERE owner_id IN (SELECT id FROM disabled) AND deleted_at IS NULL),
    sessions_gone AS (DELETE FROM sessions WHERE user_id IN (SELECT id FROM disabled)),
    tokens_gone AS (UPDATE machine_tokens SET revoked_at=now() WHERE user_id IN (SELECT id FROM disabled) AND revoked_at IS NULL),
    recovery_gone AS (DELETE FROM account_recovery WHERE user_id IN (SELECT id FROM disabled)),
    comments_gone AS (DELETE FROM comments WHERE user_id IN (SELECT id FROM disabled))
    SELECT id FROM disabled`,[id]);
+   if(!result.rows.length)return undefined;
+   await revokeAssistant(tx,id);
+   return true;
+  });
+  if(deleted===false)return send(r,'无法注销','<p role="alert">请先设置另一位正常管理员。</p>',s,409);
+  if(!deleted)return r.code(403).send();
   return r.header('set-cookie',setSessionCookie('',secure)).redirect('/discover',303);
   }finally{release();}
  });

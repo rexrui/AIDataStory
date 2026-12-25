@@ -1,3 +1,5 @@
+import { withIdentity } from '../identity/access.js';
+import { sessionToken } from '../identity/security.js';
 import {usage,trackDownload,observeDownloads} from '../community/usage.js';
 import {manifestRelations} from '../knowledge/network.js';
 import {fileList} from '../assets/model.js';
@@ -183,9 +185,10 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
   if(f.manage_assets!=='1'&&[f.can_publish,f.can_withdraw,f.can_delete].includes('1'))
    return reply.code(400).type('text/html').send(page('请勾选管理权限','<p>公开发布、撤回和删除需同时授予管理权限。</p><a href="/settings/tokens">返回授权管理</a>',actor,csrf));
   const raw='ads_'+randomToken();
-  await db.query(`INSERT INTO machine_tokens(id,user_id,token_hash,label,private_read,manage_assets,can_publish,can_withdraw,can_delete,expires_at)
+  const issued=await withIdentity(db,sessionToken(req.headers.cookie),actor.id,tx=>tx.query(`INSERT INTO machine_tokens(id,user_id,token_hash,label,private_read,manage_assets,can_publish,can_withdraw,can_delete,expires_at)
    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+interval '7 days')`,
-   [randomUUID(),actor.id,digest(raw),label,field(f,'private_read')==='1',f.manage_assets==='1',f.can_publish==='1',f.can_withdraw==='1',f.can_delete==='1']);
+   [randomUUID(),actor.id,digest(raw),label,field(f,'private_read')==='1',f.manage_assets==='1',f.can_publish==='1',f.can_withdraw==='1',f.can_delete==='1']));
+  if(!issued)return reply.code(403).send();
   return reply.type('text/html').send(page('凭证已生成',`<p>仅在本页显示一次，不要把它发送给他人。</p><pre id="machine-token">${raw}</pre><a href="/settings/tokens">返回授权管理</a>`,actor,csrf));
  });
 }
