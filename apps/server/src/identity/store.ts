@@ -32,7 +32,9 @@ export function identityStore(db:Db) {
     },
     async actor(token:string) {
       if (!token) return undefined;
-      return (await db.query<Profile>(`SELECT u.id,u.role,u.nickname,u.bio,u.interests,u.user_code FROM sessions s
+      return (await db.query<Profile>(`SELECT u.id,
+        CASE WHEN u.role='admin' AND NOT EXISTS (SELECT 1 FROM users other WHERE other.role='admin' AND other.id<>u.id)
+          THEN 'admin' ELSE 'member' END AS role,u.nickname,u.bio,u.interests,u.user_code FROM sessions s
         JOIN users u ON s.user_id=u.id WHERE s.token_hash=$1 AND s.expires_at>now() AND u.disabled_at IS NULL`,[digest(token)])).rows[0];
     },
     async save(id:string,nickname:string,bio:string,interests:string[],claim:string|null) {

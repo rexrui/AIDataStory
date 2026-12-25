@@ -11,7 +11,7 @@ import {userAdminRoutes} from '../dist/identity/admin.js';
 import {identityStore} from '../dist/identity/store.js';
 import {sessionToken,csrfFor,hashPassword} from '../dist/identity/security.js';
 
-test('IB-33 web admin, audit, credentials and concurrent administrator safety',async t=>{
+test('IB-33 sole site owner, audit, credentials and concurrent suspension',async t=>{
   const opts={dataDir:'memory://'};
   if(process.env.ADS_TEST_DATABASE_URL){
     const url=new URL(process.env.ADS_TEST_DATABASE_URL);
@@ -38,7 +38,7 @@ test('IB-33 web admin, audit, credentials and concurrent administrator safety',a
     if(admin)await db.query("UPDATE users SET role='admin' WHERE id=$1",[id]);
     return {id,token,cookie:'ads_session='+token,csrf:csrfFor(token)};
   }
-  const a=await seed('TestAlpha',true),b=await seed('TestBeta',true),c=await seed('TestGamma'),old=await seed('TestOld');
+  const a=await seed('TestAlpha',true),b=await seed('TestBeta'),c=await seed('TestGamma'),old=await seed('TestOld');
   const get=(who,path='')=>app.inject({url:root+path,headers:{cookie:who.cookie||''}});
   const post=(who,body,path=root)=>app.inject({url:path,method:'POST',headers:{origin,cookie:who.cookie||'','content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams({csrf:who.csrf||'',...body}).toString()});
   const list=async(who,path='')=>(await get(who,'/list'+path)).json();
@@ -49,16 +49,27 @@ test('IB-33 web admin, audit, credentials and concurrent administrator safety',a
     assert.equal((await get(c,path)).statusCode,403);
   }
   const page=await get(a);
-  assert.match(page.body,/搜昵称或用户名/);
+  assert.match(page.body,/搜索昵称或用户名/);
   assert.match(page.headers['content-security-policy'],/connect-src 'self'/);
-  assert.doesNotMatch(JSON.stringify(await list(a)),/password|@example|token_hash/);
-  assert.equal((await list(a,'?q=gamma&status=active&role=member')).total,1);
+  assert.doesNotMatch(JSON.stringify(await list(a)),/password|@example|token_hash|"role"/);
+  assert.equal((await list(a,'?q=gamma&status=active')).total,1);
   assert.equal((await get(a,'/list?cursor=bad')).statusCode,400);
   await db.query('UPDATE users SET disabled_at=now() WHERE id=$1',[old.id]);
   assert.equal((await change(a,await row(a,old),'restore')).statusCode,409);
-  assert.equal((await change(a,await row(a,a),'demote')).statusCode,403);
+  assert.equal(await row(a,a),undefined);
+  assert.equal((await list(a)).total,3);
+  assert.doesNotMatch(page.body,/角色|promote|demote/);
+  assert.doesNotMatch((await get(a,'/admin.mjs')).body,/角色|promote|demote/);
+  assert.equal((await get(a,'/list?role=admin')).statusCode,400);
+  const register=await post({},{email:'fake@example.test',nickname:'TestAlpha',password,user_code:'TestFake',role:'admin'},'/register');
+  assert.equal(register.statusCode,303);
+  const fake=sessionToken(register.headers['set-cookie']);
+  assert.equal((await store.actor(fake)).role,'member');
+  assert.equal((await get({cookie:'ads_session='+fake},'/list')).statusCode,403);
   const disabled=await row(a,c);
-  for(const args of [{confirm:'0'},{reason:''},{reason:'x'.repeat(81)},{reason:'ads_'+'a'.repeat(64)}])
+  for(const action of ['disable','restore'])assert.equal((await change(a,{...disabled,id:a.id},action)).statusCode,403);
+  for(const action of ['promote','demote','role','delete'])assert.equal((await change(a,disabled,action)).statusCode,400);
+  for(const args of [{role:'admin'},{resulting_role:'admin'},{confirm:'0'},{reason:''},{reason:'x'.repeat(81)},{reason:'ads_'+'a'.repeat(64)}])
     assert.equal((await change(a,disabled,'disable',args)).statusCode,400);
   assert.equal((await change(c,disabled,'promote')).statusCode,403);
   assert.equal((await change(a,disabled,'disable',{csrf:'bad'})).statusCode,403);
@@ -69,7 +80,7 @@ test('IB-33 web admin, audit, credentials and concurrent administrator safety',a
   await cli();
   await db.query(`INSERT INTO document_drafts(owner_id,doc_id,base_version,kind,content,visibility)
     VALUES($1,$2,-1,'capture_chat','{"grant":"test","turns":[]}','private')`,[c.id,randomUUID()]);
-  const results=await Promise.all([change(a,disabled,'disable'),change(b,disabled,'disable')]);
+  const results=await Promise.all([change(a,disabled,'disable'),change(a,disabled,'disable')]);
   assert.deepEqual(results.map(x=>x.statusCode).sort(),[200,409]);
   assert.equal((await db.query("SELECT content ? 'grant' AS active FROM document_drafts WHERE owner_id=$1",[c.id])).rows[0].active,false);
   assert.equal(await store.actor(c.token),undefined);
@@ -82,32 +93,27 @@ test('IB-33 web admin, audit, credentials and concurrent administrator safety',a
   const fresh=sessionToken(login.headers['set-cookie']);
   assert.ok(await store.actor(fresh));
   assert.equal((await change(a,disabled,'disable')).statusCode,409);
-  assert.equal((await change(a,await row(a,c),'promote')).statusCode,200);
-  assert.equal(await store.actor(fresh),undefined);
-  const elevated=await store.issue(c.id,'');
-  assert.equal((await change(a,await row(a,c),'demote')).statusCode,200);
-  assert.equal(await store.actor(elevated),undefined);
   const events=(await get(a,'/history?id='+c.id)).json().items;
-  assert.deepEqual(events.map(e=>e.action),['demote','promote','restore','disable']);
-  assert.ok(events.every(e=>e.reason==='权限复核'&&e.target_id===c.id));
-  const [ra,rb]=await Promise.all([row(a,a),row(b,b)]);
-  const race=await Promise.all([change(a,rb,'demote'),change(b,ra,'disable')]);
-  assert.deepEqual(race.map(r=>r.statusCode===401?403:r.statusCode).sort(),[200,403]);
-  const survivor=race[0].statusCode===200?a:b;
+  assert.deepEqual(events.map(e=>e.action),['restore','disable']);
+  assert.ok(events.every(e=>e.reason==='权限复核'&&e.target_id===c.id&&e.actor_id===a.id));
+  assert.doesNotMatch(JSON.stringify(events),/role|password|@example/);
   const remove=who=>post(who,{action:'delete',password,confirm:'1'},'/settings/security');
-  assert.equal((await remove(survivor)).statusCode,409);
-  const d=await seed('TestDelta',true);
-  const concurrent=await Promise.all([remove(d),remove(survivor)]);
-  assert.deepEqual(concurrent.map(x=>x.statusCode).sort(),[303,409]);
-  const [deleted,active]=concurrent[0].statusCode===303?[d,survivor]:[survivor,d];
-  assert.equal((await change(active,await row(active,deleted),'restore')).statusCode,409);
+  assert.equal((await remove(a)).statusCode,409);
+  assert.equal((await remove(b)).statusCode,303);
+  assert.equal((await change(a,await row(a,b),'restore')).statusCode,409);
   assert.equal((await db.query("SELECT id FROM users WHERE role='admin' AND disabled_at IS NULL")).rows.length,1);
+  // Simulate ambiguous legacy records without granting authority to either.
+  await db.query("UPDATE users SET role='admin' WHERE id=$1",[c.id]);
+  assert.equal((await get(a,'/list')).statusCode,403);
+  assert.equal((await get({cookie:'ads_session='+fresh},'/history')).statusCode,403);
+  assert.equal((await change(a,disabled,'disable')).statusCode,403);
+  await db.query("UPDATE users SET role='member' WHERE id=$1",[c.id]);
   await db.query(`INSERT INTO users(id,nickname,email,password_hash)
     SELECT gen_random_uuid(),'同名','seed'||i||'@example.test','fixture' FROM generate_series(1,55) i`);
   const seen=new Set();
   let cursor='';
   do{
-    const batch=await list(active,'?q=同名&cursor='+cursor);
+    const batch=await list(a,'?q=同名&cursor='+cursor);
     batch.items.forEach(x=>seen.add(x.id));
     cursor=batch.cursor;
   }while(cursor);

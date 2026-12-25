@@ -3,10 +3,8 @@ CREATE TABLE user_admin_events (
  id uuid PRIMARY KEY,
  actor_id uuid NOT NULL REFERENCES users(id),
  target_id uuid NOT NULL REFERENCES users(id),
- action text NOT NULL CHECK (action IN ('promote','demote','disable','restore')),
+ action text NOT NULL CHECK (action IN ('disable','restore')),
  reason text NOT NULL CHECK (length(reason) BETWEEN 1 AND 80),
- previous_role text NOT NULL CHECK (previous_role IN ('admin','member')),
- resulting_role text NOT NULL CHECK (resulting_role IN ('admin','member')),
  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  CHECK (actor_id <> target_id)
 );
