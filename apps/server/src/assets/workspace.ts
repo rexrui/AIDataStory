@@ -30,7 +30,7 @@ export function workspace(list:Asset[],f:{q:string;status:string;type:string;sor
    <div class="catalog-type">${label(a.type)}</div>
    <div class="catalog-state" data-state="${s}">${esc(st)}${s==='public'&&a.working_revision_id!==a.published_revision_id?' · 有修改':''}</div>
    <time>${esc(a.updated||'—')}</time>
-   <a class="atlas-edit catalog-actions" href="/workspace/${a.id}">${s==='deleted'?'查看并恢复':'编辑'}</a>
+   <a class="atlas-edit catalog-actions" href="/workspace/${a.id}"><span>${s==='deleted'?'查看并恢复':'编辑'}</span></a>
   </div>`;
  }).join('')}
  ${list.length?'':`<div class="studio-empty"><h3>${active?'没有符合条件的资产':'还没有资产'}</h3><a href="${active?'/workspace':'/workspace/new'}">${active?'清除筛选':'创建第一条资产'}</a></div>`}${total?`<nav class="catalog-pages" aria-label="分页">共 ${total} 条　${current>1?`<a rel="prev" href="${pageLink(current-1)}">上一页</a>`:''} ${current} / ${pages} ${current<pages?`<a rel="next" href="${pageLink(current+1)}">下一页</a>`:''}</nav>`:''}

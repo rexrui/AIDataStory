@@ -60,15 +60,20 @@ filter.addEventListener('submit',e=>{if(!validSearch(filter.elements.q))e.preven
 filter.elements.days.onchange=filter.elements.page_size.onchange=()=>filter.requestSubmit();
 const space=document.querySelector('.atlas-space');
 const lastKey='catalog:return:'+space.dataset.account;
-try{
- const last=JSON.parse(sessionStorage.getItem(lastKey));
- if(last?.url===location.pathname+location.search){
-  const row=[...document.querySelectorAll('[data-asset]')].find(el=>el.dataset.asset===last.id);
-  row?.classList.add('returned');
-  requestAnimationFrame(()=>row?.scrollIntoView({block:'center'}));
-  sessionStorage.removeItem(lastKey);
- }
-}catch{}
+function restoreRow(){
+ try{
+  const last=JSON.parse(sessionStorage.getItem(lastKey));
+  if(last?.url===location.pathname+location.search){
+   const row=[...document.querySelectorAll('[data-asset]')].find(el=>el.dataset.asset===last.id);
+   row?.classList.add('returned');
+   if(row)setTimeout(()=>row.classList.remove('returned'),1800);
+   requestAnimationFrame(()=>row?.scrollIntoView({block:'center'}));
+   sessionStorage.removeItem(lastKey);
+  }
+ }catch{}
+}
+restoreRow();
+window.addEventListener('pageshow',e=>{if(e.persisted)restoreRow();});
 space.addEventListener('click',e=>{
  const row=e.target.closest('[data-asset]');
  if(!row||!e.target.closest('a'))return;
