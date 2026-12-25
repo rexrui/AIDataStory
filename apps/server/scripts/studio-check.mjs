@@ -30,7 +30,7 @@ try{
  for(const width of [1440,390,320]){
   const page=await browser.newPage({viewport:{width,height:900},reducedMotion:'reduce'});
   await page.addInitScript(()=>{Date.now=()=>Date.parse('2026-12-06T12:00:00Z');});
-  page.setDefaultTimeout(6500);
+  page.setDefaultTimeout(12000);
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(origin+'/register');
   await page.locator('[name=user_code]').fill('Test_'+Date.now());
@@ -145,28 +145,109 @@ try{
   const controls=await page.locator('.atlas-filter :is(input,select,button):visible').evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect().height));
   assert.ok(controls.length>=3&&controls.every(height=>height>=43),'filter hit targets');
   const captureNote=page.locator('#atlas-note');
-  let attempts=0;
-  await page.route('**/studio/suggest',route=>{
-   assert.equal(route.request().postDataJSON().type,'auto');
-   attempts++;
-   return attempts===1?route.fulfill({status:502}):route.fulfill({json:{type:'agent',suggestions:{goal:'整理会议要点'}}});
-  });
-  await captureNote.fill('测试段落一\n测试段落二');
+  await page.getByRole('group',{name:'外观主题'}).getByRole('button',{name:width===390?'暗色':'亮色',exact:true}).click();
+  const originalFetch=globalThis.fetch;
+  const originalKey=process.env.ARK_API_KEY;
+  process.env.ARK_API_KEY='local-test';
+  let attempts=0,example;
+  globalThis.fetch=async(url,opts)=>{
+   if(!String(url).startsWith('https://ark.'))return originalFetch(url,opts);
+   if(++attempts===1)return new Response(null,{status:503});
+   const answer=example??(attempts===2?{type:null,reply:'谁会使用它？'}:attempts===3?
+    {type:'agent',reply:'这是第一版',title:'会议助手 | Meeting Assistant',goal:'整理会议要点',bounds:'不发送邮件',audience:'项目经理',topic:'office',tags:'会议, 协作'}:
+    {type:'agent',reply:'已更新目标',goal:'整理行动清单'});
+   return Response.json({output:[{content:[{type:'output_text',text:JSON.stringify(answer)}]}]});
+  };
+  await captureNote.fill('生成一个会议助手');
   await captureNote.dispatchEvent('keydown',{key:'Enter',ctrlKey:true,isComposing:true});
   assert.equal(attempts,0);
   await page.getByRole('button',{name:'整理笔记'}).click();
-  await page.locator('.atlas-capture [role=status]').filter({hasText:'重试'}).waitFor();
-  assert.equal(await captureNote.inputValue(),'测试段落一\n测试段落二');
-  await captureNote.press('Control+Enter');
+  const chat=page.getByRole('dialog',{name:'AI 快速记录'});
+  await chat.waitFor();
+  await chat.getByRole('button',{name:'重试',exact:true}).click();
+  await chat.getByText('谁会使用它？').waitFor();
+  const entry=chat.getByRole('textbox');
+  await entry.fill('为项目经理使用');
+  await entry.press('Enter');
+  await chat.getByText('整理会议要点',{exact:true}).waitFor();
+  await entry.fill('改为行动清单');
+  await entry.press('Control+Enter');
+  await chat.getByText('整理行动清单',{exact:true}).waitFor();
+  assert.equal(await chat.locator('.chat-card').count(),2);
+  assert.equal(attempts,4);
+  if(width===1440){
+   const phone=await browser.newPage({viewport:{width:390,height:844}});
+   await phone.goto(origin+'/login');
+   await phone.getByLabel('邮箱').fill(userEmail);
+   await phone.getByLabel('密码',{exact:true}).fill('a');
+   await phone.getByRole('button',{name:'登录',exact:true}).click();
+   await phone.waitForURL(/\/discover(?:\?|$)/);
+   await phone.goto(origin+'/workspace');
+   await phone.getByRole('button',{name:'查看对话历史'}).click();
+   await phone.locator('.chat-pick').click();
+   await phone.getByText('这是第一版').waitFor();
+   await phone.getByText('已更新目标').waitFor();
+   await phone.getByRole('button',{name:'基于此版修改'}).first().click();
+   const followup=phone.locator('.chat-compose textarea');
+   await followup.fill('基于初版改为行动清单');
+   await followup.press('Enter');
+   await phone.getByText('v3',{exact:true}).waitFor();
+   await phone.close();
+  }
+  await page.reload();
+  await page.getByRole('button',{name:'查看对话历史'}).click();
+  await chat.getByRole('button',{name:/生成一个会议助手/}).first().click();
+  await chat.getByText('这是第一版').waitFor();
+  await chat.getByText('已更新目标').last().waitFor();
+  assert.equal(await chat.locator('.chat-card').count(),width===1440?3:2);
+  assert.ok(await chat.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  if(process.env.ADS_STUDIO_EVIDENCE)await page.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/chat-'+width+'.png'});
+  await chat.getByRole('button',{name:/新对话/}).click();
+  assert.equal(await chat.locator('.chat-card').count(),0);
+  await entry.fill('未发送的内容');
+  if(width<=720)await chat.locator('.chat-history').click();
+  await chat.locator('.chat-pick').click();
+  await chat.getByText('这是第一版').waitFor();
+  assert.equal(await entry.inputValue(),'');
+  await chat.getByRole('button',{name:'确认并带入新增'}).first().click();
   await page.getByRole('heading',{name:'新建资产 · Agent'}).waitFor();
-  assert.equal(await page.getByLabel('快速记录原文').inputValue(),'测试段落一\n测试段落二');
-  await page.locator('#quick-result').filter({hasText:'整理会议要点'}).waitFor();
-  assert.equal(attempts,2);
-  assert.equal(await page.locator('[name=goal]').inputValue(),'');
-  await page.getByText('填入勾选字段',{exact:true}).click();
   assert.equal(await page.locator('[name=goal]').inputValue(),'整理会议要点');
-  page.once('dialog',dialog=>dialog.accept());
+  assert.equal(await page.locator('[name=visibility]').inputValue(),'draft');
+  assert.equal(attempts,width===1440?5:4);
   await page.goto(origin+'/workspace');
+  await page.getByRole('button',{name:'查看对话历史'}).click();
+  page.once('dialog',d=>d.accept());
+  await chat.locator('.chat-delete').click();
+  await chat.getByText('还没有对话').waitFor();
+  await chat.getByRole('button',{name:'收起对话'}).click();
+  const samples=[
+   [1440,'tool','Tool',{subtype:'cli',permissions:'只读',dependencies:'无',risks:'离线使用'},'工具类型'],
+   [390,'prompt','Prompt',{body:'请提炼要点。'.repeat(60)},'提示词正文'],
+   [390,'ai_app','AI App',{audience:'团队主管',body:'展示团队进度'},'面向用户'],
+   [320,'skill','Skill',{body:'1. 收集资料\n2. 梳理结论'},'执行步骤与方法']
+  ];
+  for(const [size,type,label,fields,heading] of samples){
+   if(size!==width)continue;
+   example={type,title:'协作 | Collaboration',reply:'整理完成',...fields};
+   await captureNote.fill('制作 '+label);
+   await page.getByRole('button',{name:'整理笔记'}).click();
+   const card=chat.locator('.chat-card[data-kind="'+type+'"]');
+   await card.getByText(heading,{exact:true}).waitFor();
+   if(type==='prompt'){
+    await card.locator('summary').click();
+    assert.equal(await card.locator('.card-value').innerText(),fields.body);
+   }
+   assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+   await card.getByRole('button',{name:'确认并带入新增'}).click();
+   await page.getByRole('heading',{name:'新建资产 · '+label}).waitFor();
+   assert.equal(await page.locator('[name=title]').inputValue(),example.title);
+   assert.equal(await page.locator('[name=visibility]').inputValue(),'draft');
+   if(fields.body)await page.locator('[contenteditable=true]').filter({hasText:type==='skill'?'收集资料':fields.body.slice(0,5)}).first().waitFor();
+   if(fields.subtype)assert.equal(await page.locator('[name=subtype]').inputValue(),fields.subtype);
+   await page.goto(origin+'/workspace');
+  }
+  globalThis.fetch=originalFetch;
+  if(originalKey===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=originalKey;
   if(process.env.ADS_STUDIO_EVIDENCE&&width===1440){
    await page.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/studio-'+round+'.png'});
    if(round>=2){await page.goto(edit);await page.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/editor-'+round+'.png',fullPage:true});}

@@ -33,6 +33,7 @@ import { machine, machineError } from './machine/routes.js';
 import {inspect,ReviewUnavailable,type Review} from './assets/duplicates.js';
 import {decide,moderationPage,reviewPanel} from './assets/duplicate-panel.js';
 import {assist,checkSubmission,filterSuggestions} from './assets/assist.js';
+import {chatCard,readChat} from './assets/capture-chat.js';
 import {managementWrites} from './machine/management.js';
 import { accountRoutes } from './identity/account.js';
 import {attachmentPreviews,documentCsp} from './assets/preview-routes.js';
@@ -113,7 +114,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   }
   accountRoutes(db,app,context,secure,ip=>{if(!allowAuth(ip))return null;hashes++;return ()=>{hashes--;};});
   app.get('/healthz',async()=>({status:'ok'}));
-  for(const file of ['duplicate-review.css','knowledge.css','knowledge.mjs','relationship-ai.mjs','atlas.css','atlas.mjs','catalog-columns.mjs','tag-library.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
+  for(const file of ['duplicate-review.css','knowledge.css','knowledge.mjs','relationship-ai.mjs','atlas.css','atlas.mjs','capture-chat.mjs','capture-chat.css','catalog-columns.mjs','tag-library.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
   app.get('/document-editor.mjs',async(req,reply)=>{
     if(req.url===editorURL)reply.header('cache-control','public, max-age=31536000, immutable');
     return reply.type('text/javascript').send(editorBytes);
@@ -421,11 +422,20 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const getPage=(page:number)=>assets.owned(actor.id,undefined,{q,status,type,sort,tag,days,size,page,topic:topic_id,includeDeleted:status==='deleted'&&actor.role==='admin'});
     let list=await getPage(current);
     if(!list.length&&current>1)list=await getPage(current=1);
-    return send(reply,page('我的资产',workspace(list,{q,status,type,sort,topic_id,tag,days,page:String(current),page_size:String(size)},actor.id,topics,statuses,csrf,extras.removed==='1',await draftLinks(db,actor.id)),actor,csrf,'<script type="module" src="/atlas.mjs"></script>','library'));
+    return send(reply,page('我的资产',workspace(list,{q,status,type,sort,topic_id,tag,days,page:String(current),page_size:String(size)},actor.id,topics,statuses,csrf,extras.removed==='1',await draftLinks(db,actor.id)),actor,csrf,'<script type="module" src="/atlas.mjs"></script><link rel="stylesheet" href="/capture-chat.css">','library'));
   });
   app.post('/workspace/capture',{bodyLimit:768*1024},async(req,reply)=>{
     const {actor,csrf}=await context(req);if(!actor)return reply.redirect('/login',303);
     const form=req.body as Form;if(!equalHex(field(form,'csrf'),csrf))return reply.code(403).send();
+    if(form.sessionId!==undefined){
+      const chat=await readChat(db,actor.id,field(form,'sessionId'));
+      const card=chatCard(chat,Number(field(form,'version')));
+      if(!card)return notFound(reply);
+      const content=contentFrom(card.type,card.fields);
+      const filled=editor({type:card.type,content,csrf,canUpload:!!files,saveStatus:'draft',
+        available:choices(await readTopics(db)),notice:'已带入会话卡片 v'+card.version+' · 尚未保存，请核对后保存。'});
+      return send(reply,page('新建资产',filled,actor,csrf));
+    }
     const note=typeof form.note==='string'?form.note:'',type=field(form,'type');
     if(!isType(type)||!note.trim()||note.length>4000)return reply.code(400).send();
     const topics=await readTopics(db);

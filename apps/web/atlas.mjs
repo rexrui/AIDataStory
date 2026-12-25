@@ -1,3 +1,4 @@
+import {mountChat} from '/capture-chat.mjs';
 import {mountColumns,savedFilters,validSearch} from '/catalog-columns.mjs';
 mountColumns(document.querySelector('.atlas-library'),'workspace');
 const filter=document.querySelector('.atlas-filter'),select=filter.elements.status,wrap=document.createElement('div'),trigger=document.createElement('button'),menu=document.createElement('div');
@@ -37,30 +38,14 @@ form.addEventListener('keydown',event=>{
    if(!send.disabled)form.requestSubmit();
  }
 });
-form.addEventListener('submit',async event=>{
+const chat=mountChat(document.querySelector('#capture-chat'),form.elements.csrf.value);
+form.querySelector('.capture-history').onclick=()=>chat.history();
+form.addEventListener('submit',event=>{
  event.preventDefault();
- if(note.readOnly||!note.value.trim())return;
- captureState(true,'正在识别类型并整理内容…');
- try{
-   const response=await fetch('/studio/suggest',{
-     method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(85000),
-     body:JSON.stringify({csrf:form.elements.csrf.value,type:'auto',text:note.value})
-   });
-   if(!response.ok)throw Error(String(response.status));
-   const {type,suggestions}=await response.json();
-   if(!['prompt','skill','tool','agent','ai_app'].includes(type)||!suggestions||!Object.keys(suggestions).length)throw Error();
-   // Only transfer by POST. The editor displays suggestions for review without a second AI call.
-   const fields=['type','suggestions'].map(name=>Object.assign(document.createElement('input'),{
-     type:'hidden',name,value:name==='type'?type:JSON.stringify(suggestions)
-   }));
-   form.append(...fields);
-   try{form.submit();}finally{fields.forEach(field=>field.remove());}
- }catch(error){
-   const hint={'403':'登录已失效，请复制原文后重新登录','429':'操作频繁，请稍后重试','503':'AI 暂不可用，请稍后重试',
-     '502':'未能识别，请补充说明或重试'}[error.message];
-   captureState(false,hint||(error.name==='TimeoutError'?'整理超时，请重试':'连接失败，请重试'));
-   note.focus({preventScroll:true});
- }
+ if(!note.value.trim())return;
+ if(!chat.start(note.value))return;
+ note.value='';
+ captureState(false);
 });
 
 savedFilters(filter,filter.elements.q);

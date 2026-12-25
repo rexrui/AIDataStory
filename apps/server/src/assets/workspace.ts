@@ -1,7 +1,7 @@
 import {splitTags} from './assist.js';
 import type {Asset} from './store.js';
 import {esc} from '../identity/views.js';
-import {types} from './model.js';
+import {types,subtypes} from './model.js';
 export const icon=(id:string)=>`<img alt="" src="/atlas-media/${id}.png">`;
 export const label=(id:string)=>id==='ai_app'?'App':types[id as keyof typeof types]||'';
 export const topicLabel=(name?:string|null)=>`<span class="asset-topic">${esc(name||'未分类')}</span>`;
@@ -45,12 +45,39 @@ export function workspace(list:Asset[],f:{q:string;status:string;type:string;sor
   <textarea id="atlas-note" name="note" required maxlength="4000" rows="1" aria-label="AI 快速记录" aria-describedby="capture-help" placeholder="写下想法，AI 自动分类"></textarea>
   <span class="capture-preview" aria-hidden="true"></span>
   <div class="capture-meta">
-   <small id="capture-help">提交至火山方舟<span>自动分类</span> · GitHub 仅查公开简介</small>
+   <small id="capture-help">发送至火山方舟 · 会话私有保存<span> · GitHub 仅查公开简介</span></small>
    <small role="status"></small>
    <small class="capture-keys">⌘ / Ctrl + Enter</small>
   </div>
   <button type="submit" aria-label="整理笔记" title="发送至火山方舟并整理（⌘ / Ctrl + Enter）" disabled>
    <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
   </button>
- </form></div>`;
+  <button type="button" class="capture-history" aria-label="查看对话历史" title="查看对话历史" aria-haspopup="dialog">
+   <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5v5h5M3.3 10A9 9 0 1 1 5 18M12 7v5l3 2"/></svg>
+  </button>
+ </form></div>
+ <dialog id="capture-chat" aria-label="AI 快速记录">
+  <template id="chat-labels">${esc(JSON.stringify({types,subtypes,topics:Object.fromEntries(topics)}))}</template>
+  <div class="chat-top">
+   <button type="button" class="chat-history" aria-expanded="false" aria-controls="chat-side">☰　历史</button>
+   <strong>AI 快速记录</strong>
+   <button type="button" class="chat-new">＋ 新对话</button>
+   <button type="button" class="chat-close" aria-label="收起对话" title="收起对话">×</button>
+  </div>
+  <aside id="chat-side" aria-label="对话历史" hidden>
+   <div class="chat-caption">对话历史 <small>仅自己可见</small></div>
+   <div class="chat-list"></div>
+  </aside>
+  <div class="chat-room">
+   <div class="chat-log" role="log" aria-label="对话消息" tabindex="0"></div>
+   <div class="chat-bottom">
+    <div class="chat-status" role="status"></div>
+    <form class="chat-compose">
+     <textarea rows="2" aria-label="对话内容" placeholder="描述需求，或告诉我想改哪里…" maxlength="4000" required></textarea>
+     <button class="chat-primary" type="submit" aria-label="发送消息">↑</button>
+    </form>
+    <small>发送时将需求和相关上下文交给火山方舟 · 会话仅自己可见</small>
+   </div>
+  </div>
+ </dialog>`;
 }

@@ -22,14 +22,14 @@ export function draftToken(value:unknown='0'){
 const stamp="to_char(updated_at AT TIME ZONE 'Asia/Shanghai','MM-DD HH24:MI') AS stamp";
 export async function draftFor(db:Db,owner:string,id:string){
  if(!uuid.test(id))return;
- return (await db.query<Draft>(`SELECT doc_id,seq::text,base_version,kind,content,visibility,${stamp} FROM document_drafts WHERE owner_id=$1 AND doc_id=$2`,[owner,id])).rows[0];
+ return (await db.query<Draft>(`SELECT doc_id,seq::text,base_version,kind,content,visibility,${stamp} FROM document_drafts WHERE owner_id=$1 AND doc_id=$2 AND base_version>=0`,[owner,id])).rows[0];
 }
 export function matchesDraft(draft:Draft|undefined,seq:string,base:number,type:AssetType){
  return draft?draft.seq===seq&&draft.base_version===base&&draft.kind===type:seq==='0';
 }
 export async function draftLinks(db:Db,owner:string){
  const drafts=(await db.query<{doc_id:string;title:string;base_version:number;stamp:string}>(`SELECT doc_id,base_version,content->>'title' AS title,${stamp}
- FROM document_drafts d WHERE owner_id=$1 AND (base_version=0 OR EXISTS (SELECT 1 FROM assets a WHERE a.id=d.doc_id AND a.owner_id=d.owner_id AND a.deleted_at IS NULL))
+ FROM document_drafts d WHERE owner_id=$1 AND base_version>=0 AND (base_version=0 OR EXISTS (SELECT 1 FROM assets a WHERE a.id=d.doc_id AND a.owner_id=d.owner_id AND a.deleted_at IS NULL))
  ORDER BY (base_version=0) DESC,updated_at DESC LIMIT 75`,[owner])).rows;
  return drafts.length?`<details class="draft-list"><summary>继续上次编辑 · ${drafts.length}</summary>${drafts.map(d=>`<a href="/workspace/${d.base_version?d.doc_id+'?resume=1':'new?resume='+d.doc_id}">${esc(d.title||'未命名资产')}　<small>${d.stamp}</small></a>`).join('')}</details>`:'';
 }
@@ -134,7 +134,7 @@ export function documents(app:FastifyInstance,db:Db,storage:AttachmentStorage|un
   if(!actor||!equalHex(field(form,'csrf'),csrf))return p.code(403).send();
   const id=field(form,'docId'),seq=draftToken(form.seq);
   if(!uuid.test(id)||!seq||seq==='0')return p.code(400).send();
-  const discard=(conn:Db)=>conn.query('DELETE FROM document_drafts WHERE owner_id=$1 AND doc_id=$2 AND seq=$3 RETURNING seq',[actor.id,id,seq]);
+  const discard=(conn:Db)=>conn.query('DELETE FROM document_drafts WHERE owner_id=$1 AND doc_id=$2 AND seq=$3 AND base_version>=0 RETURNING seq',[actor.id,id,seq]);
   const rows=await (db.serialized?db.serialized(id,discard):discard(db));
   if(!rows.rows.length)return p.code(409).send();
   return form.returnToEditor==='1'?p.redirect('/workspace/'+id,303):{ok:true};
