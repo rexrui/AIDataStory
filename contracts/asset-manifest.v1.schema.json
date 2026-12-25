@@ -31,6 +31,18 @@
       }
     },
     "files": {"type": "array", "maxItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["id", "name", "size"], "properties": {"id": {"type": "string", "format": "uuid"}, "name": {"type": "string"}, "size": {"type": "integer", "minimum": 1, "maximum": 5242880}}}},
+    "stats": {
+      "type": "object", "additionalProperties": false,
+      "required": ["views", "downloads", "reuses", "rating_count", "rating_sum", "rating_average"],
+      "properties": {
+        "views": {"type": "integer", "minimum": 0},
+        "downloads": {"type": "integer", "minimum": 0},
+        "reuses": {"type": "integer", "minimum": 0},
+        "rating_count": {"type": "integer", "minimum": 0},
+        "rating_sum": {"type": "integer", "minimum": 0},
+        "rating_average": {"type": ["number", "null"], "minimum": 1, "maximum": 5}
+      }
+    },
     "relations": {
       "description": "Only returned on show with include=relations. Direction is relative to the requested asset.",
       "type": "object", "additionalProperties": false, "required": ["items", "total", "next_cursor"],

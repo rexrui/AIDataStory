@@ -1,3 +1,4 @@
+import {usage,trackDownload,observeDownloads} from '../community/usage.js';
 import {manifestRelations} from '../knowledge/network.js';
 import {fileList} from '../assets/model.js';
 import { randomUUID } from 'node:crypto';
@@ -38,6 +39,8 @@ export function manifest(a:Item,all=false,mine=false){
  return {schema_version:1,asset_id:a.id,revision_id:a.revision,type:a.type,title:c.title,summary:c.summary,topic:a.topic_name??c.topic,tags:c.tags.split(/[,，、]/).map(t=>t.trim()).filter(Boolean),source:c.source,license:c.license,compatibility:'',updated_at:a.updated,payload:Object.fromEntries(entries),files:fileList(c).filter(f=>mine||f.access!=='private').slice(0,all?10:1).map(({id,name,size})=>({id,name,size})),links:[]};
 }
 export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>Promise<Session>,files:AttachmentStorage|undefined,origins:ReadonlySet<string>,afterPublish:AfterPublish){
+ observeDownloads(app);
+ const readers=new WeakMap<FastifyRequest,string>();
  const buckets=new Map<string,{count:number;expires:number}>();
  function limit(key:string,max:number){
   const now=Date.now();if(buckets.size>=2048)for(const [k,v] of buckets)if(v.expires<=now)buckets.delete(k);
@@ -68,6 +71,7 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
   if(scope!=='public'&&scope!=='mine'){machineError(req,reply,'INVALID_ARGUMENT');return null;}
   const token=await credential(req,reply,scope);
   if(token===null)return null;
+  if(token)readers.set(req,token.user_id);
   return scope==='mine'&&token?{owner:token.user_id}:{};
  }
  app.get('/api/v1/manage/whoami',async(req,reply)=>{
@@ -86,7 +90,7 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
     const names=await publicLabelsBatch(db,result.items.map(a=>a.revision));
     for(const a of result.items)applyPublicNames(a.content,a.revision,names);
    }
-   return {items:result.items.map(a=>{const {payload,files,links,...summary}=manifest(a);return summary;}),total:result.total,next_cursor:result.next_cursor};
+   return {items:result.items.map(a=>{const {payload,files,links,...summary}=manifest(a);return a.matched_fields?{...summary,matched_fields:a.matched_fields,snippet:a.snippet}:summary;}),total:result.total,next_cursor:result.next_cursor};
   }
   catch(error){if(error instanceof BadQuery)return machineError(req,reply,'INVALID_ARGUMENT');throw error;}
  });
@@ -104,6 +108,7 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
   if(!a||revision&&a.revision!==revision)return machineError(req,reply,'ASSET_NOT_FOUND');
   if(file){const meta=fileList(a.content).find(f=>f.id===file);if(!files||meta?.id!==file)return machineError(req,reply,'ASSET_NOT_FOUND');
     if(meta.access==='private'&&!scope.owner)return machineError(req,reply,'ASSET_NOT_FOUND');
+    if(!scope.owner)trackDownload(db,req,reply,id,readers.get(req),meta.size);
     return files.download(reply,meta,()=>machineError(req,reply,'ASSET_NOT_FOUND'));
   }
   const prepared=prepareBody(a.content,origins);
@@ -113,7 +118,8 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
    const raw=content.tags.split(/[,，、]/u).map(t=>t.trim()).filter(Boolean);
    content={...content,tags:(await publicLabels(db,a.revision,raw)).join(', ')};
   }
-  const result=manifest({...a,content},req.headers['x-ads-files']==='all',Boolean(scope.owner));
+  const result={...manifest({...a,content},req.headers['x-ads-files']==='all',Boolean(scope.owner)),
+    ...(!scope.owner&&!revision?{stats:(await usage(db,id)).stats}:{})};
   if(!include)return result;
   try{
     const relations=await manifestRelations(db,id,a.revision,scope.owner,Number(q.limit??20),q.cursor);

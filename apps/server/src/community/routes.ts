@@ -1,3 +1,4 @@
+import {changeUsage,usage as usageResult} from './usage.js';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Db } from '../db.js';
@@ -65,6 +66,12 @@ export function community(db:Db,app:FastifyInstance,context:(req:FastifyRequest)
   const user=s.actor.id;
   if(action==='unfavorite'){await db.query('DELETE FROM favorites WHERE user_id=$1 AND asset_id=$2',[user,id]);return reply.redirect('/assets/'+id,303);}
   if(!await readItem(db,id))return absent(reply,s);
+  if(['reuse','rate','unrate'].includes(action)){
+    const status=await changeUsage(db,id,user,f);
+    if(status!==200)return reply.code(status).send();
+    if(req.headers.accept?.includes('application/json'))return usageResult(db,id,user);
+    return reply.redirect('/assets/'+id+'#community',303);
+  }
   if(action==='favorite')await db.query(`INSERT INTO favorites(user_id,asset_id) SELECT $1,a.id FROM assets a WHERE a.id=$2 AND ${publicWhere} ON CONFLICT DO NOTHING`,[user,id]);
   else if(action==='comment'){
     const body=field(f,'body');if(!body||body.length>1000)return reply.code(400).send();

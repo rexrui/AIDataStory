@@ -1,7 +1,7 @@
 import {publishedTagsSql as published} from '../assets/catalog.js';
 import {tooLong,queryHint,recent,periods,sortKey,sorts,stateSql,tagSql} from '../assets/catalog.js';
 import {assetMatches} from '../knowledge/search.js';
-import {legacyHits} from '../knowledge/store.js';
+import {legacyHits,prepareBody} from '../knowledge/store.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Db } from '../db.js';
 import { isType, subtypes, type AssetType, type Content } from '../assets/model.js';
@@ -18,17 +18,19 @@ export async function changeTopic(db:Db,action:string,id:string,name:string){
   WHERE a.published_topic_id=t.id OR r.content->>'topic'=t.id) RETURNING t.id`,[id])).rows.length>0;
  return false;
 }
-export type Item={id:string;revision:string;owner:string;type:AssetType;content:Content;author:string;updated:string;topic_name:string|null;key:string;total:number;visibility?:'public'|'private'|'draft'|'hidden'|'deleted';mine?:boolean;modified?:boolean;version?:number};
-type Filters={days:string;status:string;q:string;type:string;subtype:string;topic:string;tag:string;sort:string;limit:number;cursor:string};
+export type Item={matched_fields?:('title'|'body')[];snippet?:string;id:string;revision:string;owner:string;type:AssetType;content:Content;author:string;updated:string;topic_name:string|null;key:string;total:number;visibility?:'public'|'private'|'draft'|'hidden'|'deleted';mine?:boolean;modified?:boolean;version?:number};
+type Filters={mode?:string;days:string;status:string;q:string;type:string;subtype:string;topic:string;tag:string;sort:string;limit:number;cursor:string};
 export class BadQuery extends Error{}
 export function filters(raw:unknown,max=100,defaultLimit=20):Filters{
  const r=(raw??{}) as Record<string,unknown>;
  const s=(k:string)=>{const v=r[k];if(v==null)return '';if(typeof v!=='string')throw new BadQuery();return v;};
  const q=s('q').trim(),type=s('type'),subtype=s('subtype'),topic=s('topic_id'),tag=s('tag').trim().toLowerCase(),sort=s('sort')||'updated',cursor=s('cursor'),v=s('limit'),limit=v?Number(v):defaultLimit;
+ const mode=s('mode');
+ if(mode&&mode!=='fulltext')throw new BadQuery();
  const days=s('days'),status=s('status');
  if(tooLong(q))throw new BadQuery(queryHint);
  if(!periods.includes(days)||!['','draft','private','public','hidden'].includes(status)||type&&!isType(type)||subtype&&(!Object.hasOwn(subtypes,subtype)||type&&type!=='tool')||topic.length>64||tag.length>80||!['recommended',...sorts].includes(sort)||!Number.isInteger(limit)||limit<1||limit>max||cursor.length>1200)throw new BadQuery();
- return {days,status,q,type,subtype,topic,tag,sort,limit,cursor};
+ return {...(mode?{mode}:{}),days,status,q,type,subtype,topic,tag,sort,limit,cursor};
 }
 export type Access={mine?:boolean;owner?:string;viewer?:string;following?:string;interests?:string[];deleted?:'only';managementStatus?:string};
 const parts=(access:Access)=>access.owner&&access.managementStatus!==undefined?{
@@ -74,24 +76,44 @@ export async function discoveryScope(db:Db,f:Filters,access:Access,origins?:Read
  const ownerCheck=access.viewer||access.owner?'a.owner_id=$1':'false';
  const hits=await legacyHits(db,where,scopeArgs,words,origins,ownerCheck);
  const source=`${where} AND NOT EXISTS(SELECT 1 FROM unnest($6::text[]) word
- WHERE NOT ${assetMatches('word',ownerCheck,'$7','t.name',access.viewer?'$1':'NULL',labels)})`;
+ WHERE NOT ${assetMatches('word',ownerCheck,'$7','t.name',access.viewer?'$1':'NULL',labels,f.mode==='fulltext')})`;
  return {source,args:[...scopeArgs,words,hits],projection,labels};
 }
 export async function discover(db:Db,f:Filters,access:Access={},origins?:ReadonlySet<string>){
  const order=sortKey(f.sort);
- const key=f.sort==='recommended'?`(CASE WHEN r.content->>'topic'=ANY($11::text[]) THEN '1' ELSE '0' END)||${order.key}`:order.key;
+ const rank=f.mode==='fulltext'&&f.q&&['updated','recommended'].includes(f.sort);
+ const recommended=f.sort==='recommended'&&!rank;
+ const title="lower(coalesce(r.content->>'title',''))";
+ const key=rank?`(CASE WHEN ${title}=lower($11::text) THEN '3'
+   WHEN EXISTS (SELECT 1 FROM unnest($6::text[]) word WHERE strpos(${title},word)>0) THEN '2'
+   ELSE '1' END)||${order.key}`:recommended?`(CASE WHEN r.content->>'topic'=ANY($11::text[]) THEN '1' ELSE '0' END)||${order.key}`:order.key;
  const dir=f.sort==='recommended'?'DESC':order.dir, op=dir==='ASC'?'>':'<';
- const binding=createHash('sha256').update(JSON.stringify([f.q,f.type,f.subtype,f.topic,f.tag,f.sort,f.days,f.status,access])).digest('hex');
+ const scope=f.mode&&!access.viewer&&!access.owner&&!access.following?{}:access;
+ const binding=createHash('sha256').update(JSON.stringify([f.q,f.type,f.subtype,f.topic,f.tag,f.sort,f.days,f.status,scope,...(f.mode?[f.mode]:[])])).digest('hex');
  let after:string|null=null,id:string|null=null;
  if(f.cursor){try{const c=JSON.parse(Buffer.from(f.cursor,'base64url').toString());if(!Array.isArray(c)||c[0]!==binding||typeof c[1]!=='string'||c[1].length>240||typeof c[2]!=='string'||!/^([a-f0-9]{8}-)([a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(c[2]))throw Error();[,after,id]=c;}catch{throw new BadQuery();}}
  const {source,args:scopeArgs,projection}=await discoveryScope(db,f,access,origins);
- const args=[...scopeArgs,after,id,f.limit+1,access.interests??[]];
+ const args=[...scopeArgs,after,id,f.limit+1,rank?f.q:access.interests??[]];
  const {rows}=await db.query<Item>(`WITH matched AS (SELECT ${fields}${projection},${key} AS key ${source}),
  counted AS (SELECT count(*)::int AS total FROM matched)
  SELECT page.*,counted.total FROM counted LEFT JOIN LATERAL (
  SELECT * FROM matched WHERE ($8::text IS NULL OR (key COLLATE "C",id) ${op} ($8 COLLATE "C",$9::uuid))
  ORDER BY key COLLATE "C" ${dir},id ${dir} LIMIT $10
- ) page ON true ORDER BY page.key COLLATE "C" ${dir},page.id ${dir}`,f.sort==='recommended'?args:args.slice(0,10));
+ ) page ON true ORDER BY page.key COLLATE "C" ${dir},page.id ${dir}`,recommended||rank?args:args.slice(0,10));
  const total=rows[0]?.total??0,items=rows.filter(row=>row.id).slice(0,f.limit),last=items.at(-1);
+ if(f.mode){
+  const words=f.q.toLowerCase().split(/\s+/).filter(Boolean);
+  for(const item of items){
+   const {title,body}=prepareBody(item.content,origins).content;
+   const lower=body.toLowerCase();
+   const offsets=words.map(word=>lower.indexOf(word)).filter(n=>n>=0);
+   item.matched_fields=[];
+   if(words.some(word=>title.toLowerCase().includes(word)))item.matched_fields.push('title');
+   if(offsets.length)item.matched_fields.push('body');
+   const text=offsets.length?body:title;
+   const start=offsets.length?Math.max(0,Math.min(...offsets)-40):0;
+   item.snippet=words.length?(start?'…':'')+text.slice(start,start+160)+(text.length>start+160?'…':''):'';
+  }
+ }
  return {items,total,next_cursor:rows.length>f.limit&&last?Buffer.from(JSON.stringify([binding,last.key,last.id])).toString('base64url'):null};
 }

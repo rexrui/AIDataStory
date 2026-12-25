@@ -11,9 +11,9 @@ import {createApp} from '../dist/app.js';
 
 const entry=fileURLToPath(new URL('../../cli/aidatastory.mjs',import.meta.url));
 const origin='http://127.0.0.1:60999';
-async function setup(t){
+async function setup(t,attachmentDir){
  const db=await openDb({dataDir:'memory://'});
- const app=createApp(db,{origin});
+ const app=createApp(db,{origin,attachmentDir});
  t.after(async()=>{await app.close();await db.close();});
  return {db,app};
 }
@@ -35,8 +35,8 @@ test('agent links serve the exact published guide and single-file CLI',async t=>
  assert.equal((await app.inject('/cli/package.json')).statusCode,404);
 });
 
-async function cliSetup(t){
- const {db,app}=await setup(t);
+async function cliSetup(t,attachmentDir){
+ const {db,app}=await setup(t,attachmentDir);
  const post=(url,form,cookie='')=>app.inject({method:'POST',url,
   headers:{origin,cookie,'content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams(form).toString()});
  const res=await post('/register',{user_code:'CliTest',nickname:'cli-test',email:'cli@example.test',password:'test-only'});
@@ -364,4 +364,80 @@ test('show --relations pages visible direct edges and keeps public and private r
  await store.update(owner,a,2,body('重新发布'),'private',true);
  await check([...show,...more],2);
  assert.equal((await check(['show',d,'--relations'])).relations.total,0);
+});
+
+test('fulltext CLI ranks title and body only, binds cursors and uses visible revisions',async t=>{
+ const {db,check,issue}=await cliSetup(t);
+ const store=(await import('../dist/assets/store.js')).assetStore(db);
+ const {contentFrom}=await import('../dist/assets/model.js');
+ const owner=(await check(['whoami'])).user_id;
+ const content=(title,body)=>contentFrom('skill',{title,topic:'office',body,summary:'仅摘要'});
+ const create=(...args)=>store.create(owner,'skill',content(...args),'private',true);
+ const a=await create('巡检 Delta','测试'),b=await create('其他','正文 巡检 DELTA'),c=await create('巡检方案','delta');
+ await store.update(owner,b,1,content('私有','内部未发布'),'private',false);
+ const args=['search','巡检 delta','--mode','fulltext','--limit','1'];
+ const first=await check(args),second=await check([...args,'--cursor',first.next_cursor]);
+ const third=await check([...args,'--cursor',second.next_cursor]);
+ assert.deepEqual([first,second,third].map(p=>p.items[0].asset_id),[a,c,b]);
+ assert.equal(first.total,3);
+ assert.deepEqual(second.items[0].matched_fields,['title','body']);
+ assert.equal(third.items[0].snippet,'正文 巡检 DELTA');
+ assert.equal(third.next_cursor,null);
+ assert.equal((await check(['search','仅摘要'])).total,3);
+ assert.equal((await check(['search','仅摘要','--mode','fulltext'])).total,0);
+ assert.equal((await check(['search','内部未发布','--mode','fulltext'])).total,0);
+ const mine=await issue('mine',{private_read:'1'});
+ assert.equal((await mine.check(['search','内部未发布','--mine','--mode','fulltext'])).total,1);
+ await check(['search','巡检 delta','--cursor',first.next_cursor],2);
+ const old=await check(['search','巡检 delta','--limit','1']);
+ await check([...args,'--cursor',old.next_cursor],2);
+ await check(['search','--mode','other'],2);
+});
+
+test('usage counts complete authenticated CLI transfers, protects reuse and serializes ratings',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'usage-'));
+ t.after(()=>rm(dir,{recursive:true,force:true}));
+ const {app,db,check,csrf,cookie,post}=await cliSetup(t,dir);
+ const store=(await import('../dist/assets/store.js')).assetStore(db);
+ const {contentFrom}=await import('../dist/assets/model.js');
+ const register=async name=>{
+  const r=await post('/register',{user_code:name,nickname:name,email:name+'@example.test',password:'test-only'});
+  const cookie=r.headers['set-cookie'].split(';')[0];
+  const csrf=(await app.inject({url:'/settings/tokens',headers:{cookie}})).body.match(/name="csrf" value="([a-f0-9]+)"/)[1];
+  const id=(await db.query('SELECT id FROM users WHERE nickname=$1',[name])).rows[0].id;
+  return {cookie,csrf,id};
+ };
+ const owner=await register('UsageOwner'),other=await register('UsageOther');
+ const file={id:crypto.randomUUID(),name:'sample.txt',size:5};
+ const id=await store.create(owner.id,'skill',{...contentFrom('skill',{title:'示例',topic:'office',body:'内容'}),attachment:file},'private',true);
+ const stats=async()=> (await check(['show',id])).stats;
+ const act=async(data,s={csrf,cookie})=>(await post('/assets/'+id+'/social',{csrf:s.csrf,...data},s.cookie)).statusCode;
+ const reuse={action:'reuse',confirm:'1'},rate=(rating,version=0)=>({action:'rate',rating,version}),clear={action:'unrate',version:1};
+ await writeFile(join(dir,file.id),'shorter');
+ await check(['pull',id,'--out',join(dir,'bad')],5);
+ await writeFile(join(dir,file.id),'hello');
+ await check(['pull',id,'--out',join(dir,'guest')],0,'',false);
+ assert.deepEqual(await stats(),{views:0,downloads:0,reuses:0,rating_count:0,rating_sum:0,rating_average:null});
+ for(const cmd of ['pull','export'])await check([cmd,id,'--out',join(dir,cmd)]);
+ assert.equal((await stats()).downloads,1);
+ assert.equal(await act(reuse,owner),403);
+ assert.equal(await act(rate(5)),409);
+ assert.equal(await act({...reuse,rating:5}),400);
+ assert.equal(await act({...reuse,user_id:owner.id}),400);
+ assert.deepEqual(await Promise.all([act(reuse),act(reuse),act(reuse,other)]),[303,303,303]);
+ assert.equal(await act(rate(6)),400);
+ assert.equal(await act(rate(5)),303);
+ assert.equal(await act(rate(5)),303);
+ assert.equal(await act(rate(3),other),303);
+ assert.equal((await stats()).rating_average,4);
+ assert.equal(await act(rate(4)),409);
+ assert.equal(await act(rate(4,1)),303);
+ assert.equal((await stats()).rating_average,3.5);
+ assert.deepEqual(await Promise.all([act(clear,other),act(clear,other)]),[303,303]);
+ assert.equal((await stats()).rating_average,4);
+ assert.equal(await act({...clear,version:2}),303);
+ assert.deepEqual(await stats(),{views:0,downloads:1,reuses:2,rating_count:0,rating_sum:0,rating_average:null});
+ await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[id]);
+ assert.equal(await act(reuse),404);
+ await check(['show',id],4);
 });
