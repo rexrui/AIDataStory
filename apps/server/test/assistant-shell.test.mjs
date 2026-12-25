@@ -18,6 +18,14 @@ test('assistant is lazy, public files revalidate and session responses stay priv
   assert.doesNotMatch(page.body,/src="\/capture-chat.mjs"|atlas-capture/);
   assert.match(page.headers['cache-control'],/no-store/);
  }
+ const discover=await app.inject('/discover');
+ const path=discover.body.match(/href="(\/shell-discovery\.css\?v=[a-f0-9]+)"/)[1];
+ const sheet=await app.inject({url:path,headers:{'accept-encoding':'gzip'}});
+ assert.equal(sheet.headers['content-encoding'],'gzip');
+ assert.match(sheet.headers['cache-control'],/immutable/);
+ const stale=await app.inject(path+'old');
+ assert.doesNotMatch(stale.headers['cache-control'],/immutable/);
+ assert.doesNotMatch(discover.body,/shell-chat|capture-chat\.css/);
  const session=await app.inject('/assistant/bootstrap');
  assert.equal(session.json().account,'guest');
  assert.equal(session.json().csrf,'');

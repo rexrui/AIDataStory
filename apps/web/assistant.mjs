@@ -27,6 +27,15 @@ async function verify(){
  }
  return data;
 }
+let styles;
+function loadStyles(){
+ return styles??=new Promise((resolve,reject)=>{
+  const link=document.createElement('link');
+  link.rel='stylesheet';link.href='/capture-chat.css';
+  link.onload=resolve;link.onerror=()=>{styles=null;link.remove();reject(Error());};
+  document.head.append(link);
+ });
+}
 async function toggle(){
  if(loading)return;
  if(instance?.opened()){instance.close();return;}
@@ -34,7 +43,7 @@ async function toggle(){
  loading=true;
  trigger.setAttribute('aria-busy','true');
  try{
-  const [data,{mountChat}]=await Promise.all([verify(),import('/capture-chat.mjs')]);
+  const [data,{mountChat}]=await Promise.all([verify(),import('/capture-chat.mjs'),loadStyles()]);
   if(expired)return;
   instance??=mountChat({trigger,data,state,remember:patch=>{
    if(!expired)write(Object.assign(state,patch));
