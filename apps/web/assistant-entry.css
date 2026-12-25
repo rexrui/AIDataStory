@@ -12,3 +12,14 @@ body [data-assistant-toggle]:is(:hover,[aria-expanded=true]){background:var(--ui
  html[data-theme] body .header nav{grid-area:2/1/3/3}
  .header [data-assistant-toggle]{grid-area:1/2}
 }
+
+.header .admin-wide{display:contents}
+.header .admin-compact{display:none}
+#admin-links{position:fixed;inset:105px 12px auto auto;margin:0;background:var(--ui-panel);border:1px solid var(--ui-line);border-radius:12px;padding:6px;box-shadow:0 6px 28px #00162a22}
+.header nav #admin-links a{display:flex;min-height:44px}
+@media(max-width:1280px){
+ .header .admin-wide{display:none}
+ .header .admin-compact{display:block;background:var(--ui-soft);border:0;border-radius:8px;font:inherit;font-size:12px;white-space:nowrap;min-height:36px;padding:0 6px}
+ html[data-theme] body .header nav:has(.admin-compact){gap:1px}
+ html[data-theme] body .header nav:has(.admin-compact)>a{padding-inline:3px}
+}
