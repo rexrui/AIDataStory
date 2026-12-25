@@ -13,13 +13,18 @@ async function mark(db:Db,id:string,user:string,column:'viewed_at'|'downloaded_a
    RETURNING asset_id`,[id,user]);
  return result.rows.length>0;
 }
-export async function usage(db:Db,id:string,user?:string){
- const {rows:[row]}=await db.query<{views:number;downloads:number;reuses:number;rating_count:number;rating_sum:number;rating_average:number|null;reused:boolean;rating:number|null;version:number}>(`
+export type UsageRow={views:number;downloads:number;reuses:number;rating_count:number;rating_sum:number;rating_average:number|null;reused:boolean;rating:number|null;version:number};
+export const usageSql=`
   SELECT count(viewed_at)::int views,count(downloaded_at)::int downloads,count(reused_at)::int reuses,
    count(rating)::int rating_count,coalesce(sum(rating),0)::int rating_sum,avg(rating)::float8 rating_average,
    count(reused_at) FILTER(WHERE user_id=$2)>0 reused,max(rating) FILTER(WHERE user_id=$2) rating,
    coalesce(max(version) FILTER(WHERE user_id=$2),0) version
-  FROM asset_usage WHERE asset_id=$1`,[id,user??null]);
+  FROM asset_usage WHERE asset_id=$1`;
+export async function usage(db:Db,id:string,user?:string){
+ const {rows:[row]}=await db.query<UsageRow>(usageSql,[id,user??null]);
+ return usageData(row);
+}
+export function usageData(row:UsageRow){
  const {reused,rating,version,...stats}=row;
  return {stats,reused,rating,version};
 }

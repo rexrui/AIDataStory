@@ -5,7 +5,7 @@ import type { Profile } from '../identity/store.js';
 import { equalHex } from '../identity/security.js';
 import { esc, page } from '../identity/views.js';
 import { field, uuid, types } from '../assets/model.js';
-import {active,lockPublic,summary,commentPage,interact} from './social.js';
+import {active,lockPublic,detailSnapshot,commentPage,interact} from './social.js';
 import {socialView} from './social-view.js';
 import {changeUsage,usage} from './usage.js';
 import {usageView} from './usage-view.js';
@@ -149,13 +149,12 @@ export function community(db:Db,app:FastifyInstance,context:(req:FastifyRequest)
   return status===303?reply.redirect('/admin/reports',303):reply.code(status).send();
  });
  return {async details(a:{id:string;owner?:string;type:string;content:{body:string}},s:Omit<Session,'token'>,reported:boolean){
-   const state=await summary(db,a.id,s.actor?.id);
-   if(!state)return '';
-   const comments=await commentPage(db,a.id,s.actor?.id);
+   const data=await detailSnapshot(db,a.id,s.actor?.id);
+   if(!data)return '';
    const start=`<form method="post" action="/assets/${a.id}/social">${token(s.csrf)}`;
-   const panel=usageView(await usage(db,a.id,s.actor?.id),start,!s.actor?'guest':!a.owner||a.owner===s.actor.id?'author':'reader');
+   const panel=usageView(data.usage,start,!s.actor?'guest':!a.owner||a.owner===s.actor.id?'author':'reader');
    const report=s.actor?`<details class="report-disclosure"><summary>举报此资产</summary>${start}<label>原因 <select name="reason">${Object.entries(reasons).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></label><label>补充说明 <textarea name="note" maxlength="500"></textarea></label>${button('action','report','提交举报')}</form></details>`:'';
-   return socialView(a.id,state,comments!,start,!!s.actor)+`<section id="community" class="wb-paper wb-editor" tabindex="-1">
+   return socialView(a.id,data.state,data.comments,start,!!s.actor)+`<section id="community" class="wb-paper wb-editor" tabindex="-1">
     <h2>复用与评分</h2>${panel}${report}${reported?'<p role="status">举报已提交。</p>':''}</section>`;
  }};
 }

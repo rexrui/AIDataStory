@@ -634,7 +634,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const from=(req.query as {from?:string}).from;
     const back=typeof from==='string'&&/^\/discover(?:\?[^\r\n]{0,1000})?$/.test(from)?from:'/discover';
     reply.header('content-security-policy',"default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
-    await recordView(db,req,id,actor?.id);
+    if(actor&&actor.id!==current.owner)await recordView(db,req,id,actor.id);
     const extra=await social.details(current,{actor,csrf},(req.query as {reported?:string}).reported==='1');
     return send(reply,page('资产详情',assetDetail(current.type,await hydrate(db,actor?.id??null,displayContent),fileUrl,current,back,undefined,undefined,await connections(db,id,actor?.id??null,'',req.query as {relationPage?:string},true))+extra,actor,csrf,'<script type="module" src="/asset-copy.mjs"></script>','detail'));
   });

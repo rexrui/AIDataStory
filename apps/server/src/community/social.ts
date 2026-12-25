@@ -1,3 +1,4 @@
+import {usageData,usageSql,type UsageRow} from './usage.js';
 import {randomUUID} from 'node:crypto';
 import type {Db} from '../db.js';
 import {field,uuid} from '../assets/model.js';
@@ -28,11 +29,6 @@ const commentCount=`(SELECT count(*)::int ${visibleComments})`;
 const starred=`EXISTS(SELECT 1 FROM asset_stars WHERE asset_id=$1 AND user_id=$2)`;
 const favorite=`EXISTS(SELECT 1 FROM favorites WHERE asset_id=$1 AND user_id=$2)`;
 export type Summary={stars:number;starred:boolean;favorite:boolean;comments:number};
-export async function summary(db:Db,id:string,user?:string){
- return (await db.query<Summary>(`SELECT ${starCount} stars,${starred} starred,${favorite} favorite,${commentCount} comments
-   FROM assets a WHERE a.id=$1 AND ${visibleAsset}`,[id,user??null])).rows[0];
-}
-
 type Item={id:string;nickname:string;mine:boolean;body:string;stamp:string;time:string};
 const fields=`c.id,u.nickname,c.user_id=$2 mine,c.body,
  to_char(c.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') stamp,
@@ -52,8 +48,26 @@ export async function commentPage(db:Db,id:string,user?:string,cursor:unknown=''
    AND EXISTS(SELECT 1 FROM assets a WHERE a.id=$1 AND ${visibleAsset})
    ${cursor?'AND (c.created_at,c.id)<($3::timestamptz,$4::uuid)':''}
    ORDER BY c.created_at DESC,c.id DESC LIMIT 21`,[id,user??null,...(cursor?[stamp,key]:[])]);
+ return renderComments(rows);
+}
+function renderComments(rows:Item[]){
  const last=rows[19];
  return {html:rows.slice(0,20).map(render).join(''),next:rows.length>20?last.stamp+'_'+last.id:''};
+}
+
+// One visibility check and one snapshot for counts, reader state, usage and
+// the first page. Later pages revalidate visibility with their own cursor.
+export async function detailSnapshot(db:Db,id:string,user?:string){
+ const {rows:[row]}=await db.query<Summary&{items:Item[]|null;metrics:UsageRow}>(`
+   SELECT ${starCount} stars,${starred} starred,${favorite} favorite,${commentCount} comments,
+     (SELECT json_agg(item ORDER BY item.stamp DESC,item.id DESC) FROM (
+       SELECT ${fields} ${visibleComments} ORDER BY c.created_at DESC,c.id DESC LIMIT 21
+     ) item) items,
+     (SELECT row_to_json(metrics) FROM (${usageSql}) metrics) metrics
+   FROM assets a WHERE a.id=$1 AND ${visibleAsset}`,[id,user??null]);
+ if(!row)return;
+ const {items,metrics,...state}=row;
+ return {state,comments:renderComments(items??[]),usage:usageData(metrics)};
 }
 
 export async function interact(tx:Db,id:string,user:string,f:Record<string,unknown>){
