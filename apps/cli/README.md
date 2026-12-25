@@ -181,7 +181,7 @@ node ./aidatastory.mjs search "合同审核" --mode semantic --limit 10 --json
 node ./aidatastory.mjs search "合同审核" --mode semantic --limit 10 --cursor "$NEXT_CURSOR" --json
 ```
 
-显式 `--mode semantic` 在服务端本地使用固定中英概念词表（bilingual-concepts-1）。例如“合同审核”也能找到 “contract review”。默认保留全文原词结果的顺序，随后按标题覆盖的概念数、修订时间和 ID 排序。仅查询当前可见标题与正文，不向外部模型发送数据。词表外的词仍须原文命中，无法理解任意改写或区分所有多义词。无原词命中时 matched_fields 为空数组，snippet 给出可见上下文。不传模式仍使用原搜索。
+显式 `--mode semantic` 在服务端本地使用固定中英概念词表（bilingual-concepts-2）。例如“合同审核”也能找到 “contract review”。默认保留全文原词结果的顺序，随后按标题覆盖的概念数、修订时间和 ID 排序。仅查询当前可见标题与正文，不向外部模型发送数据。词表外的词仍须原文命中，无法理解任意改写或区分所有多义词。无原词命中时 matched_fields 为空数组，snippet 给出可见上下文。不传模式仍使用原搜索。
 
 显式模式返回 requested_mode、effective_mode、fallback_reason 和 pagination_reset。语义不可用时实际模式为 fulltext，原因为 unavailable。若 pagination_reset 为 true，丢弃之前的页，当前结果为新的第一页。续页仍传 `--mode semantic` 和新游标，保持全文结果；需要重试语义时移除游标。切换用户、模式、条件或算法版本后请重新搜索。非 JSON 模式在标准错误流提示实际模式。
 

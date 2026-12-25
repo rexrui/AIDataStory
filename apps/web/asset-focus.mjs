@@ -1,5 +1,5 @@
 import {labels} from '/knowledge.mjs';
-import {escapeHTML as esc,inspectorHTML,relationshipRows} from '/discovery-views.mjs';
+import {escapeHTML as esc,inspectorHTML,relationshipRows,appendFocusPage} from '/discovery-views.mjs';
 
 // Focus has its own request, cursor and path. The panorama and list keep
 // their original records, scroll position, filters and camera.
@@ -114,7 +114,7 @@ export function mountFocus(inspector,{types,lookup,onUpdate,onRevoked,onHighligh
   params.delete('cursor');
   if(['fulltext','semantic'].includes(params.get('mode'))){
    params.delete('limit');
-   params.set('mode',document.getElementById('discovery')?.dataset.effectiveMode||params.get('mode'));
+   params.set('mode',current.fallback?'fulltext':document.getElementById('discovery')?.dataset.effectiveMode||params.get('mode'));
   }params.set('depth',current.two?'2':'1');
   body.textContent='正在查找关联…';
   current.groups=[];current.similar=[];current.cursor=null;
@@ -140,7 +140,11 @@ export function mountFocus(inspector,{types,lookup,onUpdate,onRevoked,onHighligh
     if(!response.ok)throw Error();
     data=await response.json();
     if(request.signal.aborted)return;
-    groups.push(...data.groups.map(star));
+    if(data.fallback_reason)current.fallback=true;
+    if(appendFocusPage(groups,data)){
+     current.offset=0;current.pageSize=undefined;scroll=0;
+     break;
+    }
     if(!data.next_cursor||!offset||groups.length>=offset+pageSize)break;
     if(!data.groups.length)throw Error();
     params.set('cursor',data.next_cursor);
@@ -150,11 +154,15 @@ export function mountFocus(inspector,{types,lookup,onUpdate,onRevoked,onHighligh
    current.pageSize??=groups.length||12;
    inspector.querySelector('header strong').textContent=current.two?'二度关联':
     Number.isInteger(data.total)?'直接关联 · '+data.total:'直接关联';
-   current.groups=groups;current.second=(data.second??[]).map(star);current.secondMore=data.second_more;
+   current.groups=groups.map(star);current.second=(data.second??[]).map(star);current.secondMore=data.second_more;
    current.similar=data.similar.map(star);
    current.cursor=data.next_cursor;
-   render();body.scrollTop=scroll||0;
-   if(offset&&!refresh){
+   render();
+   if(current.fallback){
+    body.insertAdjacentHTML('afterbegin','<p role="status">语义检索暂不可用，已用全文检索</p><button class="secondary" data-retry-focus>重试语义</button>');
+   }
+   body.scrollTop=scroll||0;
+   if(offset&&!refresh&&!data.pagination_reset){
     const next=groups.findIndex(g=>!previous.has(g.id));
     (body.querySelectorAll('[data-neighbor]')[next]??inspector).focus();
    }
@@ -171,6 +179,10 @@ export function mountFocus(inspector,{types,lookup,onUpdate,onRevoked,onHighligh
  inspector.addEventListener('click',e=>{
   const b=e.target.closest('button');
   if(!b||!current)return;
+  if(b.hasAttribute('data-retry-focus')){
+   current.fallback=false;current.groups=[];current.offset=0;current.pageSize=undefined;
+   void load();return;
+  }
   if(b.hasAttribute('data-load-focus'))void load();
   if(b.hasAttribute('data-back-center'))previousCenter();
   if(b.dataset.direction)point(b);

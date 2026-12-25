@@ -46,3 +46,11 @@ export function highlight(text,query){
 export function semanticMatch(item,query,effectiveMode){
  return effectiveMode==='semantic'&&!!query.trim()&&item.matched_fields?.length===0;
 }
+
+// A fallback page replaces the previous window, even when the same peer
+// also appeared in the semantic results.
+export function appendFocusPage(groups,page){
+ if(page.pagination_reset)groups.length=0;
+ groups.push(...page.groups);
+ return !!page.pagination_reset;
+}

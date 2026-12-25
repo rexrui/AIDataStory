@@ -20,3 +20,18 @@ test('initial discovery exposes the actual mode and keeps legacy search availabl
  assert.match(html,/重试语义/);
  assert.match(html,/试试全文检索/);
 });
+
+test('focus fallback replaces a multi-page window before adding further fulltext pages',async()=>{
+ const {appendFocusPage}=await import('../../web/discovery-views.mjs');
+ const groups=[];
+ for(const id of ['a','b'])assert.equal(appendFocusPage(groups,{groups:[{id}]}),false);
+ assert.equal(appendFocusPage(groups,{groups:[{id:'b'}],pagination_reset:true}),true);
+ appendFocusPage(groups,{groups:[{id:'c'}]});
+ assert.deepEqual(groups,[{id:'b'},{id:'c'}]);
+});
+test('offline concepts cover warehouse and accounting terms in both languages',async()=>{
+ const {concepts}=await import('../dist/discovery/concepts.js');
+ for(const [a,b] of [['库房','仓库'],['仓储','warehouse'],['bill','invoice'],['发票','bill'],['对账','reconciliation']]){
+  assert.deepEqual(concepts(a),concepts(b));
+ }
+});

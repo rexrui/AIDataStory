@@ -1,7 +1,7 @@
 // Fixed, local, bilingual sparse features. Each row names one concept.
 // Keep ambiguous short words out of the vocabulary; preserve all unknown
 // words as mandatory literal constraints. Bump the version on any change.
-export const modelVersion='bilingual-concepts-1';
+export const modelVersion='bilingual-concepts-2';
 const vocabulary=`
 营业结束|闭店|打烊|关店|store closing|closing time
 开店|开门营业|开业|store opening
@@ -19,7 +19,14 @@ const vocabulary=`
 故障|异常|问题|故障排查|trouble|troubleshooting|failure|issue
 修复|修理|维修|repair|fix
 维护|保养|maintenance
-库存|存货|存量|stock|inventory
+仓库|库房|仓储|仓房|仓储中心|warehouse|warehouses|warehousing|storeroom|stockroom|depot
+库存|存货|存量|stock|inventory|inventories
+入库|收货|验收货物|receiving|goods receipt|inbound
+出库|发货出库|出货|dispatch|outbound
+货架|库位|储位|shelf|rack|storage location
+拣货|分拣|拣选|picking|order picking|sorting
+补货|补库存|补仓|replenishment|restocking
+调拨|移库|库存转移|stock transfer|inventory transfer
 盘点|清点|stocktaking|stocktake
 商品|产品|货品|product|goods|merchandise
 订单|订购|order|orders
@@ -73,7 +80,15 @@ const vocabulary=`
 财务|财会|会计|finance|accounting
 费用|成本|开支|支出|expense|cost|expenses
 报销|费用报销|expense claim
-发票|票据|invoice|receipt
+发票|票据|账单|单据|帐单|invoice|invoices|bill|bills|billing|receipt|receipts
+收据|收款凭证|回执|receipt|payment receipt
+付款|支付|缴费|payment|payments
+对账|账目核对|核账|reconciliation|reconcile
+记账|入账|簿记|bookkeeping|posting
+应收款|应收账款|accounts receivable|receivables
+应付款|应付账款|accounts payable|payables
+税务|税收|税款|tax|taxation
+凭证|会计凭证|voucher|vouchers
 预算|经费|budget
 收入|营收|收益|revenue|income
 合同|协议|合约|contract|agreement
