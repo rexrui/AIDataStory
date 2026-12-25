@@ -15,4 +15,5 @@ export const periods=['','7','30','90'];
 export function recent(days:string,column:'a.updated_at'|'r.created_at'){
  return days&&periods.includes(days)?" AND "+column+" >= now() - interval '"+days+" days'":'';
 }
-export const tagSql=(param:'$5'|'$7')=>`EXISTS (SELECT 1 FROM regexp_split_to_table(coalesce(r.content->>'tags',''),'[,，、]') tag WHERE lower(btrim(tag))=${param})`;
+export const tagSql=(param:'$5'|'$7', labels="r.content->>'tags'")=>
+ `EXISTS (SELECT 1 FROM regexp_split_to_table(coalesce(${labels},''),'[,，、]') tag WHERE lower(btrim(tag))=${param})`;
