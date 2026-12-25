@@ -6,14 +6,14 @@ import {types,type AssetType} from './model.js';
 
 const typeNames:Record<string,AssetType>={skill:'skill',技能:'skill',prompt:'prompt',提示词:'prompt',tool:'tool',工具:'tool',agent:'agent',智能体:'agent',aiapp:'ai_app',ai应用:'ai_app'};
 const kind=/\b(?:skills?|prompts?|tools?|agents?|ai[ _]?apps?)\b|技能|提示词|工具|智能体|AI应用/i;
-const own=/我的|我(?:自己)?(?:之前|以前|上次|最近|写|存|建|做|保存|收藏|有)|草稿|私有|本人|\b(?:my|mine|private|drafts?)\b/i;
+const own=/我名下|我那|我这|我的|我(?:自己)?(?:之前|以前|上次|最近|写|存|建|做|保存|收藏|有)|草稿|私有|本人|\b(?:my|mine|private|drafts?)\b/i;
 const shared=/公开|公共|大家|别人|全站|\bpublic\b/i;
-const noun=/资产|资料库|知识库|库里|站内|记录|草稿|公开库|\b(?:assets?|library|catalog|drafts?)\b/i;
-const query=/^有(?:做|能|可以|用来|关|没有)|找|搜|检索|查一?下|查找|查询|翻出|调出|列出|列一下|筛选|有没有|有哪些|哪几|有没|看看|看下|看一看|想看|给我看|我存过|我写过|我做过|我之前|翻翻|调一下|能看到|在哪里|在哪儿|在哪|还有没有|有无|\b(?:find|search|show|list|look up|do (?:i|we) have|are there|any)\b/i;
-const comparison=/对比|比较|比一比|比一下|区别|差异|不同|一样吗|哪个更|哪条更|\b(?:compare|difference|differ|versus|vs)\b/i;
-const reference=/第[一二两三四五六七八九十\d]|[①-⑩]|前两|这两|两条|两份|这俩|它们?|那两|上述|上面|这些|那个|这个|这条|那条|刚才|刚刚|其中|上一个|后一条|前一条|结果|来源|原文|摘要|正文|附件|\b(?:those|these|them|it|first|second|third|last|results?|previous|above|the two)\b/i;
+const noun=/资产|资料库|知识库|库里|站内|站里|站上|平台里|平台上|库中|库内|资料夹|工作版|记录|草稿|公开库|\b(?:assets?|library|catalog|drafts?)\b/i;
+const query=/^有(?:做|能|可以|用来|关|没有)|找|搜|检索|查一?下|查找|查询|翻出|调出|列出|列一下|筛选|有没有|有哪些|哪几|有没|看看|看下|看一看|想看|给我看|我存过|我写过|我做过|我之前|翻翻|调一下|能看到|在哪里|在哪儿|在哪|还有没有|有无|有啥|还有啥|还在吗|还留着|能找到|翻一下|调出来|列给我|帮我看|\b(?:find|search|show|list|look up|do (?:i|we) have|are there|any)\b/i;
+const comparison=/对比|比较|比一比|比一下|区别|差异|差在|差别|有何不同|有何异同|不同|一样吗|哪个更|哪条更|\b(?:compare|difference|differ|versus|vs)\b/i;
+const reference=/末尾|最前|最后|首条|头一|前面|这份|那份|该项|该条|上一项|下一项|第[一二两三四五六七八九十\d]|[①-⑩]|前两|这两|两条|两份|这俩|它们?|那两|上述|上面|这些|那个|这个|这条|那条|刚才|刚刚|其中|上一个|后一条|前一条|结果|来源|原文|摘要|正文|附件|\b(?:those|these|them|it|first|second|third|last|results?|previous|above|the two)\b/i;
 const saveCopy=/整理(?:为|成)(?:我的|本人)?(?:新)?草稿|复制到我的|保存到我的|另存|另建副本|存一份|存个副本|另存一份|做个副本|保存一份|复制一份|存(?:为|成)(?:我的)?(?:新)?草稿|\bsave (?:a copy|.+ as (?:a )?draft)\b/i;
-const writing=/创建|新建|保存|写入|整理[成为]|存[成入为到]|记[为成]|收进|改[成为下]|修改|更新|换成|改一下|\b(?:create|save|update|change|edit)\b/i;
+const writing=/存下来|新增|收录|做成|换一下|换个|改一改|调整|编辑|设为|创建|新建|保存|写入|整理[成为]|存[成入为到]|记[为成]|收进|改[成为下]|修改|更新|换成|改一下|\b(?:create|save|update|change|edit)\b/i;
 export const uncertain=/怎么|如何|能否|是否|假设|假如|如果|要是|比如|例如|举例|示例|引用|解释|不要|不想|不需要|不用|不必|无需|别|勿|取消|并非|不打算|不改|并不|暂时不|不希望|不准|不许|莫要|先别|不要再|要不要|能不能|可不可以|能否|你说|他说|她说|有人说|假使|要是|万一|假定|先不|暂不|^不|[?？]|[吗呢么][。！! ]*$|\b(?:if|not|never|don't|do not|how|example|suppose|would|could|should|can i)\b/i;
 const ordinal=['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth'];
 function numbers(text:string){
@@ -24,6 +24,15 @@ function numbers(text:string){
 }
 export const cleanRequest=(s:string)=>s.trim().replace(/^(?:请问|麻烦你|麻烦|能不能|可以|能|请|帮我|帮忙|我想要|我想|请你|劳驾|再帮我|please\b|could you\b|can you\b|help me\b|i want to\b|i'd like to\b|\s)+/i,'').trim();
 
+const page=/翻(?:到|一|下|后|页)|往后翻|下一批|下一页|下五条|后五条|再来(?:几|五|一批)|接着看|再往后|继续看|展开更多|查看更多|加载更多|显示更多|^(?:展开|更多|继续显示|再看五条|more|next(?: page)?)[。.！! ]*$|\b(?:next page|show more|more results)\b/i;
+const localObject=/我(?:名下|那|这|的(?:那|这)|保存的|之前的)|这(?:条|项|份|篇|款)|那(?:条|项|份|篇|款)|(?:上|下|前|后)(?:一|个)?(?:条|项|份|篇)|(?:第|前|后)[一二两三四五六七八九十0-9]+(?:条|项|份|篇)|《|原文|附件|摘记|检索结果|查询结果|工作版|已发布|\b(?:my (?:saved|private|published)|previous item|last item)\b/i;
+const operation=/改|换|存|删|发给|送给|交给|外发|转发|导出|上传|分享|发布|下架|撤回|公开|复制|移动|整理|重命名|润色|翻译|总结|模型|AI|\b(?:send|share|save|edit|rename|delete|publish|export|summarize)\b/i;
+// Enforce locality independently of whether a precise command was understood.
+export function privateRequest(s:string){
+ return noun.test(s)||localObject.test(s)||page.test(s)||isSearch(s)||saveCopy.test(s)||
+  own.test(s)&&(operation.test(s)||kind.test(s)||query.test(s))||
+  /(?:名字|标题|名称|摘要|正文|用途).{0,4}(?:改|换|调整|更新|修改)|(?:把|将).*(?:交给|发给|传给|外发|上传).*(?:模型|AI)|^(?:上一页|下一页|打开第|选第|用第|翻页|另存|保存|改名|重命名|取消|撤销)/i.test(s);
+}
 type Result=Trail&{reply:string;loginRequired?:boolean};
 const login={loginRequired:true,reply:'请先登录，再继续对话或管理本人资产。'};
 export async function localIntent(db:Db,owner:string,text:string,prior?:Search,guest=false):Promise<Result|undefined>{
@@ -33,16 +42,26 @@ export async function localIntent(db:Db,owner:string,text:string,prior?:Search,g
  const editing=writing.test(s)&&!isSearch(s)&&!/^站内/.test(s)&&!/^(?:find|search|show|list|look up)\b/i.test(s);
  if(!editing&&/^(?:聊聊|换个话题|不说这个|换个问题|let's talk|new topic)/i.test(s)&&!noun.test(s)&&!reference.test(s))return;
  const compare=comparison.test(s);
+ if(page.test(s)&&!editing){
+  if(!prior)return {reply:'请先说要查找的资产或关键词。'};
+  return lookup(db,owner,'展开更多',prior);
+ }
+ if(/^(?:上一页|往前翻|previous page)/i.test(s))return {search:prior&&{...prior,focus:undefined},reply:'已展示的结果可按原编号查看。'};
+ if(/(?:交给|发给|转发给|传给|送到|送给|上传到|调用|外发|让).*(?:外部|模型|方舟|AI)|(?:模型|方舟|外部).*(?:总结|改写|分析|润色)/i.test(s)&&(prior||privateRequest(s)))
+  return {search:prior,reply:'站内资产和查询结果不会交给外部模型。'};
+ if(/(?:不要|先别|别再|先不|不必|不想|不用|取消|放弃|不要再|勿|不准|禁止|do not|don't|never).*(?:保存|另存|改|删|发布|写入|save|edit|delete|publish)/i.test(s)&&!isSearch(s))return {reply:'未执行操作。'};
  const copy=saveCopy.test(s);
  const refs=numbers(s);
  const pointing=reference.test(s)||/^\d+[条个号]?$/.test(s);
- if(prior&&!editing&&/^(?:更多|展开更多|下一页|继续显示|加载更多|显示更多|再看五条|more|next(?: page)?)[。.！! ]*$/i.test(s))
-  return lookup(db,owner,'展开更多',prior);
+ if(!prior&&(copy&&!/^从我的/.test(s)||compare&&pointing&&!editing||/^(?:打开|选中|查看|展开)?第[一二三四五六七八九十0-9]+(?:条|项|份|个|篇)?[呢。？? ]*$/.test(s)))return {reply:'请先查找资产，再指定已显示的编号。'};
  if(prior&&(compare||copy||pointing)&&(!editing||copy)&&!/^从我的/.test(s)&&
     !(query.test(s)&&!pointing&&!compare)){
   if(copy&&indirect)return {search:prior,reply:'没有另存。请明确指定要另存的一项。'};
   let selected=refs;
-  if(compare&&/前两|first two/i.test(s))selected=[1,2];
+  if(compare&&/前(?:面)?[两二2]|头两|first (?:two|2)/i.test(s))selected=[1,2];
+  else if(!compare&&/最后|末尾|末条|末项|\blast\b/i.test(s))selected=[prior.shown];
+  else if(!compare&&/最前|首条|第一|头一/.test(s)&&refs.length<=1)selected=[1];
+  else if(!compare&&/(?:上|下|前|后)一(?:个|条|项|份|篇)/.test(s))selected=[prior.focus?.length===1?prior.focus[0]+(/[上前]一/.test(s)?-1:1):0];
   else if(!refs.length&&compare){
    if(prior.focus?.length===2)selected=prior.focus;
    else if(prior.shown===2)selected=[1,2];
@@ -58,6 +77,8 @@ export async function localIntent(db:Db,owner:string,text:string,prior?:Search,g
  const scoped=/^有.+(?:吗|么|没|[？?])/.test(s)&&kind.test(s)||noun.test(s)||own.test(s)&&kind.test(s)||/^(?:我的|公开的?|《.+》|(?:my|public)\s)/i.test(s)||
    kind.test(s)&&!uncertain.test(s)&&!/(?:写|设计|生成|创建|新建|保存|整理|帮忙|做|给|提供|解释|介绍|\b(?:write|create|draft|make|generate|explain)\b)/i.test(s)&&!/^([a-z_ ]+|技能|提示词|工具|智能体)$/i.test(s);
  if(editing||/^取消/.test(s))return;
+ if(prior&&!explicit&&/^(?:再|继续|接着)?(?:总结|润色|改写|换个说法|展开说|说详细|介绍一下|讲讲|说说|详细点|缩短|精简|summarize|rewrite)(?:一下|点|些|吧|呢|吗|它们?)?[。？?！! ]*$/i.test(s))return {search:prior,reply:'请指定要查看的编号。站内内容不会发给模型。'};
+ if(!explicit&&!scoped&&privateRequest(s))return {search:prior,reply:'请说明要查找的资产或具体操作。'};
  if(!explicit&&!scoped&&!kind.test(s)&&/^(?:[\p{Script=Han}]{2,16}|[a-z]+(?: [a-z]+){0,3})$/iu.test(s)&&!/(?:你好|谢谢|早安|晚安|请|如何|为何|为什么|什么|怎么|帮|写|确认|保存|取消|修改|发布|创建|新建|生成|改|更多|继续|介绍|说说|聊|\b(?:hello|hi|thanks|explain|tell|what|how|why|yes|no|save|create)\b)/i.test(s)){
   // A short bare title may be an asset. Return only authorized matches.
   const result=await discover(db,filters({q:s,mode:'semantic',limit:'10'}),guest?{}:{owner,managementStatus:''});
@@ -69,9 +90,10 @@ export async function localIntent(db:Db,owner:string,text:string,prior?:Search,g
  if(!explicit&&!scoped&&!(/^(?:跟|与|关于|有关|相关|有没有|有无)/.test(s)&&kind.test(s)))return;
  const pub=guest||shared.test(s)&&!own.test(s)||!own.test(s)&&!shared.test(s)&&!!prior?.public;
  const match=s.match(kind)?.[0];
- const term=s.replace(/^(?:有(?:没有)?(?:做|能做|用于|可以做|能|可以|用来|关于)?|有哪些|我之前(?:写|存|建|做)(?:过)?的)/,'').replace(kind,' ').replace(/\b(?:find|search|show|list|look up|do i have|do we have|are there|me|my|our|public|private|assets?|library|for|about|related to|in|the|any|drafts?)\b/gi,' ')
+ const term=s.replace(/(?:我名下的?|我那(?:套|条|份|个|篇)|我这(?:套|条|份|个|篇)|站里|站上|站点|平台上|平台里|库中|库内|还留着|还在吗|有啥|有没有讲|有没有做|有没有关于|能找到|翻一下|调出来|列给我|有没有能|可用的|能用的|有没有适合|讲的是|叫做|名为|叫作|叫|名下的?)/g,' ').replace(/^(?:有(?:没有)?(?:做|能做|用于|可以做|能|可以|用来|关于)?|有哪些|我之前(?:写|存|建|做)(?:过)?的)/,'').replace(kind,' ').replace(/\b(?:find|search|show|list|look up|do i have|do we have|are there|me|my|our|public|private|assets?|library|for|about|related to|in|the|any|drafts?)\b/gi,' ')
   .replace(/(?:切换到|切到|换成|只看|想看|给我看|我存过|我写过|我做过|我之前|翻翻|调一下|能看到|在哪里|在哪儿|在哪|还有没有|有无|看一看|看看|看下|看|找一找|找找|检索|翻翻|查询|查找|搜索|搜搜|查一下|找一下|搜一下|搜|找|(?<!检|巡|核|复|调)查|列出|列一下|翻出|调出|筛选|在我的|我的资产|我(?:以前|之前|上次|最近)?(?:写|存|建|做|保存|创建)(?:过|了)?的?|我的|我有|公开库|公开资产|公开的?|公共库|站内|资产库|资料库|知识库|库里|里边|里面|还有没有|有没有|有无|有没|有哪些|哪几条|在哪里|在哪儿|在哪|关于|有关|相关|标题包含|标题含|包含|关键词|一下|草稿|资产|记录|[《》“”「」"：:，,？?。！!])/g,' ')
   .trim().replace(/^(?:在|从|里|中|我|和|与|跟|有|的|做|能做|那份|那些|所有|都|哪条|一条|一个|之前|之前的|给我|一份|一些|所有|全部|\s)+|(?:的|吗|呢|吧|有|都|相关的|\s)+$/g,'').replace(/\s+/g,' ');
+ if(!term&&!match&&!shared.test(s)&&!own.test(s)&&!noun.test(s))return {search:prior,reply:'想查找什么？请告诉我标题、类型或关键词。'};
  const q=term||prior?.q||'';
  if(tooLong(q))return {reply:'请缩短查询条件，最多 200 字、12 个关键词。'};
  const type=match?typeNames[match.toLowerCase().replace(/[ _]|s$/g,'')]:term?undefined:prior?.type;

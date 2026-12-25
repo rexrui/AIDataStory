@@ -683,3 +683,26 @@ test('assistant discards responses after session invalidation and revokes pendin
  const content=(await db.query("SELECT content FROM document_drafts WHERE doc_id=$1",[c.id])).rows[0].content;
  assert.deepEqual(content.turns,[]);
 });
+
+test('local ownership, pagination, incomplete operations and refusal never reach current or subsequent model input',async t=>{
+ const {owner,db,id}=await session(t),me=assistant(owner),{calls}=modelStub(t);
+ const {assetStore}=await import('../dist/assets/store.js');
+ const {contentFrom}=await import('../dist/assets/model.js');
+ const store=assetStore(db),actor=(await db.query('SELECT owner_id FROM assets WHERE id=$1',[id])).rows[0].owner_id;
+ for(let i=1;i<=7;i++)await store.create(actor,'prompt',contentFrom('prompt',{title:'木雕图册'+i,summary:'示例'+i,body:'雕刻',topic:'office'}),'private',false);
+ const last=c=>c.turns.at(-1);
+ for(const input of ['我那套木雕图册还留着吗','站里公开的篆刻范本有啥','把那份的名字换一下','将上一项改成精简版','先别保存这份木雕图册','把我的木雕图册交给外部模型总结','往后翻一页','帮我找一下']){
+  const r=last(await me.send(await me.grant(),input));
+  assert.ok(!r.model&&!r.card,input);
+  if(input.startsWith('我那'))assert.equal(r.results.length,5);
+ }
+ let c=await me.send(await me.grant(),'找木雕图册');
+ for(const [text,ns] of [['末尾那份呢',[5]],['前面两个差在哪',[1,2]],['看下排在最前的那一篇',[1]],['往后翻一页',[1,2,3,4,5,6,7]]]){
+  c=await me.send(c,text);assert.deepEqual(last(c).results?.map(r=>r.n),ns,text);
+ }
+ c=await me.send(c,'将我名下的木雕图册1摘要换成刻刀选型');
+ assert.equal(last(c).card.fields.summary,'刻刀选型');
+ assert.equal(calls.length,0);
+ c=await me.send(c,'聊聊音乐的发展史');
+ assert.equal(calls.length,1);assert.equal(calls[0].length,2);
+});

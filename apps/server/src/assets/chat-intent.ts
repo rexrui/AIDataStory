@@ -1,4 +1,4 @@
-import {localIntent,cleanRequest,uncertain} from './chat-local.js';
+import {localIntent,privateRequest,cleanRequest,uncertain} from './chat-local.js';
 import type {Db} from '../db.js';
 import type {Asset} from './store.js';
 import {lookup,isSearch,type Search,type Trail} from './chat-search.js';
@@ -38,7 +38,7 @@ export async function decide(db:Db,owner:string,input:string,prior?:Prior,answer
  const english=text.match(/^(?:change|update|set|replace)\s+(?:the )?(title|summary|body)\s+(?:of|for|on)\s+(?:my )?(.+?)\s+(?:to|with)\s+(.+)$/i);
  const label=english?.[1].toLowerCase();
  const normalized=english?'把'+english[2]+(label==='title'?'标题':label==='summary'?'摘要':'正文')+'改为'+english[3]:text;
- const command=normalized.replace(/^(?:再|就|只|直接|麻烦|请)*(?:帮忙)?(?:把|将)?(?:这张卡片|这个预览|预览中|预览里)?的?(?=标题|摘要|正文|名称)/,'')
+ const command=normalized.replace(/名字|题目/,'标题').replace(/^(?:再|就|只|直接|麻烦|请)*(?:帮忙)?(?:把|将)?(?:这张卡片|这个预览|预览中|预览里)?的?(?=标题|摘要|正文|名称)/,'')
   .replace(/(?:改一下为|改一下成|改成了|改到|换为|调整成|修改成|更新成|设成|写成|变成|替换为|替换成)/,'改为')
   .replace(/[。！!]$/,'').replace(/((?:改成|改为|换成|调整为|修改为|更新为|设为)\s*)[“「"]([^“”「」"]+)[”」"]$/,'$1$2');
  const standalone=/^(?:另(?:外|起)|换个话题|不依赖|不参考|重新开始|独立|全新|新建|创建|create|new)/i.test(text);
@@ -60,13 +60,13 @@ export async function decide(db:Db,owner:string,input:string,prior?:Prior,answer
  if(indirect&&!/^取消(?:来源|选择|引用)$/.test(text)){
    if(site&&refers)return {search:prior?.search,reply:'请说明要查看的编号或具体改动，站内资料不会发给模型。'};
    if(prior?.search&&/^(?:它|这条|这个|那个|第|用第|比较|对比)/.test(text))return lookup(db,owner,'它',prior.search);
-   if(/另存|我的资产|《|附件|查询结果|^从我的|我的.+(?:改|保存)|\bmy (?:asset|document|draft)\b/i.test(text))return {reply:'站内资料不会自动发给模型。如需操作，请明确说明目标和变更。'};
+   if(privateRequest(text)||/另存|我的资产|《|附件|查询结果|^从我的|我的.+(?:改|保存)|\bmy (?:asset|document|draft)\b/i.test(text))return {reply:'站内资料不会自动发给模型。如需操作，请明确说明目标和变更。'};
    return;
  }
  const change=command.match(/^(?:把|将|修改)?(.*?)(?:的)?(标题|名称|摘要|用途|正文)\s*(?:改为|改成|换成|修改为|调整为|更新为|设为)\s*(.+)$/s);
  if(change){
    const [,raw,label,value]=change,key=keys[label as keyof typeof keys];
-   const name=raw.trim().replace(/^(?:把|将)?(?:我的资产|我的|本人|资产|草稿|预览|当前选中)?/,'').replace(/^[《“「"](.+)[》”」"]$/,'$1').trim()
+   const name=raw.trim().replace(/^(?:把|将)?(?:我的资产|我名下的?|我自己的?|我的|本人(?:名下)?的?|资产|草稿|预览|当前选中)?/,'').replace(/^[《“「"](.+)[》”」"]$/,'$1').trim()
     .replace(/^(?:the )?(first|second|third)(?: one| item| result)?$/i,(_,v)=>'第'+(['first','second','third'].indexOf(v.toLowerCase())+1)+'条');
    const next=key==='title'?bilingualTitle(value)||value.trim():value.trim();
    if(!next||/^(?:什么|啥|合适|更合适|好一点|一些|待定|空|一下|.*(?:怎么样|好不好))$/.test(next)||/^(?:一下|更好|.+一点|[.。…]+)$/.test(next)||/(?:标题|名称|摘要|正文)(?:改为|改成)/.test(next))return clarify;
@@ -128,7 +128,7 @@ export async function decide(db:Db,owner:string,input:string,prior?:Prior,answer
    if(result)return result;
  }
  if(/(?:这|那)(?:条|两条|份|项)资产|第[一二三四五六七八九十\d]+(?:条|项|份)|公开库|草稿|资产库|站内|^compare (?:the )?(?:first|these)|^update my/i.test(text))return clarify;
- if(/《|我的资产|查询结果|附件|另存|^从我的|^(?:打开第|用第|比较第|展开更多|取消来源)|^(?:创建|新建|保存为|记为)|(?:把|将).*(?:新建|保存为)|^(?:把|将)?我的.*改/.test(text)||prior?.source&&/^(它|这个|这条|该)/.test(text))return clarify;
+ if(privateRequest(text)||/《|我的资产|查询结果|附件|另存|^从我的|^(?:打开第|用第|比较第|展开更多|取消来源)|^(?:创建|新建|保存为|记为)|(?:把|将).*(?:新建|保存为)|^(?:把|将)?我的.*改/.test(text)||prior?.source&&/^(它|这个|这条|该)/.test(text))return clarify;
 }
 
 async function findMine(db:Db,owner:string,name:string):Promise<Search>{
