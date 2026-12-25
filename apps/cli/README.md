@@ -12,7 +12,7 @@
 export AIDATASTORY_URL=https://iceblueai.com
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
 shasum -a 256 aidatastory.mjs
-# SHA-256: b716b407476cee280093caeffe5fa2282432e9a46c9b98366c3d5284ff68245b
+# SHA-256: 7404fe7c1c731f86145762b4e4c4eee81af5724c54847ef3cf3af10525956e7b
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 ```
@@ -53,7 +53,9 @@ node ./aidatastory.mjs asset list --status draft --limit 20 --json
 
 ## 管理本人资产
 
-`topic list` 返回 `items: [{id,name}]`，请使用实际的主题 ID，不要猜中文名或根据名称创建主题。`tag list` 返回可见资产中使用的启用标签 `items: [{name}]`，不包括他人的私有标签目录。
+`topic list` 返回 `items: [{id,name}]`，请使用实际的主题 ID，不要猜中文名或根据名称创建主题。`tag list` 返回当前编辑账号可用的标签 `items: [{id,name,scope}]`：`scope:"mine"` 是本人标签（含显式创建但尚未绑定资产的词和仅草稿/私有稿使用的词），`scope:"public"` 是其他作者当前有可见公开引用的启用公共词；他人未公开的个人词、无主隔离旧词和已停用词不在候选中。同名标签按所有者和 `id` 区分，不会按名称合并。
+
+写入资产时 `tags` 仍可是名称字符串数组（`["写作"]`）；当名称同时匹配本人词与多个公共同名词时，服务端返回 HTTP 422、`error.code:"TAG_AMBIGUOUS"` 并附 `candidates:[{id,name,scope}]`，此时请改为 ID 对象数组，例如 `"tags":[{"id":"8f14…-…"}]`。传入已失效、已停用或不可见的 ID 会以 `TAG_INVALID` / `TAG_DISABLED` 拒绝整个写入（CLI 退出码 2），不会按名称回退新建标签，也不会产生部分关联；修正后可安全重试，重试不会重复绑定。公开详情、`search/show/export` 与 `--tag` 筛选计数跟随管理员按 ID 修改的公共展示名，作者工作稿和历史修订保留各自原文。
 
 ```sh
 node ./aidatastory.mjs asset list --topic office --query "提纲" --tag 写作 --days 30 --sort title --type prompt --status private --limit 10 --json
@@ -121,7 +123,7 @@ node ./aidatastory.mjs asset publish "$ID" --version "$VERSION" --confirm --conf
 
 ### 输入字段
 
-`type` 仅创建时必传，不可改。草稿可先保存不完整内容；名称格式为 `中文名 | 英文名`，例如 `会议提纲 | Meeting Outline`。接受全角竖线和中英文倒序，服务端在查重前统一格式；缺一侧可保存草稿，转私有或发布前须补齐，否则返回校验错误。私有或公开时共同必填 `title`（120）、`summary`（800）、`topic`（ID）。可选 `source`、`tags`（字符串数组，每项最多 40 字符，不含逗号、顿号，合计含分隔符不超过 240）、`body`（纯文本，最多 40000）。除标签外，编辑字段用字符串；不要传 null、内部 ID、HTML、存储路径或权限字段。
+`type` 仅创建时必传，不可改。草稿可先保存不完整内容；名称格式为 `中文名 | 英文名`，例如 `会议提纲 | Meeting Outline`。接受全角竖线和中英文倒序，服务端在查重前统一格式；缺一侧可保存草稿，转私有或发布前须补齐，否则返回校验错误。私有或公开时共同必填 `title`（120）、`summary`（800）、`topic`（ID）。可选 `source`、`tags`（名称字符串或 `{"id":"标签ID"}` 对象的数组；每个名称最多 40 字符，不含逗号、顿号，合计含分隔符不超过 240）、`body`（纯文本，最多 40000）。除标签 ID 对象外，编辑字段用字符串；不要传 null、HTML、存储路径或权限字段。标签 ID 来自 `tag list`，同名歧义、失效或停用 ID 会被拒写。
 
 | type | 私有或公开时的额外要求 | 可选补充 |
 | --- | --- | --- |

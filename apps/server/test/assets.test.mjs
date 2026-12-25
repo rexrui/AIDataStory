@@ -43,17 +43,29 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   const csrf=token((await get(create,owner)).body);
   assert.equal((await get('/admin/tags',owner)).statusCode,403);
   assert.equal((await get('/studio/tags')).statusCode,403);
-  assert.equal((await post('/studio/tags',{csrf,name:'PPT'},owner)).json().name,'PPT');
+  const madeTag=await post('/studio/tags',{csrf,name:'PPT'},owner);
+  assert.equal(madeTag.json().name,'PPT');
+  assert.equal(madeTag.json().scope,'mine');
   assert.equal((await post('/studio/tags',{csrf,name:'ppt'},owner)).json().name,'PPT');
   const tagged=await post(create,{csrf,type:'prompt',title:'标签迁移样例 | Tag Migration',summary:'标签测试',topic:'office',body:'测试',action:'publish',tags:'PPT'},owner);
   assert.equal(tagged.statusCode,303);
+  const taggedPath=tagged.headers.location.split('?')[0];
+  const taggedId=taggedPath.split('/').pop();
+  assert.match((await get('/assets/'+taggedId)).body,/PPT/);
+  const pptTag=(await db.query(`SELECT t.id FROM tags t JOIN users u ON u.id=t.owner_id WHERE u.email='owner@example.test' AND t.canonical='ppt'`)).rows[0];
+  assert.ok(pptTag);
   const adminTags=await get('/admin/tags',admin);assert.equal(adminTags.statusCode,200);
   const adm=token(adminTags.body);
-  for(const [op,old,name] of [['rename','PPT','Slides'],['create','','演示'],['merge','Slides','演示'],['off','演示','']]){
-    assert.equal((await post('/admin/tags',{csrf:adm,op,old,name},admin)).statusCode,303);
-  }
-  assert.ok(!(await get('/studio/tags',owner)).json().includes('演示'));
-  assert.match((await get(tagged.headers.location.split('?')[0],owner)).body,/演示/);
+  // IB-04 AC05: rename by id updates public display only; no revision is rewritten.
+  assert.equal((await post('/admin/tags',{csrf:adm,op:'rename',id:pptTag.id,name:'Slides'},admin)).statusCode,303);
+  assert.match((await get('/assets/'+taggedId)).body,/Slides/);
+  assert.match((await get(taggedPath,owner)).body,/value="PPT"/);
+  assert.doesNotMatch((await get(taggedPath,owner)).body,/Slides/);
+  // Disable keeps the existing public association visible but removes the word from candidates.
+  assert.equal((await post('/admin/tags',{csrf:adm,op:'off',id:pptTag.id},admin)).statusCode,303);
+  const candidateItems=(await get('/studio/tags',owner)).json().items;
+  assert.ok(!candidateItems.some(t=>t.id===pptTag.id));
+  assert.match((await get('/assets/'+taggedId)).body,/Slides/);
   const orig=globalThis.fetch,key=process.env.ARK_API_KEY;
   try{process.env.ARK_API_KEY='local-test';globalThis.fetch=async()=>Response.json({output:[{content:[{type:'output_text',text:JSON.stringify({title:'测试标题',topic:'office',source:'https://not-in-input.test',visibility:'public',license:'x'})}]}]});
     const suggestions=await post('/studio/suggest',{csrf,type:'skill',text:'测试标题'},owner);assert.deepEqual(suggestions.json(),{suggestions:{title:'测试标题',topic:'office'}});

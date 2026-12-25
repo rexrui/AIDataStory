@@ -221,7 +221,15 @@ test('topics and visible tags; filters and cursors bind to the owner and status'
  error(await get(path),404,'ASSET_NOT_FOUND');
  error(await post(path+'/update',{version:1,changes:{title:'test'}}),404,'ASSET_NOT_FOUND');
  error(await post(path+'/delete',{version:1,confirm:true}),404,'ASSET_NOT_FOUND');
- assert.deepEqual((await get('/tags')).json().items.map(t=>t.name).sort(),['公开标签','私有标签','写作'].sort());
+ // Owner sees all of their own words (draft/private/hidden-only included) plus active public words.
+ const ownerTags=(await get('/tags')).json().items;
+ assert.deepEqual(ownerTags.map(t=>t.name).sort(),['公开标签','写作','私有标签','隐藏标签'].sort());
+ for(const item of ownerTags){
+  assert.ok(typeof item.id==='string'&&item.id.length===36);
+  assert.ok(['mine','public'].includes(item.scope));
+ }
+ assert.deepEqual(Object.fromEntries(ownerTags.map(t=>[t.name,t.scope])),
+  {'公开标签':'public','写作':'mine','私有标签':'mine','隐藏标签':'mine'});
  const list='/assets?type=prompt&status=draft&q=写作&limit=1';
  const first=(await get(list)).json();
  assert.equal(first.items.length,1);
@@ -303,7 +311,11 @@ test('a web working copy never leaks through another owner’s tags or hides a l
  assert.equal((await post(path+'/publish',{version:1,confirm:true})).statusCode,200);
  const saved=await owner.web('/workspace/'+id,{...prompt,version:2,action:'save-draft',title:'未公开的修改',tags:'工作稿专用'});
  assert.equal(saved.statusCode,303);
- assert.deepEqual((await other.get('/tags')).json().items,[{name:'写作'}]);
+ const liveTags=(await other.get('/tags')).json().items;
+ assert.equal(liveTags.length,1);
+ assert.equal(liveTags[0].name,'写作');
+ assert.equal(liveTags[0].scope,'public');
+ assert.match(liveTags[0].id,/^[0-9a-f-]{36}$/);
  const draft=(await get(path)).json();
  assert.equal(draft.status,'public');
  assert.equal(draft.title,'未公开的修改');
