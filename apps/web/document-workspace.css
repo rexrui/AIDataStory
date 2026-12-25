@@ -357,3 +357,43 @@ html[data-editor-loading] #main .document-edit-field>:is([data-rich-source],.ric
 #main [data-editor-preview] p:empty::before{content:"\200b"}
 #main .doc-lead #field-summary{field-sizing:content;min-height:1.7em}
 @media(max-width:650px){#main [data-editor-preview] .rich-toolbar{min-height:48px}}
+
+/* Public asset actions and discussion */
+#document-top{container-type:inline-size}
+.asset-title-row{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.asset-title-row h1{min-width:0}
+.asset-action-group{flex:none;max-width:100%}
+.asset-actions{display:flex;flex-wrap:wrap;gap:8px}
+#main .asset-actions :is(button,a){display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:0 10px;box-sizing:border-box;border:1px solid var(--doc-line);border-radius:8px;background:var(--doc-paper);color:var(--doc-ink);font-family:inherit;font-size:14px;line-height:1.3;font-weight:500;font-variant-numeric:tabular-nums;text-decoration:none;cursor:pointer;white-space:nowrap}
+#main .asset-actions :is(button,a):hover,#main .asset-actions [aria-pressed=true]{background:var(--doc-soft);color:var(--doc-accent)}
+.asset-actions [aria-pressed=true] svg{fill:currentColor}
+.asset-actions [data-toggle=star][aria-pressed=true] svg{color:#ac6900;fill:#f9bd36}
+.asset-actions b{font-weight:600}
+.asset-action-group small:not(:empty):not([hidden]){display:block;color:var(--doc-muted);margin-top:6px}
+#main #discussion{margin:24px 0 0 206px;border:1px solid var(--doc-line);border-radius:12px;padding:26px 36px;scroll-margin-top:100px;overflow-wrap:anywhere}
+#discussion :is(h2,article),#community{scroll-margin-top:100px}
+#discussion h2{font:inherit;font-size:17px;font-weight:650;margin:0 0 16px}
+#discussion [hidden],.asset-action-group [hidden]{display:none!important}
+#discussion form{display:grid;gap:10px;justify-items:end}
+#discussion textarea{width:100%;box-sizing:border-box;resize:vertical;min-height:82px;padding:12px;border-radius:8px;font:inherit;font-size:15px;line-height:1.5}
+#discussion :is([role=status],time,[data-empty]){color:var(--doc-muted);font-size:13px}
+#discussion [role=status]:not(:empty){margin:10px 0}
+#discussion article{border-top:1px solid var(--doc-line);padding:16px 0}
+#discussion [data-comments]:not(:empty){margin-top:16px}
+#discussion article header{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#discussion article p{white-space:pre-wrap;line-height:1.7;margin:6px 0;font-size:15px;color:var(--doc-ink)}
+#discussion article button{border:none;background:none;color:var(--doc-accent);padding:6px;cursor:pointer;font-size:14px}
+#discussion [data-delete]{margin-left:auto}
+#discussion [data-confirm-delete]{padding:12px;border-radius:8px;background:var(--doc-soft)}
+#discussion [data-more]{display:block;margin:8px auto}
+#discussion button:disabled,.asset-actions button:disabled{opacity:.55;cursor:default}
+@media(max-width:850px){#main #discussion{margin-left:0;padding:20px}#discussion article button{min-height:44px}}
+@container (max-width:760px){
+ .asset-title-row{display:block}
+ .asset-action-group{margin-bottom:14px}
+ #main .asset-actions :is(button,a){min-height:44px}
+}
+@container (max-width:360px){
+ .asset-actions{gap:4px}
+ #main .asset-actions :is(button,a){padding-inline:6px;gap:4px;font-size:13px}
+}
