@@ -1,9 +1,10 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#050a0e">
+  <meta name="color-scheme" content="dark">
   <meta name="description" content="AIDataStory · AI数生故事。记录、管理与分享 Prompt、Skill、Tool、Agent 与 AI App，让人和 AI 都能使用你积累的 AI 资产。">
   <meta property="og:title" content="AIDataStory · 让 AI 资产持续生长">
   <meta property="og:description" content="从 Prompt 到 AI App，记录、分享并复用属于你的 AI 资产。">
@@ -46,8 +47,46 @@
     .main-nav a::after { content: ""; position: absolute; bottom: 5px; left: 0; width: 0; height: 1px; background: var(--cyan); transition: width .25s; }
     .main-nav a:hover, .main-nav a.is-current { color: #f5fbff; }
     .main-nav a:hover::after, .main-nav a.is-current::after { width: 100%; }
-    .header-note { display: inline-flex; align-items: center; gap: 9px; margin-left: 18px; padding-left: 25px; border-left: 1px solid var(--line); color: #a8bcc7; font: 10px var(--mono); letter-spacing: .12em; white-space: nowrap; }
-    .header-note::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: #b8e8ff; box-shadow: 0 0 11px #95dfff; }
+    .wechat-open {
+      position: absolute; z-index: 4; right: var(--page-x); bottom: calc(clamp(28px, 4.7vh, 50px) - 12px);
+      display: inline-flex; align-items: center; gap: 8px; padding: 0 14px; min-height: 38px;
+      border: 1px solid #a8e9ff45; border-radius: 20px; background: #102531; color: #c5e7f5; font-size: 13px;
+    }
+    .wechat-open:hover, .wechat-open:focus-visible { border-color: var(--cyan); color: var(--cyan); }
+    @media (max-width: 900px) {
+      .flow-screen .section-foot { display: none; }
+      .page-rail:has([data-go="2"].is-active) { left: var(--page-x); right: auto; }
+      .wechat-open { bottom: 16px; min-height: 40px; }
+    }
+    #wechat-card {
+      width: min(364px, 92vw); max-height: calc(100svh - 20px); padding: 0; border: 1px solid #95d9f740; border-radius: 22px;
+      background: radial-gradient(ellipse at 50% 0%, #17394e, transparent 67%), #07141f;
+      box-shadow: 0 24px 90px #0009; color: var(--ink); text-align: center;
+    }
+    #wechat-card::backdrop { background: rgba(1, 7, 13, .72); backdrop-filter: blur(7px); }
+    .wechat-content { padding: 30px 20px 24px; }
+    #wechat-card button {
+      position: absolute; top: 8px; right: 8px; width: 40px; height: 40px; border-radius: 50%;
+      font: 24px/1 var(--body); background: transparent; border: none; color: #b4ccd9;
+    }
+    #wechat-card button:hover, #wechat-card button:focus-visible { background: #a8e9ff14; color: var(--cyan); }
+    .wechat-kicker { display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--cyan); font-size: 12px; letter-spacing: .15em; }
+    .wechat-kicker::before, .wechat-kicker::after { content: ""; width: 30px; height: 1px; background: linear-gradient(90deg, transparent, #89d7f7); }
+    .wechat-kicker::after { transform: rotate(180deg); }
+    #wechat-title { display: block; margin: 6px 0 20px; font: 600 25px/1.4 var(--display); letter-spacing: .06em; }
+    .wechat-code {
+      position: relative; width: min(252px, 100%); aspect-ratio: 1; margin: auto; overflow: hidden;
+      border-radius: 14px; background: white; box-shadow: 0 0 0 5px #9ddcff10, 0 0 38px #69c8ff1f;
+    }
+    /* Window on the original JPEG: 900px square at (87,327), with 81px of white around the code. */
+    .wechat-code img { position: absolute; width: calc(100% * 1074 / 900); max-width: none; height: auto; left: calc(-100% * 87 / 900); top: calc(-100% * 327 / 900); }
+    #wechat-card p { margin: 21px 0 0; color: #c3d8e5; font-size: 13px; line-height: 1.6; }
+    @media (max-height: 490px) {
+      .wechat-content { padding-block: 14px; }
+      #wechat-title { margin: 0 0 10px; font-size: 20px; }
+      .wechat-code { width: min(100%, clamp(164px, 100svh - 156px, 252px)); }
+      #wechat-card p { margin-top: 12px; }
+    }
 
     .viewport { height: 100vh; height: 100svh; overflow-y: auto; overflow-x: hidden; scroll-snap-type: y mandatory; scroll-behavior: smooth; scrollbar-width: none; overscroll-behavior-y: contain; }
     .viewport::-webkit-scrollbar { display: none; }
@@ -168,7 +207,6 @@
     .hero-copy[data-reveal].is-visible { transform: translateY(-46%); }
 
     @media (max-width: 1080px) {
-      .header-note { display: none; }
       .assets-layout, .flow-layout { grid-template-columns: minmax(0, 1fr) minmax(340px, .9fr); gap: 30px; }
       .assets-editorial h2, .flow-editorial h2 { font-size: clamp(46px, 5vw, 62px); }
       .asset-tab { grid-template-columns: 29px 94px 1fr 18px; }
@@ -189,6 +227,7 @@
       .page-rail button::after { width: 15px; }
       .page-rail button.is-active::after { width: 23px; }
       .hero-copy { width: 87%; top: auto; bottom: 15%; transform: none; }
+      .hero-copy::before { content: ""; position: absolute; z-index: -1; inset: -80px -20vw -25vh; pointer-events: none; background: linear-gradient(transparent, rgba(5,10,14,.73) 100px, var(--bg) 76%); }
       .hero-copy[data-reveal] { transform: translateY(22px); }
       .hero-copy[data-reveal].is-visible { transform: none; }
       .scene::after { background: linear-gradient(0deg, #050a0e 0, rgba(5, 10, 14, .62) 36%, rgba(5, 10, 14, .02) 75%), linear-gradient(90deg, rgba(5, 10, 14, .22), transparent); }
@@ -263,6 +302,9 @@
     }
     @media (max-height: 670px) and (max-width: 900px) {
       .hero-copy { bottom: 12%; }
+      .hero-copy .eyebrow { display: none; }
+      .hero .hero-actions { margin-top: 18px; }
+      .hero .hero-subtitle { margin-bottom: 8px; }
       .hero h1 { font-size: clamp(45px, 10vw, 56px); }
       .hero-description { font-size: 12px; }
       .section-shell { padding-top: 74px; padding-bottom: 39px; }
@@ -286,6 +328,13 @@
       .hero-copy[data-reveal] { transform: translateY(-46%); }
     }
     @media (prefers-reduced-motion: reduce) and (max-width: 900px) { .hero-copy[data-reveal] { transform: none; } }
+    .account-entry { flex:none; color:var(--cyan); border:1px solid #82c9dc66; padding:9px 16px; font-size:14px; border-radius:24px }
+    .account-entry:hover { background:#82c9dc20 }
+    #asset-panel :is(h3,p) { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere }
+    #asset-panel p { -webkit-line-clamp:3 }
+    #preview-tags span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+    #preview-title a { color:inherit; text-decoration:underline; text-decoration-color:#82c9dc66; text-underline-offset:4px }
+    @media(max-width:600px){.site-header .main-nav{display:none}.account-entry{margin-left:auto}.asset-card-top{letter-spacing:0}}
   </style>
 </head>
 <body>
@@ -296,8 +345,19 @@
       <a href="#assets" data-go="1">资产是什么</a>
       <a href="#flow" data-go="2">如何共用</a>
     </nav>
-    <span class="header-note">AI 数生故事 / 2026</span>
+    <a class="account-entry" href="/login">登录</a>
   </header>
+  <dialog id="wechat-card" aria-labelledby="wechat-title" aria-describedby="wechat-hint">
+    <div class="wechat-content">
+      <button type="button" aria-label="关闭">×</button>
+      <div class="wechat-kicker">微信公众号</div>
+      <strong id="wechat-title">冰蓝文社</strong>
+      <div class="wechat-code">
+        <img loading="lazy" src="./iceblue-wechat.jpg" width="1074" height="1431" alt="冰蓝文社微信公众号二维码">
+      </div>
+      <p id="wechat-hint">微信扫码关注，或在微信内长按识别</p>
+    </div>
+  </dialog>
 
   <nav class="page-rail" aria-label="三屏导航">
     <button type="button" data-go="0" class="is-active" aria-label="第一屏：理念" aria-current="step">01</button>
@@ -312,7 +372,7 @@
         <span class="eyebrow">AI ASSETS · HUMAN × AI</span>
         <h1 class="display" id="hero-title">让 AI 资产，<br><span class="gradient-ink">持续生长。</span></h1>
         <p class="hero-subtitle">记录经验 · 分享方法<span class="compact-dot"> · </span><br class="compact-break">交给 AI 使用</p>
-        <p class="hero-description">从 Prompt 到 AI App，把方法、能力与作品收进自己的资产库。<br>选择公开分享，或授权 AI 通过只读 CLI 获取。</p>
+        <p class="hero-description">从 Prompt 到 AI App，把方法、能力与作品收进自己的资产库。<br>自由选择公开或私有，AI 工具可通过 CLI 按授权读写。</p>
         <div class="hero-actions">
           <a class="button-primary" href="#assets" data-go="1">如何记录 <span aria-hidden="true">↗</span></a>
           <a class="text-action" href="#flow" data-go="2">如何共用 <span aria-hidden="true">→</span></a>
@@ -356,24 +416,29 @@
         <div class="flow-editorial" data-reveal>
           <span class="eyebrow">03 / FROM ME TO US</span>
           <h2 class="display" id="flow-title">先属于自己，<br><span class="gradient-ink">再连接更多可能。</span></h2>
-          <p class="section-lead">你决定资产的可见范围。留在私人空间，公开给同好发现，或授权自己的 AI 工具通过只读 CLI 获取。</p>
+          <p class="section-lead">你决定资产的可见范围。留在私人空间，公开给同好发现，或让 AI 工具通过 CLI 按授权读取、创建和更新资产。</p>
           <div class="flow-points" aria-label="三种使用方式">
             <div class="flow-point"><b>01 / KEEP</b><span>私人积累<br>随时整理</span></div>
             <div class="flow-point"><b>02 / SHARE</b><span>选择公开<br>让人复用</span></div>
-            <div class="flow-point"><b>03 / CONNECT</b><span>授权读取<br>交给 AI 使用</span></div>
+            <div class="flow-point"><b>03 / CONNECT</b><span>按授权读写<br>交给 AI 使用</span></div>
           </div>
-          <a class="text-action" href="#top" data-go="0">回到故事起点 <span aria-hidden="true">↗</span></a>
+          <a class="text-action" href="/discover">探索公开资产 <span aria-hidden="true">↗</span></a>
         </div>
         <div class="network" aria-hidden="true" data-reveal>
           <svg class="network-lines" viewBox="0 0 600 500" preserveAspectRatio="none"><defs><linearGradient id="signal" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stop-color="#7ccfff" stop-opacity=".18"/><stop offset=".5" stop-color="#a9f1ff" stop-opacity=".96"/><stop offset="1" stop-color="#75c4ee" stop-opacity=".33"/></linearGradient></defs><path d="M 225 248 C 154 190, 105 120, 92 73"/><path d="M 300 234 C 390 125, 444 117, 510 117"/><path d="M 298 283 C 386 365, 433 396, 524 401"/></svg>
           <div class="network-core"><div class="core-spark">✦</div><strong>我的资产库</strong><small>YOUR AI STORY</small></div>
           <div class="network-node private"><i></i><strong>仅自己可见</strong><span>PRIVATE SPACE</span></div>
           <div class="network-node public"><i></i><strong>公开给社区</strong><span>DISCOVER & REUSE</span></div>
-          <div class="network-node ai"><i></i><strong>授权 AI 读取</strong><span>READ-ONLY CLI</span></div>
+          <div class="network-node ai"><i></i><strong>授权 AI 读写</strong><span>SCOPED CLI</span></div>
           <div class="flow-status">VISIBILITY & ACCESS · CONTROLLED BY YOU</div>
         </div>
       </div>
       <div class="section-foot">AIDataStory · AI数生故事</div>
+      <button class="wechat-open" type="button" aria-haspopup="dialog" aria-controls="wechat-card" aria-label="如何联系 · 冰蓝文社公众号">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM14 13v4h4v4m3-8v3m-8 5h2"/>
+        </svg><span>如何联系</span>
+      </button>
     </section>
   </main>
 
@@ -382,6 +447,12 @@
     (() => {
       'use strict';
       const viewport = document.getElementById('viewport');
+      const wechat = document.getElementById('wechat-card');
+      document.querySelector('.wechat-open').addEventListener('click', () => wechat.showModal());
+      wechat.querySelector('button').addEventListener('click', () => wechat.close());
+      wechat.addEventListener('click', event => {
+        if (event.target === wechat) wechat.close();
+      });
       const screens = [...viewport.querySelectorAll('.screen')];
       const navItems = [...document.querySelectorAll('[data-go]')];
       const railItems = [...document.querySelectorAll('.page-rail button')];
@@ -456,6 +527,7 @@
       }, { passive: true });
       viewport.addEventListener('touchcancel', () => { touchStartY = null; touchStartX = null; touchFromTabs = false; horizontalIntent = false; }, { passive: true });
       document.addEventListener('keydown', event => {
+        if (wechat.open) return;
         if (event.altKey || event.ctrlKey || event.metaKey || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')) return;
         const key = event.key;
         if (document.activeElement?.closest('[role="tablist"]') && ['ArrowLeft', 'ArrowRight', 'Home', 'End', ' '].includes(key)) return;
@@ -491,20 +563,33 @@
         agent: { code: 'AGENT / 004', title: '研究助理 Agent', copy: '记录智能体的目标、步骤选择、工具依赖与能力边界；在外部环境中体验和使用。', tags: ['目标与边界', '外部体验', '示例资产'] },
         app: { code: 'AI APP / 005', title: 'AI 内容工作台', copy: '面向最终用户的完整 AI 原生应用示例。展示用途、效果预览与外部入口，不在本站托管运行。', tags: ['完整应用', '展示与外链', '示例资产'] }
       };
+      const published = JSON.parse(document.getElementById('public-examples')?.textContent || '{}');
       const tabs = [...document.querySelectorAll('.asset-tab')];
       const panel = document.getElementById('asset-panel');
-      function selectAsset(tab) {
-        const sample = samples[tab.dataset.asset];
+      function selectAsset(tab, initial = false) {
+        const key = tab.dataset.asset, live = published[key];
+        const sample = live || samples[key];
+        panel.querySelector('.asset-card-top strong').textContent = live ? 'PUBLIC ASSET' : 'EXAMPLE ASSET';
+        document.querySelector('.asset-example-note').textContent = live ? '公开资产 · 点击标题查看详情' : '示例内容 · 用于说明资产结构';
         tabs.forEach(item => { const selected = item === tab; item.setAttribute('aria-selected', String(selected)); item.tabIndex = selected ? 0 : -1; });
         panel.setAttribute('aria-labelledby', tab.id);
         document.getElementById('preview-glyph').textContent = tab.dataset.asset[0].toUpperCase();
         document.getElementById('preview-type').textContent = sample.code;
-        document.getElementById('preview-title').textContent = sample.title;
+        const title = document.getElementById('preview-title');
+        title.textContent = sample.title;
+        if (live) {
+          const link = document.createElement('a');
+          link.href = '/assets/' + live.id;
+          link.textContent = sample.title;
+          title.replaceChildren(link);
+        }
         document.getElementById('preview-copy').textContent = sample.copy;
         document.getElementById('preview-tags').replaceChildren(...sample.tags.map(value => { const tag = document.createElement('span'); tag.textContent = value; return tag; }));
+        if(initial)return;
         tab.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: reduced.matches ? 'auto' : 'smooth' });
         if (!reduced.matches && panel.animate) panel.animate([{ opacity: .72, transform: 'translateY(7px)' }, { opacity: 1, transform: 'translateY(0)' }], { duration: 320, easing: 'cubic-bezier(.2,.75,.2,1)' });
       }
+      if (published.prompt) selectAsset(tabs[0], true);
       tabs.forEach((tab, index) => {
         tab.addEventListener('click', () => selectAsset(tab));
         tab.addEventListener('keydown', event => {

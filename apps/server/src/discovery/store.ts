@@ -1,3 +1,6 @@
+import {tooLong,queryHint,recent,periods,sortKey,sorts,stateSql,tagSql} from '../assets/catalog.js';
+import {assetMatches} from '../knowledge/search.js';
+import {legacyHits} from '../knowledge/store.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Db } from '../db.js';
 import { isType, subtypes, type AssetType, type Content } from '../assets/model.js';
@@ -14,21 +17,29 @@ export async function changeTopic(db:Db,action:string,id:string,name:string){
   WHERE a.published_topic_id=t.id OR r.content->>'topic'=t.id) RETURNING t.id`,[id])).rows.length>0;
  return false;
 }
-export type Item={id:string;revision:string;owner:string;type:AssetType;content:Content;author:string;updated:string;topic_name:string|null;key:string;total:number;visibility?:'public'|'private'|'draft'|'hidden'|'deleted';mine?:boolean};
-type Filters={q:string;type:string;subtype:string;topic:string;tag:string;sort:string;limit:number;cursor:string};
+export type Item={id:string;revision:string;owner:string;type:AssetType;content:Content;author:string;updated:string;topic_name:string|null;key:string;total:number;visibility?:'public'|'private'|'draft'|'hidden'|'deleted';mine?:boolean;modified?:boolean;version?:number};
+type Filters={days:string;status:string;q:string;type:string;subtype:string;topic:string;tag:string;sort:string;limit:number;cursor:string};
 export class BadQuery extends Error{}
 export function filters(raw:unknown,max=100,defaultLimit=20):Filters{
  const r=(raw??{}) as Record<string,unknown>;
  const s=(k:string)=>{const v=r[k];if(v==null)return '';if(typeof v!=='string')throw new BadQuery();return v;};
  const q=s('q').trim(),type=s('type'),subtype=s('subtype'),topic=s('topic_id'),tag=s('tag').trim().toLowerCase(),sort=s('sort')||'updated',cursor=s('cursor'),v=s('limit'),limit=v?Number(v):defaultLimit;
- if(q.length>200||q.split(/\s+/).length>12||type&&!isType(type)||subtype&&(!Object.hasOwn(subtypes,subtype)||type&&type!=='tool')||topic.length>64||tag.length>80||!['updated','title','recommended'].includes(sort)||!Number.isInteger(limit)||limit<1||limit>max||cursor.length>1200)throw new BadQuery();
- return {q,type,subtype,topic,tag,sort,limit,cursor};
+ const days=s('days'),status=s('status');
+ if(tooLong(q))throw new BadQuery(queryHint);
+ if(!periods.includes(days)||!['','draft','private','public','hidden'].includes(status)||type&&!isType(type)||subtype&&(!Object.hasOwn(subtypes,subtype)||type&&type!=='tool')||topic.length>64||tag.length>80||!['recommended',...sorts].includes(sort)||!Number.isInteger(limit)||limit<1||limit>max||cursor.length>1200)throw new BadQuery();
+ return {days,status,q,type,subtype,topic,tag,sort,limit,cursor};
 }
-type Access={owner?:string;viewer?:string;following?:string;interests?:string[];deleted?:'include'|'only'};
-const parts=(access:Access)=>access.viewer?{
+export type Access={mine?:boolean;owner?:string;viewer?:string;following?:string;interests?:string[];deleted?:'only';managementStatus?:string};
+const parts=(access:Access)=>access.owner&&access.managementStatus!==undefined?{
+ rev:'a.working_revision_id',
+ scope:"a.owner_id=$1::uuid"+(access.managementStatus==='public'?' AND a.published_revision_id IS NOT NULL':
+   access.managementStatus==='draft'?" AND a.published_revision_id IS NULL AND a.working_status='draft'":
+   access.managementStatus==='private'?" AND a.published_revision_id IS NULL AND a.working_status='private'":''),
+ projection:",a.version,(a.published_revision_id IS NOT NULL AND a.published_revision_id<>a.working_revision_id) AS modified,CASE WHEN a.published_revision_id IS NOT NULL THEN 'public' ELSE a.working_status END AS visibility",
+}:access.viewer?{
  rev:`CASE WHEN a.owner_id=$1::uuid ${access.deleted?'OR a.deleted_at IS NOT NULL':''} THEN a.working_revision_id ELSE a.published_revision_id END`,
- scope:`(a.owner_id=$1::uuid OR a.hidden_at IS NULL ${access.deleted?'OR a.deleted_at IS NOT NULL':''})`,
- projection:", (a.owner_id=$1::uuid) AS mine, CASE WHEN a.deleted_at IS NOT NULL THEN 'deleted' WHEN a.hidden_at IS NOT NULL THEN 'hidden' WHEN a.owner_id<>$1::uuid OR a.published_revision_id=a.working_revision_id THEN 'public' ELSE a.working_status END AS visibility",
+ scope:access.mine?'a.owner_id=$1::uuid':`(a.owner_id=$1::uuid OR a.hidden_at IS NULL ${access.deleted?'OR a.deleted_at IS NOT NULL':''})`,
+ projection:`, (a.owner_id=$1::uuid) AS mine, (a.owner_id=$1::uuid AND a.published_revision_id IS NOT NULL AND a.published_revision_id<>a.working_revision_id) AS modified, ${stateSql} AS visibility`,
 }:access.owner?{rev:'a.working_revision_id',scope:"a.owner_id=$1::uuid AND a.working_status='private'",projection:''}:{rev:'a.published_revision_id',scope:access.following?'EXISTS (SELECT 1 FROM follows f WHERE f.user_id=$1::uuid AND f.author_id=a.owner_id)':'$1::uuid IS NULL',projection:''};
 const fields=`a.id,a.owner_id AS owner,a.type,r.id AS revision,r.content,u.nickname AS author,
  to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated,t.name AS topic_name`;
@@ -38,28 +49,42 @@ export async function readItem(db:Db,id:string,access:Access={}){
  JOIN users u ON u.id=a.owner_id LEFT JOIN topics t ON t.id=r.content->>'topic'
  WHERE a.deleted_at IS NULL AND a.hidden_at IS NULL AND u.disabled_at IS NULL AND ${scope} AND a.id=$2`,[access.owner??access.following??null,id])).rows[0];
 }
-export async function discover(db:Db,f:Filters,access:Access={}){
+// Shared by the list and the one-hop graph. Filtering never depends on which
+// pages a client has already loaded.
+export async function discoveryScope(db:Db,f:Filters,access:Access,origins?:ReadonlySet<string>){
  const {rev,scope,projection}=parts(access);
- const key=f.sort==='title'?"lower(r.content->>'title')":f.sort==='recommended'?`(CASE WHEN r.content->>'topic'=ANY($10::text[]) THEN '1' ELSE '0' END)||to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS.US')`:"to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS.US')";
- const dir=f.sort==='title'?'ASC':'DESC', op=dir==='ASC'?'>':'<';
- const binding=createHash('sha256').update(JSON.stringify([f.q,f.type,f.subtype,f.topic,f.tag,f.sort,access])).digest('hex');
- let after:string|null=null,id:string|null=null;
- if(f.cursor){try{const c=JSON.parse(Buffer.from(f.cursor,'base64url').toString());if(!Array.isArray(c)||c[0]!==binding||typeof c[1]!=='string'||c[1].length>240||typeof c[2]!=='string'||!/^[a-f0-9-]{36}$/.test(c[2])||!/^([a-f0-9]{8}-)([a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(c[2]))throw Error();[,after,id]=c;}catch{throw new BadQuery();}}
+ const states:Record<string,string>={public:"'public'",draft:"'draft'",private:"'private'",hidden:"'hidden'"};
  const where=`FROM assets a JOIN asset_revisions r ON r.id=${rev} AND r.asset_id=a.id
  JOIN users u ON u.id=a.owner_id LEFT JOIN topics t ON t.id=r.content->>'topic'
- WHERE ${access.viewer&&access.deleted==='only'?'a.deleted_at IS NOT NULL':access.viewer&&access.deleted==='include'?'TRUE':'a.deleted_at IS NULL'} AND ${access.viewer?'TRUE':'a.hidden_at IS NULL'} AND u.disabled_at IS NULL AND ${scope}
+ WHERE ${access.viewer&&access.deleted==='only'?'a.deleted_at IS NOT NULL':'a.deleted_at IS NULL'} AND ${access.viewer?'TRUE':'a.hidden_at IS NULL'} AND u.disabled_at IS NULL AND ${scope}
  AND ($2='' OR a.type=$2) AND ($3='' OR (a.type='tool' AND r.content->>'subtype'=$3))
- AND ($4='' OR r.content->>'topic'=$4${access.viewer?" OR ($4='__unassigned' AND t.id IS NULL)":''})
- AND ($9='' OR EXISTS (SELECT 1 FROM regexp_split_to_table(coalesce(r.content->>'tags',''),'[,，、]') tag WHERE lower(btrim(tag))=$9))
- AND NOT EXISTS(SELECT 1 FROM unnest($5::text[]) word
- WHERE strpos(lower(concat_ws(' ',r.content->>'title',r.content->>'summary',r.content->>'tags',t.name)),word)=0)`;
- const args=[access.viewer??access.owner??access.following??null,f.type,f.subtype,f.topic,f.q.toLowerCase().split(/\s+/).filter(Boolean),after,id,f.limit+1,f.tag,access.interests??[]];
- const {rows}=await db.query<Item>(`WITH matched AS (SELECT ${fields}${projection},${key} AS key ${where}),
+ AND ($4='' OR r.content->>'topic'=$4${access.viewer||access.managementStatus!==undefined?" OR ($4='__unassigned' AND t.id IS NULL)":''})
+ AND ($5='' OR ${tagSql('$5')})
+ ${recent(f.days,'r.created_at')}
+ ${Object.hasOwn(states,f.status)&&access.managementStatus===undefined?`AND ${stateSql}=${states[f.status]}`:''}`;
+ const scopeArgs=[access.viewer??access.owner??access.following??null,f.type,f.subtype,f.topic,f.tag];
+ const words=f.q.toLowerCase().split(/\s+/).filter(Boolean);
+ const ownerCheck=access.viewer||access.owner?'a.owner_id=$1':'false';
+ const hits=await legacyHits(db,where,scopeArgs,words,origins,ownerCheck);
+ const source=`${where} AND NOT EXISTS(SELECT 1 FROM unnest($6::text[]) word
+ WHERE NOT ${assetMatches('word',ownerCheck,'$7','t.name',access.viewer?'$1':'NULL')})`;
+ return {source,args:[...scopeArgs,words,hits],projection};
+}
+export async function discover(db:Db,f:Filters,access:Access={},origins?:ReadonlySet<string>){
+ const order=sortKey(f.sort);
+ const key=f.sort==='recommended'?`(CASE WHEN r.content->>'topic'=ANY($11::text[]) THEN '1' ELSE '0' END)||${order.key}`:order.key;
+ const dir=f.sort==='recommended'?'DESC':order.dir, op=dir==='ASC'?'>':'<';
+ const binding=createHash('sha256').update(JSON.stringify([f.q,f.type,f.subtype,f.topic,f.tag,f.sort,f.days,f.status,access])).digest('hex');
+ let after:string|null=null,id:string|null=null;
+ if(f.cursor){try{const c=JSON.parse(Buffer.from(f.cursor,'base64url').toString());if(!Array.isArray(c)||c[0]!==binding||typeof c[1]!=='string'||c[1].length>240||typeof c[2]!=='string'||!/^([a-f0-9]{8}-)([a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(c[2]))throw Error();[,after,id]=c;}catch{throw new BadQuery();}}
+ const {source,args:scopeArgs,projection}=await discoveryScope(db,f,access,origins);
+ const args=[...scopeArgs,after,id,f.limit+1,access.interests??[]];
+ const {rows}=await db.query<Item>(`WITH matched AS (SELECT ${fields}${projection},${key} AS key ${source}),
  counted AS (SELECT count(*)::int AS total FROM matched)
  SELECT page.*,counted.total FROM counted LEFT JOIN LATERAL (
- SELECT * FROM matched WHERE ($6::text IS NULL OR (key COLLATE "C",id) ${op} ($6 COLLATE "C",$7::uuid))
- ORDER BY key COLLATE "C" ${dir},id ${dir} LIMIT $8
- ) page ON true ORDER BY page.key COLLATE "C" ${dir},page.id ${dir}`,f.sort==='recommended'?args:args.slice(0,9));
+ SELECT * FROM matched WHERE ($8::text IS NULL OR (key COLLATE "C",id) ${op} ($8 COLLATE "C",$9::uuid))
+ ORDER BY key COLLATE "C" ${dir},id ${dir} LIMIT $10
+ ) page ON true ORDER BY page.key COLLATE "C" ${dir},page.id ${dir}`,f.sort==='recommended'?args:args.slice(0,10));
  const total=rows[0]?.total??0,items=rows.filter(row=>row.id).slice(0,f.limit),last=items.at(-1);
  return {items,total,next_cursor:rows.length>f.limit&&last?Buffer.from(JSON.stringify([binding,last.key,last.id])).toString('base64url'):null};
 }

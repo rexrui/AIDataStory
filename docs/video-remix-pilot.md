@@ -1,0 +1,40 @@
+# Video Remix 2.4
+
+工作台：https://iceblueai.com/skills/RexHua/video-remix/ 。旧页面跳转，旧 API 前缀只转发，旧分镜参数不再支持。历史记录和素材属于整个实例，仅限同一信任域。不要分享令牌或在聊天、URL、日志中写入密钥。
+
+上传 source 原片和 image 图片，选择 person、product、company。brief 可留空，按类型生成默认说明。仅使用有权编辑和发送的素材，方舟审核仍然适用。原声不发送，模型只处理所选区间，成片请核对口型、商品、字幕和转场。制作时可指定 start、end（秒）保护其他镜头。
+
+任务包含 created、submitted、finished（Unix 秒，未发生时为空或缺省），task 是方舟任务号。网页自动跟踪，重新连接恢复上次任务。旧 API 字段仅为兼容保留。
+
+## 调用
+
+从权限 0600 的单行 REMIX_TOKEN=值 文件读取独立令牌。创建不计费。以下 ID 为占位符。
+
+```sh
+base=https://iceblueai.com/skills/RexHua/video-remix
+auth() { sed 's/^REMIX_TOKEN=/Authorization: Bearer /' ./remix.env; }
+auth | curl -fsS -H @- "$base/api/jobs" -H "Idempotency-Key: create-001" \
+  -F 'source=@sample.mp4' \
+  -F 'image=@portrait.png' \
+  -F 'spec={"target":"person","brief":"仅替换主持人，保留动作"}'
+```
+
+source：MP4/MOV ≤200 MiB。可设 start、end（秒），默认整段，编辑区间 4–30 秒。target 为 person、product、company。image 为，JPEG/PNG/WebP ≤12 MiB。人物图保留原始字节，兼容旧字段 trusted，该字段不授予任何权限。普通无人物商品图可选 optimize:true。上传超时 180 秒。
+
+**先向用户展示计划、素材与费用风险，得到本次付费确认后才调用 render。禁止自动重投。**
+
+```sh
+id=替换为创建返回的id
+auth | curl -fsS -H @- -X POST -H 'Content-Length: 0' -H 'X-Confirm: generate' -H "Idempotency-Key: render-$id" "$base/api/jobs/$id/render"
+auth | curl -fsS -H @- "$base/api/jobs/$id"
+auth | curl -fsS -H @- "$base/api/jobs?page=1"
+auth | curl -fsS -H @- "$base/api/jobs/$id/result.mp4" -o result.mp4
+```
+
+仅 succeeded 可下载。paused 可对原 ID 调用 render 恢复查询，无需确认头。uncertain 只查状态，无法唯一关联时到控制台核对。删除完成任务将清除本地结果与指纹。GET/POST api/materials 登记素材（kind、label、asset、可选 expires Unix 秒），DELETE api/materials/{id} 移除登记。登记不授予权限。
+
+## 部署
+
+Python 3.12，安装 requirements.txt 及含 libx264 的 FFmpeg、ffprobe。设置 REMIX_PUBLIC_BASE（工作台 HTTPS 根地址，必须允许方舟从公网读取 clips/ 路径，禁用访问日志和缓存）、REMIX_TOKEN（独立随机值 ≥24 字符）、ARK_API_KEY、REMIX_ROOT（私有持久目录），单进程 python -B scripts/server.py，监听回环 PORT 默认 8765。gateway.inc 仅适用于已核实归属的实例，要求现有鉴权映射。先备份数据库、任务、网关及版本；回退时恢复原服务和网关，保留已绑定账号 Code 和任务，切勿重放请求。
+
+线上设置 REMIX_RELAY=1，使用 remix-relay.service 独立读取仅含 ADS_TOS_* 的环境文件。临时无声选段使用私有对象和 30 分钟签名链接，核验匿名拒绝及签名分段读取；终态清理，逾期补清理。未启用时沿用站内临时链接。

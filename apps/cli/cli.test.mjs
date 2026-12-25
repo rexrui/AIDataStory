@@ -196,16 +196,16 @@ function tempDir(t) {
 test('help exits 0 and lists the read-only command surface', async () => {
   const result = await runCli(['--help'], { token: null });
   assert.equal(result.status, 0, result.stderr);
-  for (const command of ['aidatastory search', 'show <id>', 'pull <id>', 'export <id>', 'login', 'logout']) {
+  for (const command of ['search [关键词]', 'show ID', 'pull|export ID', 'login', 'logout', 'asset list', 'asset create']) {
     assert.ok(result.stdout.includes(command), `help should list ${command}\n${result.stdout}`);
   }
 });
 
 test('usage errors exit 2: missing command, unknown flag, malformed UUID', async () => {
   for (const args of [[], ['--no-such-flag'], ['show', 'not-a-uuid']]) {
-    const result = await runCli(args);
+    const result = await runCli([...args, '--json']);
     assert.equal(result.status, 2, `expected exit 2 for ${JSON.stringify(args)}, got ${result.status}: ${result.stderr}`);
-    assert.match(result.stderr, /aidatastory search|ID 格式错误/);
+    assert.equal(JSON.parse(result.stderr).error.code, 'INVALID_ARGUMENT');
   }
 });
 
@@ -231,9 +231,16 @@ test('search --mine is authorized and returns only own private non-draft assets'
   assert.equal(last.query.scope, 'mine');
   assert.equal(last.authorization, `Bearer ${TOKEN}`);
 
+  const before = requests.length;
   const anonymous = await runCli(['search', '--mine', '--json'], { token: null });
   assert.equal(anonymous.status, 3, anonymous.stderr);
-  assert.match(anonymous.stderr, /HTTP 401/);
+  assert.equal(JSON.parse(anonymous.stderr).error.code, 'INVALID_CREDENTIAL');
+  assert.equal(requests.length, before, 'missing credentials must fail before HTTP');
+
+  const rejected = await runCli(['search', '--mine', '--json'], { token: `ads_${'b'.repeat(64)}` });
+  assert.equal(rejected.status, 3, rejected.stderr);
+  assert.equal(JSON.parse(rejected.stderr).error.code, 'INVALID_CREDENTIAL');
+  assert.equal(JSON.parse(rejected.stderr).request_id, `synthetic-${before + 1}`);
 });
 
 test('show prints the public asset detail as JSON', async () => {
@@ -268,13 +275,13 @@ test('export writes manifest, body and attachment into a fresh directory', async
 test('unknown asset and invisible revision return HTTP 404 and exit code 4', async t => {
   const missing = await runCli(['show', '0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f', '--json'], { token: null });
   assert.equal(missing.status, 4, missing.stderr);
-  assert.match(missing.stderr, /HTTP 404/);
+  assert.equal(JSON.parse(missing.stderr).error.code, 'ASSET_NOT_FOUND');
 
   const dir = tempDir(t);
   const out = join(dir, 'invisible-revision');
-  const hidden = await runCli(['export', PUB_ID, '--revision', HIDDEN_REV, '--out', out], { token: null });
+  const hidden = await runCli(['export', PUB_ID, '--revision', HIDDEN_REV, '--out', out, '--json'], { token: null });
   assert.equal(hidden.status, 4, hidden.stderr);
-  assert.match(hidden.stderr, /HTTP 404/);
+  assert.equal(JSON.parse(hidden.stderr).error.code, 'ASSET_NOT_FOUND');
   assert.equal(existsSync(out), false, 'failed export must not create the destination');
   assert.deepEqual(readdirSync(dir), [], 'failed export must clean its staging directory');
 });

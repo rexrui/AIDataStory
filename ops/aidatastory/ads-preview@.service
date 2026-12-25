@@ -10,7 +10,9 @@ UnsetEnvironment=DATABASE_URL PGPASSWORD ADS_TOS_ACCESS_KEY ADS_TOS_SECRET_KEY T
 WorkingDirectory=/work
 BindPaths=/var/lib/aidatastory-previews/%i:/work
 TemporaryFileSystem=/var/lib/aidatastory-previews:ro
-InaccessiblePaths=/etc/aidatastory /var/lib/aidatastory /opt/aidatastory /root /home -/var/lib/pgsql -/var/lib/postgresql -/run/postgresql -/run/dbus -/run/systemd
+# Mask runtime sockets without hiding systemd's own namespace setup files on EL9.
+TemporaryFileSystem=/run/systemd:ro
+InaccessiblePaths=/etc/aidatastory /var/lib/aidatastory /opt/aidatastory /root /home -/var/lib/pgsql -/var/lib/postgresql -/run/postgresql -/run/dbus
 ReadWritePaths=/work
 ExecStart=/usr/bin/bash /usr/local/libexec/aidatastory/preview-convert.sh run
 ExecStopPost=/usr/bin/bash /usr/local/libexec/aidatastory/preview-convert.sh finish
