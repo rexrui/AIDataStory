@@ -137,12 +137,12 @@ export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>
   if(!token)return;
   const query=req.query as Form;
   const {status=''}=query;
-  if(!only(query,['q','type','topic_id','status','limit','cursor'])||!Object.values(query).every(validText)
+  if(!only(query,['q','type','topic_id','status','days','tag','sort','limit','cursor'])||!Object.values(query).every(validText)
    ||typeof status!=='string'||!['','draft','private','public'].includes(status))
    return reject(req,reply,'INVALID_ARGUMENT');
   try{
-   const {items,next_cursor}=await discover(db,filters(query),{owner:token.user_id,managementStatus:status},origins);
-   return {items:items.map(a=>summary(a,a.visibility)),next_cursor};
+   const {items,total,next_cursor}=await discover(db,filters(query),{owner:token.user_id,managementStatus:status},origins);
+   return {items:items.map(a=>({...summary(a,a.visibility),modified:!!a.modified,updated:a.updated})),total,next_cursor};
   }catch(error){
    if(error instanceof BadQuery)return reject(req,reply,'INVALID_ARGUMENT');
    throw error;

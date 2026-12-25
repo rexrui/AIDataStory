@@ -1,5 +1,18 @@
 (()=>{
  const root=document.documentElement;
+ document.addEventListener('DOMContentLoaded',()=>{
+  const id=location.pathname.match(/^\/workspace\/([a-f0-9-]{36})$/)?.[1];
+  const back=document.querySelector('.editor-back');
+  if(!id||!back)return;
+  try{
+   const key='catalog:back:'+id,from=new URLSearchParams(location.search).get('from');
+   if(from&&/^\/(workspace|discover)(\?|$)/.test(from))sessionStorage.setItem(key,from);
+   const saved=sessionStorage.getItem(key);
+   if(saved&&/^\/(workspace|discover)(\?|$)/.test(saved)){
+    back.href=saved;back.textContent='← 返回资产列表';
+   }
+  }catch{}
+ });
  // This script runs before first paint. Keep the server-rendered draft read-only
  // until the format controls, attachment references and submit handlers are ready.
  if(document.currentScript?.hasAttribute('data-editor')){

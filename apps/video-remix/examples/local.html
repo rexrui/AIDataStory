@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Video Remix · 本地连接测试</title>
+<style>
+  body{margin:12vh auto;padding:0 24px;max-width:460px;font:16px/1.6 system-ui;color:#143041}
+  h1{font-size:24px} p{color:#536675}
+  input,button{display:block;box-sizing:border-box;width:100%;padding:12px;margin:10px 0;border-radius:8px;border:1px solid #8299a8;font:inherit}
+  button{background:#076957;color:white;cursor:pointer}button:disabled{opacity:.6}
+</style>
+<main>
+  <h1>视频同款复刻 · 连接测试</h1>
+  <p>只验证服务令牌，不上传素材，不提交生成任务。</p>
+  <label>Video Remix 服务令牌
+    <input type="password" id="token" autocomplete="off" placeholder="请勿输入网站密码或方舟密钥">
+  </label>
+  <button type="button">验证连接</button>
+  <output role="status"></output>
+</main>
+<script>
+const base = 'https://iceblueai.com/skills/RexHua/video-remix/';
+const field = document.querySelector('#token');
+const button = document.querySelector('button');
+const statusText = document.querySelector('output');
+button.onclick = async () => {
+  const token = field.value.trim();
+  field.value = '';
+  if (!token || token.startsWith('ark-')) {
+    statusText.textContent = '请输入独立的服务令牌。';
+    return;
+  }
+  button.disabled = true;
+  statusText.textContent = '正在验证…';
+  try {
+    const response = await fetch(base + 'api/session', {
+      headers: {Authorization: 'Bearer ' + token},
+      credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(15000)
+    });
+    const data = await response.json();
+    statusText.textContent = response.ok && data.ok
+      ? '连接成功 · ' + (data.workspace === 'hand' ? '团队空间' : '个人空间')
+      : '连接失败：' + response.status + ' ' + (data.detail || '');
+  } catch {
+    statusText.textContent = '请求失败，请检查网络、服务版本和浏览器跨域设置。';
+  } finally {
+    button.disabled = false;
+  }
+};
+</script>
+</html>

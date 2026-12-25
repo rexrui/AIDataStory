@@ -44,6 +44,24 @@ auth | curl -fsS -H @- "$base/api/jobs/$id/result.mp4" -o result.mp4
 
 网页连接后默认新建，点击历史记录选择任务。完成后原片和成片分别播放，下载使用浏览器下载列表。GET api/session 校验连接；GET api/jobs/{id}/media 为已完成任务签发 30 分钟的 source、result 和 download 相对链接（以工作台首页为基准，文件缺失时省略对应字段）。链接支持 Range，请勿分享、记录或缓存链接，过期请重新加载。仅 succeeded 可下载。paused 可对原 ID 调用 render 恢复查询，无需确认头。uncertain 只查状态，无法唯一关联时到控制台核对。删除完成任务将清除本地结果与指纹。GET/POST api/materials 登记素材（kind、label、asset、可选 expires Unix 秒），DELETE api/materials/{id} 移除登记。登记不授予权限。
 
+## 本地 HTML 调用（CORS）
+
+更新：本地网页可直接校验令牌、上传、查询和下载。使用 examples/local.html 测试连接，不会提交生成。建议从 localhost、127.0.0.1 或 [::1] 的 HTTP(S) 服务打开，端口不限。也支持双击 file:// 页面（Origin: null，其他不透明来源也可使用，不能据此鉴权）。只在自己信任的页面输入服务令牌，不要写死、缓存、记录或传入 URL。
+
+```js
+async function checkSession(token) {
+  const base = 'https://iceblueai.com/skills/RexHua/video-remix/';
+  const res = await fetch(base + 'api/session', {
+    headers: {Authorization: 'Bearer ' + token},
+    credentials: 'omit', redirect: 'error'
+  });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return res.json();
+}
+```
+
+仅 api/ 支持跨域。浏览器自动预检，实际 GET、POST、DELETE 仍需服务令牌并受原权限限制。允许 Authorization、Content-Type、Idempotency-Key、X-Confirm、Range。上传 FormData 时由浏览器生成 Content-Type。下载使用带令牌的 api/jobs/{id}/result.mp4，不向临时播放链接转发令牌。不要在跨域失败后自动重投计费请求。
+
 ## 部署
 
 可选 REMIX_TEAM_SHA256 为 hand 前缀的强随机团队令牌的 SHA-256 小写十六进制摘要。服务环境只配置摘要，移除摘要并重启可单独停用团队访问，轮换后仍为同一团队。GET api/session 的 workspace 为 personal 或 hand。临时播放链接持有者在有效期内可读取，切勿转发。

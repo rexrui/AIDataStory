@@ -105,6 +105,7 @@ export function mountGraph(canvas,{assets,themes,state,onSelect,onTopic,onType,o
      threads.push([start+k,match]);
     }
    }
+   if(s.aggregate&&!s.query.topic&&members.length>8)continue;
    members.forEach((a,i)=>{
     const angle=i*2.39996+index*.67,r=radius*Math.sqrt((i+2)/(members.length+5));
     nodes.push({...a,kind:'asset',label:triggers.get(a.id),x:t.x+Math.cos(angle)*r,y:t.y+Math.sin(angle)*r,z:t.z+Math.sin(i*2.1)*35});

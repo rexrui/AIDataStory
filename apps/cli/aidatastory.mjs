@@ -38,7 +38,7 @@ async function fromStdin(){
 const commands=`aidatastory [--url ORIGIN] [--json] <command>
   login (stdin / AIDATASTORY_TOKEN) | whoami | logout
   topic list | tag list
-  asset list [--status draft|private|public] [--type TYPE] [--topic ID] [--query TEXT] [--limit N] [--cursor CURSOR]
+  asset list [--status draft|private|public] [--type TYPE] [--topic ID] [--tag TAG] [--days 7|30|90] [--sort updated|old|title] [--query TEXT] [--limit N] [--cursor CURSOR]
   asset get ID
   asset check [ID --version N] [--file JSON_FILE|-]
   asset duplicates [--limit N] [--cursor CURSOR]
@@ -47,13 +47,13 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
   asset update ID --version N [--file JSON_FILE|-] [--confirm-duplicate VALUE]
   asset publish ID --version N --confirm [--confirm-duplicate VALUE]
   asset withdraw|delete ID --version N --confirm
-  search [关键词] [--mine] [--type TYPE] [--subtype SUBTYPE] [--topic ID] [--limit N] [--cursor CURSOR]
+  search [关键词] [--mine] [--type TYPE] [--subtype SUBTYPE] [--topic ID] [--tag TAG] [--days 7|30|90] [--sort updated|old|title] [--limit N] [--cursor CURSOR]
   show ID [--mine] | pull|export ID --out DIRECTORY [--revision UUID] [--mine]
 文档: https://iceblueai.com/cli/README.md`;
 const usage={
- search:['type','subtype','topic','limit','cursor','mine'],show:['mine'],pull:['revision','out','mine'],export:['revision','out','mine'],
+ search:['type','subtype','topic','tag','days','sort','limit','cursor','mine'],show:['mine'],pull:['revision','out','mine'],export:['revision','out','mine'],
  login:[],logout:[],whoami:[],'tag list':[],'topic list':[],
- 'asset list':['status','type','topic','query','limit','cursor'],'asset get':[],
+ 'asset list':['status','type','topic','tag','days','sort','query','limit','cursor'],'asset get':[],
  'asset check':['file','version'],'asset duplicates':['limit','cursor'],
  'asset create':['file','confirm-duplicate'],'asset update':['file','version','confirm-duplicate'],
  'asset publish':['version','confirm','confirm-duplicate'],'asset withdraw':['version','confirm'],'asset delete':['version','confirm']
@@ -81,7 +81,7 @@ async function inputObject(file){
 }
 async function main(){
  let args;
- const options=Object.fromEntries(['url','type','subtype','topic','limit','cursor','revision','out','query','status','file','version','confirm-duplicate'].map(k=>[k,{type:'string'}]));
+ const options=Object.fromEntries(['url','type','subtype','topic','tag','days','sort','limit','cursor','revision','out','query','status','file','version','confirm-duplicate'].map(k=>[k,{type:'string'}]));
  for(const k of ['mine','json','help','confirm'])options[k]={type:'boolean'};
  try{args=parseArgs({allowPositionals:true,options,tokens:true});}catch{fail(2,commands);}
  const v=args.values;
@@ -100,6 +100,9 @@ async function main(){
  const needsId=(preview&&arg!==undefined)||['show','pull','export','asset get','asset update','asset publish','asset withdraw','asset delete'].includes(command);
  if(needsId&&!uuid.test(arg??''))fail(2,'资产 ID 格式错误。');
  if(!needsId&&command!=='search'&&parts.length)fail(2,'不接受额外参数或命令行凭证。');
+ const keyword=(command==='search'?arg:v.query)?.trim()||'';
+ if(Array.from(keyword).length>200||keyword.split(/\s+/).length>12)fail(2,'搜索最多 200 个字符、12 个关键词，请缩短后再试。');
+ if(v.days!==undefined&&!['7','30','90'].includes(v.days))fail(2,'时间范围须为 7、30 或 90 天。');
  const manage=group||command==='whoami'||command==='login';
  let base;try{base=new URL(v.url??process.env.AIDATASTORY_URL??'http://127.0.0.1:60939');}catch{fail(2,'服务地址无效。');}
  if(base.username||base.password||base.pathname!=='/'||base.hash||base.search||!(base.protocol==='https:'||base.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(base.hostname)))fail(2,'非本地服务必须使用 HTTPS 地址。');
@@ -158,7 +161,7 @@ async function main(){
   if(command==='whoami'){print(await request('/whoami'));return;}
   if(first==='topic'||first==='tag'){print(await request('/'+first+'s'));return;}
   if(command==='asset list'){
-   print(await request('/assets',{q:v.query,type:v.type,topic_id:v.topic,status:v.status,limit:v.limit,cursor:v.cursor}));return;
+   print(await request('/assets',{q:v.query,type:v.type,topic_id:v.topic,tag:v.tag,days:v.days,sort:v.sort,status:v.status,limit:v.limit,cursor:v.cursor}));return;
   }
   if(command==='asset duplicates'){
    print(await request('/duplicates',{limit:v.limit,cursor:v.cursor}));return;
@@ -184,7 +187,7 @@ async function main(){
   const suffix=arg?'/'+command.slice('asset '.length):'';
   print(await request(path+suffix,{},false,payload));return;
  }
- if(command==='search'){print(await request('',{q:arg,type:v.type,subtype:v.subtype,topic_id:v.topic,limit:v.limit,cursor:v.cursor}));return;}
+ if(command==='search'){print(await request('',{q:arg,type:v.type,subtype:v.subtype,topic_id:v.topic,tag:v.tag,days:v.days,sort:v.sort,limit:v.limit,cursor:v.cursor}));return;}
  if(!uuid.test(arg??'')||v.revision&&!uuid.test(v.revision))fail(2,'资产或修订 ID 格式错误。');
  if(command==='show'){print(await request('/'+arg));return;}
  if(!v.out)fail(2,'请用 --out 指定一个尚不存在的目录。');

@@ -222,15 +222,19 @@ export function documents(app:FastifyInstance,db:Db,storage:AttachmentStorage|un
    const write=async(conn:Db)=>{
     const latest=(await conn.query<{version:number}>('SELECT version FROM assets WHERE id=$1',[id])).rows[0];
     if((latest?.version??0)!==base)return;
+    // Different new documents share the owner's quota, not the document lock.
+    if(seq==='0'&&base===0)await conn.query('SELECT id FROM users WHERE id=$1 FOR UPDATE',[actor.id]);
     const result=await conn.query<{seq:string}>(seq==='0'?
     `INSERT INTO document_drafts(owner_id,doc_id,base_version,kind,content,visibility) SELECT $1,$2,$3,$4,$5,$6
      WHERE (SELECT count(*) FROM document_drafts WHERE owner_id=$1 AND base_version=0)<50 OR $3::integer>0
      ON CONFLICT DO NOTHING RETURNING seq::text`:
     `UPDATE document_drafts SET content=$5,visibility=$6,seq=DEFAULT,updated_at=now()
      WHERE owner_id=$1 AND doc_id=$2 AND base_version=$3 AND kind=$4 AND seq=$7 RETURNING seq::text`,seq==='0'?params.slice(0,6):params);
+    if(!result.rows.length&&seq==='0'&&base===0&&!await draftFor(conn,actor.id,id))return 'full';
     return result.rows[0];
    };
    const saved=await (db.serialized?db.serialized(id,write):write(db));
+   if(saved==='full')return p.code(422).send({error:'DRAFT_LIMIT'});
    return saved??p.code(409).send();
   }finally{if(!background){release();if(action==='upload')slots--;}}
  });

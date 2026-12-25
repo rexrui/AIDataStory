@@ -328,6 +328,13 @@
       .hero-copy[data-reveal] { transform: translateY(-46%); }
     }
     @media (prefers-reduced-motion: reduce) and (max-width: 900px) { .hero-copy[data-reveal] { transform: none; } }
+    .account-entry { flex:none; color:var(--cyan); border:1px solid #82c9dc66; padding:9px 16px; font-size:14px; border-radius:24px }
+    .account-entry:hover { background:#82c9dc20 }
+    #asset-panel :is(h3,p) { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere }
+    #asset-panel p { -webkit-line-clamp:3 }
+    #preview-tags span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+    #preview-title a { color:inherit; text-decoration:underline; text-decoration-color:#82c9dc66; text-underline-offset:4px }
+    @media(max-width:600px){.site-header .main-nav{display:none}.account-entry{margin-left:auto}.asset-card-top{letter-spacing:0}}
   </style>
 </head>
 <body>
@@ -338,6 +345,7 @@
       <a href="#assets" data-go="1">资产是什么</a>
       <a href="#flow" data-go="2">如何共用</a>
     </nav>
+    <a class="account-entry" href="/login">登录</a>
   </header>
   <dialog id="wechat-card" aria-labelledby="wechat-title" aria-describedby="wechat-hint">
     <div class="wechat-content">
@@ -364,7 +372,7 @@
         <span class="eyebrow">AI ASSETS · HUMAN × AI</span>
         <h1 class="display" id="hero-title">让 AI 资产，<br><span class="gradient-ink">持续生长。</span></h1>
         <p class="hero-subtitle">记录经验 · 分享方法<span class="compact-dot"> · </span><br class="compact-break">交给 AI 使用</p>
-        <p class="hero-description">从 Prompt 到 AI App，把方法、能力与作品收进自己的资产库。<br>选择公开分享，或授权 AI 通过只读 CLI 获取。</p>
+        <p class="hero-description">从 Prompt 到 AI App，把方法、能力与作品收进自己的资产库。<br>自由选择公开或私有，AI 工具可通过 CLI 按授权读写。</p>
         <div class="hero-actions">
           <a class="button-primary" href="#assets" data-go="1">如何记录 <span aria-hidden="true">↗</span></a>
           <a class="text-action" href="#flow" data-go="2">如何共用 <span aria-hidden="true">→</span></a>
@@ -408,20 +416,20 @@
         <div class="flow-editorial" data-reveal>
           <span class="eyebrow">03 / FROM ME TO US</span>
           <h2 class="display" id="flow-title">先属于自己，<br><span class="gradient-ink">再连接更多可能。</span></h2>
-          <p class="section-lead">你决定资产的可见范围。留在私人空间，公开给同好发现，或授权自己的 AI 工具通过只读 CLI 获取。</p>
+          <p class="section-lead">你决定资产的可见范围。留在私人空间，公开给同好发现，或让 AI 工具通过 CLI 按授权读取、创建和更新资产。</p>
           <div class="flow-points" aria-label="三种使用方式">
             <div class="flow-point"><b>01 / KEEP</b><span>私人积累<br>随时整理</span></div>
             <div class="flow-point"><b>02 / SHARE</b><span>选择公开<br>让人复用</span></div>
-            <div class="flow-point"><b>03 / CONNECT</b><span>授权读取<br>交给 AI 使用</span></div>
+            <div class="flow-point"><b>03 / CONNECT</b><span>按授权读写<br>交给 AI 使用</span></div>
           </div>
-          <a class="text-action" href="#top" data-go="0">回到故事起点 <span aria-hidden="true">↗</span></a>
+          <a class="text-action" href="/discover">探索公开资产 <span aria-hidden="true">↗</span></a>
         </div>
         <div class="network" aria-hidden="true" data-reveal>
           <svg class="network-lines" viewBox="0 0 600 500" preserveAspectRatio="none"><defs><linearGradient id="signal" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stop-color="#7ccfff" stop-opacity=".18"/><stop offset=".5" stop-color="#a9f1ff" stop-opacity=".96"/><stop offset="1" stop-color="#75c4ee" stop-opacity=".33"/></linearGradient></defs><path d="M 225 248 C 154 190, 105 120, 92 73"/><path d="M 300 234 C 390 125, 444 117, 510 117"/><path d="M 298 283 C 386 365, 433 396, 524 401"/></svg>
           <div class="network-core"><div class="core-spark">✦</div><strong>我的资产库</strong><small>YOUR AI STORY</small></div>
           <div class="network-node private"><i></i><strong>仅自己可见</strong><span>PRIVATE SPACE</span></div>
           <div class="network-node public"><i></i><strong>公开给社区</strong><span>DISCOVER & REUSE</span></div>
-          <div class="network-node ai"><i></i><strong>授权 AI 读取</strong><span>READ-ONLY CLI</span></div>
+          <div class="network-node ai"><i></i><strong>授权 AI 读写</strong><span>SCOPED CLI</span></div>
           <div class="flow-status">VISIBILITY & ACCESS · CONTROLLED BY YOU</div>
         </div>
       </div>
@@ -555,20 +563,33 @@
         agent: { code: 'AGENT / 004', title: '研究助理 Agent', copy: '记录智能体的目标、步骤选择、工具依赖与能力边界；在外部环境中体验和使用。', tags: ['目标与边界', '外部体验', '示例资产'] },
         app: { code: 'AI APP / 005', title: 'AI 内容工作台', copy: '面向最终用户的完整 AI 原生应用示例。展示用途、效果预览与外部入口，不在本站托管运行。', tags: ['完整应用', '展示与外链', '示例资产'] }
       };
+      const published = JSON.parse(document.getElementById('public-examples')?.textContent || '{}');
       const tabs = [...document.querySelectorAll('.asset-tab')];
       const panel = document.getElementById('asset-panel');
-      function selectAsset(tab) {
-        const sample = samples[tab.dataset.asset];
+      function selectAsset(tab, initial = false) {
+        const key = tab.dataset.asset, live = published[key];
+        const sample = live || samples[key];
+        panel.querySelector('.asset-card-top strong').textContent = live ? 'PUBLIC ASSET' : 'EXAMPLE ASSET';
+        document.querySelector('.asset-example-note').textContent = live ? '公开资产 · 点击标题查看详情' : '示例内容 · 用于说明资产结构';
         tabs.forEach(item => { const selected = item === tab; item.setAttribute('aria-selected', String(selected)); item.tabIndex = selected ? 0 : -1; });
         panel.setAttribute('aria-labelledby', tab.id);
         document.getElementById('preview-glyph').textContent = tab.dataset.asset[0].toUpperCase();
         document.getElementById('preview-type').textContent = sample.code;
-        document.getElementById('preview-title').textContent = sample.title;
+        const title = document.getElementById('preview-title');
+        title.textContent = sample.title;
+        if (live) {
+          const link = document.createElement('a');
+          link.href = '/assets/' + live.id;
+          link.textContent = sample.title;
+          title.replaceChildren(link);
+        }
         document.getElementById('preview-copy').textContent = sample.copy;
         document.getElementById('preview-tags').replaceChildren(...sample.tags.map(value => { const tag = document.createElement('span'); tag.textContent = value; return tag; }));
+        if(initial)return;
         tab.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: reduced.matches ? 'auto' : 'smooth' });
         if (!reduced.matches && panel.animate) panel.animate([{ opacity: .72, transform: 'translateY(7px)' }, { opacity: 1, transform: 'translateY(0)' }], { duration: 320, easing: 'cubic-bezier(.2,.75,.2,1)' });
       }
+      if (published.prompt) selectAsset(tabs[0], true);
       tabs.forEach((tab, index) => {
         tab.addEventListener('click', () => selectAsset(tab));
         tab.addEventListener('keydown', event => {

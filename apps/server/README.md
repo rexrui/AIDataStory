@@ -19,7 +19,7 @@ ADS_MARKETING_DIR=.data/marketing npm start
 ## 独立 PostgreSQL 路径
 
 - 本地验证：将 `ADS_TEST_DATABASE_URL` 指向专用的本机 `ads_test` 数据库，运行 `npm test`。测试只接受回环地址，在随机测试 schema 中执行并清理自己的 schema。无该变量时，测试使用独立临时 PGlite 目录。
-- 生产候选路径：用独立迁移账号按编号执行 `001` 至 `006`，再给非超级用户应用账号授予业务表最小读写权限。`NODE_ENV=production` 不自动执行迁移，要求 `DATABASE_URL` 和 HTTPS `APP_ORIGIN`。应用只监听回环，HTTPS 由反向代理终止；如启用 `ADS_TRUST_LOCAL_PROXY=1`，代理必须覆盖来路转发头。生产安装可 `npm ci --omit=dev`，传入预构建 `dist/`、迁移文件、`apps/web/` 静态资源，以及 `outputs/aidatastory-product-prototype/` 的 `index.html`、`styles/` 和 `src/`。服务只公开渲染需要的静态白名单，不公开原型模拟应用，不安装 PGlite 或 TypeScript 编译器。
+- 生产候选路径：用独立迁移账号按 `src/db.ts` 的清单执行 `001`–`008`、`010`–`014`（`009-knowledge.sql` 属于旧知识库，不在现行清单；存量库先按部署记录核对缺失项），再给非超级用户应用账号授予业务表最小读写权限。`NODE_ENV=production` 不自动执行迁移，要求 `DATABASE_URL` 和 HTTPS `APP_ORIGIN`。应用只监听回环，HTTPS 由反向代理终止；如启用 `ADS_TRUST_LOCAL_PROXY=1`，代理必须覆盖来路转发头。生产安装可 `npm ci --omit=dev`，传入预构建 `dist/`、迁移文件、`apps/web/` 静态资源，以及 `outputs/aidatastory-product-prototype/` 的 `index.html`、`styles/` 和 `src/`。服务只公开渲染需要的静态白名单，不公开原型模拟应用，不安装 PGlite 或 TypeScript 编译器。
 - 系统管理员不通过公开注册授予。由授权运维人员使用数据库管理账号核实账户后更新 `users.role`，并按上线流程记录操作者与目标；不要把提升角色的数据库权限暴露为公开网页路由。
 
 ## 当前边界
@@ -33,3 +33,11 @@ ADS_MARKETING_DIR=.data/marketing npm start
 备份使用同主版本的 `pg_dump`/`pg_restore`，在受限环境配置 `PGHOST`、`PGPORT`、`PGUSER`、`PGDATABASE` 和标准密码文件，另设置 `ADS_BACKUP_KEY_FILE` 指向 0600 权限的 64 位十六进制密钥文件。在 `apps/server` 下运行 `node scripts/backup.mjs dump /安全目录/备份.ads`；恢复前改设一个独立空的 `ads_restore_*` 数据库，再用相同密钥运行 `node scripts/backup.mjs restore /安全目录/备份.ads`。实际目标环境操作见 [候选交接](../../docs/10-release-operations/01-AIDataStory-MVP候选交接.md)。
 
 Workbuddy 造数脚本仅供本地演示，不运行于生产、不迁移演示库到生产。
+
+## 目录检索版本的验收与回退
+
+此版本未新增数据库迁移。不批量更新资产。工作区按权限和查询取总数，默认每页 20 条，可选 50、100。常用筛选留在当前浏览器，按账号和页面区分。发现页只在管理员明确选择时列出已删除资产。星图可聚合超过 8 条的主题；二度关联展示最多 12 个可见目标，不经过隐藏或已删除的中间节点（可见性遵循当前查询范围）。
+
+1. 在 PR 对应的提交运行 Node 24 服务端和首页测试；本地 Chromium 验收使用临时库，配置 `ADS_PLAYWRIGHT_MODULE` 和 `ADS_CHROME`，分别运行 `node apps/server/scripts/topic-check.mjs`、`node apps/server/scripts/constellation-check.mjs`、`node apps/server/scripts/discovery-refine-check.mjs`。
+2. 发布需另行批准。构建前记录现网提交、静态资源与服务版本，确认备份可恢复。使用 `ADS_DISCOVER_URL=/discover ADS_REGISTER_URL=/register node apps/marketing/build.mjs` 构建首页；将服务、网页、首页、CLI 文件按同一提交打包。先在预发布验证已登录与匿名访问、分页、恢复稿上限、星图权限、CLI 下载及摘要；再切换线上版本，核对健康、两个列表、首页和 CLI 文档与脚本哈希。不要把测试库或本机配置带到线上。
+3. 如出现 5xx、权限异常或页面资源不一致，立即切回记录的上一完整版本并重新检查。不要清空数据库或回放旧迁移。已在独立服务分支实施的 Video Remix CORS（#28）只做源码整合，不随网站自动重启。保留原独立服务回退点。历史星图待办分支和琥珀色实验均未纳入本次发布范围。
