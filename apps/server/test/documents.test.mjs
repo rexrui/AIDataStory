@@ -576,3 +576,36 @@ test('dialogue: local search aliases and conditional excerpts never enter curren
  assert.equal(calls.length,4);
  assert.doesNotMatch(JSON.stringify(calls),/标记|下雨|取消活动|旧标题|first body|另存|摘记/);
 });
+
+test('history restore: scoped reads, immutable publication, draft conflict and concurrent confirmations',async t=>{
+ const {owner,other,db,id,url,data}=await session(t);
+ const query=async()=> (await db.query('SELECT * FROM assets WHERE id=$1',[id])).rows[0];
+ const first=await query(),revision=first.working_revision_id;
+ const second=await owner.post(url,{...data,title:'新版 | Second',body:'新正文',summary:'后续',action:'save-draft'});
+ assert.equal(second.statusCode,303);
+ const before=await query();
+ const history=url+'/history',path=history+'/restore',form={version:String(before.version),revision,confirm:'1'};
+ const view=await owner.get(history+'?revision='+revision);
+ assert.equal(view.statusCode,200);
+ assert.match(view.body,/恢复为新工作版/);
+ assert.match(view.body,/新正文/);
+ assert.equal((await other.get(history)).statusCode,404);
+ assert.equal((await other.post(path,form)).statusCode,404);
+ assert.equal((await owner.post(path,{...form,csrf:'bad'})).statusCode,403);
+ for(const extra of [{confirm:'0'},{publish:true},{content:'injected'}])assert.equal((await owner.post(path,{...form,...extra})).statusCode,400);
+ assert.equal((await owner.post(path,{...form,revision:randomUUID()})).statusCode,404);
+ const snapshot=await owner.post('/workspace/snapshot',{...data,version:form.version,title:'编辑中'});
+ assert.equal(snapshot.statusCode,200);
+ assert.equal((await owner.post(path,form)).statusCode,409);
+ assert.deepEqual(await query(),before);
+ assert.match((await owner.get(history)).body,/查看恢复稿/);
+ await db.query('DELETE FROM document_drafts WHERE doc_id=$1',[id]);
+ const replies=await Promise.all([owner.post(path,form),owner.post(path,form)]);
+ assert.deepEqual(replies.map(r=>r.statusCode).sort(),[303,409]);
+ const after=await query();
+ assert.equal(after.version,before.version+1);
+ assert.equal(after.published_revision_id,first.published_revision_id);
+ assert.equal(after.working_status,before.working_status);
+ assert.notEqual(after.working_revision_id,revision);
+ assert.equal((await db.query('SELECT id FROM asset_revisions WHERE asset_id=$1',[id])).rows.length,3);
+});

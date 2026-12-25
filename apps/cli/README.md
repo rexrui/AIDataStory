@@ -12,7 +12,7 @@
 export AIDATASTORY_URL=https://iceblueai.com
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
 shasum -a 256 aidatastory.mjs
-# SHA-256: 270a6ea3398e52838dfffc36425f4349bf95f332227bfba5eeeb95c4c117af57
+# SHA-256: 38d1634e1057e0a977debea041ca74a5f9fc33f9ab4a923095db94128c37bb1a
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 ```
@@ -200,3 +200,22 @@ node --test apps/cli/cli.test.mjs
 ```
 
 如需快速复跑服务端而不启用真实 CLI 段，可直接运行 `npm --prefix apps/server test`；此时 `mvp.test.mjs` 中的 HTTP CLI 断言整段不执行。
+
+## 本人历史版本与恢复
+
+需要 `manage_assets`。先用 `asset history` 找到修订 UUID 和当前整数 `version`。列表默认每页 10 条，支持 `--limit 1–50` 和 `--cursor`（上页的 next_cursor）。`asset revision` 与 `asset get ID --revision UUID` 返回指定修订的 fields、files、materials，不能用历史编号下载旧文件。普通 `asset get ID` 仍返回当前工作版。
+
+```sh
+node ./aidatastory.mjs asset history "$ID" --json
+node ./aidatastory.mjs asset revision "$ID" --revision "$REV" --json
+node ./aidatastory.mjs asset compare "$ID" --revision "$REV" --against "$OTHER_REV" --json
+node ./aidatastory.mjs asset compare "$ID" --revision "$REV" --json
+```
+
+比较按指定修订到对照修订的方向返回 changes，省略 `--against` 时对照当前工作版。恢复会将附件和引用资料设为仅自己。先展示将被替换的工作内容和权限变化，用户明确确认后再执行下列命令。
+
+```sh
+node ./aidatastory.mjs asset restore "$ID" --revision "$REV" --version "$VERSION" --confirm --json
+```
+
+成功只新增一条工作修订，返回 working_revision_id 和 restored_from，原工作状态、历史和线上公开版不变。此命令不能恢复已删除资产。冲突或已有未提交编辑稿时退出 7，先处理并重新比较。附件缺失、引用失效或标签停用时拒绝恢复。退出 8 时核对相似项，经另行确认后带 `--confirm-duplicate VALUE`。断网后先回读历史，勿用新版本号自动重试。

@@ -1,3 +1,5 @@
+import {own,meta,state,revision,revisions,snapshots,differences,restore,HistoryError,requireValid} from '../assets/revisions.js';
+import type {AttachmentStorage} from '../assets/files.js';
 import {inspect,ReviewUnavailable,duplicateGroups,type Review,type Match} from '../assets/duplicates.js';
 import {randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
@@ -20,11 +22,12 @@ type Reject=(req:FastifyRequest,reply:FastifyReply,code:Failure,detail?:string)=
 
 const prefix='/api/v1/manage';
 const listPath=prefix+'/assets';
+const historyPath=listPath+'/:id/history';
 const actions=['create','update','publish','withdraw','delete'] as const;
 type Action=typeof actions[number];
 const endpoint=(action:Action)=>action==='create'?listPath:listPath+'/:id/'+action;
 // The global Origin exception is keyed by the matched Fastify route, not the raw URL.
-export const managementWrites=new Set([...actions.map(endpoint),listPath+'/check']);
+export const managementWrites=new Set([...actions.map(endpoint),listPath+'/check',historyPath+'/:revision/restore']);
 
 function object(value:unknown):value is Form{
  return !!value&&typeof value==='object'&&!Array.isArray(value);
@@ -125,7 +128,41 @@ async function write(db:Db,origins:ReadonlySet<string>,owner:string,id:string,ac
   ...(review.matches.length?{warnings:review.matches}:{})};
 }
 
-export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>,authorize:Authorize,reject:Reject,afterPublish:AfterPublish){
+export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>,authorize:Authorize,reject:Reject,afterPublish:AfterPublish,files?:AttachmentStorage){
+ for(const mode of ['list','revision','compare','restore'] as const){
+   const suffix=mode==='list'?'':'/:revision'+(mode==='revision'?'':'/'+mode);
+   app.route({method:mode==='restore'?'POST':'GET',url:historyPath+suffix,bodyLimit:4096,handler:async(req,reply)=>{
+     const token=await authorize(req,reply);
+     if(!token)return;
+     const owner=token.user_id,{id,revision:rev}=req.params as {id:string;revision:string};
+     const q=req.query as Record<string,string>;
+     try{
+       requireValid(only(q,mode==='list'?['cursor','limit']:mode==='compare'?['against']:[])&&Object.values(q).every(validText));
+       if(mode==='restore'){
+         const b=req.body;
+         requireValid(req.headers['content-type']?.split(';')[0].trim().toLowerCase()==='application/json'&&object(b)&&only(b,['version','confirm','confirm_duplicate'])&&b.confirm===true&&typeof b.version==='number'&&(b.confirm_duplicate===undefined||typeof b.confirm_duplicate==='string'));
+         return await restore(db,owner,id,rev,b.version,origins,files,b.confirm_duplicate);
+       }
+       const a=await own(db,owner,id);
+       if(mode==='list'){
+         requireValid(q.limit===undefined||/^[1-9]\d?$/.test(q.limit));
+         const {rows,next_cursor}=await revisions(db,id,Number(q.limit??10),0,q.cursor);
+         return {...state(a),items:rows.map(r=>meta(a,r)),next_cursor};
+       }
+       const row=await revision(db,id,rev);
+       if(mode==='revision'){
+         const [item]=await snapshots(db,owner,a,[row],origins);
+         return {...state(a),...item};
+       }
+       const [from,to]=await snapshots(db,owner,a,[row,await revision(db,id,q.against??a.working_revision_id)],origins);
+       return {...state(a),from,to,changes:differences(from,to)};
+     }catch(e){
+       if(!(e instanceof HistoryError))throw e;
+       const code=e.review?'DUPLICATE_CONFIRMATION_REQUIRED':e.status===409?'CONFLICT':e.status===404?'ASSET_NOT_FOUND':e.status===503?'SERVICE_UNAVAILABLE':'INVALID_ARGUMENT';
+       return reply.code(e.status).send({error:{code,message:e.message},request_id:req.id,...e.review});
+     }
+   }});
+ }
  app.get(prefix+'/topics',async(req,reply)=>{
   if(!await authorize(req,reply))return;
   return {items:(await readTopics(db)).map(({id,name})=>({id,name}))};

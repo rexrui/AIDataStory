@@ -1,0 +1,16 @@
+#main .history{margin:clamp(12px,4vw,44px) auto;max-width:1080px;grid-template-columns:minmax(0,1fr);gap:14px;overflow-wrap:anywhere}
+.history .history-row>summary time{font-variant-numeric:tabular-nums;color:var(--doc-muted);font-size:14px}
+.history .history-row>summary small{display:block;padding-left:1.3em;margin-top:4px}
+.history .history-row[open]>summary{padding-bottom:12px;border-bottom:1px solid var(--doc-line)}
+.history .history-field{margin:20px 0;color:var(--doc-muted);font-size:14px}
+.history .history-field strong,.history .history-rich{color:var(--doc-ink)}
+.history .history-rich{padding:14px;background:var(--doc-code);overflow:auto;line-height:1.75}
+.history .revision-pair{margin:8px 0;grid-template-columns:repeat(2,minmax(0,1fr))}
+.history .revision-pair>div{min-width:0}
+.history .revision-pair pre,.history .history-rich{margin:6px 0;border-radius:8px}
+.history .history-actions,.history form,.history nav{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:12px;margin-top:16px}
+.history dialog{box-sizing:border-box;width:min(480px,100vw - 32px);padding:24px;border:1px solid var(--doc-line);background:var(--doc-paper);color:var(--doc-ink);border-radius:16px;box-shadow:0 20px 60px #0003}
+.history dialog::backdrop{background:#0d182660}
+.history dialog p{line-height:1.75}
+.history :focus-visible{outline:2px solid var(--doc-accent);outline-offset:3px}
+@media(max-width:760px){.history .revision-pair{grid-template-columns:minmax(0,1fr);gap:8px}.history details{padding:12px}.history .studio-button{min-height:44px}}
