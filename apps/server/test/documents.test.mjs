@@ -285,3 +285,22 @@ test('assistant: local link, clarification and cancelled previews',async t=>{
  assert.equal(cancelled.statusCode,200);
  assert.equal((await post('save-draft',{id,seq:cancelled.json().seq,proposalId,confirmed:true,requestId:randomUUID()})).statusCode,410);
 });
+
+test('assistant: local five-type capture, no link fetch, expired previews are not consumed',async t=>{
+ const {owner,db}=await session(t);
+ const original=globalThis.fetch;
+ let calls=0;
+ globalThis.fetch=async()=>{calls++;throw Error('unexpected network');};
+ t.after(()=>{globalThis.fetch=original;});
+ const request=(op,data)=>owner.post('/workspace/chats/'+op,{protocol:2,requestId:randomUUID(),...data});
+ for(const [name,type] of Object.entries({提示词:'prompt',技能:'skill',智能体:'agent',工具:'tool',AI应用:'ai_app'})){
+   const response=await request('turn',{text:'记成'+name+'，核对会议行动项 https://example.org/a'});
+   assert.equal(response.statusCode,200,response.body);
+   const {id,seq,turns}=response.json();
+   assert.equal(turns[0].card.type,type);
+   await db.query("UPDATE document_drafts SET content=jsonb_set(content,'{turns,0,expires}','1') WHERE doc_id=$1",[id]);
+   const stale=await request('save-draft',{id,seq,proposalId:turns[0].proposalId,confirmed:true});
+   assert.equal(stale.statusCode,410,stale.body);
+ }
+ assert.equal(calls,0);
+});
