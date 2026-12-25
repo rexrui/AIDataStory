@@ -108,11 +108,54 @@ test('IB-32 upgrade from 019 and fail closed on missing Star schema with migrati
   await old.query('INSERT INTO ads_schema_migrations(filename) VALUES($1) ON CONFLICT DO NOTHING',[file]);
  }
  await old.close();
- await assert.rejects(openDb({dataDir,migrate:false}),/asset_stars/);
+ await assert.rejects(openDb({dataDir,migrate:false}),/asset_stars|user_admin_events/);
  const upgraded=await openDb({dataDir});
  await upgraded.close();
  const checked=await openDb({dataDir,migrate:false});
  await checked.query('ALTER TABLE asset_stars DROP CONSTRAINT asset_stars_pkey');
  await checked.close();
  await assert.rejects(openDb({dataDir,migrate:false}),/Star schema/);
+});
+
+test('PostgreSQL social writes do not hold the assistant asset lock while waiting for author revalidation',{skip:!process.env.ADS_TEST_DATABASE_URL},async t=>{
+ const {default:pg}=await import('pg');
+ const {randomUUID}=await import('node:crypto');
+ const url=new URL(process.env.ADS_TEST_DATABASE_URL);
+ assert.ok(['localhost','127.0.0.1'].includes(url.hostname)&&url.pathname==='/ads_test');
+ const client=new pg.Client({connectionString:url.href});
+ await client.connect();
+ const schema='social_'+randomUUID().replaceAll('-','');
+ await client.query('CREATE SCHEMA '+schema);
+ t.after(async()=>{await client.query('DROP SCHEMA '+schema+' CASCADE');await client.end();});
+ await client.query('SET search_path='+schema);
+ url.searchParams.set('options','-c search_path='+schema);
+ const db=await openDb({databaseUrl:url.href}),origin='http://127.0.0.1:49762';
+ const app=createApp(db,{origin});
+ t.after(async()=>{await app.close();await db.close();});
+ const {identityStore}=await import('../dist/identity/store.js');
+ const {csrfFor}=await import('../dist/identity/security.js');
+ const store=identityStore(db);
+ const token=await store.register('author@example.test','Author','unused','Author');
+ const reader=await store.register('reader@example.test','Reader','unused','Reader');
+ const owner=(await store.actor(token)).id;
+ for(const hide of [false,true]){
+  const id=await assetStore(db).create(owner,'skill',contentFrom('skill',{title:'lock '+hide,topic:'office',body:'example'}),'private',true);
+  await client.query("BEGIN;SET LOCAL lock_timeout='3s'");
+  let star;
+  try{
+   await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE',[owner]);
+   star=app.inject({method:'POST',url:'/assets/'+id+'/social',headers:{origin,cookie:'ads_session='+reader,accept:'application/json','content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams({csrf:csrfFor(reader),action:'star'}).toString()}).then(r=>r);
+   let blocked=false;
+   for(let i=0;i<150&&!blocked;i++){
+    blocked=!!(await client.query('SELECT pid FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))')).rowCount;
+    if(!blocked)await new Promise(resolve=>setTimeout(resolve,10));
+   }
+   assert.ok(blocked);
+   await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[id]);
+   if(hide)await client.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[id]);
+   await client.query('COMMIT');
+  }catch(error){await client.query('ROLLBACK');await star;throw error;}
+  assert.equal((await star).statusCode,hide?404:200);
+  assert.equal((await db.query('SELECT user_id FROM asset_stars WHERE asset_id=$1',[id])).rows.length,hide?0:1);
+ }
 });

@@ -94,7 +94,8 @@ export function community(db:Db,app:FastifyInstance,context:(req:FastifyRequest)
   if(!signed(s,f)||!s.actor)return reply.code(403).send();
   if(!uuid.test(id))return absent(reply,s);
   const user=s.actor.id;
-  const result=await db.serialized!(id,async tx=>{
+  // Avoid acquiring the assistant asset lock before the account lock.
+  const result=await db.serialized!('social:'+id,async tx=>{
    if(!await active(tx,user,s.token))return 403;
    if(!await lockPublic(tx,id))return 404;
    if(['reuse','rate','unrate'].includes(action)){
