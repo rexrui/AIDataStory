@@ -5,9 +5,12 @@
 #
 # Clean-environment reproduction with Node.js 24 from the repository root:
 #   npm --prefix apps/server ci
-#   npm --prefix apps/server test
+#   ADS_TEST_HTTP=1 npm --prefix apps/server test
 #   node --test apps/marketing/marketing.test.mjs
 #   node --test apps/cli/cli.test.mjs
+# ADS_TEST_HTTP=1 enables the real loopback HTTP CLI cases embedded in
+# apps/server/test/mvp.test.mjs; without it that block is skipped. The
+# apps/cli/cli.test.mjs job is a separate synthetic/fixture regression.
 name: CI
 
 on:
@@ -39,8 +42,12 @@ jobs:
           cache-dependency-path: apps/server/package-lock.json
       - name: Install server dependencies
         run: npm --prefix apps/server ci
-      - name: Build and run server tests
+      - name: Build and run server tests (ADS_TEST_HTTP=1 real CLI cases)
         run: npm --prefix apps/server test
+        # Only this test step enables the real loopback HTTP CLI regression
+        # inside mvp.test.mjs. The synthetic CLI job below stays independent.
+        env:
+          ADS_TEST_HTTP: '1'
 
   homepage:
     name: Homepage · Node 24
