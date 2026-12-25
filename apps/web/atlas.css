@@ -570,3 +570,6 @@ html[data-theme=dark] #main .catalog-entry mark{background:#635422;color:#fff1ad
  #community .rating-options{gap:2px}
  #discovery .input-field>span[aria-hidden]{display:none}
 }
+
+#mcp-guide{min-width:0;overflow-wrap:anywhere;margin-bottom:18px}
+#mcp-example{max-width:100%;overflow:auto;white-space:pre;padding:14px;background:var(--ui-soft);color:var(--ui-text);border-radius:10px}
