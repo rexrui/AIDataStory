@@ -84,7 +84,7 @@ body:has(#capture-chat[open]){overflow:hidden}
  #capture-chat[open].history-open{grid-template-columns:1fr}
  .history-open .chat-room{display:none}
  .chat-top{gap:3px;padding:0 6px}
- #capture-chat button{padding:6px 8px;min-height:40px;font-size:13px}
+ #capture-chat button{padding:6px 8px;min-height:44px;font-size:13px}
  .chat-log,.chat-bottom{padding-inline:12px}
  .chat-bottom{padding-bottom:max(10px,env(safe-area-inset-bottom))}
  #capture-chat .chat-compose textarea{font-size:16px}
