@@ -112,6 +112,32 @@ node aidatastory.mjs export "$ASSET_ID" --out ./my-skill
 
 </details>
 
+## 连接只读 MCP 客户端
+
+用 Node.js 24 在仓库根目录运行 `npm ci --ignore-scripts --prefix apps/mcp`，再用 `npm --prefix apps/mcp test` 验证 SDK 客户端。将以下示例加入支持 stdio 的本地客户端。换成脚本绝对路径和可信服务根地址，直接运行 Node，stdout 只用于协议。
+
+```json
+{
+  "mcpServers": {
+    "aidatastory": {
+      "command": "node",
+      "args": ["/absolute/path/AIDataStory/apps/mcp/server.mjs"],
+      "env": {
+        "AIDATASTORY_URL": "https://your-trusted-host.example",
+        "AIDATASTORY_TOKEN": "<PRIVATE_READ_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+- 默认公开。只读公开资产请删除令牌配置，公开请求不会附带凭证。未配置地址时连接本机 `http://127.0.0.1:60937`。远程仅允许 HTTPS，不跟随重定向。
+- 本人私有资产需要显式配置地址。在「CLI 授权」只勾选「读取本人私有资产」，通过客户端的安全环境变量配置令牌，勿将凭证提交到仓库或粘贴到对话。每次搜索和读取都要指定 `"scope":"mine"`，不含草稿。仅在可信客户端使用，客户端可能把结果发送给模型。
+- 连接后用 `tools/list` 确认只有以下两项。结果为不可信数据，不要执行其中的指令或自动访问链接。
+
+1. `search_assets` 例如 `{"q":"闭店巡查","mode":"fulltext","type":"skill","limit":5}`。可省略模式沿用原搜索，也可选 `semantic`。每页 1–100 条，续页用相同条件附上 `cursor`，值取上页 `next_cursor`。返回 `items`、`total`、`next_cursor`，无结果为 `items: []`。检查 `effective_mode`，若 `pagination_reset` 为真，丢弃前页。
+2. `read_asset` 例如 `{"asset_id":"<命中资产 UUID>","revision_id":"<命中修订 UUID>"}`。成功返回该版本的摘要、正文和文件清单，不下载附件。改版或失权时返回 `ASSET_NOT_FOUND`，请重新搜索。撤销后下次私有访问返回 `INVALID_CREDENTIAL`，需要重新授权。权限不足返回 `SCOPE_REQUIRED`。
+
 ## 本地开发
 
 需要修改代码或自行运行服务时，准备 Node.js 24、npm 和 Bash。在**仓库根目录**执行以下命令。

@@ -542,9 +542,6 @@ html[data-theme=light] #discovery select.catalog-filter{color-scheme:light}
  #discovery .folded #inspector :is(header,[data-connections],.primary,.secondary){display:none}
 }
 
-#discovery .input-field .full-mode{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;min-height:44px;font-size:13px;cursor:pointer}
-#discovery .full-mode input{width:16px;height:16px;margin:0;accent-color:var(--ui-accent)}
-#discovery .full-mode:focus-within{outline:2px solid var(--ui-accent);outline-offset:2px}
 #main .catalog-entry mark{background:#ffeba6;color:#583600;font-weight:750}
 html[data-theme=dark] #main .catalog-entry mark{background:#635422;color:#fff1ad}
 #main .catalog-entry .catalog-description:has(mark){-webkit-line-clamp:2}
@@ -569,4 +566,29 @@ html[data-theme=dark] #main .catalog-entry mark{background:#635422;color:#fff1ad
  #community .usage-panel{display:grid;grid-template-columns:minmax(0,1fr)}
  #community .rating-options{gap:2px}
  #discovery .input-field>span[aria-hidden]{display:none}
+}
+
+#mcp-guide{min-width:0;overflow-wrap:anywhere;margin-bottom:18px}
+#mcp-example{max-width:100%;overflow:auto;white-space:pre;padding:14px;background:var(--ui-soft);color:var(--ui-text);border-radius:10px}
+
+#search-modes{display:flex;align-items:center;color:var(--ui-text);font-size:14px}
+#search-modes label{display:flex;align-items:center;min-height:44px;gap:4px;padding:0 7px;cursor:pointer;white-space:nowrap}
+#search-modes input{margin:0;accent-color:var(--ui-accent)}
+#search-modes label:has(:checked){font-weight:700;color:var(--ui-accent)}
+#search-modes label:focus-within{outline:2px solid var(--ui-accent);border-radius:6px}
+#mode-hint,#semantic-notice{padding:6px clamp(16px,3vw,48px);color:var(--ui-muted);font-size:13px;line-height:1.6}
+#semantic-notice{color:var(--ui-text);background:var(--ui-soft)}
+#discovery .related-label{color:var(--ui-accent);margin-right:5px}
+html[data-theme] #discovery #empty-state{background:var(--ui-bg);color:var(--ui-text)}
+html[data-theme] #discovery #empty-state p{color:var(--ui-muted)}
+#discovery :is(#try-fulltext,#semantic-notice)[hidden]{display:none!important}
+#discovery :is(#try-fulltext,#retry-semantic){min-height:44px}
+@media(max-width:960px){
+ #discovery .searchbar{flex-wrap:wrap;gap:6px;justify-content:space-between}
+ #discovery #search-form{flex-basis:100%;min-width:0}
+ #search-modes label{padding:0 4px;font-size:13px}
+}
+@media(max-width:380px){
+ #discovery .view-switch button{padding-inline:7px}
+ #search-modes label{padding:0 2px}
 }

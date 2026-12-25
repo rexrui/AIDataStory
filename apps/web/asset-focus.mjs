@@ -111,7 +111,11 @@ export function mountFocus(inspector,{types,lookup,onUpdate,onRevoked,onHighligh
   const {center,offset,pageSize}=current;
   const previous=new Set(current.groups.map(g=>g.id));
   const params=new URLSearchParams(location.search);
-  params.delete('cursor');if(params.get('mode')==='fulltext')params.delete('limit');params.set('depth',current.two?'2':'1');
+  params.delete('cursor');
+  if(['fulltext','semantic'].includes(params.get('mode'))){
+   params.delete('limit');
+   params.set('mode',document.getElementById('discovery')?.dataset.effectiveMode||params.get('mode'));
+  }params.set('depth',current.two?'2':'1');
   body.textContent='正在查找关联…';
   current.groups=[];current.similar=[];current.cursor=null;
   onUpdate(current);
