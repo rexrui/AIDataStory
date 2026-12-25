@@ -80,9 +80,10 @@ export function assetStore(db:Db,origins?:ReadonlySet<string>){
       await indexRevision(db,rev,content);
       return id;
     },
-    async update(actor:string,id:string,expected:number,content:Content,status:string,publish:boolean,unpublish=false,restore=false,bindings:PlannedTag[]=[]){
+    async update(actor:string,id:string,expected:number,content:Content,status:string,publish:boolean,unpublish=false,restore=false,bindings:PlannedTag[]=[],preserveReferences=false){
       const rev=randomUUID();
-      content=await normalizeRefs(db,actor,content,origins);
+      // A locked assistant patch retains the original rich text and reference IDs verbatim.
+      if(!preserveReferences)content=await normalizeRefs(db,actor,content,origins);
       const result=await db.query(`WITH a AS (UPDATE assets SET working_revision_id=$4,
         published_revision_id=CASE WHEN $5::boolean THEN $4::uuid WHEN $9::boolean THEN NULL ELSE published_revision_id END,
         published_topic_id=CASE WHEN $5 THEN $7::jsonb->>'topic' WHEN $9 THEN NULL ELSE published_topic_id END,

@@ -50,7 +50,7 @@ async function cliSetup(t){
   return client(url,token);
  };
  const full=await issue('automation',{manage_assets:'1',can_publish:'1',can_withdraw:'1',can_delete:'1'});
- return {...full,db,post,csrf,cookie,issue};
+ return {...full,db,app,post,csrf,cookie,issue};
 }
 
 function client(url,token){
@@ -223,4 +223,38 @@ test('Node CLI: check, explicit duplicate consent, warnings and paged review ove
  assert.equal(soft.warnings[0].level,'name');
  const possible=await check(create,0,'{"type":"skill","title":"另一项技能","body":"短正文"}');
  assert.equal(possible.warnings[0].level,'possible');
+});
+
+test('assistant confirmations preserve owner working status and CLI public snapshot',async t=>{
+ const {app,db,check,csrf,cookie}=await cliSetup(t);
+ const post=(op,fields)=>app.inject({url:'/workspace/chats/'+op,method:'POST',headers:{origin,cookie},payload:{csrf,protocol:2,requestId:crypto.randomUUID(),...fields}});
+ const original=await check(['asset','create'],0,JSON.stringify({type:'prompt',title:'夜间巡检 | Night Check',summary:'原始用途',body:'检查门锁',tags:['夜班'],topic:'office'}));
+ const id=original.asset_id;
+ const snapshot=async()=> (await db.query(`SELECT a.*,r.content,
+   (SELECT array_agg(tag_id) FROM asset_revision_tags WHERE revision_id=r.id) AS tags
+   FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id WHERE a.id=$1`,[id])).rows[0];
+ for(const [phase,summary] of [['draft','闭店前复核'],['private','锁门复核'],['public','散场复核']]){
+   const v=String((await snapshot()).version);
+   if(phase==='private')await check(['asset','update',id,'--version',v],0,'{"status":"private"}');
+   if(phase==='public')await check(['asset','publish',id,'--version',v,'--confirm']);
+   const before=await snapshot();
+   const preview=await post('turn',{action:'chat',text:'把我的《夜间巡检》摘要改为'+summary});
+   assert.equal(preview.statusCode,200,preview.body);
+   const c=preview.json(),turn=c.turns.at(-1);
+   assert.equal(turn.card.target.id,id);
+   assert.deepEqual(turn.card.before,{summary:before.content.summary});
+   const payload={id:c.id,seq:c.seq,proposalId:turn.proposalId,confirmed:true,requestId:crypto.randomUUID()};
+   const results=await Promise.all([post('save-draft',payload),post('save-draft',payload)]);
+   assert.deepEqual(results.map(r=>r.statusCode).sort(),[200,201],results.map(r=>r.body).join());
+   assert.ok(results.every(r=>r.json().asset_id===id));
+   assert.equal((await post('save-draft',{...payload,requestId:crypto.randomUUID()})).statusCode,409);
+   const after=await snapshot();
+   assert.equal(after.version,before.version+1);
+   assert.equal(after.published_revision_id,before.published_revision_id);
+   assert.equal(after.working_status,before.working_status);
+   assert.deepEqual(after.tags,before.tags);
+   assert.deepEqual(after.content,{...before.content,summary});
+   assert.equal((await check(['asset','get',id])).summary,summary);
+   if(phase==='public')assert.equal((await check(['show',id],0,'',false)).summary,before.content.summary);
+ }
 });

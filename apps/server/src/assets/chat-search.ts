@@ -44,6 +44,7 @@ const ordinals='一二三四五六七八九十';
 const parseNumbers=(v:string)=>[...v.matchAll(/(\d+|[一二三四五六七八九十①②③④⑤⑥⑦⑧⑨⑩])/g)]
  .map(([k])=>Number(k)||ordinals.indexOf(k)+1||'①②③④⑤⑥⑦⑧⑨⑩'.indexOf(k)+1);
 const find=/^(?:请|帮我|请帮我)?(?:在)?(?:我的资产|我的|公开库|公开)?(?:找一找|查找|查询|搜索|搜一下|搜|找找|找一下|找|查一下|查|只看|看|切换到|切到|换成|筛选)/;
+export const isSearch=(text:string)=>find.test(text)||/^(公开库|我的资产)$/.test(text);
 const kind=/skill|技能|prompt|提示词|agent|智能体|工具|tool|ai[ _]?app|AI应用/i;
 const typeFor=(v:string):AssetType=>/技能|skill/i.test(v)?'skill':/提示词|prompt/i.test(v)?'prompt':/智能体|agent/i.test(v)?'agent':/工具|tool/i.test(v)?'tool':'ai_app';
 export async function lookup(db:Db,owner:string,input:string,prior?:Search):Promise<(Trail&{reply:string})|undefined>{
@@ -73,7 +74,7 @@ export async function lookup(db:Db,owner:string,input:string,prior?:Search):Prom
    const source=prior.items[focus[0]-1];
    return {search,source,reply:'请核对选中的来源。'};
  }
- if(!find.test(text)&&!/^(公开库|我的资产)$/.test(text))return;
+ if(!isSearch(text))return;
  if(/^(?:找|查|搜索|查找)$/.test(text))return {reply:'想找什么？例如「找巡检」或「看公开库」。',search:prior};
  const pub=named?false:/(?:看|找|在|搜|查|到|^)(?:我的资产|我的)/.test(text)?false:
    /(?:公开库|公开资产|^公开(?:查|找|搜)|^(?:找|搜|看)公开)/.test(text)?true:prior?.public??false;
