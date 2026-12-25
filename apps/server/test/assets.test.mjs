@@ -45,14 +45,14 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   assert.equal((await get('/studio/tags')).statusCode,403);
   const madeTag=await post('/studio/tags',{csrf,name:'PPT'},owner);
   assert.equal(madeTag.json().name,'PPT');
-  assert.equal(madeTag.json().scope,'mine');
+  assert.equal(madeTag.json().scope,'public');
   assert.equal((await post('/studio/tags',{csrf,name:'ppt'},owner)).json().name,'PPT');
   const tagged=await post(create,{csrf,type:'prompt',title:'标签迁移样例 | Tag Migration',summary:'标签测试',topic:'office',body:'测试',action:'publish',tags:'PPT'},owner);
   assert.equal(tagged.statusCode,303);
   const taggedPath=tagged.headers.location.split('?')[0];
   const taggedId=taggedPath.split('/').pop();
   assert.match((await get('/assets/'+taggedId)).body,/PPT/);
-  const pptTag=(await db.query(`SELECT t.id FROM tags t JOIN users u ON u.id=t.owner_id WHERE u.email='owner@example.test' AND t.canonical='ppt'`)).rows[0];
+  const pptTag=(await db.query(`SELECT id FROM tags WHERE canonical='ppt'`)).rows[0];
   assert.ok(pptTag);
   const adminTags=await get('/admin/tags',admin);assert.equal(adminTags.statusCode,200);
   const adm=token(adminTags.body);

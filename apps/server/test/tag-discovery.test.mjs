@@ -59,7 +59,7 @@ test('readiness verifies namespace keys, exact ledger, asset owner and immutable
   for(const [sql,args,issue] of [
     ['UPDATE asset_revision_tags SET tag_id=$1 WHERE owner_id=$2',[other,reader],'revision_binding_consistency'],
     ['UPDATE asset_revision_tags SET owner_id=$1 WHERE owner_id=$2',[author,reader],'revision_binding_consistency'],
-    ['DROP INDEX tags_owner_canonical_uniq',[],'namespace_indexes'],
+    ['DROP INDEX tags_canonical_uniq',[],'namespace_indexes'],
     ['ALTER TABLE asset_revision_tags DROP CONSTRAINT asset_revision_tags_tag_id_fkey',[],'primary_key_constraints'],
     ["DELETE FROM ads_schema_migrations WHERE filename LIKE '014%'",[],'migration_ledger'],
     ["INSERT INTO ads_schema_migrations(filename) VALUES('999-future.sql')",[],'migration_ledger'],

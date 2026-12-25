@@ -221,15 +221,15 @@ test('topics and visible tags; filters and cursors bind to the owner and status'
  error(await get(path),404,'ASSET_NOT_FOUND');
  error(await post(path+'/update',{version:1,changes:{title:'test'}}),404,'ASSET_NOT_FOUND');
  error(await post(path+'/delete',{version:1,confirm:true}),404,'ASSET_NOT_FOUND');
- // Owner sees all of their own words (draft/private/hidden-only included) plus active public words.
+ // IB-21: the tag library is platform-wide; draft/private/unbound/hidden-only words
+ // created by either account are all shared by name, with no owner/usage fields.
  const ownerTags=(await get('/tags')).json().items;
- assert.deepEqual(ownerTags.map(t=>t.name).sort(),['公开标签','写作','私有标签','隐藏标签'].sort());
+ assert.deepEqual(ownerTags.map(t=>t.name).sort(),['公开标签','别人的标签','写作','私有标签','隐藏标签'].sort());
  for(const item of ownerTags){
+  assert.deepEqual(Object.keys(item).sort(),['id','name','scope']);
   assert.ok(typeof item.id==='string'&&item.id.length===36);
-  assert.ok(['mine','public'].includes(item.scope));
+  assert.equal(item.scope,'public'); // static compatibility marker for old clients
  }
- assert.deepEqual(Object.fromEntries(ownerTags.map(t=>[t.name,t.scope])),
-  {'公开标签':'public','写作':'mine','私有标签':'mine','隐藏标签':'mine'});
  const list='/assets?type=prompt&status=draft&q=写作&limit=1';
  const first=(await get(list)).json();
  assert.equal(first.items.length,1);
@@ -311,11 +311,12 @@ test('a web working copy never leaks through another owner’s tags or hides a l
  assert.equal((await post(path+'/publish',{version:1,confirm:true})).statusCode,200);
  const saved=await owner.web('/workspace/'+id,{...prompt,version:2,action:'save-draft',title:'未公开的修改',tags:'工作稿专用'});
  assert.equal(saved.statusCode,303);
+ // IB-21: the draft-only word now enters the platform-wide library (names/ids only)...
  const liveTags=(await other.get('/tags')).json().items;
- assert.equal(liveTags.length,1);
- assert.equal(liveTags[0].name,'写作');
- assert.equal(liveTags[0].scope,'public');
- assert.match(liveTags[0].id,/^[0-9a-f-]{36}$/);
+ assert.deepEqual(liveTags.map(t=>t.name).sort(),['写作','工作稿专用'].sort());
+ for(const item of liveTags){assert.equal(item.scope,'public');assert.match(item.id,/^[0-9a-f-]{36}$/);}
+ // ...but the working draft asset itself stays inaccessible to the other account.
+ error(await other.get(path),404,'ASSET_NOT_FOUND');
  const draft=(await get(path)).json();
  assert.equal(draft.status,'public');
  assert.equal(draft.title,'未公开的修改');
@@ -323,5 +324,7 @@ test('a web working copy never leaks through another owner’s tags or hides a l
  const withdrawn=await post(path+'/withdraw',{version:draft.version,confirm:true});
  assert.equal(withdrawn.json().status,'draft');
  assert.equal((await get(path)).json().title,'未公开的修改');
- assert.deepEqual((await other.get('/tags')).json().items,[]);
+ // IB-21: withdrawing the last public reference no longer removes either platform word.
+ const afterWithdraw=(await other.get('/tags')).json().items;
+ assert.deepEqual(afterWithdraw.map(t=>t.name).sort(),['写作','工作稿专用'].sort());
 });

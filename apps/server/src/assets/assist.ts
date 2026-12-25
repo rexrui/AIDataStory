@@ -6,7 +6,7 @@ import {esc,page} from '../identity/views.js';
 import {equalHex} from '../identity/security.js';
 import {fields,isType,contentFrom,contentKeys,subtypes,uuid as uuidPattern,type AssetType,type Content} from './model.js';
 import {readTopics} from '../discovery/store.js';
-import {listCandidates,listAdminRows,adminRename,adminSetStatus,canonicalTag,displayTag} from '../tags/store.js';
+import {listCandidates,listAdminRows,adminSetStatus,renameTag,createSharedWord,TagPolicyError,type AdminTagRow} from '../tags/store.js';
 export const arkEndpoint='https://ark.cn-beijing.volces.com/api/v3/responses';
 export const arkModel='doubao-seed-2-1-lite-260915';
 export const tagName=(v:string)=>v.trim().replace(/\s+/gu,' ');
@@ -39,44 +39,45 @@ export function filterSuggestions(type:AssetType,input:unknown,note:string,topic
 }
 export function assist(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Promise<{actor?:Profile|null,csrf:string}>){
  const rates=new Map<string,number[]>();let pending=0;
- // Candidate library for the web editor: owner words plus currently shared public words.
+ // IB-21: the candidate library is platform-wide and shared by every account.
  app.get('/studio/tags',async(r,p)=>{const {actor}=await ctx(r);if(!actor)return p.code(403).send();return {items:await listCandidates(db,actor.id)};});
- // Explicit creation of an unbound personal word. It stays visible to the owner
- // even if the edit is cancelled and no asset references it yet (AC01).
+ // Explicit creation of an unbound platform word: it stays in the shared library
+ // even if the edit is cancelled and no asset references it yet.
  app.post('/studio/tags',async(r,p)=>{
    const {actor,csrf}=await ctx(r),b=r.body as Record<string,unknown>;
    if(!actor||!equalHex(String(b?.csrf??''),csrf))return p.code(403).send();
-   const n=displayTag(b?.name);
-   if(!valid(n))return p.code(400).send({error:{code:'TAG_INVALID',message:'标签须为 1–40 个字符，且不含逗号、顿号或控制字符。'}});
-   const key=canonicalTag(n);
-   if ((await db.query("SELECT 1 FROM tags WHERE owner_id IS NULL AND canonical=$1 AND status='disabled'",[key])).rows.length)
-     return p.code(409).send({error:{code:'TAG_DISABLED',message:'该历史标签已停用。'}});
-   const existing=(await db.query<{id:string;status:string;display_name:string}>('SELECT id,status,display_name FROM tags WHERE owner_id=$1 AND canonical=$2',[actor.id,key])).rows[0];
-   if(existing){
-     if(existing.status==='disabled')return p.code(409).send({error:{code:'TAG_DISABLED',message:'你的同名标签已被公共治理停用。'}});
-     return {id:existing.id,name:existing.display_name,scope:'mine'};
+   try{
+     const result=await createSharedWord(db,String(b?.name??''));
+     if('disabled' in result)return p.code(409).send({error:{code:'TAG_DISABLED',message:'该平台标签已停用，不能新增。'}});
+     return {id:result.id,name:result.name,scope:'public'};
+   }catch(e){
+     if(e instanceof TagPolicyError)return p.code(400).send({error:{code:e.code,message:e.message}});
+     throw e;
    }
-   const row=(await db.query<{id:string;display_name:string}>(
-     `INSERT INTO tags(id,owner_id,origin,canonical,display_name) VALUES(gen_random_uuid(),$1,'owner',$2,$3)
-      ON CONFLICT (owner_id,canonical) DO UPDATE SET canonical=EXCLUDED.canonical RETURNING id,display_name`,
-     [actor.id,key,n])).rows[0];
-   return {id:row.id,name:row.display_name,scope:'mine'};
  });
  app.get('/admin/tags',async(r,p)=>{
    const {actor,csrf}=await ctx(r);if(actor?.role!=='admin')return p.code(403).send();
    const rows=await listAdminRows(db);
    const token='<input type="hidden" name="csrf" value="'+esc(csrf)+'">';
-   const notice=(r.query as {saved?:string;error?:string}).saved==='rename'?'已更新公共展示名，私稿与历史原文不变。'
-     :(r.query as {saved?:string}).saved==='on'?'公共词已启用。'
-     :(r.query as {saved?:string}).saved==='off'?'公共词已停用：旧关联保留，新增关联会被拒绝。'
-     :(r.query as {error?:string}).error==='1'?'操作无效：标签不存在、已隔离或当前不在公共治理范围。':'';
-   return p.type('text/html').send(page('标签管理',`<section class="tag-library"><header><div><strong>公共标签治理</strong><p>共 ${rows.length} 个公共/停用记录 · 管理员只治理公共展示名与启停，不合并同名标签，不改写私稿和历史原文。</p></div>
+   const q=r.query as {saved?:string;error?:string};
+   const notice=q.saved==='rename'?'已更新平台展示名与规范名，资产原文和历史修订不变。'
+     :q.saved==='on'?'平台标签已启用。'
+     :q.saved==='off'?'平台标签已停用：旧关联保留，新增关联会被拒绝。'
+     :q.error==='duplicate'?'改名失败：已存在相同规范名的平台标签（HTTP 409），请换一个名称。'
+     :q.error==='1'?'操作无效：标签不存在或已隔离待核。':'';
+   const governable=rows.filter(t=>t.governable);
+   const isolated=rows.filter(t=>!t.governable);
+   const renderRow=(t:AdminTagRow)=>`<details data-search="${esc((t.display_name+' '+t.canonical).toLowerCase())}"><summary><strong>#　${esc(t.display_name)}</strong><span>${t.public_refs} 条当前公开引用 · ${t.status==='active'?'启用':t.status==='disabled'?'已停用':'已隔离'}</span></summary>
+ ${t.governable?`<form method="post">${token}<input type="hidden" name="id" value="${t.id}"><input name="name" maxlength="40" aria-label="新的平台展示名" placeholder="新的平台展示名" value="${esc(t.display_name)}"><button name="op" value="rename">改名</button><button name="op" value="${t.status==='active'?'off':'on'}">${t.status==='active'?'停用':'启用'}</button></form>
+ <small>词库全平台共用，不显示创建者与私有引用；改名同步规范名，只影响公共展示与候选，资产保存原文、私稿和历史修订不变。停用后已有引用保留，新增关联被拒。</small>`
+ :'<small>隔离历史词保持隔离，不进入候选与唯一规范名，待人工核对。</small>'}</details>`;
+   return p.type('text/html').send(page('标签管理',`<section class="tag-library"><header><div><strong>平台标签治理</strong><p>${governable.length} 个启用/停用词 · ${isolated.length} 个隔离待核 · 词库全平台共享（含未绑定、草稿和私有稿用词），管理员只治理名称与启停；页面仅显示当前公开引用计数，不暴露资产或作者身份。</p></div>
  <input type="search" aria-label="搜索标签" placeholder="搜索标签" hidden></header>
  <p role="status" hidden>未找到标签</p>
  ${notice?`<p class="tag-admin-notice" role="status">${esc(notice)}</p>`:''}
- ${rows.map(t=>`<details data-search="${esc((t.display_name+' '+t.canonical+' '+(t.owner_name??'')).toLowerCase())}"><summary><strong>#　${esc(t.display_name)}</strong><span>${t.shared?'公开引用中 · ':''}${t.bound_refs} 条绑定 · ${t.status==='active'?'启用':t.status==='disabled'?'已停用':'已隔离'} · ${t.owner_id?'所有者：'+esc(t.owner_name??''):'历史无主词'}</span></summary>
- <form method="post">${token}<input type="hidden" name="id" value="${t.id}"><input name="name" maxlength="40" aria-label="新的公共展示名" placeholder="新的公共展示名" value="${esc(t.display_name)}"><button name="op" value="rename">改公共展示名</button><button name="op" value="${t.status==='active'?'off':'on'}">${t.status==='active'?'停用':'启用'}</button></form>
- <small>改名只影响公共详情与候选展示；作者私稿、历史版本和保存原文保持不变。停用后已有引用保留，新增关联被拒，停用状态随标签 ID 保留。</small></details>`).join('')||'<p>当前没有处于公开引用中的标签，也没有历史停用记录。</p>'}</section>`,actor,csrf,'<script type="module" src="/tag-library.mjs"></script>'));
+ ${governable.map(renderRow).join('')||'<p>尚无平台标签。</p>'}
+ ${isolated.length?`<h2>隔离待核（${isolated.length}）</h2>${isolated.map(renderRow).join('')}`:''}
+ </section>`,actor,csrf,'<script type="module" src="/tag-library.mjs"></script>'));
  });
  app.post('/admin/tags',async(r,p)=>{
    const {actor,csrf}=await ctx(r),b=r.body as Record<string,string>;
@@ -88,8 +89,10 @@ export function assist(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Promise
      return p.redirect('/admin/tags?'+(ok?'saved='+b.op:'error=1'),303);
    }
    if(b.op==='rename'){
-     const ok=await adminRename(db,id,String(b.name??''));
-     return p.redirect('/admin/tags?'+(ok?'saved=rename':'error=1'),303);
+     const result=await renameTag(db,id,String(b.name??''));
+     if(result.ok)return p.redirect('/admin/tags?saved=rename',303);
+     if(result.reason==='duplicate')return p.code(409).type('text/html').send(page('标签名称冲突','<section class="tag-library"><p class="tag-admin-notice" role="alert">已存在相同规范名的平台标签，本次改名未生效（HTTP 409）。</p><p><a class="secondary" href="/admin/tags">返回标签管理</a></p></section>',actor,csrf,'<script type="module" src="/tag-library.mjs"></script>'));
+     return p.redirect('/admin/tags?error=1',303);
    }
    return p.redirect('/admin/tags?error=1',303);
  });
