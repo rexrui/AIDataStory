@@ -305,8 +305,9 @@ export function mountChat({trigger,data,state,remember,invalidate}){
          if(item.unavailable)box.append(node('span','',item.n+' · 来源已变更或不可用'));
          else{
            const link=node('a','',item.n+' · '+item.title);
+           link.title=item.version?'打开来源 · 修订 '+item.version:'打开来源';
            link.href=item.href;link.target='_blank';link.rel='noopener';
-           box.append(link,node('small','',(item.href.startsWith('/workspace/')?'我的资产':'公开资产')+' · '+item.type+(item.version?' · v'+item.version:'')),node('p','',item.summary||'暂无摘要'));
+           box.append(link,node('small','',(item.href.startsWith('/workspace/')?'我的资产':'公开资产')+' · '+item.type),node('p','',item.summary||'暂无摘要'));
            if(!guest&&!turn.derived&&turn===chat.turns.at(-1))box.append(button('用第 '+item.n+' 条另存',()=>ask('用第'+item.n+'个另存')));
          }
          list.append(box);
@@ -315,7 +316,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
        if(turn===chat.turns.at(-1)){
          if(turn.derived)response.append(button('取消来源',()=>ask('取消来源')));
          if(turn.more)response.append(button('查看更多',()=>ask('展开更多')));
-         if(!turn.derived&&turn.results.length>=2){
+         if(!turn.derived&&turn.results.length>=2&&!/并列|对比|比较结果/.test(turn.reply)&&!/比较|对比|比一比|差异|区别|哪个更|compare|versus/i.test(turn.text)){
            const [a,b]=turn.results;
            response.append(button('比较第 '+a.n+'、'+b.n+' 项',()=>ask('比较第'+a.n+'和第'+b.n+'个')));
          }

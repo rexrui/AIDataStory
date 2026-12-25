@@ -22,7 +22,6 @@ const original = await readFile(new URL('index.html', source), 'utf8');
 const actions = /<div class="hero-actions">[\s\S]*?<\/div>/g;
 if ([...original.matchAll(actions)].length !== 1) throw new Error('Expected exactly one approved hero action group.');
 const loginHref = demo ? `${previewPath}#/login` : route(discover.startsWith('/') ? '/login' : new URL('/login', discover).href);
-const entry=demo?'':`<a data-assistant-toggle href="${discoverHref.split('#')[0]}#assistant" aria-label="AI 资产助手" aria-expanded="false">AI 助手</a>`;
 const html = original.replace('href="/login"',()=>`href="${loginHref}"`).replace('href="/discover">探索',()=>`href="${discoverHref}">探索`).replace(actions, () => `<div class="hero-actions"${demo ? ' aria-describedby="demo-route-note"' : ''}>
           <a class="button-primary" href="${discoverHref}">进入资产宇宙 <span aria-hidden="true">↗</span></a>
           <a class="text-action" href="${registerHref}">${demo ? '注册体验（演示）' : '注册'} <span aria-hidden="true">→</span></a>
@@ -30,7 +29,5 @@ const html = original.replace('href="/login"',()=>`href="${loginHref}"`).replace
 await mkdir(out, { recursive: true });
 await copyFile(new URL('galaxy.js', source), resolve(out, 'galaxy.js'));
 await copyFile(new URL('iceblue-wechat.jpg', source), resolve(out, 'iceblue-wechat.jpg'));
-const built=demo?html:html.replace('<a class="account-entry"',()=>entry+'<a class="account-entry"')
-  .replace('</head>','<link rel="stylesheet" href="/capture-chat.css"><script type="module" src="/assistant.mjs"></script></head>');
-await writeFile(resolve(out, 'index.html'), built);
+await writeFile(resolve(out, 'index.html'), html);
 console.log(`${demo ? 'Local demo' : 'Configured'} homepage built in ${out}`);

@@ -157,7 +157,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   app.get('/asset-copy.mjs',async(_req,reply)=>reply.type('text/javascript').send(await readFile(new URL('../../web/asset-copy.mjs',import.meta.url))));
   app.get('/',async(req,reply)=>{
     if(!marketingDir) return reply.redirect('/discover');
-    reply.header('content-security-policy',"default-src 'none'; style-src 'self' 'unsafe-inline'; connect-src 'self'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    reply.header('content-security-policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
     reply.header('cache-control','private, no-store');
     const html=await readFile(join(marketingDir,'index.html'),'utf8');
     const {actor}=await context(req);
@@ -170,7 +170,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       examples[key]={id,title,copy:summary,code:type.replace('_',' ').toUpperCase(),tags:tags.split(/[,，、]/).map(t=>t.trim()).filter(Boolean).slice(0,3)};
     }
     const entry=actor?html.replace('class="account-entry" href="/login">登录','class="account-entry" href="/workspace">我的资产'):html;
-    return send(reply,entry.replace('data-assistant-toggle ',()=>`data-assistant-toggle data-account="${actor?.id??'guest'}" `).replace('<body>',()=>'<body><script type="application/json" id="public-examples">'+JSON.stringify(examples).replace(/</g,'\\u003c')+'</script>'));
+    return send(reply,entry.replace('<body>',()=>'<body><script type="application/json" id="public-examples">'+JSON.stringify(examples).replace(/</g,'\\u003c')+'</script>'));
   });
   app.get('/galaxy.js',async(_req,reply)=>marketingDir?reply.type('text/javascript').send(await readFile(join(marketingDir,'galaxy.js'))):reply.code(404).send());
   app.get('/iceblue-wechat.jpg',async(_req,reply)=>marketingDir?reply.type('image/jpeg').send(await readFile(join(marketingDir,'iceblue-wechat.jpg'))):reply.code(404).send());
