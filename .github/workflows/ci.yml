@@ -1,0 +1,76 @@
+# IB-03: three independent regression checks for AIDataStory.
+#
+# Each job reports as its own PR check, so a red CLI assertion only fails the
+# "Read-only CLI" job while the server and homepage results stay inspectable.
+#
+# Clean-environment reproduction with Node.js 24 from the repository root:
+#   npm --prefix apps/server ci
+#   ADS_TEST_HTTP=1 npm --prefix apps/server test
+#   node --test apps/marketing/marketing.test.mjs
+#   node --test apps/cli/cli.test.mjs
+# ADS_TEST_HTTP=1 enables the real loopback HTTP CLI cases embedded in
+# apps/server/test/mvp.test.mjs; without it that block is skipped. The
+# apps/cli/cli.test.mjs job is a separate synthetic/fixture regression.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: Server · Node 24
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/server/package-lock.json
+      - name: Install server dependencies
+        run: npm --prefix apps/server ci
+      - name: Build and run server tests (ADS_TEST_HTTP=1 real CLI cases)
+        run: npm --prefix apps/server test
+        # Only this test step enables the real loopback HTTP CLI regression
+        # inside mvp.test.mjs. The synthetic CLI job below stays independent.
+        env:
+          ADS_TEST_HTTP: '1'
+
+  homepage:
+    name: Homepage · Node 24
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run homepage tests
+        run: node --test apps/marketing/marketing.test.mjs
+
+  cli:
+    name: Read-only CLI · Node 24
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run synthetic isolated CLI contract tests
+        run: node --test apps/cli/cli.test.mjs
