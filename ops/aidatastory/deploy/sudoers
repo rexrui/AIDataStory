@@ -1,0 +1,2 @@
+Defaults:ads-deploy env_reset, !requiretty, !use_pty
+ads-deploy ALL=(root) NOPASSWD: NOSETENV: /usr/local/sbin/ads-release status, /usr/local/sbin/ads-release check, /usr/local/sbin/ads-release deploy, /usr/local/sbin/ads-release restart, /usr/local/sbin/ads-release rollback
