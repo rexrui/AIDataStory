@@ -23,15 +23,19 @@ Node.js 24，在仓库根目录用一条命令跑 CLI 契约回归：
 node --test apps/cli/cli.test.mjs
 ```
 
-测试只在本机回环启动合成只读服务（假 UUID、假附件字节；无数据库、无外部数据，也不连接默认的 60939 开发服务），覆盖：`--help` 帮助与退出 0；缺命令、未知参数、非法 UUID 退出 2；搜索、详情、导出（manifest、正文与附件落盘）；默认只见公开；`--mine` 凭 Bearer 仅返回本人私有非草稿（草稿与他人私有不泄漏）；未知资产与不可见修订返回 HTTP 404、退出 4。真实服务全链路 CLI 用例（发布流程、旧修订、重复导出等）仍由 `apps/server/test/mvp.test.mjs` 覆盖并随 `npm --prefix apps/server test` 运行，此处不重复维护。
+这是**模拟契约回归**：测试只在本机回环启动合成只读服务（假 UUID、假附件字节；无数据库、无外部数据，也不连接默认的 60939 开发服务），覆盖：`--help` 帮助与退出 0；缺命令、未知参数、非法 UUID 退出 2；搜索、详情、导出（manifest、正文与附件落盘）；默认只见公开；`--mine` 凭 Bearer 仅返回本人私有非草稿（草稿与他人私有不泄漏）；未知资产与不可见修订返回 HTTP 404、退出 4。
 
-GitHub Actions 的 `CI` 工作流（`.github/workflows/ci.yml`）在发往 `main` 的 PR 与 `main` 推送时运行三项相互独立的检查：**Server · Node 24**、**Homepage · Node 24**、**Read-only CLI · Node 24**。任一检查失败只标红对应 Job，另外两项的日志与结果仍可单独查看；在 PR 检查页对失败 Job 使用 “Re-run jobs” 即可复跑，合并到 `main` 后也可在 Actions 页面通过 `workflow_dispatch` 手动触发。
+另有一层**真实服务 CLI 回归**，位于 `apps/server/test/mvp.test.mjs`：在临时 PGlite 数据与随机回环端口上启动真实 Fastify 服务并 spawn 本 CLI，覆盖发布后搜索、`show --mine`、`export` 正文落盘、重复导出退出 6、旧修订退出 4 及失败后暂存目录清理。该段仅在环境变量 `ADS_TEST_HTTP=1` 时执行；未设置时自动跳过，其余服务端测试不受影响。它与上面的合成套件互补，不在 `apps/cli/cli.test.mjs` 重复维护。
 
-干净环境本地完整复现（Node.js 24，仓库根目录）：
+GitHub Actions 的 `CI` 工作流（`.github/workflows/ci.yml`）在发往 `main` 的 PR 与 `main` 推送时运行三项相互独立的检查：**Server · Node 24**（仅其测试步骤设置 `ADS_TEST_HTTP=1`，因此同时包含真实服务 CLI 回归）、**Homepage · Node 24**、**Read-only CLI · Node 24**（上面的合成隔离套件）。任一检查失败只标红对应 Job，另外两项的日志与结果仍可单独查看；在 PR 检查页对失败 Job 使用 “Re-run jobs” 即可复跑，合并到 `main` 后也可在 Actions 页面通过 `workflow_dispatch` 手动触发。
+
+干净环境本地完整复现（Node.js 24，仓库根目录；与 CI 一致）：
 
 ```sh
 npm --prefix apps/server ci
-npm --prefix apps/server test
+ADS_TEST_HTTP=1 npm --prefix apps/server test
 node --test apps/marketing/marketing.test.mjs
 node --test apps/cli/cli.test.mjs
 ```
+
+如需快速复跑服务端而不启用真实 CLI 段，可直接运行 `npm --prefix apps/server test`；此时 `mvp.test.mjs` 中的 HTTP CLI 断言整段不执行（测试报告里的 2 个 skip 来自另外两个用例），退出码仍为 0。
