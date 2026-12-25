@@ -6,7 +6,7 @@ import type { Db } from '../db.js';
 import type { AssetType, Content } from './model.js';
 import type { PlannedTag } from '../tags/store.js';
 
-async function insertTagBindings(db:Db,revisionId:string,assetId:string,bindings:PlannedTag[]){
+export async function insertTagBindings(db:Db,revisionId:string,assetId:string,bindings:PlannedTag[]){
   if(!bindings.length)return;
   const values:string[]=[];
   const params:unknown[]=[];

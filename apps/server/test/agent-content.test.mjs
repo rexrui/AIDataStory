@@ -3,7 +3,9 @@ import {test} from 'node:test';
 import {contentFrom,validate} from '../dist/assets/model.js';
 import {assetDetail,assetPreview,editor} from '../dist/assets/views.js';
 import {manifest} from '../dist/machine/routes.js';
+import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
+import {verifyTagSchema} from '../dist/tags/health.js';
 import {openDb} from '../dist/db.js';
 import {importAgents} from '../scripts/import-private-agents.mjs';
 import {assetStore} from '../dist/assets/store.js';
@@ -25,8 +27,12 @@ test('Agent description, workflow, audience and dependencies survive normalizati
  assert.equal(contentFrom('prompt',{workflow:'not applicable'}).workflow,'');
 });
 
-test('private batch is idempotent and every field round-trips through storage and editor', {skip:!process.env.ADS_AGENT_FIXTURE},async t=>{
- const rows=JSON.parse(await readFile(process.env.ADS_AGENT_FIXTURE,'utf8'));
+test('private batch is idempotent and every field round-trips through storage and editor', async t=>{
+ const rows=process.env.ADS_AGENT_FIXTURE ? JSON.parse(await readFile(process.env.ADS_AGENT_FIXTURE,'utf8'))
+  : ['会议提纲 | Meeting Plan','数据抽查 | Data Audit','生成配色 | Color Palette'].map((title,i)=>({
+    id:randomUUID(),rev:randomUUID(),title,topic:'office',summary:title+'工作说明',goal:title+'目标',
+    bounds:'仅供测试',body:title.repeat(3),workflow:title+'准备工作',audience:'测试用户',dependencies:'无',tags:'测试, 标签'+i
+  }));
  const db=await openDb({dataDir:'memory://'});t.after(()=>db.close());
  const owner='df733021-584d-4d9e-9d29-2322e0df268a';
  await db.query("INSERT INTO users(id,email,password_hash,nickname,role) VALUES($1,'test@example.test','not-used','RexHua','admin')",[owner]);
@@ -36,6 +42,7 @@ test('private batch is idempotent and every field round-trips through storage an
  await assert.rejects(importAgents(db,rows.map(r=>({...r,body:'相同的长文本'.repeat(9)})),'RexHua'),/Duplicate/);
  assert.equal((await importAgents(db,rows,'RexHua')).inserted,3);
  assert.equal((await importAgents(db,rows,'RexHua')).inserted,0);
+ assert.equal((await verifyTagSchema(db)).ok,true);
  const origin='https://agents.test';
  const app=createApp(db,{origin});t.after(()=>app.close());
  const cookie='ads_session='+await identityStore(db).issue(owner,'');
