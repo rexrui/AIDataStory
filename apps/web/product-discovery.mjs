@@ -1,11 +1,10 @@
 import {mountColumns,savedFilters,validSearch} from '/catalog-columns.mjs';
 import {mountFocus} from '/asset-focus.mjs';
 import { mountGraph } from '/asset-topology.mjs';
-import { buildCatalog } from '/prototype/src/data.mjs';
-import { atlasBounds, atlasTopics, customTopicSlot } from '/prototype/src/atlas.mjs';
-import { initialState } from '/prototype/src/state.mjs';
-import { enhanceSelect } from '/prototype/src/compact-select.mjs';
-import { escapeHTML as esc } from '/prototype/src/views.mjs';
+import { atlasBounds, atlasTopics, topicLayout } from '/discovery-atlas.mjs';
+import { initialState } from '/discovery-state.mjs';
+import { enhanceSelect } from '/discovery-compact-select.mjs';
+import { escapeHTML as esc } from '/discovery-views.mjs';
 
 const catalogClock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
 function catalogRow(a){
@@ -25,12 +24,15 @@ function catalogRow(a){
   <div class="row-actions catalog-actions"><button class="secondary" data-detail="${id}">查看资产</button><button class="locate" data-locate="${id}">在星图定位</button></div>
  </article>`;
 }
-import { reveal } from '/prototype/src/motion.mjs';
+import { reveal } from '/discovery-motion.mjs';
 
 const $=id=>document.getElementById(id);
-const {themes:defaultThemes}=buildCatalog();
 const initial=JSON.parse($('discover-context').textContent);
-const buildThemes=topics=>topics.map(t=>({...defaultThemes.find(d=>d.id===t.id)??(t.id==='__unassigned'?{x:495,y:Math.max(635,...topics.filter(other=>other.slot>=5&&other.slot<20).map(other=>customTopicSlot(other.slot-5).y+140)),rx:116,ry:60,color:'#65758c',custom:true}:customTopicSlot(t.slot-5)),...t}));
+function buildThemes(topics){
+ const bottom=Math.max(635,...topics.filter(t=>t.slot>=5&&t.slot<20).map(t=>topicLayout(t.slot).y+140));
+ const unassigned={x:495,y:bottom,rx:116,ry:60,color:'#65758c',custom:true};
+ return topics.map(t=>({...(t.id==='__unassigned'?unassigned:topicLayout(t.slot)),...t}));
+}
 function themesFor(topics,rows){
  const known=new Set(topics.map(t=>t.id));
  if(!known.has('__unassigned')&&rows.some(a=>!known.has(a.topic))){
@@ -65,7 +67,7 @@ const typeSelect=$('asset-type'), sort=$('list-sort'), topic=$('topic-filter'), 
 const resultsPanel=$('results'), live=$('status'), context=$('context');
 const lookup=id=>assets.find(a=>a.id===id);
 const inspector=$('inspector');
-const focus=mountFocus(inspector,{types,lookup,clean,onRevoked:()=>void load(),onUpdate:current=>{
+const focus=mountFocus(inspector,{types,lookup,onRevoked:()=>void load(),onUpdate:current=>{
  state.selectedId=current?.center.id??null;
  resultsPanel.classList.toggle('focused',!!current);
  // Deleted assets have an inspector, but stay selected on the panorama.
@@ -130,7 +132,6 @@ function detail(id){
  if(record?.visibility==='deleted'||(record?.mine&&(record.modified||record.visibility!=='public'||!lookup(id))))return '/workspace/'+encodeURIComponent(id)+'?read=1&from='+from;
  return '/assets/'+encodeURIComponent(id)+'?from='+from;
 }
-function clean(markup){return markup.replace(/href="#\/asset\/([a-f0-9-]+)"/g,(_,id)=>`href="${detail(id)}"`).replaceAll('<span class="public">公开</span><span>示例</span>','<span class="public">公开</span>').replace('<p class="inspector-note">示例记录，不代表平台真实库存或可运行服务。</p>','').replace(/ style="--theme:(#[0-9a-f]{6})"/gi,' data-theme="$1"');}
 function showStatus(){
  live.textContent=loading?'正在更新资产…':failed?'资产暂未更新':`${total} 条${onlyDeleted?'已删除':mixed?'可见':'公开'}资产${next?' · 当前载入 '+assets.length+' 条':''}`;
  resultsPanel.setAttribute('aria-busy',String(loading));

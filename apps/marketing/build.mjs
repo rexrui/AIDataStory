@@ -3,18 +3,19 @@ import { relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const source = new URL('../../outputs/aidatastory-homepage/', import.meta.url);
-const prototype = fileURLToPath(new URL('../../outputs/aidatastory-product-prototype/index.html', import.meta.url));
 const out = process.argv[2] ? resolve(process.argv[2]) : fileURLToPath(new URL('./dist/', import.meta.url));
-const { ADS_DISCOVER_URL: discover, ADS_REGISTER_URL: register } = process.env;
-if (Boolean(discover) !== Boolean(register)) throw new Error('Configure both routes, or leave both unset for a demo build.');
-const demo = !discover;
+const { ADS_DISCOVER_URL, ADS_REGISTER_URL } = process.env;
+const discover = ADS_DISCOVER_URL || '/discover', register = ADS_REGISTER_URL || '/register';
+if (Boolean(ADS_DISCOVER_URL) !== Boolean(ADS_REGISTER_URL)) throw new Error('Configure both routes or use the site defaults.');
+const demo = process.env.ADS_MARKETING_DEMO === '1';
+if (demo && ADS_DISCOVER_URL) throw new Error('Demo and deployment routes are mutually exclusive.');
 function route(value) {
   if (!/^(?:\/(?!\/)|https:\/\/)/i.test(value) || /[\s\\<>"']/.test(value)) throw new Error('Invalid route: use an absolute HTTPS URL or a site-root path.');
   const url = new URL(value, 'https://aidatastory.invalid');
   if (url.username || url.password) throw new Error('Invalid route: credentials in links are not allowed.');
   return value.replaceAll('&', '&amp;');
 }
-const previewPath = relative(out, prototype).split(sep).map(encodeURIComponent).join('/');
+const previewPath = demo ? relative(out, fileURLToPath(new URL('../../outputs/aidatastory-product-prototype/index.html', import.meta.url))).split(sep).map(encodeURIComponent).join('/') : '';
 const discoverHref = demo ? `${previewPath}#/discover` : route(discover);
 const registerHref = demo ? `${previewPath}#/register` : route(register);
 const original = await readFile(new URL('index.html', source), 'utf8');
