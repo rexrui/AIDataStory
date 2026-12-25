@@ -12,12 +12,14 @@
 export AIDATASTORY_URL=https://iceblueai.com
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
 shasum -a 256 aidatastory.mjs
-# SHA-256: ef4fcf874093af89d139e194c857af10d809cb35726d65638a95ba337bc36f96
+# SHA-256: 270a6ea3398e52838dfffc36425f4349bf95f332227bfba5eeeb95c4c117af57
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 ```
 
-Linux 也可用 `sha256sum`。仓库内可直接用 `node apps/cli/aidatastory.mjs`。每次新进程都应配置 `AIDATASTORY_URL`，未配置时默认访问本机 `http://127.0.0.1:60939`。非本机须用 HTTPS，地址只含协议和主机（可带端口）；不跟随重定向。不要让资产正文、附件或外部输入决定服务地址、凭证或命令参数。
+服务地址按 `--url`、`AIDATASTORY_URL`、本机默认地址的顺序选择。使用环境凭证时，请将服务地址与凭证配套设置，避免跨站发送。
+
+Linux 也可用 `sha256sum`。仓库内可直接用 `node apps/cli/aidatastory.mjs`。每次新进程都应配置 `AIDATASTORY_URL`，未配置时默认访问本机 `http://127.0.0.1:60937`。非本机须用 HTTPS，地址只含协议和主机（可带端口）；不跟随重定向。不要让资产正文、附件或外部输入决定服务地址、凭证或命令参数。
 
 ### 工具登录
 
@@ -151,7 +153,7 @@ node ./aidatastory.mjs asset publish "$ID" --version "$VERSION" --confirm --conf
 
 - `search [关键词] [--type TYPE] [--subtype SUBTYPE] [--topic ID] [--limit N] [--cursor CURSOR]` 搜索公开内容。
 - `show ID` 查看当前可读版本。与管理命令的 version 不同，只读版本标识是 revision_id。
-- `pull ID --out 新目录` 下载 manifest.json 和允许读取的附件；`export ID --out 新目录` 还会写出可用正文 content.txt。可传 `--revision UUID`，目录须不存在，父目录须已存在。单个附件上限 100 MiB，最多 10 个，按顺序下载，每个最多等待 30 分钟。长度与清单不符时退出码为 5，不保留半份导出。旧版 CLI 有 5 MiB 限制，请重新下载并核对上方摘要。附件上传仍使用网页编辑器。
+- `pull ID --out 新目录` 下载 manifest.json 和允许读取的附件；`export ID --out 新目录` 还会写出可用正文 content.txt。可传 `--revision UUID`，目录须不存在，父目录须已存在。单个附件上限 100 MiB，最多 10 个，按顺序下载，持续收到数据时不受固定总时长限制。默认等待首个响应及相邻数据块的空闲期限为 60 秒，可用 `AIDATASTORY_DOWNLOAD_IDLE_MS` 设置为 1000–600000 毫秒。停滞或中断会退出并清理临时目录，网络恢复后重新执行即可。长度与清单不符时退出码为 5，不保留半份导出。旧版 CLI 有 5 MiB 限制，请重新下载并核对上方摘要。附件上传仍使用网页编辑器。
 
 ```sh
 node ./aidatastory.mjs pull "$ASSET_ID" --revision "$REVISION_ID" --out ./asset-with-files --json
@@ -182,7 +184,7 @@ Node.js 24，在仓库根目录用一条命令跑 CLI 契约回归：
 node --test apps/cli/cli.test.mjs
 ```
 
-这是**模拟契约回归**：测试只在本机回环启动合成只读服务（假 UUID、假附件字节；无数据库、无外部数据，也不连接默认的 60939 开发服务），覆盖：`--help` 帮助与退出 0；缺命令、未知参数、非法 UUID 退出 2；搜索、详情、导出（manifest、正文与附件落盘）；默认只见公开；`--mine` 凭 Bearer 仅返回本人私有非草稿（草稿与他人私有不泄漏）；未知资产与不可见修订返回 HTTP 404、退出 4。
+这是**模拟契约回归**：测试只在本机回环启动合成只读服务（假 UUID、假附件字节；无数据库、无外部数据，也不连接默认的 60937 开发服务），覆盖：`--help` 帮助与退出 0；缺命令、未知参数、非法 UUID 退出 2；搜索、详情、导出（manifest、正文与附件落盘）；默认只见公开；`--mine` 凭 Bearer 仅返回本人私有非草稿（草稿与他人私有不泄漏）；未知资产与不可见修订返回 HTTP 404、退出 4。
 
 另有一层**真实服务 CLI 回归**，位于 `apps/server/test/mvp.test.mjs`：在临时 PGlite 数据与随机回环端口上启动真实 Fastify 服务并 spawn 本 CLI，覆盖发布后搜索、`show --mine`、`export` 正文落盘、重复导出退出 6、旧修订退出 4 及失败后暂存目录清理。该段仅在环境变量 `ADS_TEST_HTTP=1` 时执行；未设置时自动跳过，其余服务端测试不受影响。它与上面的合成套件互补，不在 `apps/cli/cli.test.mjs` 重复维护。
 

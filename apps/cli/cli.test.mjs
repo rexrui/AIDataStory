@@ -38,6 +38,7 @@ const OTHER_ID = '66666666-6666-4666-8666-666666666666';
 const OTHER_REV = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const HIDDEN_REV = '77777777-7777-4777-8777-777777777777';
 const FILE_ID = '88888888-8888-4888-8888-888888888888';
+let delivery='normal';
 const FILE_BYTES = Buffer.from('synthetic attachment bytes\n', 'utf8');
 
 function manifest({ id, rev, title, owner, visibility, state }) {
@@ -143,6 +144,14 @@ const server = createServer((req, res) => {
     if (fileMatch) {
       if (fileId !== FILE_ID) return error(res, 404, 'ASSET_NOT_FOUND', '附件不存在。');
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': FILE_BYTES.length });
+      if(delivery==='slow'){
+        res.write(FILE_BYTES.subarray(0,5));
+        setTimeout(()=>res.write(FILE_BYTES.subarray(5,10)),600);
+        setTimeout(()=>res.end(FILE_BYTES.subarray(10)),1200);
+        return;
+      }
+      if(delivery==='stall'){res.write(FILE_BYTES.subarray(0,2));return;}
+      if(delivery==='interrupt'){res.write(FILE_BYTES.subarray(0,2));setTimeout(()=>res.destroy(),30);return;}
       return res.end(FILE_BYTES);
     }
     const { owner, visibility, state, ...wire } = asset;
@@ -165,14 +174,16 @@ after(async () => {
 
 // Async spawn (not spawnSync) so this process's loop remains free to serve the
 // in-process fixture while the CLI waits for HTTP responses.
-function runCli(args, { token = TOKEN } = {}) {
+function runCli(args, { token = TOKEN,envUrl,flag=true,idle } = {}) {
   // Clean environment on purpose: no developer AIDATASTORY_URL/TOKEN leakage,
   // and ADS_NO_KEYCHAIN keeps macOS Keychain/Secret Service out of the test.
   const env = { PATH: process.env.PATH, ADS_NO_KEYCHAIN: '1' };
+  if(envUrl)env.AIDATASTORY_URL=envUrl;
+  if(idle)env.AIDATASTORY_DOWNLOAD_IDLE_MS=idle;
   if (token) env.AIDATASTORY_TOKEN = token;
   if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
   return new Promise((resolve, reject) => {
-    const proc = spawn(process.execPath, [cliPath, ...args, '--url', baseUrl], { env });
+    const proc = spawn(process.execPath, [cliPath, ...args, ...(flag?['--url',baseUrl]:[])], { env });
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {
@@ -284,4 +295,32 @@ test('unknown asset and invisible revision return HTTP 404 and exit code 4', asy
   assert.equal(JSON.parse(hidden.stderr).error.code, 'ASSET_NOT_FOUND');
   assert.equal(existsSync(out), false, 'failed export must not create the destination');
   assert.deepEqual(readdirSync(dir), [], 'failed export must clean its staging directory');
+});
+
+test('service selection uses CLI option then environment then local server default',async()=>{
+ const help=await runCli(['--help']);
+ assert.match(help.stdout,/127\.0\.0\.1:60937/);
+ assert.equal((await runCli(['search'],{token:null,envUrl:'http://127.0.0.1:1'})).status,0);
+ assert.equal((await runCli(['search'],{token:null,envUrl:baseUrl,flag:false})).status,0);
+ assert.equal((await runCli(['search'],{envUrl:'https://example.invalid'})).status,2);
+ const down=await runCli(['search'],{token:null,envUrl:'http://127.0.0.1:1',flag:false});
+ assert.equal(down.status,5);
+ assert.match(down.stderr,/AIDATASTORY_URL/);
+});
+test('slow progress renews download deadline; stalled or interrupted exports leave no files',async t=>{
+ const dir=tempDir(t);
+ t.after(()=>{delivery='normal';});
+ for(const mode of ['slow','stall','interrupt']){
+   delivery=mode;
+   const out=join(dir,mode);
+   const r=await runCli([mode==='slow'?'pull':'export',PUB_ID,'--out',out],{idle:'1000'});
+   if(mode==='slow'){
+     assert.equal(r.status,0,r.stderr);
+     assert.deepEqual(readFileSync(join(out,'files',FILE_ID+'-guide.txt')),FILE_BYTES);
+   }else{
+     assert.equal(r.status,5);
+     assert.match(r.stderr,/重试/);
+     assert.deepEqual(readdirSync(dir),['slow']);
+   }
+ }
 });
