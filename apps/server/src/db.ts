@@ -23,6 +23,13 @@ const baselineProbe=`SELECT editor_tags.active,users.user_code,users.disabled_at
 
 async function assertReady(db:Db):Promise<TagHealth>{
   await db.query('SELECT owner_id,op,request_id,chat_id,digest,result,expires_at FROM assistant_requests LIMIT 0');
+  const {rows}=await db.query<{ok:boolean}>(`SELECT
+    has_table_privilege(current_user,'assistant_requests','INSERT') AND
+    has_table_privilege(current_user,'assistant_requests','UPDATE') AND
+    has_table_privilege(current_user,'assistant_requests','DELETE') AND
+    EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='assistant_requests'::regclass
+      AND contype='p' AND pg_get_constraintdef(oid)='PRIMARY KEY (owner_id, op, request_id)') AS ok`);
+  if(!rows[0]?.ok)throw new Error('Assistant receipt schema or permissions incomplete; refusing to start.');
   const health=await verifyTagSchema(db);
   if(!health.ok){
     process.stderr.write(formatTagHealth(health)+'\n');
@@ -109,18 +116,20 @@ export async function openDb({databaseUrl, dataDir, migrate=true}: {databaseUrl?
   const engine = new PGlite(dataDir!);
   try {
     const pdb:Db={query:<T>(query:string,params:unknown[]=[])=>engine.query<T>(query,params),close:async()=>{}};
-    await ensureLedger(pdb);
-    const applied=await appliedSet(pdb);
-    if(applied.size===0){
-      let baseline=false;
-      try{ await engine.query(baselineProbe); baseline=true; }catch{ baseline=false; }
-      if(baseline)await stampBaseline(pdb);
-    }
-    const done=await appliedSet(pdb);
-    for(const file of migrationFiles){
-      if(done.has(file))continue;
-      await engine.exec(sqlFor[file]);
-      await engine.query(`INSERT INTO ${ledgerTable}(filename) VALUES($1) ON CONFLICT(filename) DO NOTHING`,[file]);
+    if(migrate){
+      await ensureLedger(pdb);
+      const applied=await appliedSet(pdb);
+      if(applied.size===0){
+        let baseline=false;
+        try{ await engine.query(baselineProbe); baseline=true; }catch{ baseline=false; }
+        if(baseline)await stampBaseline(pdb);
+      }
+      const done=await appliedSet(pdb);
+      for(const file of migrationFiles){
+        if(done.has(file))continue;
+        await engine.exec(sqlFor[file]);
+        await engine.query(`INSERT INTO ${ledgerTable}(filename) VALUES($1) ON CONFLICT(filename) DO NOTHING`,[file]);
+      }
     }
     const db:Db={query:<T>(query:string,params:unknown[] = []) => engine.query<T>(query,params), close:()=>engine.close(),
       serialized:(_key,work)=>engine.transaction(tx=>work({query:<T>(sql:string,args:unknown[]=[])=>tx.query<T>(sql,args),close:async()=>{}}))};
