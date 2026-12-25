@@ -1,3 +1,4 @@
+import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
 import {mkdir,copyFile} from 'node:fs/promises';
 const root=new URL('../',import.meta.url),web=new URL('../../web/',import.meta.url);
@@ -17,4 +18,15 @@ await build({
  entryPoints:[new URL('client/extract-pdf.mjs',root).pathname],
  outfile:new URL('dist/knowledge/extract-pdf.mjs',root).pathname,
  bundle:true,format:'esm',platform:'node',target:'node24',minify:true,legalComments:'eof',logLevel:'warning',
+});
+
+// The discovery entry imports the graph and filters via root-relative public URLs.
+// Resolve those locally at build time to avoid a second wave of module requests.
+await build({
+ entryPoints:[fileURLToPath(new URL('product-discovery.mjs',web))],
+ outfile:fileURLToPath(new URL('dist/assets/discovery-client.mjs',root)),
+ bundle:true,format:'esm',platform:'browser',target:'es2022',minify:true,legalComments:'eof',
+ plugins:[{name:'product-web',setup(builder){
+  builder.onResolve({filter:/^\/[a-z0-9-]+\.mjs$/},args=>({path:fileURLToPath(new URL(args.path.slice(1),web))}));
+ }}]
 });

@@ -65,8 +65,12 @@ fetch('/studio/tags').then(r=>{if(!r.ok)throw Error();return r.json();}).then(da
 }).catch(()=>{});
 const run=document.querySelector('#quick-run'),result=document.querySelector('#quick-result'),text=document.querySelector('#quick-text');
 run.onclick=async()=>{if(!text.value.trim()){text.focus();return;}const note=text.value;
-if(!confirm('仅将下列文字发给火山方舟整理。请勿发送私有材料或链接。\n\n'+note))return;
-run.disabled=true;result.textContent='正在整理…';try{const {permit}=await post('/workspace/chats/permit',{protocol:2,text:note});const {suggestions}=await post('/studio/suggest',{type:field('type').value,text:note,permit});showSuggestions(suggestions);}catch{result.textContent='暂时无法整理，请稍后重试，也可以继续手动填写。';}finally{run.disabled=false;}};
+showSuggestions(/^https?:\/\/[^\s]+$/i.test(note.trim())?{source:note.trim()}:{body:note});};
+document.addEventListener('assistant-preview',event=>{
+ result.closest('details').open=true;
+ showSuggestions(event.detail);
+ result.scrollIntoView({block:'center'});
+});
 function showSuggestions(suggestions){
  result.replaceChildren();const picks=[];
  for(const [k,v] of Object.entries(suggestions)){const node=field(k);if(!node||typeof v!=='string'||node.value===v)continue;if(k==='tags'){for(const name of split(v)){if(split(tags.value).some(s=>s.toLowerCase()===name.toLowerCase()))continue;result.append(button('建议标签：'+name,()=>{if(!ready){status.textContent='标签列表未加载';return;}query.value=name;const same=lookup(name);if(same)choose(same);else {paint();query.focus();}}));}continue;}
@@ -75,7 +79,7 @@ function showSuggestions(suggestions){
 }
 // Transfer only a deliberate form POST; never place the user's note in a URL or local storage.
 text.addEventListener('keydown',event=>{if((event.metaKey||event.ctrlKey)&&event.key==='Enter'&&!event.isComposing){event.preventDefault();if(!run.disabled)run.click();}});
-run.title='整理为字段（⌘ / Ctrl + Enter）';
+run.title='预览填入（⌘ / Ctrl + Enter）';
 const transfer=document.querySelector('#atlas-transfer');
 if(transfer){
  const data=transfer.content.textContent;

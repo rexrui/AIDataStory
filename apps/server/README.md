@@ -24,9 +24,11 @@ ADS_MARKETING_DIR=.data/marketing npm start
 - 升级前先停写并备份，在隔离库确认能恢复，核对标签、修订、用户和资产，试跑升级及只读启动。上线后核对 `/readyz`、旧标签 ID、私有资产权限和助手保存。若需要回退，保持停写，先保全新增数据，再恢复升级前数据库和对应程序，复查后开放流量。只切换程序无法恢复被归并的旧标签。
 - `018-assistant-search.sql` 增加标题索引和查重队列。运行账号需要 `duplicate_pending` 的 SELECT、INSERT、UPDATE（行锁）、DELETE。先在隔离恢复库验证升级和回退，停写备份后再上线。检查启动及队列消化情况。回退时旧应用须配套恢复 017 数据库状态，若已恢复写入，先保全并核对增量。
 - `019-usage.sql` 新增 asset_usage，仅运行账号需 SELECT、INSERT、UPDATE。旧复制事件不回填。回退到 018 程序前停写并备份，隔离保存该表并移除 019 账本记录或恢复迁移前快照，避免旧程序拒绝未知迁移。重升前核对表与账本一致。
-- 迁移账本与启动自检：首次运行新版时创建 `ads_schema_migrations(filename PK, applied_at)`。检测到 `8d32168` 完整基线（探针 SELECT 成功）的旧库会把 `001`–`008`、`010`–`014` 一次性戳记为已应用并**显式跳过整批重放（包括 `007` 的全局回填和触发器重建）**，随后按顺序执行 `015` 至 `018`；空库按顺序执行全部文件（`007` 仍会建触发器，`015` 随即删除）。此后重启只运行账本中缺失的文件，`015` 回填与停用名单不会重复执行。PostgreSQL 迁移在持咨询锁的专用连接上以 `statement_timeout=0` 运行，归还连接前 `RESET`；`migrate:false` 启动路径严格只读，只做基线探针和标签自检，不修库。启动时 `verifyTagSchema` 核对版本账本、表列、主键约束、运行角色权限、当前 schema 内旧触发器/函数已移除，以及当前修订的绑定一致性；不通过则拒绝就绪并输出逐项原因。运行中可用 `GET /readyz` 获取同样的 JSON 自检结果（`/healthz` 仅存活探针）。升级、备份、回退与隔离恢复步骤见 [IB-04/05 标签迁移升级与回退](../../docs/10-release-operations/12-IB04-05-标签可见性迁移015升级回退.md)。
-- 生产候选路径：用独立迁移账号按 `src/db.ts` 的清单执行 `001`–`008`、`010`–`018`（或让非生产 `migrate:true` 启动自动迁移），再给非超级用户应用账号授予业务表最小读写权限（含 `tags`、`asset_revision_tags`、`assistant_requests`、`duplicate_pending` 的读写权限与 `tag_id_aliases` 的查询权限。读写权限包括 SELECT/INSERT/UPDATE/DELETE）。`NODE_ENV=production` 不自动执行迁移，要求 `DATABASE_URL` 和 HTTPS `APP_ORIGIN`。应用只监听回环，HTTPS 由反向代理终止；如启用 `ADS_TRUST_LOCAL_PROXY=1`，代理必须覆盖来路转发头。生产安装可 `npm ci --omit=dev`，传入预构建 `dist/`、迁移文件和 `apps/web/` 静态资源。发现页模板随服务端编译，列表、星图、工作台和登录页只加载正式静态白名单。旧版缓存入口所用的 `/prototype/styles/` 和 `/prototype/src/` 仅对已登记文件保留兼容映射，不需要原型目录或示例资产。回退时一起恢复同一提交的服务与静态文件，不安装 PGlite 或 TypeScript 编译器。
-- 系统管理员不通过公开注册授予。由授权运维人员使用数据库管理账号核实账户后更新 `users.role`，并按上线流程记录操作者与目标；不要把提升角色的数据库权限暴露为公开网页路由。
+- `020-asset-stars.sql` 新增 asset_stars，运行账号需 SELECT、INSERT、DELETE。历史收藏和评分不回填。回退 019 前停写备份，隔离该表并移除 020 账本记录，或恢复迁移前快照。跳迁移启动也会检查 019 和 020 表、主键及运行权限。
+- `021-user-admin.sql` 在 020 后执行并在同一事务内记账。运行角色新增权限为 user_admin_events 的 SELECT 和 INSERT、user_admin_suspensions 的 SELECT、INSERT 和 DELETE。既有账号、会话、机器凭据、助手草稿与授权权限保持不变。审计表只追加，不授予应用修改或删除权限。回退前停写并备份，保留两表及账本，使用兼容 021 并保留站主保护的版本；禁止仅按 disabled_at 恢复用户。
+- 迁移账本与启动自检：首次运行新版时创建 `ads_schema_migrations(filename PK, applied_at)`。检测到 `8d32168` 完整基线（探针 SELECT 成功）的旧库会把 `001`–`008`、`010`–`014` 一次性戳记为已应用并**显式跳过整批重放（包括 `007` 的全局回填和触发器重建）**，随后按顺序执行 `015` 至 `021`；空库按顺序执行全部文件（`007` 仍会建触发器，`015` 随即删除）。此后重启只运行账本中缺失的文件，`015` 回填与停用名单不会重复执行。PostgreSQL 迁移在持咨询锁的专用连接上以 `statement_timeout=0` 运行，归还连接前 `RESET`；`migrate:false` 启动路径严格只读，只做基线探针和标签自检，不修库。启动时 `verifyTagSchema` 核对版本账本、表列、主键约束、运行角色权限、当前 schema 内旧触发器/函数已移除，以及当前修订的绑定一致性；不通过则拒绝就绪并输出逐项原因。运行中可用 `GET /readyz` 获取同样的 JSON 自检结果（`/healthz` 仅存活探针）。升级、备份、回退与隔离恢复步骤见 [IB-04/05 标签迁移升级与回退](../../docs/10-release-operations/12-IB04-05-标签可见性迁移015升级回退.md)。
+- 生产候选路径：用独立迁移账号按 `src/db.ts` 的清单执行 `001`–`008`、`010`–`021`（或让非生产 `migrate:true` 启动自动迁移），再给非超级用户应用账号授予业务表最小读写权限（含 `tags`、`asset_revision_tags`、`assistant_requests`、`duplicate_pending` 的读写权限与 `tag_id_aliases` 的查询权限。读写权限包括 SELECT/INSERT/UPDATE/DELETE）。`NODE_ENV=production` 不自动执行迁移，要求 `DATABASE_URL` 和 HTTPS `APP_ORIGIN`。应用只监听回环，HTTPS 由反向代理终止；如启用 `ADS_TRUST_LOCAL_PROXY=1`，代理必须覆盖来路转发头。生产安装可 `npm ci --omit=dev`，传入预构建 `dist/`、迁移文件和 `apps/web/` 静态资源。发现页模板随服务端编译，列表、星图、工作台和登录页只加载正式静态白名单。旧版缓存入口所用的 `/prototype/styles/` 和 `/prototype/src/` 仅对已登记文件保留兼容映射，不需要原型目录或示例资产。回退时一起恢复同一提交的服务与静态文件，不安装 PGlite 或 TypeScript 编译器。
+- 仅原站主拥有管理权限。身份由服务端会话与库内唯一管理员标记确定，多个标记时关闭管理能力。运行账号对 users 的 INSERT 仅需 id、email、nickname、password_hash、user_code，对 UPDATE 仅需 disabled_at、nickname、bio、interests、user_code、password_hash。不得授予整表写权限或 role 列写权限。
 
 ## 当前边界
 
@@ -66,3 +68,12 @@ CLI：无需调整（仅扩展网页登录会话，机器命令、字段、权�
 显式 mode=semantic 在当前可见修订上计算二值概念向量，不持久化资产文本或向量，无网络请求和额外依赖。模型与预处理固定在 discovery/concepts.ts，修改时更新 modelVersion 使旧游标失效。英文小写、最长词优先，未知词保留为原词。查询的每个概念须在标题或正文中出现，按标题命中的概念数给扩展结果排序，默认原词结果始终优先。仅覆盖内置领域词汇，无法做开放域推理。
 
 设置 ADS_SEMANTIC=off 后重新启动服务可模拟不可用，语义请求自动回退全文。已有语义游标先验权限范围及筛选，再从全文首页开始；降级游标在恢复后仍固定全文，去掉游标可重试。原搜索与显式全文不依赖语义模型。
+
+
+### IB-33 用户管理
+
+站主登录网页后进入「用户管理」(`/admin/users`)，按昵称、用户名或状态筛选普通用户。点击「停用」或「恢复」后核对身份与影响。原因必填，最多 80 字，勿填写凭据或个人隐私。取消不提交。「查看记录」仅供站主查阅。
+
+只有本模块生成、停用时间及最新事件均匹配的临时停用可以恢复。主动注销、历史停用均不可恢复。操作与自注销共用数据库事务锁，站主不能注销或停用自己。停用使现有会话、机器凭据及助手授权失效。恢复后请重新登录、按需重新授权。
+
+CLI：无需调整。管理接口只接受站主网页会话，写操作要求同源和 CSRF。CLI/MCP 不增加账号管理权限，原有凭据撤销及错误语义不变。可用 Node.js 24 执行 `npm run build && node --test test/user-admin.test.mjs`，默认隔离 PGlite，可通过 ADS_TEST_DATABASE_URL 指向本机一次性 ads_test 数据库。

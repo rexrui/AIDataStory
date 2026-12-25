@@ -1,8 +1,9 @@
 import type {Db} from '../db.js';
+import {publishedTagsSql} from './catalog.js';
 import {types,type AssetType} from './model.js';
 
 export type Ref={id:string;revision:string;public:boolean};
-export type Row=Ref&{title:string;summary:string;type:AssetType;mine:boolean;body:string};
+export type Row=Ref&{title:string;summary:string;type:AssetType;mine:boolean;body:string;topic?:string;tags?:string};
 export type Search={q:string;public:boolean;type?:AssetType;items:Ref[];shown:number;focus?:number[]};
 export type Trail={search?:Search;source?:Ref;needsNote?:boolean;addition?:string};
 const from=(pub:boolean)=>' FROM assets a JOIN asset_revisions r ON r.id=a.'+(pub?'published':'working')+String.raw`_revision_id AND r.asset_id=a.id
@@ -27,10 +28,36 @@ export async function hydrate(db:Db,actor:string,turns:Trail[]){
    if(!ids.length)continue;
    const result=await db.query<Row>(`SELECT a.id,r.id AS revision,a.type,r.content->>'title' AS title,
       r.content->>'summary' AS summary,a.owner_id=$1 AS mine,
+      (SELECT name FROM topics WHERE id=${pub?'a.published_topic_id':"r.content->>'topic'"}) AS topic,
+      ${publishedTagsSql} AS tags,
       CASE WHEN a.owner_id=$1 AND a.id=ANY($3::uuid[]) THEN left(r.content->>'body',30000) ELSE '' END AS body`+from(pub)+' AND a.id=ANY($2::uuid[])',[actor,ids,turns.flatMap(t=>t.source?[t.source.id]:[])]);
    for(const row of result.rows)rows.set(key({...row,public:pub}),row);
  }
  return (ref:Ref)=>rows.get(key(ref));
+}
+// Render differences only from the current authorized projection. Persist just
+// the original selection, so hiding or revising either item also masks this text.
+export function resultReply(get:Awaited<ReturnType<typeof hydrate>>,s:Search,reply:string){
+ if(s.focus?.length===1&&!get(s.items[s.focus[0]-1]))return '来源已变更或不可用，请重新查询。';
+ if(s.focus?.length!==2||!reply.startsWith('以下并列'))return reply;
+ const [a,b]=s.focus.map(n=>get(s.items[n-1]));
+ if(!a||!b)return '比较结果已失效，请重新查找后再比较。';
+ const [x,y]=s.focus.map(n=>'第'+n+'条');
+ const lines:string[]=[];
+ if(a.type!==b.type)lines.push(x+'是 '+types[a.type]+'，'+y+'是 '+types[b.type]+'。');
+ if(a.topic&&b.topic&&a.topic!==b.topic)lines.push(x+'属于「'+a.topic+'」，'+y+'属于「'+b.topic+'」。');
+ const unique=(left:string|undefined,right:string|undefined,split:RegExp)=>{
+  const parts=(value?:string)=>(value??'').split(split).map(v=>v.trim()).filter(Boolean);
+  const common=new Set(parts(right));
+  return parts(left).filter(v=>!common.has(v)).slice(0,3).join('、').slice(0,120);
+ };
+ for(const [one,other,label] of [[a,b,x],[b,a,y]] as const){
+  const tags=unique(one.tags,other.tags,/[,，、]/);
+  if(tags)lines.push(label+'独有标签为「'+tags+'」。');
+  const detail=unique(one.summary,other.summary,/[。；;，,！!?？\n]/);
+  if(detail&&other.summary)lines.push(label+'的摘要单独提到「'+detail+'」。');
+ }
+ return '比较结果：'+(lines.join('')||'现有类型、主题、标签和摘要不足以区分两者的用途，请打开详情核对。');
 }
 export function visible(get:Awaited<ReturnType<typeof hydrate>>,s:Search){
  return (s.focus??Array.from({length:s.shown},(_,i)=>i+1)).map(n=>{

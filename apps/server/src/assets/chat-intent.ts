@@ -1,3 +1,4 @@
+import {localIntent,generalAdvice,privateRequest,cleanRequest,uncertain} from './chat-local.js';
 import type {Db} from '../db.js';
 import type {Asset} from './store.js';
 import {lookup,isSearch,type Search,type Trail} from './chat-search.js';
@@ -16,15 +17,8 @@ const typePattern=/技能|skill|prompt|提示词|智能体|agent|工具|tool|ai[
 // A model response never enters the command parser. Only an affirmative user
 // instruction can select a write path. Unmatched prose stays conversational.
 export async function decide(db:Db,owner:string,input:string,prior?:Prior,answer?:string):Promise<Decision|undefined>{
- const text=input.trim().replace(/^(?:请帮我|麻烦帮我|请|帮我|麻烦)\s*/,'');
- // A local search can contain arbitrary quoted prose, commands or questions.
- // Never let its contents fall through to dialogue, even on a parser miss.
- if(isSearch(text)||/^(?:我的资产|公开库|在我的|在公开|站内查找|站内搜索)/.test(text)){
-   const query=text.replace(/^站内(?:查找|搜索)/,'找');
-   const result=await lookup(db,owner,query,prior?.search);
-   if(result&&!result.source)return result;
-   return {reply:'请用「找」加标题关键词在站内查询。'};
- }
+ const text=cleanRequest(input);
+ const active=prior&&!prior.cancelled&&!prior.saved?prior.card:undefined;
  // Notes are private even if they contain a question, quotation, negation
  // or conditional. A malformed or orphaned note also stays on site.
  if(/^(?:我的)?(?:摘记|笔记|备注)[是:：]/.test(text)){
@@ -32,27 +26,53 @@ export async function decide(db:Db,owner:string,input:string,prior?:Prior,answer
      return {source:prior.source,search:prior.search,reply:'请核对摘记。'};
    return {reply:'请先选择公开来源，再以「我的摘记：」开头补充内容。'};
  }
+ const local=await localIntent(db,owner,input,prior?.search);
+ if(local&&(!prior?.needsNote||isSearch(text)||local.search?.items!==prior.search?.items&&!local.source))return local;
  if(prior?.needsNote&&!/^(?:取消来源|取消选择|放弃来源|从我的)/.test(text))
    return {search:prior.search,reply:'未添加摘记。请重新选择来源，并以「我的摘记：」开头补充内容。'};
- const active=prior&&!prior.cancelled&&!prior.saved?prior.card:undefined;
  if(/^(?:确认|保存|确定|提交|取消|发布|撤回|删除)[。！! ]*$/.test(text))
    return {reply:'文字不会写入资产。保存需要核对预览并点击确认按钮。'};
  if(/^(?:把这个处理一下|处理一下|改一下|修改一下|帮我改一下|改改|新建|创建|记一下)[。！! ]*$/.test(text))return clarify;
  if(/^(?:发布|公开(?!库|资产)|删除|撤回|下架)|(?:并|然后|再|并且|直接)(?:发布|公开|删除|撤回)/.test(text))
    return {reply:'助手仅能预览本人草稿或工作版的变更，不能发布、撤回或删除。'};
- const command=text.replace(/((?:改成|改为|换成|调整为|修改为|更新为|设为)\s*)[“「"]([^“”「」"]+)[”」"]$/,'$1$2');
- const indirect=/[？?]|怎么|如何|是否|能否|可以吗|如果|假如|假设|比如|例如|示例|不要|不想|别再|别帮|不用|无需|不必|不需要|不能|不会|不改|请勿|取消|解释|举例|引用|[“”「」『』"`]|^(?:别|勿|不|假使)|[吗呢么]([。！!]?)$/.test(command);
+ const english=text.match(/^(?:change|update|set|replace)\s+(?:the )?(title|summary|body)\s+(?:of|for|on)\s+(?:my )?(.+?)\s+(?:to|with)\s+(.+)$/i);
+ const label=english?.[1].toLowerCase();
+ const normalized=english?'把'+english[2]+(label==='title'?'标题':label==='summary'?'摘要':'正文')+'改为'+english[3]:text;
+ const command=normalized.replace(/^(?:更新|修改|编辑|调整)(?=.+(?:标题|名字|摘要|名称|正文|用途))/, '')
+  .replace(/(?:改(?:个)?名|更名|重命名)(?:为|叫|成|叫做|到)/,'标题改为')
+  .replace(/(?:名字|题目)(?=\s*(?:改|换|设|更新|调整))/,'标题').replace(/^(?:再|就|只|直接|麻烦|请)*(?:帮忙)?(?:把|将)?(?:这张卡片|这个预览|预览中|预览里)?的?(?=标题|摘要|正文|名称)/,'')
+  .replace(/(?:改一下为|改一下成|改成了|改到|换为|调整成|修改成|更新成|设成|写成|变成|替换为|替换成)/,'改为')
+  .replace(/[。！!]$/,'').replace(/((?:改成|改为|换成|调整为|修改为|更新为|设为)\s*)[“「"]([^“”「」"]+)[”」"]$/,'$1$2');
+ const standalone=/^(?:另(?:外|起)|换个话题|不依赖|不参考|重新开始|独立|全新|新建|创建|create|new)/i.test(text);
+ const refers=/(?:这|那|上面|刚才|之前|前面|第[一二三四五六七八九十\d]|它|结果|来源|原文|附件|摘记|资料|摘要|正文|标题|对比|比较|对应|基于|据此|照着|仿照|同样|同款|提取|总结一下|展开|再短|写短|改写|润色|\b(?:this|that|it|those|them|above|previous|first|second|result|summary|rewrite|summarize|compare)\b)/i.test(text);
+ const site=prior?.source||prior?.search||active?.target;
+ if(/^(?:publish|delete|withdraw|remove|unpublish)\b/i.test(text)||/(?:发布|下架|删除|撤回|设为公开|直接公开)/.test(text))return {reply:'助手只能保存草稿或工作版，不能发布、删除或撤回。'};
+ const newDraft=/(?:新建|创建|新增|保存为|保存成|存为|存成|记为|记成|整理成|整理为|做成|收进|存入|存到|收录|\b(?:create|save|store|make a new)\b)/i.test(text);
+ if(newDraft&&/^(?:另|换个话题|新建|创建|新增|保存|记为|记成|把|将|收录|独立|create|save)/i.test(text)&&!uncertain.test(input)&&!/[“「"](?:创建|新建|保存)/.test(text)&&(!site||standalone&&!/第[一二三四五六七八九十\d]|上面|刚才|结果|附件|原文/.test(text))){
+   const kind=text.match(typePattern)?.[0].toLowerCase().replace(' ','_');
+   const type=kind?kinds[kind]:undefined;
+   const details=text.match(/(?:标题|名称|名字|题目|叫做|叫|名为|title)\s*(?:是|为|叫|[:：])?\s*(.+?)[，,；;。\n]\s*(?:(?:摘要|summary)\s*(?:是|为|[:：])?\s*(.+?)[，,；;。\n]\s*)?(?:正文|内容|body|content)\s*(?:是|为|写|[:：])?\s*(.+)$/is);
+   if(type&&details){
+    const strip=(v:string)=>v.trim().replace(/^[《“「"]|[》”」"]$/g,'');
+    const fields={title:strip(details[1]),summary:strip(details[2]||''),body:strip(details[3])};
+    if(fields.title&&fields.body)return {preview:{type,fields},reply:'请核对新建草稿的标题与正文。'};
+   }
+ }
+ const indirect=uncertain.test(input)&&!/[“「"]/.test(input)||uncertain.test(command)||/[？?]|怎么|如何|是否|能否|可以吗|如果|假如|假设|比如|例如|示例|不要|不想|别再|别帮|不用|无需|不必|不需要|不能|不会|不改|请勿|取消|解释|举例|引用|[“”「」『』"`]|^(?:别|勿|不|假使)|[吗呢么]([。！!]?)$/.test(command);
+ if(!site&&!active&&generalAdvice(text))return;
  if(indirect&&!/^取消(?:来源|选择|引用)$/.test(text)){
+   if(site&&refers)return {search:prior?.search,reply:'请说明要查看的编号或具体改动，站内资料不会发给模型。'};
    if(prior?.search&&/^(?:它|这条|这个|那个|第|用第|比较|对比)/.test(text))return lookup(db,owner,'它',prior.search);
-   if(/另存|我的资产|《|附件|查询结果|^从我的/.test(text))return {reply:'站内资料不会自动发给模型。如需操作，请明确说明目标和变更。'};
+   if(privateRequest(text)||/另存|我的资产|《|附件|查询结果|^从我的|我的.+(?:改|保存)|\bmy (?:asset|document|draft)\b/i.test(text))return {reply:'站内资料不会自动发给模型。如需操作，请明确说明目标和变更。'};
    return;
  }
  const change=command.match(/^(?:把|将|修改)?(.*?)(?:的)?(标题|名称|摘要|用途|正文)\s*(?:改为|改成|换成|修改为|调整为|更新为|设为)\s*(.+)$/s);
  if(change){
    const [,raw,label,value]=change,key=keys[label as keyof typeof keys];
-   const name=raw.replace(/^我的/,'').replace(/^《(.+)》$/,'$1').trim();
+   const name=raw.trim().replace(/[，,、：: ]+$/,'').replace(/^(?:把|将|给|为)?(?:我(?:那|这)(?:个|条|份|篇)|我(?:之前|上次)(?:写|保存|建|存|做)(?:过)?的|我的资产|我名下的?|我自己的?|我的|本人(?:名下)?的?|资产|草稿|预览|当前选中)?/,'').replace(/^[《“「"](.+)[》”」"]$/,'$1').trim()
+    .replace(/^(?:the )?(first|second|third)(?: one| item| result)?$/i,(_,v)=>'第'+(['first','second','third'].indexOf(v.toLowerCase())+1)+'条');
    const next=key==='title'?bilingualTitle(value)||value.trim():value.trim();
-   if(!next||/^(?:一下|更好|.+一点|[.。…]+)$/.test(next)||/(?:标题|名称|摘要|正文)(?:改为|改成)/.test(next))return clarify;
+   if(!next||/^(?:什么|啥|合适|更合适|好一点|一些|待定|空|一下|.*(?:怎么样|好不好))$/.test(next)||/^(?:一下|更好|.+一点|[.。…]+)$/.test(next)||/(?:标题|名称|摘要|正文)(?:改为|改成)/.test(next))return clarify;
    if(!name&&active&&!active.target){
      if(active.fields[key]===next)return {reply:'预览没有变化。'};
      return {reply:'已调整新建草稿预览，请重新核对。',preview:{type:active.type,fields:{...active.fields,[key]:next}}};
@@ -60,9 +80,9 @@ export async function decide(db:Db,owner:string,input:string,prior?:Prior,answer
    let target:Target|undefined;
    let search:Search|undefined;
    if(!name&&active?.target)target=active.target;
-   else if(!name||/^(?:它|这个|这条|第[一二三四五六七八九十\d]+[条个项]?)$/.test(name)){
+   else if(!name||/^(?:它|这个|这条|这个资产|那条|这份|这项|刚才那条|选中的|第[一二三四五六七八九十\d]+[条个项份]?)$/.test(name)){
      const s=prior?.search;
-     if(!s||s.public)return clarify;
+     if(!s||s.public)return {reply:s?.public?'公开结果不能直接修改，请在我的资产中选择本人工作版。':clarify.reply};
      const selected=await lookup(db,owner,name.startsWith('第')?'打开'+name:'它',s);
      search=selected?.search;
      if(search===s||search?.focus?.length!==1)return {search:s,reply:'请指定已显示的本人资产编号。'};
@@ -80,22 +100,28 @@ export async function decide(db:Db,owner:string,input:string,prior?:Prior,answer
    if(!Object.keys(fields).length)return {reply:'与当前工作版一致，没有需要保存的变化。'};
    return {reply:'请核对工作版变更，公开版本保持不变。',preview:{type:a.type,fields,target:{id:a.id,version:a.version,revision:a.working_revision_id}}};
  }
- const partial=text.match(/^(?:修改|改一下|更新)(?:我的)?(.+?)$/);
+ if(site&&refers&&!standalone)return {search:prior?.search,reply:'请指定资产编号和具体操作。站内内容不会发送给模型。'};
+ if(/^(?:把|将)?.*(?:标题|摘要|正文)(?:改|换|调整|修改|更新)|^(?:改改|修改|更新|编辑)(?:它|一下|这条|这个|那个|资产)?$/.test(text))return clarify;
+ const partial=text.match(/^(?:修改|改一下|更新|编辑)(?:我的)?(.+?)$/);
  if(partial&&!/^(?:上|这|刚才|那|前|第|一段|下文|下面)/.test(partial[1])){
    const search=await findMine(db,owner,partial[1].replace(/^《(.+)》$/,'$1'));
    return {search,reply:'请指定本人资产和具体改动，例如「把第一个摘要改为闭店前复核」。'};
  }
  // A type-only reply can complete an explicit request in this conversation.
  const continued=prior?.askType&&/^(?:用|作为|就用)?\s*(?:技能|skill|prompt|提示词|智能体|agent|工具|tool|ai[ _]?app|ai应用)\s*[吧。！!]?$/i.test(text);
- const create=/^(?:新建|创建|保存为|存为|记为|记成|把|将|为我|给我|请将|收进|存入|收录|整理为|整理成)/.test(text)&&
-   /新建|创建|保存为|记为|记成|整理为|整理成|存为|收进|收入|放进|存入|存到|保存到|收录/.test(text);
+ const create=newDraft&&/^(?:另|换个|独立|全新|重新|新增|新建|创建|保存|存为|存成|记为|记成|把|将|为我|给我|请将|收进|存入|收录|整理为|整理成|create|save|store|make a new)/i.test(text);
  const saveDiscussion=/^(?:(?:刚才|刚刚|咱们|上面|这|那|把|将).*)?(?:存下来|保存下来|存成草稿|收到资产库)/.test(text);
  if(continued||create||saveDiscussion){
-   if(prior?.source||prior?.search||/《|我的资产中|附件|查询结果/.test(text))return clarify;
+   if(site&&(!standalone||/第[一二三四五六七八九十\d]|上面|刚才|结果|附件|原文/.test(text))||/《|我的资产中|附件|查询结果/.test(text))return clarify;
    const kind=text.match(typePattern)?.[0].toLowerCase().replace(' ','_');
    const compose=kind?kinds[kind]:undefined;
+   // A generic create request has no content to transmit, even if an
+   // unrelated answer happens to be present in the conversation.
+   const subject=text.replace(typePattern,'').replace(/^(?:新建|新增|创建|保存|记为|记成|存为|存成|create\b|save\b|make\b)/i,'')
+     .replace(/一?[个份条]|我的|本人|新的?|草稿|资产|记录|吧|呀|啊|一下|\b(?:an?|new|my|draft|asset|please)\b|[。！!，,\s]/gi,'');
+   if(!continued&&!subject)return {reply:compose?'请说明草稿的主题或正文。':'请补充要创建的资产类型和内容。'};
    if(!compose){
-     if(saveDiscussion||/草稿|资产库|新建资产/.test(text))
+     if(saveDiscussion||/草稿|资产|\b(?:asset|draft)\b/i.test(text))
        return {askType:true,reply:'想保存为什么类型？请选择 Prompt、Skill、Agent、Tool 或 AI App。'};
      return;
    }
@@ -109,7 +135,8 @@ export async function decide(db:Db,owner:string,input:string,prior?:Prior,answer
    if(result?.source&&!/另存|存为|摘记/.test(text))return clarify;
    if(result)return result;
  }
- if(/《|我的资产|查询结果|附件|另存|^从我的|^(?:打开第|用第|比较第|展开更多|取消来源)|^(?:创建|新建|保存为|记为)|(?:把|将).*(?:新建|保存为)|^(?:把|将)?我的.*改/.test(text)||prior?.source&&/^(它|这个|这条|该)/.test(text))return clarify;
+ if(/(?:这|那)(?:条|两条|份|项)资产|第[一二三四五六七八九十\d]+(?:条|项|份)|公开库|草稿|资产库|站内|^compare (?:the )?(?:first|these)|^update my/i.test(text))return clarify;
+ if(privateRequest(text)||/《|我的资产|查询结果|附件|另存|^从我的|^(?:打开第|用第|比较第|展开更多|取消来源)|^(?:创建|新建|保存为|记为)|(?:把|将).*(?:新建|保存为)|^(?:把|将)?我的.*改/.test(text)||prior?.source&&/^(它|这个|这条|该)/.test(text))return clarify;
 }
 
 async function findMine(db:Db,owner:string,name:string):Promise<Search>{

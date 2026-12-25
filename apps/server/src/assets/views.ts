@@ -94,8 +94,8 @@ export function editor({type,content:c,review='',knowledge,csrf,current,docId=cu
     <button type="button" data-doc-properties aria-controls="editor-01" aria-expanded="true" disabled>收起属性</button>
   </div>
   ${pending||returning?`<div class="doc-recover" role="status">${pending?`<a href="${current?endpoint+'?resume=1':'/workspace/new?resume='+docId}">继续上次编辑</a> · 云端有未提交内容`:'正在编辑恢复稿 · 手动保存后才生效'} <button type="button" data-discard="${pending?esc(seq):''}">丢弃恢复稿</button></div>`:''}
-  <details class="doc-assist"><summary>✦　AI 快速记录</summary>
-  <section class="studio-section quick-record"><label for="quick-text">贴一个项目链接，或描述你想留下的用法。</label><textarea id="quick-text" maxlength="4000" rows="3" aria-label="快速记录原文" placeholder="例如：记录这个 GitHub 项目，用来把研究笔记整理成演示文稿…"></textarea><footer><small>确认后仅发送本次输入至火山方舟。链接请直接填入来源。</small><button type="button" id="quick-run" class="secondary">整理为字段</button></footer><div id="quick-result" aria-live="polite"></div></section><script type="module" src="/studio-assist.mjs"></script>
+  <details class="doc-assist"><summary>字段预览与填入</summary>
+  <section class="studio-section quick-record"><label for="quick-text">粘贴来源链接或记录，核对后手动填入。</label><textarea id="quick-text" maxlength="4000" rows="3" aria-label="快速记录原文" placeholder="例如：记录这个 GitHub 项目，用来把研究笔记整理成演示文稿…"></textarea><footer><small>仅在本页预览，不会自动保存。</small><button type="button" id="quick-run" class="secondary">预览填入</button></footer><div id="quick-result" aria-live="polite"></div></section><script type="module" src="/studio-assist.mjs"></script>
   </details>
   ${tabs(c,knowledge,true)}
   <form id="studio-edit" data-saved="${esc(JSON.stringify(current?safeMetadata(current.content).map(f=>f.id):[]))}" data-files="${esc(JSON.stringify(safeMetadata(c)))}" ${recovery?'data-deleted':''} ${pending?'data-pending':''} class="doc-compose" method="post" action="${endpoint}"${upload?' enctype="multipart/form-data"':''}${resumed||error||review&&!notice?' data-unsaved':''}>${hidden}

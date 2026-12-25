@@ -90,7 +90,7 @@ export async function discoveryScope(db:Db,f:Filters,access:Access,origins?:Read
  const words=f.q.toLowerCase().split(/\s+/).filter(Boolean);
  const ownerCheck=access.viewer||access.owner?'a.owner_id=$1':'false';
  const terms=[...new Set([...words,...groups.flat()])];
- const hits=await legacyHits(db,where,scopeArgs,terms,origins,ownerCheck);
+ const hits=await legacyHits(db,where,scopeArgs,terms,origins,ownerCheck,!!f.mode);
  const matches=assetMatches('word',ownerCheck,'$7','t.name',access.viewer?'$1':'NULL',labels,!!f.mode);
  const literal=`NOT EXISTS(SELECT 1 FROM unnest($6::text[]) word WHERE NOT ${matches})`;
  if(!groups.length)return {source:where+' AND '+literal,args:[...scopeArgs,words,hits],projection,labels,literal};
