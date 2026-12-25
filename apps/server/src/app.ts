@@ -9,7 +9,8 @@ import {knowledge,connections} from './knowledge/routes.js';
 import {relationshipRoutes} from './knowledge/relationship-routes.js';
 import {published} from './knowledge/relationship-queue.js';
 import type {RelationshipAI} from './knowledge/relationship-model.js';
-import {cleanUploads,documents,draftFor,draftToken,matchesDraft,materialSource,draftLinks,resolveFiles,attached,sendImage,historical,historyView} from './assets/documents.js';
+import {cleanUploads,documents,draftFor,draftToken,matchesDraft,materialSource,draftLinks,resolveFiles,attached,sendImage,historical} from './assets/documents.js';
+import {historyRoutes} from './assets/history.js';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import formbody from '@fastify/formbody';
 import multipart from '@fastify/multipart';
@@ -508,14 +509,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     return send(reply,page('新建资产',editor({type:assetType,content:contentFrom(assetType,{}),csrf,canUpload:!!files,available:choices(await readTopics(db))}),actor,csrf));
   });
   app.post('/workspace/new',{bodyLimit:768*1024},(req,reply)=>writeAsset(req,reply));
-  app.get('/workspace/:id/history',async(req,reply)=>{
-    const {actor,csrf}=await context(req);
-    const {id}=req.params as {id:string};
-    const offset=Number((req.query as {offset?:string}).offset??0);
-    const current=actor&&uuid.test(id)&&(await assets.owned(actor.id,id))[0];
-    if(!current||!Number.isSafeInteger(offset)||offset<0||offset>1000000)return notFound(reply);
-    return send(reply,page('历史版本',await historyView(db,current,offset,actor.id,postOrigins),actor,csrf));
-  });
+  historyRoutes(app,db,context,postOrigins,files);
   app.get('/workspace/:id',async(req,reply)=>{
     const {actor,csrf}=await context(req);
     if(!actor) return reply.redirect('/login');
@@ -523,7 +517,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     if(!uuid.test(id)) return notFound(reply);
     const current=await editable(actor,id);
     if(!current) return send(reply,page('未找到','<p>资产不存在或已被删除。</p>',actor,csrf),404);
-    const {saved,withdrawn,read,from,index,relationPage}=req.query as {saved?:string;withdrawn?:string;read?:string;from?:string;index?:string;relationPage?:string};
+    const {saved,restored,withdrawn,read,from,index,relationPage}=req.query as {saved?:string;restored?:string;withdrawn?:string;read?:string;from?:string;index?:string;relationPage?:string};
     const {revision,resume}=req.query as {revision?:string;resume?:string};
     if(revision!==undefined&&resume!==undefined)return reply.code(400).send();
     if(!current.deleted_at&&read==='1'){
@@ -537,7 +531,9 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       const file=current.content.attachment?endpoint+'/files/'+current.content.attachment.id:undefined;
       return send(reply,page('资产详情',`<div class="asset-studio asset-reading"><a class="editor-back" href="${back}">← 返回资产列表</a><div class="reading-bar"><div><p class="eyebrow">仅管理员可见</p><p class="reading-notice">已删除</p><p>所有者：${esc(current.author??'')}</p></div><a class="secondary studio-button" href="${endpoint}">编辑资产</a></div>`+assetDetail(current.type,await hydrate(db,null,{...current.content,materials:undefined}),file,undefined,undefined,current.topic_name??undefined)+'</div>',actor,csrf));
     }
-    const notice=saved==='published'&&current.published_revision_id===current.working_revision_id&&!current.hidden_at?'资产已公开，可通过公开版链接查看。':saved===current.working_status?`已保存${saved==='private'?'私有工作稿':'草稿'}。${current.published_revision_id?'当前公开版本没有改变。':withdrawn==='1'?'旧公开版本已下架。':''}`:'';
+    const notice=restored==='1'&&!current.deleted_at&&!current.hidden_at
+      ?'已恢复为新工作版'+(current.published_revision_id?'，公开版未改变':'')+'。'
+      :saved==='published'&&current.published_revision_id===current.working_revision_id&&!current.hidden_at?'资产已公开，可通过公开版链接查看。':saved===current.working_status?`已保存${saved==='private'?'私有工作稿':'草稿'}。${current.published_revision_id?'当前公开版本没有改变。':withdrawn==='1'?'旧公开版本已下架。':''}`:'';
     const d=current.deleted_at?undefined:await draftFor(db,actor.id,id);
     if(revision&&d)return send(reply,page('尚有恢复稿',`<div class="doc-recover">请先查看并处理恢复稿，再载入历史版本。<a href="/workspace/${id}?resume=1">查看恢复稿</a></div>`,actor,csrf),409);
     if(resume==='1'&&d&&d.base_version!==current.version){

@@ -399,7 +399,9 @@ html[data-theme] .atlas-library .atlas-info p{display:block;color:var(--ui-muted
 #main .catalog-grid .catalog-actions{display:flex;align-items:center;justify-content:center;grid-column:auto;color:var(--ui-accent);font-size:13px}
 #main .catalog-heading span:last-child{text-align:center}
 #main #asset-list .catalog-actions button{width:100%;min-height:30px;padding:4px 6px;font-size:13px}
-#main .catalog-actions.atlas-edit{justify-self:stretch;min-height:36px;border-radius:7px;background:var(--ui-soft);font-weight:600}
+#main .workspace-actions{gap:4px}
+#main .workspace-actions a{display:flex;align-items:center;justify-content:center;flex:1;min-height:36px;font-weight:600}
+#main .workspace-actions a:hover{text-decoration:underline}
 @container (max-width:1050px){
  #main :is(#discovery #asset-list,.atlas-library) .catalog-grid{grid-template-columns:var(--catalog-columns,minmax(0,1.2fr) minmax(0,1.1fr) 72px minmax(0,.8fr) 68px 71px 84px 86px);gap:8px;padding-inline:8px}
 }
@@ -415,7 +417,7 @@ html[data-theme] .atlas-library .atlas-info p{display:block;color:var(--ui-muted
  #main .catalog-state{grid-row:5;grid-column:2;text-align:right}
  #main .catalog-grid time{grid-row:5;grid-column:1;font-size:12px}
  #main .catalog-entry .catalog-actions{grid-row:6;grid-column:1/-1;flex-direction:row;gap:8px;justify-content:flex-start}
- #main .catalog-entry .catalog-actions.atlas-edit{justify-content:center;min-height:40px}
+ #main .catalog-entry .workspace-actions a{min-height:44px}
  #main #asset-list .catalog-actions button{width:auto;min-height:36px;padding-inline:10px}
 }
 
@@ -474,7 +476,6 @@ html[data-theme=light] #discovery select.catalog-filter{color-scheme:light}
 #main :is(.atlas-library,#discovery #asset-list) .catalog-entry{
  --row-bg:color-mix(in srgb,var(--ui-accent) var(--row-tint,0%),var(--ui-panel));background:var(--row-bg);box-shadow:none
 }
-#main .catalog-entry .atlas-edit.catalog-actions{background:var(--row-bg);border-radius:0}
 #main .catalog-entry .atlas-edit span{
  display:grid;place-items:center;box-sizing:border-box;width:100%;min-height:36px;
  border:1px solid var(--ui-line);border-radius:8px
