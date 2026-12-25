@@ -1,4 +1,4 @@
-import {recent,sortKey,tagSql,stateSql} from './catalog.js';
+import {publishedTagsSql,recent,sortKey,tagSql,stateSql} from './catalog.js';
 import {legacyHits,normalizeRefs} from '../knowledge/store.js';
 import {assetMatches} from '../knowledge/search.js';
 import { randomUUID } from 'node:crypto';
@@ -56,7 +56,7 @@ export function assetStore(db:Db,origins?:ReadonlySet<string>){
       // Fetch only public card fields, one per type, never editor bodies or attachment metadata.
       return (await db.query<{id:string;type:AssetType;title:string;summary:string;tags:string}>(`
         SELECT DISTINCT ON (a.type) a.id,a.type,r.content->>'title' AS title,
-         coalesce(r.content->>'summary','') AS summary,coalesce(r.content->>'tags','') AS tags
+         coalesce(r.content->>'summary','') AS summary,coalesce(${publishedTagsSql},'') AS tags
         FROM assets a JOIN asset_revisions r ON r.id=a.published_revision_id AND r.asset_id=a.id
         JOIN users u ON u.id=a.owner_id
         WHERE a.deleted_at IS NULL AND a.hidden_at IS NULL AND u.disabled_at IS NULL

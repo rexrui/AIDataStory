@@ -18,6 +18,7 @@ test('public search and counts follow renames without changing the owner view',a
   const store=assetStore(db);
   const id=await store.create(owner,'prompt',content,'draft',true,randomUUID(),plan.bindings);
   assert.equal(await adminRename(db,plan.bindings[0].tagId,display),true);
+  assert.equal((await store.examples()).find(row=>row.id===id).tags,display);
   for(const field of ['q','tag']){
     const count=async (value,access)=>(await discover(db,filters({[field]:value}),access)).total;
     for(const access of [{},{viewer:reader}]){

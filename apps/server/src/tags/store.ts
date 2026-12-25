@@ -241,8 +241,7 @@ export async function publicLabels(db: Db, revisionId: string, raw: string[]): P
     [revisionId],
   )).rows;
   if (!rows.length) return raw;
-  const byPosition = new Map(rows.map(r => [r.position, r.display_name]));
-  return raw.map((label, i) => byPosition.get(i) ?? label);
+  return rows.map(r => r.display_name);
 }
 
 // Batch form of publicLabels for list endpoints: returns revision -> display names by position.
@@ -257,7 +256,7 @@ export async function publicLabelsBatch(db: Db, revisionIds: string[]): Promise<
   )).rows;
   for (const row of rows) {
     const list = result.get(row.revision_id) ?? [];
-    list[row.position] = row.display_name;
+    list.push(row.display_name);
     result.set(row.revision_id, list);
   }
   return result;
@@ -269,5 +268,5 @@ export function applyPublicNames(content: { tags?: string }, revisionId: string,
   if (!raw.length) return;
   const mapped = names.get(revisionId);
   if (!mapped?.length) return;
-  content.tags = raw.map((label, i) => mapped[i] ?? label).join(', ');
+  content.tags = mapped.join(', ');
 }

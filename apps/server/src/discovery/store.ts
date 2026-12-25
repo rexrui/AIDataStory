@@ -1,3 +1,4 @@
+import {publishedTagsSql as published} from '../assets/catalog.js';
 import {tooLong,queryHint,recent,periods,sortKey,sorts,stateSql,tagSql} from '../assets/catalog.js';
 import {assetMatches} from '../knowledge/search.js';
 import {legacyHits} from '../knowledge/store.js';
@@ -56,9 +57,6 @@ export async function discoveryScope(db:Db,f:Filters,access:Access,origins?:Read
  // A public label can change without creating a new revision. Match the same
  // spelling the reader sees, even when both views share one revision id.
  const original="r.content->>'tags'";
- const published=`coalesce((SELECT string_agg(tg.display_name, ', ' ORDER BY binding.position)
-   FROM asset_revision_tags binding JOIN tags tg ON tg.id=binding.tag_id
-   WHERE binding.revision_id=r.id AND binding.asset_id=a.id), ${original})`;
  const labels=access.owner ? original : access.viewer
    ? `CASE WHEN a.owner_id=$1::uuid OR a.deleted_at IS NOT NULL THEN ${original} ELSE ${published} END`
    : published;
