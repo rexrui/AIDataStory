@@ -83,10 +83,10 @@ export async function relations(db:Db,id:string,viewer:string|null,requested?:st
 
 export async function focus(db:Db,id:string,f:ReturnType<typeof filters>,access:Access,origins?:ReadonlySet<string>,two=false){
  if(f.cursor&&!uuid.test(f.cursor))throw new BadQuery();
- const {source,args}=await discoveryScope(db,f,access,origins);
+ const {source,args,labels}=await discoveryScope(db,f,access,origins);
  // Follow feeds use public revisions even for authenticated readers. Deleted
  // results in an admin list are recoverable records, not graph endpoints.
- const roots=`SELECT ${rootFields('$8')},r.content->>'topic' AS topic,r.content->>'tags' AS tags
+ const roots=`SELECT ${rootFields('$8')},r.content->>'topic' AS topic,${labels} AS tags
    ${source} AND a.deleted_at IS NULL`;
  const star=starFields;
  // Reuse the authorized endpoints in this snapshot. Never follow an unfiltered ID.

@@ -1,3 +1,4 @@
+import {publishedTagsSql as published} from '../assets/catalog.js';
 import {tooLong,queryHint,recent,periods,sortKey,sorts,stateSql,tagSql} from '../assets/catalog.js';
 import {assetMatches} from '../knowledge/search.js';
 import {legacyHits} from '../knowledge/store.js';
@@ -53,13 +54,19 @@ export async function readItem(db:Db,id:string,access:Access={}){
 // pages a client has already loaded.
 export async function discoveryScope(db:Db,f:Filters,access:Access,origins?:ReadonlySet<string>){
  const {rev,scope,projection}=parts(access);
+ // A public label can change without creating a new revision. Match the same
+ // spelling the reader sees, even when both views share one revision id.
+ const original="r.content->>'tags'";
+ const labels=access.owner ? original : access.viewer
+   ? `CASE WHEN a.owner_id=$1::uuid OR a.deleted_at IS NOT NULL THEN ${original} ELSE ${published} END`
+   : published;
  const states:Record<string,string>={public:"'public'",draft:"'draft'",private:"'private'",hidden:"'hidden'"};
  const where=`FROM assets a JOIN asset_revisions r ON r.id=${rev} AND r.asset_id=a.id
  JOIN users u ON u.id=a.owner_id LEFT JOIN topics t ON t.id=r.content->>'topic'
  WHERE ${access.viewer&&access.deleted==='only'?'a.deleted_at IS NOT NULL':'a.deleted_at IS NULL'} AND ${access.viewer?'TRUE':'a.hidden_at IS NULL'} AND u.disabled_at IS NULL AND ${scope}
  AND ($2='' OR a.type=$2) AND ($3='' OR (a.type='tool' AND r.content->>'subtype'=$3))
  AND ($4='' OR r.content->>'topic'=$4${access.viewer||access.managementStatus!==undefined?" OR ($4='__unassigned' AND t.id IS NULL)":''})
- AND ($5='' OR ${tagSql('$5')})
+ AND ($5='' OR ${tagSql('$5',labels)})
  ${recent(f.days,'r.created_at')}
  ${Object.hasOwn(states,f.status)&&access.managementStatus===undefined?`AND ${stateSql}=${states[f.status]}`:''}`;
  const scopeArgs=[access.viewer??access.owner??access.following??null,f.type,f.subtype,f.topic,f.tag];
@@ -67,8 +74,8 @@ export async function discoveryScope(db:Db,f:Filters,access:Access,origins?:Read
  const ownerCheck=access.viewer||access.owner?'a.owner_id=$1':'false';
  const hits=await legacyHits(db,where,scopeArgs,words,origins,ownerCheck);
  const source=`${where} AND NOT EXISTS(SELECT 1 FROM unnest($6::text[]) word
- WHERE NOT ${assetMatches('word',ownerCheck,'$7','t.name',access.viewer?'$1':'NULL')})`;
- return {source,args:[...scopeArgs,words,hits],projection};
+ WHERE NOT ${assetMatches('word',ownerCheck,'$7','t.name',access.viewer?'$1':'NULL',labels)})`;
+ return {source,args:[...scopeArgs,words,hits],projection,labels};
 }
 export async function discover(db:Db,f:Filters,access:Access={},origins?:ReadonlySet<string>){
  const order=sortKey(f.sort);

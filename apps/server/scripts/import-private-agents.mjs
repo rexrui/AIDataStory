@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
+import {insertTagBindings} from '../dist/assets/store.js';
+import {planTags,parseTagSelections,canonicalTag} from '../dist/tags/store.js';
 import pg from 'pg';
 import {compare,inspect,indexMissing,lockEvidence} from '../dist/assets/duplicates.js';
 import {contentFrom,fields,uuid,validate} from '../dist/assets/model.js';
@@ -19,6 +21,7 @@ export function prepareAgents(rows,topics){
 }
 
 export async function importAgents(db,rows,nickname){
+ if(db.serialized)return db.serialized('agent-import:'+nickname,conn=>importAgents(conn,rows,nickname));
  const topics=(await db.query('SELECT id,name FROM topics')).rows.map(t=>[t.id,t.name]);
  const prepared=prepareAgents(rows,topics);
  const users=(await db.query('SELECT id,nickname,role,disabled_at FROM users WHERE lower(nickname)=lower($1)',[nickname])).rows;
@@ -55,6 +58,14 @@ export async function importAgents(db,rows,nickname){
  await db.query(`WITH data AS (SELECT * FROM jsonb_to_recordset($2::jsonb) AS d(id uuid,rev uuid,content jsonb)),
   a AS (INSERT INTO assets(id,owner_id,type,working_revision_id,working_status) SELECT id,$1,'agent',rev,'private' FROM data RETURNING id)
   INSERT INTO asset_revisions(id,asset_id,content) SELECT rev,d.id,content FROM data d JOIN a USING(id)`,[owner,JSON.stringify(prepared)]);
+ // Preserve the exact legacy source text and first occurrence positions.
+ for(const row of prepared){
+  const text=row.content.tags;
+  const words=text.split(/[,，、]/u).map(canonicalTag);
+  const plan=await planTags(db,owner,parseTagSelections(text));
+  for(const binding of plan.bindings)binding.position=words.indexOf(canonicalTag(binding.original));
+  await insertTagBindings(db,row.rev,row.id,plan.bindings);
+ }
  assert.equal(await check(),3);
  await indexMissing(db);
  return {inserted:3,ids,...(warnings?{warnings}:{})};

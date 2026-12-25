@@ -10,6 +10,7 @@ import type { AttachmentStorage } from '../assets/files.js';
 import { BadQuery, discover, filters, readItem, type Item } from '../discovery/store.js';
 import { prepareBody } from '../knowledge/store.js';
 import {management,type AfterPublish,type Credential,type Grants} from './management.js';
+import {publicLabels,publicLabelsBatch,applyPublicNames} from '../tags/store.js';
 
 type Session={actor?:Profile;csrf:string};
 const csrfHTML=(v:string)=>`<input type="hidden" name="csrf" value="${esc(v)}">`;
@@ -77,7 +78,15 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
  management(app,db,origins,(req,reply)=>credential(req,reply,'manage'),machineError,afterPublish);
  app.get(listPath,async(req,reply)=>{
   const scope=await access(req,reply);if(!scope)return;
-  try{const result=await discover(db,filters(req.query),scope,origins);return {items:result.items.map(a=>{const {payload,files,links,...summary}=manifest(a);return summary;}),total:result.total,next_cursor:result.next_cursor};}
+  try{
+   const result=await discover(db,filters(req.query),scope,origins);
+   // Public list readers see admin display names; scope=mine keeps the owner's working text.
+   if(!scope.owner){
+    const names=await publicLabelsBatch(db,result.items.map(a=>a.revision));
+    for(const a of result.items)applyPublicNames(a.content,a.revision,names);
+   }
+   return {items:result.items.map(a=>{const {payload,files,links,...summary}=manifest(a);return summary;}),total:result.total,next_cursor:result.next_cursor};
+  }
   catch(error){if(error instanceof BadQuery)return machineError(req,reply,'INVALID_ARGUMENT');throw error;}
  });
  for(const route of [listPath+'/:id',revisionPath,revisionPath+'/files/:file'])app.get(route,async(req,reply)=>{
@@ -90,7 +99,13 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
     if(meta.access==='private'&&!scope.owner)return machineError(req,reply,'ASSET_NOT_FOUND');
     return files.download(reply,meta,()=>machineError(req,reply,'ASSET_NOT_FOUND'));
   }
-  const {content}=prepareBody(a.content,origins);
+  const prepared=prepareBody(a.content,origins);
+  let content=prepared.content;
+  // Public readers see admin-governed display names; owner scope keeps original text.
+  if(!scope.owner&&typeof content.tags==='string'&&content.tags.trim()){
+   const raw=content.tags.split(/[,，、]/u).map(t=>t.trim()).filter(Boolean);
+   content={...content,tags:(await publicLabels(db,a.revision,raw)).join(', ')};
+  }
   return manifest({...a,content},req.headers['x-ads-files']==='all',Boolean(scope.owner));
  });
  app.get('/settings/tokens',async(req,reply)=>{

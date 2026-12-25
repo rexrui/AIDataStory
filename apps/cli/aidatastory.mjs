@@ -38,6 +38,7 @@ async function fromStdin(){
 const commands=`aidatastory [--url ORIGIN] [--json] <command>
   login (stdin / AIDATASTORY_TOKEN) | whoami | logout
   topic list | tag list
+    tag list 返回 id、name 和 scope。同名时在 tags 数组中用 {"id":"标签ID"} 选择。
   asset list [--status draft|private|public] [--type TYPE] [--topic ID] [--tag TAG] [--days 7|30|90] [--sort updated|old|title] [--query TEXT] [--limit N] [--cursor CURSOR]
   asset get ID
   asset check [ID --version N] [--file JSON_FILE|-]
@@ -133,6 +134,11 @@ async function main(){
    if(typeof e?.code==='string'&&/^[A-Z_]{2,48}$/.test(e.code))err.kind=e.code;
    if(typeof e?.message==='string'&&e.message.length<=256&&!/[\u0000-\u001f]|ads_[a-f0-9]{64}/i.test(e.message))err.message=e.message;
    if(typeof result?.request_id==='string'&&/^[a-zA-Z0-9-]{1,50}$/.test(result.request_id))err.requestId=result.request_id;
+   if(r.status===422&&err.kind==='TAG_AMBIGUOUS'&&Array.isArray(e.candidates)){
+    err.candidates=e.candidates.flatMap(item=>
+      typeof item?.id==='string'&&/^[0-9a-f-]{36}$/i.test(item.id)&&['mine','public'].includes(item.scope)
+      ?[{id:item.id,scope:item.scope}]:[]);
+   }
    if(r.status===409&&err.kind==='DUPLICATE_CONFIRMATION_REQUIRED'){
     err.code=8;
     err.review={matches:result.matches,confirmation:result.confirmation};
@@ -216,7 +222,7 @@ async function main(){
 }
 main().catch(e=>{
  const code=e instanceof Failure?e.code:5;
- const error={code:e.kind??errorNames[code],message:e instanceof Failure?e.message:'命令执行失败。'};
+ const error={...(e.candidates?{candidates:e.candidates}:{}),code:e.kind??errorNames[code],message:e instanceof Failure?e.message:'命令执行失败。'};
  const json=process.argv.includes('--json');
  console.error(json||e.review?JSON.stringify({error,request_id:e.requestId,...e.review},null,json?0:2):error.message);
  process.exitCode=code;

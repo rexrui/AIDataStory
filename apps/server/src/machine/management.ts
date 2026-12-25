@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import type {Db} from '../db.js';
 import {checkSubmission,splitTags} from '../assets/assist.js';
+import {listCandidates,parseTagSelections,planTags,TagPolicyError,type PlannedTag,type TagSelection} from '../tags/store.js';
 import {draftFor} from '../assets/documents.js';
 import {bilingualTitle,contentFrom,contentKeys,isType,subtypes,uuid,validate,type AssetType,type Content,type Form} from '../assets/model.js';
 import {normalizeRefs} from '../knowledge/store.js';
@@ -36,19 +37,6 @@ function summary(a:{id:string;type:AssetType;version?:number;content:Content;top
  return {asset_id:a.id,version:a.version,status,type:a.type,title,summary,topic,topic_name:a.topic_name??null,tags:splitTags(tags)};
 }
 
-async function visibleTags(db:Db,owner:string){
- // editor_tags also contains other owners' drafts and old revisions.
- const result=await db.query<{name:string}>(`
-  SELECT DISTINCT t.name FROM assets a JOIN users u ON u.id=a.owner_id
-  JOIN asset_revisions r ON r.asset_id=a.id AND
-   (r.id=a.published_revision_id OR (a.owner_id=$1 AND r.id=a.working_revision_id))
-  CROSS JOIN LATERAL regexp_split_to_table(r.content->>'tags','[,，、]') AS tag
-  JOIN editor_tags t ON t.key=lower(regexp_replace(trim(tag),'[[:space:]]+',' ','g'))
-  WHERE a.deleted_at IS NULL AND a.hidden_at IS NULL AND u.disabled_at IS NULL AND t.active
-  ORDER BY t.name`,[owner]);
- return {items:result.rows};
-}
-
 // Whitelist the same textual fields as the web editor. Attachment metadata,
 // materials, rich HTML and canonical references come only from the saved revision.
 function changedContent(type:AssetType,input:Form,previous?:Content){
@@ -59,8 +47,14 @@ function changedContent(type:AssetType,input:Form,previous?:Content){
   if(!Object.hasOwn(input,key))continue;
   const value=input[key];
   if(key==='tags'){
-   if(!Array.isArray(value)||value.some(v=>!validText(v)||!v.trim()||/[,，、\p{Cc}]/u.test(v)))return;
-   content.tags=value.join(', ');
+   // Strings are names; objects carry a stable {"id":"uuid"} choice for same-name words.
+   const tagValid=Array.isArray(value)&&value.every(v=>{
+    if(typeof v==='string')return validText(v)&&!!v.trim()&&!/[,，、\p{Cc}]/u.test(v)&&v.trim().length<=40;
+    if(v&&typeof v==='object'){const id=(v as {id?:unknown;tag_id?:unknown}).id??(v as {tag_id?:unknown}).tag_id;return typeof id==='string'&&uuid.test(id);}
+    return false;
+   });
+   if(!tagValid)return;
+   content.tags=value.map(v=>typeof v==='string'?v.trim():'').filter(Boolean).join(', ');
   }else{
    if(!validText(value))return;
    content[key]=value.trim();
@@ -108,6 +102,14 @@ async function write(db:Db,origins:ReadonlySet<string>,owner:string,id:string,ac
  const publish=action==='publish';
  const content=changedContent(type,changes,current?.content);
  if(!content)return 'INVALID_ARGUMENT';
+ // Resolve names/ids to stable owner-scoped tag ids inside the same transaction.
+ // Unchanged tags carry the previous revision binding; stale ids reject the write.
+ const tagSelections:TagSelection[]=Object.hasOwn(changes,'tags')
+  ?parseTagSelections(changes.tags)
+  :parseTagSelections(content.tags);
+ const tagPlan=await planTags(db,owner,tagSelections,current?.working_revision_id??null);
+ content.tags=tagPlan.labels.join(', ');
+ const bindings:PlannedTag[]=tagPlan.bindings;
  const validation=validate(type,content,publish||status==='private',choices(await readTopics(db)))
   ||await checkSubmission(db,content,publish,current?.content);
  if(validation)return {validation};
@@ -117,8 +119,8 @@ async function write(db:Db,origins:ReadonlySet<string>,owner:string,id:string,ac
  if(review.confirmation)return review;
  // assetStore normalizes body references for both create and update.
  if(current){
-  if(!await store.update(owner,id,current.version,content,status,publish))return 'CONFLICT';
- }else await store.create(owner,type,content,status,false,id);
+  if(!await store.update(owner,id,current.version,content,status,publish,false,false,bindings))return 'CONFLICT';
+ }else await store.create(owner,type,content,status,false,id,bindings);
  return {asset_id:id,version:(current?.version??0)+1,status:publish?'public':status,
   ...(review.matches.length?{warnings:review.matches}:{})};
 }
@@ -130,7 +132,7 @@ export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>
  });
  app.get(prefix+'/tags',async(req,reply)=>{
   const token=await authorize(req,reply);
-  if(token)return visibleTags(db,token.user_id);
+  if(token)return {items:await listCandidates(db,token.user_id)};
  });
  app.get(listPath,async(req,reply)=>{
   const token=await authorize(req,reply);
@@ -183,11 +185,23 @@ export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>
   const id=action==='create'?randomUUID():preview?asset_id:(req.params as {id:string}).id;
   if(typeof id!=='string')return reject(req,reply,'INVALID_ARGUMENT');
   if(!uuid.test(id))return reject(req,reply,'INVALID_ARGUMENT');
-  const save=(conn:Db)=>write(conn,origins,token.user_id,id,action,preview?fields:body,preview);
+  // Roll back provisional words on preview, duplicate confirmation and rejected writes.
+  const rollback = {result: null as Outcome|null};
+  const save=async(conn:Db)=>{
+   const outcome=await write(conn,origins,token.user_id,id,action,preview?fields:body,preview);
+   if(preview||typeof outcome==='string'||!('asset_id' in outcome)){
+    rollback.result=outcome;
+    throw rollback;
+   }
+   return outcome;
+  };
   try{
    // Share the web editor's per-document lock; a snapshot cannot land between
    // the pending-save check and the optimistic versioned write.
-   const result=await (db.serialized?db.serialized(id,save):save(db));
+   const result:Outcome=await (db.serialized?db.serialized(id,save):save(db)).catch(error=>{
+    if(error===rollback && rollback.result!==null)return rollback.result;
+    throw error;
+   });
    if(typeof result==='string')return reject(req,reply,result);
    if('validation' in result)return reject(req,reply,'INVALID_ARGUMENT',result.validation);
    if('matches' in result&&result.confirmation)return reply.code(409).send({
@@ -198,6 +212,8 @@ export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>
   }catch(error){
    if(error instanceof ReviewUnavailable)return reply.code(503).send({
     error:{code:'DUPLICATE_CHECK_UNAVAILABLE',message:'查重暂时不可用，未写入。请稍后重试。'},request_id:req.id});
+   if(error instanceof TagPolicyError)return reply.code(422).send({
+    error:{code:error.code,message:error.message,...(error.candidates?{candidates:error.candidates}:{})},request_id:req.id});
    const e=error as {code?:string;knowledge?:boolean;statusCode?:number};
    if(e.code==='23503')return reject(req,reply,'CONFLICT');
    if(e.knowledge&&e.statusCode===400)return reject(req,reply,'INVALID_ARGUMENT');
