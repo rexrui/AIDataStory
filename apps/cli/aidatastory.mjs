@@ -38,7 +38,8 @@ async function fromStdin(){
 const commands=`aidatastory [--url ORIGIN] [--json] <command>
   login (stdin / AIDATASTORY_TOKEN) | whoami | logout
   topic list | tag list
-    tag list 返回 id、name 和 scope。同名时在 tags 数组中用 {"id":"标签ID"} 选择。
+    tag list 返回全平台共用标签的 id、name 和固定 scope=public（含未绑定、草稿和私有稿用词）。
+    写入可用名称字符串或 {"id":"标签ID"}；旧版标签 ID 由服务端别名解析，失效/停用 ID 会被拒绝。
   asset list [--status draft|private|public] [--type TYPE] [--topic ID] [--tag TAG] [--days 7|30|90] [--sort updated|old|title] [--query TEXT] [--limit N] [--cursor CURSOR]
   asset get ID
   asset check [ID --version N] [--file JSON_FILE|-]

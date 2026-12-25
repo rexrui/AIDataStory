@@ -12,65 +12,64 @@ titleInput.addEventListener('blur',()=>{
  titleInput.value=canonical;
  titleInput.dispatchEvent(new Event('input',{bubbles:true}));
 });
-const tags=field('tags'),row=el('div'),chips=el('div'),query=el('input'),options=el('datalist'),status=el('small'),choices=el('div');
+const tags=field('tags'),row=el('div'),chips=el('div'),query=el('input'),options=el('datalist'),status=el('small');
 const idInput=document.createElement('input');idInput.type='hidden';idInput.name='tag_ids';form.append(idInput);
 let catalog=[],ready=false;
 // Parallel to the comma-separated names in tags.value; empty slot means "resolve by name/server carry".
 let ids=[];
-query.placeholder='搜索或输入标签';query.setAttribute('aria-label','搜索或输入标签');query.maxLength=40;options.id='tag-options';query.setAttribute('list',options.id);status.setAttribute('role','status');choices.className='tag-choices';
-const scopeLabel=x=>x.scope==='mine'?'我的':'公共 · '+x.id.slice(0,8);
+query.placeholder='搜索或输入标签';query.setAttribute('aria-label','搜索或输入标签');query.maxLength=40;options.id='tag-options';query.setAttribute('list',options.id);status.setAttribute('role','status');
+const cleanName=value=>value.trim().replace(/\s+/g,' ');
+const normalize=value=>cleanName(value).toLowerCase();
+const lookup=value=>catalog.find(item=>normalize(item.name)===normalize(value));
 function syncIds(){const names=split(tags.value);if(ids.length!==names.length)ids=names.map((n,i)=>ids[i]??'');idInput.value=ids.join(',');}
 function paint(changed=false){
  syncIds();
  if(changed)tags.dispatchEvent(new Event('input',{bubbles:true}));
  chips.replaceChildren(...split(tags.value).map((n,i)=>{
-  const known=catalog.find(x=>x.id===ids[i]);
-  return button((known?n+'（'+scopeLabel(known)+'）':n)+' ×',()=>{
+  return button(n+' ×',()=>{
    const names=split(tags.value);names.splice(i,1);ids.splice(i,1);tags.value=names.join(', ');paint(true);
   });
  }));
- options.replaceChildren(...catalog.map(x=>Object.assign(el('option'),{value:x.name,label:scopeLabel(x)})));
- const n=query.value.trim();
- const same=n?catalog.filter(x=>x.name.toLowerCase()===n.toLowerCase()):[];
- add.textContent=same.length===1?'添加「'+same[0].name+'」':same.length>1?'选择同名标签':'创建并添加「'+n+'」';
- choices.replaceChildren();
- if(same.length>1){
-  status.textContent='存在 '+same.length+' 个同名标签，请选择按 ID 绑定的一项：';
-  choices.append(...same.map(x=>button(scopeLabel(x)+' · '+x.name,()=>choose(x))));
- }else status.textContent='';
+ options.replaceChildren(...catalog.map(x=>Object.assign(el('option'),{value:x.name})));
+ const n=cleanName(query.value),known=lookup(n);
+ add.disabled=!n;
+ add.textContent=!n?'添加标签':known?'添加「'+known.name+'」':'创建并添加「'+n+'」';
+ status.textContent='';
 }
 function appendChoice(name,id){
  const vals=split(tags.value);
- if(vals.some((v,i)=>id?ids[i]===id:v.toLowerCase()===name.toLowerCase()))return;
+ if(vals.some((v,i)=>(id&&ids[i]===id)||normalize(v)===normalize(name)))return;
  vals.push(name);ids.push(id??'');
  if(vals.join(', ').length>240)throw Error();
  tags.value=vals.join(', ');paint(true);
 }
 async function choose(x){appendChoice(x.name,x.id);query.value='';paint(true);}
 const add=button('添加标签',async()=>{
- if(!ready)return;const n=query.value.trim();if(!n)return;
+ if(!ready)return;const n=cleanName(query.value);if(!n)return;
  try{
-  const same=catalog.filter(x=>x.name.toLowerCase()===n.toLowerCase());
-  if(same.length===1){await choose(same[0]);return;}
-  if(same.length>1){paint();return;} // paint renders explicit id choices
+  const same=lookup(n);
+  if(same){await choose(same);return;}
   const created=await post('/studio/tags',{name:n});
-  const item={id:created.id,name:created.name,scope:'mine'};catalog.push(item);
-  await choose(item);query.value='';
+  const item=lookup(created.name)??{id:created.id,name:created.name};
+  if(!catalog.includes(item))catalog.push(item);
+  await choose(item);
  }catch(e){status.textContent=e?.message||'无法添加，请检查标签长度、是否已停用或刷新候选后重试。';}
 });
-query.oninput=()=>paint();query.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();add.click();}};
-row.className='tag-picker';chips.className='tag-chips';row.append(chips,query,options,add,status,choices);
+query.oninput=()=>paint();query.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&e.keyCode!==229){e.preventDefault();add.click();}};
+row.className='tag-picker';chips.className='tag-chips';row.append(chips,query,options,add,el('small','标签名称全平台共用。添加新标签后，其他用户也能选用，资产权限不变。'),status);
 fetch('/studio/tags').then(r=>{if(!r.ok)throw Error();return r.json();}).then(data=>{
  catalog=Array.isArray(data?.items)?data.items:[];ready=true;
- // Only explicit choices supply IDs. A new namesake must never replace a prior binding.
+ // Preserve prior bindings unless the user explicitly picks a different label.
  ids=split(tags.value).map(()=>'');
  tags.type='hidden';tags.parentElement.after(row);paint();
 }).catch(()=>{});
 const run=document.querySelector('#quick-run'),result=document.querySelector('#quick-result'),text=document.querySelector('#quick-text');
-run.onclick=async()=>{if(!text.value.trim()){text.focus();return;}run.disabled=true;result.textContent='正在整理…';try{const {suggestions}=await post('/studio/suggest',{type:field('type').value,text:text.value});showSuggestions(suggestions);}catch{result.textContent='暂时无法整理，请稍后重试，也可以继续手动填写。';}finally{run.disabled=false;}};
+run.onclick=async()=>{if(!text.value.trim()){text.focus();return;}const note=text.value;
+if(!confirm('仅将下列文字发给火山方舟整理。请勿发送私有材料或链接。\n\n'+note))return;
+run.disabled=true;result.textContent='正在整理…';try{const {permit}=await post('/workspace/chats/permit',{protocol:2,text:note});const {suggestions}=await post('/studio/suggest',{type:field('type').value,text:note,permit});showSuggestions(suggestions);}catch{result.textContent='暂时无法整理，请稍后重试，也可以继续手动填写。';}finally{run.disabled=false;}};
 function showSuggestions(suggestions){
  result.replaceChildren();const picks=[];
- for(const [k,v] of Object.entries(suggestions)){const node=field(k);if(!node||typeof v!=='string'||node.value===v)continue;if(k==='tags'){for(const name of split(v)){if(split(tags.value).some(s=>s.toLowerCase()===name.toLowerCase()))continue;result.append(button('建议标签：'+name,()=>{if(!ready){status.textContent='标签列表未加载';return;}query.value=name;const same=catalog.filter(x=>x.name.toLowerCase()===name.toLowerCase());if(same.length===1)choose(same[0]);else {paint();query.focus();}}));}continue;}
+ for(const [k,v] of Object.entries(suggestions)){const node=field(k);if(!node||typeof v!=='string'||node.value===v)continue;if(k==='tags'){for(const name of split(v)){if(split(tags.value).some(s=>s.toLowerCase()===name.toLowerCase()))continue;result.append(button('建议标签：'+name,()=>{if(!ready){status.textContent='标签列表未加载';return;}query.value=name;const same=lookup(name);if(same)choose(same);else {paint();query.focus();}}));}continue;}
  const label=el('label'),check=el('input');check.type='checkbox';check.checked=!node.value;const display=x=>node.tagName==='SELECT'?(Array.from(node.options).find(o=>o.value===x)?.text||x):x;label.append(check,document.createTextNode((node.dataset.fieldLabel||node.labels?.[0]?.textContent?.trim().split('\n')[0]?.slice(0,16)||k)+(node.value?'：'+display(node.value)+' → ':'：')+display(v)));result.append(label);picks.push([check,node,v]);}
  if(picks.length)result.append(button('填入勾选字段',()=>{for(const [check,node,v] of picks)if(check.checked){node.value=v;node.dispatchEvent(new Event('input',{bubbles:true}));}result.replaceChildren(el('p','已填入表单，尚未保存。'));}));if(!result.childElementCount)result.textContent='没有可补充的字段。';
 }
@@ -83,5 +82,5 @@ if(transfer){
  transfer.remove();
  text.closest('details').open=true;
  if(data)showSuggestions(JSON.parse(data));
- else run.click(); // Older workspace pages submit an explicit type without suggestions.
+ else result.textContent='请确认原文后选择整理。';
 }

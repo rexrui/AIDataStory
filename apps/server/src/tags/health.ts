@@ -4,8 +4,10 @@ export type TagCheck = { name: string; ok: boolean; detail: string };
 export type TagHealth = { ok: boolean; version: string | null; applied: string[]; checks: TagCheck[]; issues: string[] };
 
 const requiredColumns: Record<string, string[]> = {
-  tags: ['id', 'owner_id', 'origin', 'canonical', 'display_name', 'status', 'created_at', 'updated_at'],
+  // IB-21 (016): tags no longer carry owner_id; words are platform-global.
+  tags: ['id', 'origin', 'canonical', 'display_name', 'status', 'created_at', 'updated_at'],
   asset_revision_tags: ['revision_id', 'asset_id', 'tag_id', 'selected_id', 'owner_id', 'original', 'position', 'created_at'],
+  tag_id_aliases: ['old_id', 'tag_id', 'reason', 'created_at'],
 };
 const requiredPrivileges = ['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
 
@@ -27,13 +29,15 @@ export async function verifyTagSchema(db: Db): Promise<TagHealth> {
   const version = applied.length ? applied[applied.length - 1] : null;
   const complete = applied.length === migrationFiles.length && migrationFiles.every((f,i) => applied[i] === f);
   add('migration_ledger', complete, complete ? 'all registered migrations applied' : 'missing or unknown migration; check the ledger before startup');
-  const relations = (await db.query<{ tags: string | null; bindings: string | null; legacy: string | null }>(
+  const relations = (await db.query<{ tags: string | null; bindings: string | null; aliases: string | null; legacy: string | null }>(
     `SELECT to_regclass('tags') AS tags,
             to_regclass('asset_revision_tags') AS bindings,
+            to_regclass('tag_id_aliases') AS aliases,
             to_regclass('editor_tags') AS legacy`,
   )).rows[0];
-  add('tags_table', relations?.tags === 'tags', relations?.tags ? 'present' : 'missing tags table; apply migration 015-owner-tags.sql with the migration account');
-  add('revision_tags_table', relations?.bindings === 'asset_revision_tags', relations?.bindings ? 'present' : 'missing asset_revision_tags table; apply migration 015-owner-tags.sql');
+  add('tags_table', relations?.tags === 'tags', relations?.tags ? 'present' : 'missing tags table; apply migrations 015/016 with the migration account');
+  add('revision_tags_table', relations?.bindings === 'asset_revision_tags', relations?.bindings ? 'present' : 'missing asset_revision_tags table; apply migrations 015/016');
+  add('tag_aliases_table', relations?.aliases === 'tag_id_aliases', relations?.aliases ? 'old-id alias mapping present' : 'missing tag_id_aliases table; apply migration 016-platform-tags.sql');
   add('legacy_editor_tags_retained', relations?.legacy === 'editor_tags', relations?.legacy ? 'editor_tags retained for rollback' : 'editor_tags missing (expected after 007)');
 
   if (relations?.tags === 'tags' && relations.bindings === 'asset_revision_tags') {
@@ -49,10 +53,11 @@ export async function verifyTagSchema(db: Db): Promise<TagHealth> {
     }
     const constraints = new Set((await db.query<{ signature: string }>(
       `SELECT conrelid::regclass::text || ':' || pg_get_constraintdef(oid) AS signature
-       FROM pg_constraint WHERE convalidated AND conrelid IN ('tags'::regclass, 'asset_revision_tags'::regclass)`)).rows.map(r => r.signature));
+       FROM pg_constraint WHERE convalidated AND conrelid IN (to_regclass('tags'), to_regclass('asset_revision_tags'), to_regclass('tag_id_aliases'))`)).rows.map(r => r.signature));
     const missing = [
       'tags:PRIMARY KEY (id)',
-      'tags:FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE',
+      'tag_id_aliases:PRIMARY KEY (old_id)',
+      'tag_id_aliases:FOREIGN KEY (tag_id) REFERENCES tags(id) ON DELETE CASCADE',
       'asset_revision_tags:PRIMARY KEY (revision_id, tag_id)',
       'asset_revision_tags:UNIQUE (revision_id, "position")',
       'asset_revision_tags:FOREIGN KEY (revision_id) REFERENCES asset_revisions(id) ON DELETE CASCADE',
@@ -64,9 +69,9 @@ export async function verifyTagSchema(db: Db): Promise<TagHealth> {
     const indexes = (await db.query<{ definition: string }>(
       `SELECT pg_get_indexdef(indexrelid) AS definition FROM pg_index
        WHERE indrelid='tags'::regclass AND indisvalid AND indisunique AND indisready`)).rows;
-    const unique = ['(owner_id, canonical)', '(canonical) WHERE (owner_id IS NULL)']
-      .every(suffix => indexes.some(i => i.definition.endsWith(suffix)));
-    add('namespace_indexes', unique, unique ? 'unique namespaces' : 'missing tag namespace uniqueness');
+    // IB-21: one platform-global canonical namespace for non-isolated tags after the 016 merge.
+    const unique = indexes.some(i => i.definition.includes('(canonical)'));
+    add('namespace_indexes', unique, unique ? 'global canonical uniqueness present (isolated excluded)' : 'missing tags_canonical_uniq global unique index');
 
     // Runtime role privileges (read-only privilege inquiry; no grants are changed).
     for (const table of ['tags', 'asset_revision_tags']) {
@@ -97,8 +102,12 @@ export async function verifyTagSchema(db: Db): Promise<TagHealth> {
   add('old_trigger_function_removed', Number(fn?.n ?? 1) === 0,
     Number(fn?.n ?? 1) === 0 ? 'ads_register_saved_tags absent' : 'legacy tag trigger function still exists');
 
-  // Every CURRENT working/published revision must have one binding per distinct tag
-  // token. Old revision bindings are historical and must not block a restart.
+  // IB-21 consistency is binding-centric because the 016 merge can collapse several
+  // legacy same-name positions into one primary binding. We reject:
+  //  * bindings whose tag_id is not the primary resolved from selected_id via aliases;
+  //  * bindings whose asset/owner/original diverge from the current revision owner;
+  //  * current revisions that carry tag text but lost every binding (e.g. bad manual delete).
+  // Old revisions are historical and never block a restart.
   const drift = (await db.query<{ mismatches: number; orphan_tags: number }>(
     `WITH current_revisions AS (
        SELECT r.id, r.content, a.id AS asset_id, a.owner_id FROM assets a
@@ -110,15 +119,27 @@ export async function verifyTagSchema(db: Db): Promise<TagHealth> {
        FROM current_revisions r
        CROSS JOIN LATERAL regexp_split_to_table(r.content->>'tags', '[,，、]') WITH ORDINALITY AS s(x,ord)
        WHERE btrim(x) <> ''
+     ), slots AS (
+       SELECT revision_id,position,asset_id,owner_id,original,selected_id,tag_id FROM asset_revision_tags
+       UNION ALL
+       SELECT b.revision_id,x.position,b.asset_id,b.owner_id,x.original,x.selected_id,b.tag_id
+       FROM asset_revision_tags b CROSS JOIN LATERAL jsonb_to_recordset(b.merged_slots)
+         AS x(position integer,original text,selected_id uuid)
      ), bound AS (
-       SELECT b.* FROM asset_revision_tags b JOIN current_revisions r ON r.id=b.revision_id
+       SELECT b.*, count(*) OVER (PARTITION BY b.revision_id,b.position) AS multiplicity, COALESCE(al.tag_id,b.selected_id) AS expected_tag_id
+       FROM slots b JOIN current_revisions r ON r.id=b.revision_id
+       LEFT JOIN tag_id_aliases al ON al.old_id=b.selected_id
      )
      SELECT
-       (SELECT count(*)::int FROM tokens t FULL JOIN bound b ON b.revision_id=t.id AND b.position=t.pos
-        -- Legacy text can repeat the same word. Only its first slot was bound.
+       ((SELECT count(*)::int FROM asset_revision_tags b
+          WHERE (b.merged_ids IS NOT NULL OR b.merged_slots <> '[]'::jsonb)
+            AND b.merged_ids IS DISTINCT FROM array_prepend(b.selected_id,
+              ARRAY(SELECT x.selected_id FROM jsonb_to_recordset(b.merged_slots)
+                AS x(position integer,selected_id uuid) ORDER BY x.position)))
+        + (SELECT count(*)::int FROM tokens t FULL JOIN bound b ON b.revision_id=t.id AND b.position=t.pos
         WHERE (b.revision_id IS NOT NULL OR t.occurrence=1)
           AND (b.asset_id IS DISTINCT FROM t.asset_id OR b.owner_id IS DISTINCT FROM t.owner_id
-           OR b.original IS DISTINCT FROM t.original OR b.tag_id IS DISTINCT FROM b.selected_id)) AS mismatches,
+           OR b.original IS DISTINCT FROM t.original OR b.multiplicity<>1 OR b.tag_id IS DISTINCT FROM b.expected_tag_id))) AS mismatches,
        (SELECT count(*)::int FROM asset_revision_tags art LEFT JOIN tags t ON t.id = art.tag_id WHERE t.id IS NULL) AS orphan_tags`,
   )).rows[0];
   add('revision_binding_consistency', Number(drift?.mismatches ?? 1) === 0,

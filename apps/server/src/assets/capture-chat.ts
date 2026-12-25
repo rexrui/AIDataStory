@@ -1,50 +1,110 @@
-import {randomUUID} from 'node:crypto';
-import type {FastifyInstance,FastifyRequest} from 'fastify';
+import {createHash,randomUUID} from 'node:crypto';
+import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
 import type {Db} from '../db.js';
 import type {Profile} from '../identity/store.js';
 import {equalHex} from '../identity/security.js';
-import {uuid,type AssetType} from './model.js';
+import {uuid,type AssetType,isType,contentFrom,validate,contentKeys} from './model.js';
+import {assetStore} from './store.js';
+import {inspect,ReviewUnavailable} from './duplicates.js';
+import {planTags,parseTagSelections,TagPolicyError} from '../tags/store.js';
+import {readTopics} from '../discovery/store.js';
 
 type Card={type:AssetType;version:number;fields:Record<string,string>;changed:string[]};
-type Turn={text:string;reply:string;base:number;parent:number;card?:Card;at:string};
-type Chat={id:string;seq:string;turns:Turn[]};
+type Turn={text:string;reply:string;base:number;parent:number;card?:Card;at:string;
+ proposalId?:string;expires?:number;cancelled?:boolean;saved?:string};
+type Chat={id:string;seq:string;turns:Turn[];protocol?:number};
 export type ChatContext={current?:Card;history:{text:string;reply:string}[]};
 type Suggest=(actor:string,text:string,context:ChatContext)=>Promise<{
  status?:number;reply?:string;type?:AssetType;suggestions?:Record<string,string>
 }>;
-
-// Private work-in-progress documents, separate from new (0) and existing (>0) asset drafts.
+type Body=Record<string,unknown>;
+const valid=(v:unknown):v is string=>typeof v==='string'&&uuid.test(v);
+const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const scope="owner_id=$1 AND kind='capture_chat' AND base_version=-1";
+const failure=(p:FastifyReply,status:number,code:string,extra={})=>p.code(status).send({error:{code},...extra});
+class Reject extends Error{
+ constructor(public status:number,public code:string,public data:Body={}){super(code);}
+}
+const ensure=(ok:unknown,status=400,code='INVALID_ARGUMENT')=>{if(!ok)throw new Reject(status,code);};
 export async function readChat(db:Db,owner:string,id:string){
- if(!uuid.test(id))return;
- return (await db.query<Chat>(`SELECT doc_id AS id,seq::text,content->'turns' AS turns
-   FROM document_drafts WHERE ${scope} AND doc_id=$2`,[owner,id])).rows[0];
+ if(!valid(id))return;
+ return (await db.query<Chat>(`SELECT doc_id AS id,seq::text,content->'turns' AS turns,content->'protocol' AS protocol
+   FROM document_drafts WHERE `+' '+scope+' AND doc_id=$2',[owner,id])).rows[0];
 }
 export function chatCard(chat:Chat|undefined,version:number){
  return chat?.turns.find(t=>t.card?.version===version)?.card;
 }
-
-async function writeTurn(db:Db,owner:string,chat:Chat,turn:Turn){
- const turns=[...chat.turns,turn];
- const content=JSON.stringify({title:turns[0].text.replace(/\s+/g,' ').slice(0,80),turns});
- if(Buffer.byteLength(content)>2*1024*1024)return {status:413};
- const save=async(conn:Db)=>{
-   if(chat.seq==='0'){
-     await conn.query('SELECT id FROM users WHERE id=$1 FOR UPDATE',[owner]);
-     const count=await conn.query<{n:number}>(`SELECT count(*)::int AS n FROM document_drafts WHERE ${scope}`,[owner]);
-     if(count.rows[0].n>=100)return {status:422};
-   }
-   const params=[owner,chat.id,content];
-   const result=await conn.query<{seq:string}>(chat.seq==='0'
-    ? `INSERT INTO document_drafts(owner_id,doc_id,base_version,kind,content,visibility)
-       VALUES($1,$2,-1,'capture_chat',$3,'private') ON CONFLICT DO NOTHING RETURNING seq::text`
-    : `UPDATE document_drafts SET seq=DEFAULT,content=$3,updated_at=now()
-       WHERE ${scope} AND doc_id=$2 AND seq=$4 RETURNING seq::text`,
-    chat.seq==='0'?params:[...params,chat.seq]);
-   if(!result.rows[0])return {status:409};
-   return {id:chat.id,seq:result.rows[0].seq,turns};
- };
- return db.serialized?db.serialized('capture:'+owner,save):save(db);
+function local(text:string,current?:Card):Awaited<ReturnType<Suggest>>{
+ const note=text.trim(), prior=current?.fields;
+ if(/^(确认|保存|好|确定|发布|提交|取消)[。！! ]*$/.test(note))return {reply:'仅文字不会保存。请使用预览下方的确认或取消按钮。'};
+ const type:AssetType=/\bskill\b|技能/i.test(note)?'skill':/\bagent\b|智能体/i.test(note)?'agent':
+ /ai[_ ]?app|AI应用/i.test(note)?'ai_app':/\btool\b|工具/i.test(note)?'tool':/prompt|提示词/i.test(note)?'prompt':current?.type||'prompt';
+ const url=note.match(/https?:\/\/[^\s，。]+/i)?.[0];
+ const value=note.replace(/^(?:帮我)?(?:记一下|记录|记下|记成|保存为|新建)?\s*(?:skill|prompt|agent|tool|ai[_ ]?app|技能|提示词|智能体|工具|AI应用)?\s*[，,：: ]*/i,'').trim();
+ if(!value||note===url)return {reply:'想用它做什么？请补充一句用途。链接只作来源，不会自动访问。'};
+ const fields:Record<string,string>=prior&&type===current?.type?{...prior}:{};
+ const change=note.match(/^(?:请|帮我)?(?:把|将)?(标题|名称|用途|摘要|正文|标签|目标|边界|受众|步骤)(?:改成|改为|调整为|是|为|[:：])\s*(.+)$/s);
+ const keys:Record<string,string>={标题:'title',名称:'title',用途:'summary',摘要:'summary',正文:'body',标签:'tags',目标:'goal',边界:'bounds',受众:'audience',步骤:type==='agent'?'workflow':'body'};
+ if(change&&prior&&contentKeys(type).some(k=>k===keys[change[1]]))fields[keys[change[1]]]=change[2].trim();
+ else{
+  fields.title ||= value.split(/[\n。！？]/)[0].slice(0,46)||'新记录';
+  fields.summary ||= value.slice(0,150);
+  fields.body=fields.body?fields.body+'\n'+value:value;
+ }
+ if(url)fields.source=url;
+ return {type,suggestions:fields,reply:prior?'已更新预览，原版本仍可查看。':'已整理为草稿预览。可以继续说“标题改为…”或“标签改为…”。'};
+}
+export function safeForModel(text:string){
+ return !/(?:https?:|www\.|github\.com|[\w-]+\.[a-z]{2,}\b|[\w.+-]+@[\w.-]+|私密|机密|私有|密码|密钥|token|bearer|sk-|ads_|ghp_|BEGIN .*KEY)/i.test(text);
+}
+const consentHash=(id:string,text:string)=>hash(JSON.stringify(['ark',id,text]));
+export async function consume(db:Db,owner:string,id:string,text:string,permit:unknown){
+ if(!valid(permit)||!safeForModel(text))return false;
+ return !!(await db.query(`DELETE FROM assistant_requests WHERE owner_id=$1 AND op='consent' AND request_id=$2
+ AND digest=$3 AND expires_at>now() RETURNING request_id`,[owner,permit,consentHash(id,text)])).rows.length;
+}
+async function persist(db:Db,owner:string,c:Chat){
+ const content=JSON.stringify({title:c.turns[0].text.replace(/\s+/g,' ').slice(0,80),turns:c.turns,protocol:c.protocol});
+ ensure(Buffer.byteLength(content)<=2*1024*1024,413,'LIMIT_EXCEEDED');
+ const fresh=c.seq==='0';
+ if(fresh){
+   await db.query('SELECT id FROM users WHERE id=$1 FOR UPDATE',[owner]);
+   const count=await db.query<{n:number}>('SELECT count(*)::int AS n FROM document_drafts WHERE '+scope,[owner]);
+   ensure(count.rows[0].n<100,422,'CHAT_LIMIT');
+ }
+ const params=[owner,c.id,content];
+ const result=await db.query<{seq:string}>(fresh
+   ? `INSERT INTO document_drafts(owner_id,doc_id,base_version,kind,content,visibility)
+      VALUES($1,$2,-1,'capture_chat',$3,'private') ON CONFLICT DO NOTHING RETURNING seq::text`
+   : `UPDATE document_drafts SET seq=DEFAULT,content=$3,updated_at=now() WHERE `+scope+' AND doc_id=$2 AND seq=$4 RETURNING seq::text',
+   fresh?params:[...params,c.seq]);
+ ensure(result.rows.length,409,'STALE_SEQ');
+ c.seq=result.rows[0].seq;
+}
+async function page(db:Db,owner:string,c:Chat,before?:string){
+ const cursor=(i:number)=>hash([owner,c.id,c.seq,i].join(':'));
+ const end=before?c.turns.findIndex((_,i)=>cursor(i)===before):c.turns.length;
+ ensure(end>0);
+ const start=Math.max(end-20,0);
+ const turns=c.turns.slice(start,end);
+ for(const t of turns)if(t.saved&&!((await db.query('SELECT id FROM assets WHERE id=$1 AND owner_id=$2 AND deleted_at IS NULL AND hidden_at IS NULL',[t.saved,owner])).rows.length)){
+   delete t.saved;t.cancelled=true;
+ }
+ return {...c,turns,before:start?cursor(start):undefined};
+}
+type Receipt={digest:string;chat_id:string;result:{asset_id?:string;retryable?:boolean;deleted?:boolean}|null};
+async function receipt(db:Db,owner:string,op:string,key:unknown){
+ return (await db.query<Receipt>(`SELECT chat_id,digest,result FROM assistant_requests WHERE owner_id=$1 AND op=$2 AND request_id=$3 AND expires_at>now()`,[owner,op,key])).rows[0];
+}
+async function replay(db:Db,owner:string,r:Receipt){
+ if(r.result?.deleted)throw new Reject(404,'REQUEST_UNAVAILABLE');
+ if(!r.result)return {status:'pending'};
+ if(r.result.retryable)return {status:'retryable'};
+ const chat=await readChat(db,owner,r.chat_id);
+ if(!chat)throw new Reject(404,'REQUEST_UNAVAILABLE');
+ const asset_id=r.result.asset_id;
+ if(asset_id)ensure((await db.query('SELECT id FROM assets WHERE owner_id=$1 AND id=$2 AND deleted_at IS NULL AND hidden_at IS NULL',[owner,asset_id])).rows.length,404,'REQUEST_UNAVAILABLE');
+ return {...await page(db,owner,chat),status:'succeeded',replayed:true,asset_id};
 }
 
 export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Promise<{actor?:Profile|null,csrf:string}>,suggest:Suggest){
@@ -53,58 +113,163 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
    const {actor}=await ctx(r);
    if(!actor)return p.code(403).send();
    return (await db.query(`SELECT doc_id AS id,seq::text,content->>'title' AS title,updated_at AS updated
-     FROM document_drafts WHERE ${scope} ORDER BY updated_at DESC LIMIT 100`,[actor.id])).rows;
+     FROM document_drafts WHERE `+scope+' ORDER BY updated_at DESC LIMIT 100',[actor.id])).rows;
  });
  app.get(root+'/:id',async(r,p)=>{
    const {actor}=await ctx(r);
    if(!actor)return p.code(403).send();
-   return await readChat(db,actor.id,(r.params as {id:string}).id)??p.code(404).send();
+   const c=await readChat(db,actor.id,(r.params as {id:string}).id);
+   if(!c)return p.code(404).send();
+   const q=r.query as Record<string,string>;
+   if(q.protocol===undefined)return c.protocol===2?{id:c.id,seq:c.seq,turns:[],upgrade:true}:c;
+   if(q.protocol!=='2')return failure(p,400,'INVALID_ARGUMENT');
+   try{return await page(db,actor.id,c,q.before);}catch{return failure(p,400,'INVALID_ARGUMENT');}
  });
- const inFlight=new Set<string>();
- for(const op of ['turn','delete'])app.post(root+'/'+op,{bodyLimit:24576},async(r,p)=>{
-   const {actor,csrf}=await ctx(r),b=r.body as Record<string,unknown>;
-   if(!actor||typeof b?.csrf!=='string'||!equalHex(b.csrf,csrf))return p.code(403).send();
-   const fresh=b.id===undefined&&op==='turn';
-   const chat:Chat|undefined=fresh?{id:randomUUID(),seq:'0',turns:[]}
-    :typeof b.id==='string'?await readChat(db,actor.id,b.id):undefined;
-   if(!chat)return p.code(404).send();
-   if(!fresh&&b.seq!==chat.seq)return p.code(409).send();
-   if(op==='delete'){
-     const removed=await db.query(`DELETE FROM document_drafts WHERE ${scope} AND doc_id=$2 AND seq=$3 RETURNING doc_id`,[actor.id,chat.id,chat.seq]);
-     return removed.rows.length?{ok:true}:p.code(409).send();
+ app.get(root+'/requests/:key',async(r,p)=>{
+   const {actor}=await ctx(r);
+   if(!actor)return p.code(403).send();
+   const q=r.query as Record<string,string>,key=(r.params as {key:string}).key;
+   if(q.protocol!=='2'||!['turn','save-draft'].includes(q.op)||!valid(key))return failure(p,400,'INVALID_ARGUMENT');
+   const row=await receipt(db,actor.id,q.op,key);
+   if(!row)return failure(p,404,'REQUEST_UNAVAILABLE');
+   try{return await replay(db,actor.id,row);}catch{return failure(p,404,'REQUEST_UNAVAILABLE');}
+ });
+ const common=['csrf','id','seq','protocol'];
+ const allowed:Record<string,string[]>={
+   'delete':[],permit:['text'],turn:['text','base','requestId','permit','action'],
+   'save-draft':['requestId','proposalId','confirmed','confirmation'],cancel:['proposalId']
+ };
+ for(const op of Object.keys(allowed))app.post(root+'/'+op,{bodyLimit:24576},async(r,p)=>{
+  const {actor,csrf}=await ctx(r),b=r.body as Body;
+  if(!actor||typeof b?.csrf!=='string'||!equalHex(b.csrf,csrf))return failure(p,403,'FORBIDDEN');
+  const owner=actor.id,modern=b.protocol===2;
+  const fresh=b.id===undefined&&(op==='turn'||op==='permit');
+  const id=fresh?randomUUID():String(b.id);
+  const text=typeof b.text==='string'?b.text:'';
+  const keyed=modern&&(op==='turn'||op==='save-draft');
+  const digest=hash(JSON.stringify(Object.keys(b).sort().filter(k=>!['csrf','permit'].includes(k)).map(k=>[k,b[k]])));
+  const tx=<T>(run:(conn:Db)=>Promise<T>)=>db.serialized?db.serialized('capture:'+owner,run):run(db);
+  let reserved=false;
+  const acquire=async(conn:Db)=>{
+    if(!keyed)return;
+    const prev=await receipt(conn,owner,op,b.requestId);
+    if(prev){
+      ensure(prev.digest===digest,409,'REQUEST_MISMATCH');
+      if(!prev.result){p.header('Retry-After','2');throw new Reject(409,'REQUEST_IN_FLIGHT');}
+      if(!prev.result.retryable)return replay(conn,owner,prev);
+      await conn.query('DELETE FROM assistant_requests WHERE owner_id=$1 AND op=$2 AND request_id=$3',[owner,op,b.requestId]);
+    }
+    await conn.query(`INSERT INTO assistant_requests(owner_id,op,request_id,chat_id,digest,expires_at)
+     VALUES($1,$2,$3,$4,$5,now()+interval '24 hours')`,[owner,op,b.requestId,id,digest]);
+  };
+  const check=async(conn:Db)=>{
+    const c:Chat|undefined=fresh?{id,seq:'0',turns:[]}:await readChat(conn,owner,id);
+    if(!c)throw new Reject(404,'SOURCE_UNAVAILABLE');
+    ensure(modern||c.protocol!==2,409,'UPGRADE_REQUIRED');
+    if(op==='save-draft'&&c.turns.some(t=>t.proposalId===b.proposalId&&t.saved))throw new Reject(409,'PROPOSAL_CONSUMED');
+    ensure(fresh?b.seq===undefined:c.seq===b.seq,409,'STALE_SEQ');
+    if(modern)c.protocol=2;
+    return c;
+  };
+  try{
+   const keys=modern?allowed[op]:op==='turn'?['text','base']:[];
+   ensure(modern||b.protocol===undefined&&['turn','delete'].includes(op));
+   ensure(Object.keys(b).every(k=>[...common,...keys].includes(k)));
+   if(keyed)ensure(valid(b.requestId));
+   if(op==='turn'||op==='permit')ensure(text.trim()&&text.length<=4000);
+   if(op==='turn')ensure(!b.action||b.action==='message');
+   if(op==='permit'||b.permit!==undefined){
+    ensure(safeForModel(text),403,'FORBIDDEN');
+    if(op==='permit'){
+     await check(db);
+     const permit=randomUUID();
+     await db.query(`INSERT INTO assistant_requests(owner_id,op,request_id,chat_id,digest,expires_at)
+     VALUES($1,'consent',$2,$3,$4,now()+interval '2 minutes')`,[owner,permit,id,consentHash(fresh?'':id,text)]);
+     return {permit};
+    }
    }
-   if(typeof b.text!=='string'||!b.text.trim()||b.text.length>4000)return p.code(400).send();
-   if(chat.turns.length>=100)return p.code(413).send();
-   const latest=chat.turns.findLast(t=>t.card)?.card;
-   const index=chat.turns.findIndex(t=>t.card&&t.card.version===b.base);
-   if(b.base!==undefined&&index<0)return p.code(400).send();
-   const last=chat.turns.at(-1);
-   const current=index>=0?chat.turns[index].card:last?.card??chatCard(chat,last?.base??0);
-   // Only follow the chosen branch. Never feed later revisions into an older card.
-   const history:ChatContext['history']=[];
-   const parent=index>=0?index:chat.turns.length-1;
-   let i=parent;
-   while(i>=0&&history.length<6){
-     const t=chat.turns[i];
-     history.unshift({text:t.text,reply:t.reply});
-     i=t.parent;
+   let model:Awaited<ReturnType<Suggest>>|undefined;
+   if(b.permit!==undefined){
+    const previous=await tx(async conn=>{
+      const replayed=await acquire(conn);
+      if(replayed)return replayed;
+      const c=await check(conn);
+      ensure(c.turns.length<100,413,'LIMIT_EXCEEDED');
+      ensure(await consume(conn,owner,fresh?'':id,text,b.permit),403,'FORBIDDEN');
+    });
+    if(previous)return previous;
+    reserved=true;
+    model=await suggest(owner,text,{history:[]});
+    if(model.status)throw new Reject(model.status,model.status===429?'RATE_LIMITED':model.status===502?'MODEL_ERROR':'ASSIST_UNAVAILABLE');
    }
-   const lock=actor.id+':'+(fresh?'new':chat.id);
-   if(inFlight.has(lock))return p.code(409).send();
-   inFlight.add(lock);
-   try{
-     const result=await suggest(actor.id,b.text,{current,history});
-     if(result.status)return p.code(result.status).send();
-     const turn:Turn={text:b.text,reply:result.reply||'已整理为资产卡片。',at:new Date().toISOString(),parent,base:current?.version??0};
-     if(result.type&&result.suggestions){
-       const prior=current?.fields??{};
-       const fields=result.suggestions;
-       const changed=Object.keys({...prior,...fields}).filter(k=>fields[k]!==prior[k]);
-       turn.card={type:result.type,version:(latest?.version??0)+1,fields,changed};
-     }
-     const saved=await writeTurn(db,actor.id,chat,turn);
-     if(saved.status)return p.code(saved.status).send();
-     return saved;
-   }finally{inFlight.delete(lock);}
+   const result=await tx(async conn=>{
+    await conn.query('DELETE FROM assistant_requests WHERE expires_at<=now()');
+    if(!reserved){
+      const replayed=await acquire(conn);
+      if(replayed)return replayed;
+    }
+    const c=await check(conn);
+    if(op==='delete'){
+      const removed=await conn.query('DELETE FROM document_drafts WHERE '+scope+' AND doc_id=$2 AND seq=$3 RETURNING doc_id',[owner,id,c.seq]);
+      ensure(removed.rows.length,409,'STALE_SEQ');
+      await conn.query(`UPDATE assistant_requests SET result='{"deleted":true}' WHERE owner_id=$1 AND chat_id=$2 AND op<>'consent'`,[owner,id]);
+      return {ok:true};
+    }
+    let asset_id:string|undefined;
+    if(op==='turn'){
+      ensure(c.turns.length<100,413,'LIMIT_EXCEEDED');
+      const index=b.base===undefined?c.turns.length-1:c.turns.findIndex(t=>t.card?.version===b.base);
+      ensure(b.base===undefined||index>=0);
+      const origin=c.turns[index];
+      const current=origin?.card??chatCard(c,origin?.base??0);
+      const response=model??local(text,current);
+      const turn:Turn={text,reply:response.reply||'已整理为资产预览。',at:new Date().toISOString(),parent:index,base:current?.version??0};
+      if(response.type&&response.suggestions){
+        const fields={...(current?.type===response.type?current.fields:{}),...response.suggestions};
+        if(!fields.source&&origin&&!current&&/^https?:\/\/\S+$/.test(origin.text))fields.source=origin.text;
+        const type=response.type;
+        const topics=(await readTopics(conn)).map(t=>[t.id,t.name] as const);
+        ensure(!validate(type,contentFrom(type,fields),false,topics),422,'INVALID_CARD');
+        turn.card={type,version:(c.turns.findLast(t=>t.card)?.card?.version??0)+1,fields,
+          changed:Object.keys(fields).filter(k=>fields[k]!==current?.fields[k])};
+        if(modern){turn.proposalId=randomUUID();turn.expires=Date.now()+600000;}
+      }
+      if(turn.card||!/^(确认|保存|好|确定|发布|提交)[。！! ]*$/.test(text.trim())){
+        for(const prior of c.turns)if(prior.proposalId&&!prior.saved)prior.cancelled=true;
+      }
+      c.turns.push(turn);
+    }else{
+      ensure(valid(b.proposalId));
+      const proposal=c.turns.find(t=>t.proposalId===b.proposalId);
+      if(!proposal?.card||proposal.cancelled||proposal.saved||!proposal.expires||Date.now()>=proposal.expires)throw new Reject(410,'PREVIEW_EXPIRED');
+      if(op==='cancel')proposal.cancelled=true;
+      else{
+        ensure(b.confirmed===true&&(!b.confirmation||typeof b.confirmation==='string'));
+        const {type,fields}=proposal.card;
+        const content=contentFrom(type,fields);
+        const topics=(await readTopics(conn)).map(t=>[t.id,t.name] as const);
+        ensure(!validate(type,content,false,topics),422,'INVALID_CARD');
+        const review=await inspect(conn,owner,'',type,content,'assistant',0,String(b.confirmation||''),true,owner,proposal.proposalId);
+        if(review.confirmation)throw new Reject(409,'DUPLICATE_REVIEW',review);
+        const plan=await planTags(conn,owner,parseTagSelections(content.tags));
+        content.tags=plan.labels.join(', ');
+        asset_id=randomUUID();
+        await assetStore(conn).create(owner,type,content,'draft',false,asset_id,plan.bindings);
+        proposal.saved=asset_id;
+      }
+    }
+    await persist(conn,owner,c);
+    if(keyed)await conn.query('UPDATE assistant_requests SET result=$4 WHERE owner_id=$1 AND op=$2 AND request_id=$3',[owner,op,b.requestId,JSON.stringify({asset_id})]);
+    return {...await page(conn,owner,c),asset_id,replayed:false};
+   });
+   if('asset_id' in result&&result.asset_id&&!result.replayed)p.code(201);
+   return result;
+  }catch(e){
+   if(reserved)await db.query(`UPDATE assistant_requests SET result='{"retryable":true}' WHERE owner_id=$1 AND request_id=$2 AND op='turn' AND result IS NULL`,[owner,b.requestId]);
+   if(e instanceof Reject)return failure(p,e.status,e.code,e.data);
+   if(e instanceof TagPolicyError)return failure(p,422,e.code);
+   if(e instanceof ReviewUnavailable)return failure(p,503,'ASSIST_UNAVAILABLE');
+   throw e;
+  }
  });
 }

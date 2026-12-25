@@ -40,27 +40,27 @@ export function workspace(list:Asset[],f:{q:string;status:string;type:string;sor
    <svg aria-hidden="true" viewBox="0 0 32 32" width="32" height="32" fill="currentColor">
     <path d="M14 4C15.5 13 18 15.5 27 17C18 18.5 15.5 21 14 30C12.5 21 10 18.5 1 17C10 15.5 12.5 13 14 4Z"/>
     <path d="M25 0Q26 6 32 7Q26 8 25 14Q24 8 18 7Q24 6 25 0Z"/>
-   </svg><span>AI 快速记录</span>
+   </svg><span>AI 资产助手</span>
   </label>
-  <textarea id="atlas-note" name="note" required maxlength="4000" rows="1" aria-label="AI 快速记录" aria-describedby="capture-help" placeholder="写下想法，AI 自动分类"></textarea>
+  <textarea id="atlas-note" name="note" required maxlength="4000" rows="1" aria-label="AI 资产助手" aria-describedby="capture-help" placeholder="记个想法，或描述一项技能…"></textarea>
   <span class="capture-preview" aria-hidden="true"></span>
   <div class="capture-meta">
-   <small id="capture-help">发送至火山方舟 · 会话私有保存<span> · GitHub 仅查公开简介</span></small>
+   <small id="capture-help">默认站内整理 · 仅你可见</small>
    <small role="status"></small>
    <small class="capture-keys">⌘ / Ctrl + Enter</small>
   </div>
-  <button type="submit" aria-label="整理笔记" title="发送至火山方舟并整理（⌘ / Ctrl + Enter）" disabled>
+  <button type="submit" aria-label="整理笔记" title="开始记录（⌘ / Ctrl + Enter）" disabled>
    <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
   </button>
   <button type="button" class="capture-history" aria-label="查看对话历史" title="查看对话历史" aria-haspopup="dialog">
    <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5v5h5M3.3 10A9 9 0 1 1 5 18M12 7v5l3 2"/></svg>
   </button>
  </form></div>
- <dialog id="capture-chat" aria-label="AI 快速记录">
+ <dialog id="capture-chat" aria-label="AI 资产助手">
   <template id="chat-labels">${esc(JSON.stringify({types,subtypes,topics:Object.fromEntries(topics)}))}</template>
   <div class="chat-top">
    <button type="button" class="chat-history" aria-expanded="false" aria-controls="chat-side">☰　历史</button>
-   <strong>AI 快速记录</strong>
+   <strong>AI 资产助手</strong>
    <button type="button" class="chat-new">＋ 新对话</button>
    <button type="button" class="chat-close" aria-label="收起对话" title="收起对话">×</button>
   </div>
@@ -72,11 +72,11 @@ export function workspace(list:Asset[],f:{q:string;status:string;type:string;sor
    <div class="chat-log" role="log" aria-label="对话消息" tabindex="0"></div>
    <div class="chat-bottom">
     <div class="chat-status" role="status"></div>
-    <form class="chat-compose">
+    <div class="chat-tools"><button type="button" class="chat-ai">✦ AI 整理本轮</button></div><form class="chat-compose">
      <textarea rows="2" aria-label="对话内容" placeholder="描述需求，或告诉我想改哪里…" maxlength="4000" required></textarea>
      <button class="chat-primary" type="submit" aria-label="发送消息">↑</button>
     </form>
-    <small>发送时将需求和相关上下文交给火山方舟 · 会话仅自己可见</small>
+    <small>默认站内处理 · 仅主动选择 AI 整理时发送本轮文字</small>
    </div>
   </div>
  </dialog>`;

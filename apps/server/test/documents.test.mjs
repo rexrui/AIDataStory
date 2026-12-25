@@ -21,15 +21,21 @@ test('capture chat: private history, clarification, immutable versions, branchin
   calls++;input=JSON.parse(JSON.parse(opts.body).input[1].content);
   return Response.json({output:[{content:[{type:'output_text',text:JSON.stringify(answer)}]}]});
  };
- const start=await owner.post(turn,{text:'巡检需求原文'});
+ const sendAI=async(chat,text,base)=>{
+   const data={id:chat.id,seq:chat.seq,text,protocol:2};
+   const permit=await owner.post(root+'/permit',data);
+   if(permit.statusCode!==200)return permit;
+   return owner.post(turn,{...data,base,permit:permit.json().permit,requestId:randomUUID()});
+ };
+ const start=await sendAI({},'巡检需求原文');
  assert.equal(start.statusCode,200);
- const a=start.json(),path=root+'/'+a.id;
+ const a=start.json(),path=root+'/'+a.id+'?protocol=2';
  assert.equal(a.turns[0].reply,'服务谁？');
  assert.ok(!a.turns[0].card);
- const send=(chat,text,base)=>owner.post(turn,{id:chat.id,seq:chat.seq,text,base});
+ const send=sendAI;
  answer={type:'agent',reply:'已创建',title:'巡检 | Check',goal:'巡店',bounds:'仅查看',url:'https://invented.test',visibility:'public'};
  const b=(await send(a,'给店长')).json();
- assert.match(JSON.stringify(input),/巡检需求原文/);
+ assert.deepEqual(input,{note:'给店长'});
  assert.deepEqual(b.turns[1].card.fields,{title:answer.title,goal:'巡店',bounds:'仅查看'});
  assert.equal((await send(a,'过期')).statusCode,409);
  answer={type:'agent',reply:'改了目标',goal:'补货'};
@@ -59,9 +65,9 @@ test('capture chat: private history, clarification, immutable versions, branchin
  assert.doesNotMatch(result.body,/注入|巡检需求原文|补货|atlas-transfer|value="public" selected/);
  assert.equal((await db.query('SELECT id FROM assets')).rows.length,1);
  assert.equal(calls,4);
- assert.equal((await other.post(root+'/delete',{id:d.id,seq:d.seq})).statusCode,404);
- assert.equal((await owner.post(root+'/delete',{id:d.id,seq:b.seq})).statusCode,409);
- assert.equal((await owner.post(root+'/delete',{id:d.id,seq:d.seq})).statusCode,200);
+ assert.equal((await other.post(root+'/delete',{protocol:2,id:d.id,seq:d.seq})).statusCode,404);
+ assert.equal((await owner.post(root+'/delete',{protocol:2,id:d.id,seq:b.seq})).statusCode,409);
+ assert.equal((await owner.post(root+'/delete',{protocol:2,id:d.id,seq:d.seq})).statusCode,200);
  assert.equal((await owner.get(path)).statusCode,404);
  assert.equal((await owner.post('/workspace/capture',load)).statusCode,404);
 });
@@ -238,4 +244,63 @@ test('only one concurrent editor wins; unpublished upload cleanup preserves refe
 
  await cleanUploads(db,{remove:async f=>removed.push(f.id)});
  assert.deepEqual(removed,[abandoned]);
+});
+
+test('assistant: explicit, owner-only, atomic draft confirmation and receipt replay',async t=>{
+ const {owner,other,db}=await session(t);
+ const root='/workspace/chats/',post=(op,data)=>owner.post(root+op,{protocol:2,requestId:randomUUID(),...data});
+ const start=await post('turn',{text:'记成 Skill，闭店检查冷柜'});
+ assert.equal(start.statusCode,200,start.body);
+ const {id,seq,turns}=start.json(),proposalId=turns[0].proposalId;
+ assert.equal(turns[0].card.type,'skill');
+ const input={protocol:2,id,seq,proposalId,requestId:randomUUID(),confirmed:true};
+ assert.equal((await other.post(root+'save-draft',input)).statusCode,404);
+ assert.equal((await post('save-draft',{...input,confirmed:false})).statusCode,400);
+ const save=await post('save-draft',input);
+ assert.equal(save.statusCode,201,save.body);
+ const asset=save.json().asset_id;
+ assert.ok(asset);
+ assert.equal((await post('save-draft',input)).json().asset_id,asset);
+ assert.equal((await post('save-draft',{...input,requestId:randomUUID()})).statusCode,409);
+ assert.equal((await post('save-draft',{...input,seq:'99'})).statusCode,409);
+ const url=root+'requests/'+input.requestId+'?protocol=2&op=save-draft';
+ assert.equal((await owner.get(url)).json().asset_id,asset);
+ assert.equal((await other.get(url)).statusCode,404);
+ assert.equal((await owner.post(root+'delete',{protocol:2,id,seq:save.json().seq})).statusCode,200);
+ assert.equal((await owner.get(url)).statusCode,404);
+ assert.equal((await db.query('SELECT id FROM assets WHERE id=$1',[asset])).rows.length,1);
+});
+test('assistant: local link, clarification and cancelled previews',async t=>{
+ const {owner}=await session(t),root='/workspace/chats/';
+ const post=(op,data)=>owner.post(root+op,{protocol:2,...data});
+ const turn=data=>post('turn',{...data,requestId:randomUUID()});
+ const text='https://example.com/note';
+ assert.equal((await post('permit',{text})).statusCode,403);
+ const a=(await turn({text})).json();
+ assert.ok(!a.turns[0].card);
+ const b=(await turn({id:a.id,seq:a.seq,text:'提示词，会议总结'})).json();
+ const {id,seq}=b,preview=b.turns.at(-1),proposalId=preview.proposalId;
+ assert.equal(preview.card.fields.source,text);
+ const cancelled=await post('cancel',{id,seq,proposalId});
+ assert.equal(cancelled.statusCode,200);
+ assert.equal((await post('save-draft',{id,seq:cancelled.json().seq,proposalId,confirmed:true,requestId:randomUUID()})).statusCode,410);
+});
+
+test('assistant: local five-type capture, no link fetch, expired previews are not consumed',async t=>{
+ const {owner,db}=await session(t);
+ const original=globalThis.fetch;
+ let calls=0;
+ globalThis.fetch=async()=>{calls++;throw Error('unexpected network');};
+ t.after(()=>{globalThis.fetch=original;});
+ const request=(op,data)=>owner.post('/workspace/chats/'+op,{protocol:2,requestId:randomUUID(),...data});
+ for(const [name,type] of Object.entries({提示词:'prompt',技能:'skill',智能体:'agent',工具:'tool',AI应用:'ai_app'})){
+   const response=await request('turn',{text:'记成'+name+'，核对会议行动项 https://example.org/a'});
+   assert.equal(response.statusCode,200,response.body);
+   const {id,seq,turns}=response.json();
+   assert.equal(turns[0].card.type,type);
+   await db.query("UPDATE document_drafts SET content=jsonb_set(content,'{turns,0,expires}','1') WHERE doc_id=$1",[id]);
+   const stale=await request('save-draft',{id,seq,proposalId:turns[0].proposalId,confirmed:true});
+   assert.equal(stale.statusCode,410,stale.body);
+ }
+ assert.equal(calls,0);
 });
