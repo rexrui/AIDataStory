@@ -77,7 +77,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   }
   accountRoutes(db,app,context,secure,ip=>{if(!allowAuth(ip))return null;hashes++;return ()=>{hashes--;};});
   app.get('/healthz',async()=>({status:'ok'}));
-  for(const file of ['atlas.css','atlas.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
+  for(const file of ['asset-index.css','index-rail.mjs','atlas.css','atlas.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
   for(const file of ['document-editor.mjs','attachment-viewer.mjs','document-worker.mjs'])app.get('/'+file,async(_r,p)=>p.type('text/javascript').send(await readFile(new URL('../../web/vendor/'+file,import.meta.url))));
   for(const name of ['orbit','Agent','App','Prompt','Skill','Tool','draft','private','public'])app.get('/atlas-media/'+name+'.png',async(_r,p)=>p.type('image/png').send(await readFile(new URL('../../web/atlas-media/'+name+'.png',import.meta.url))));
   app.get('/identity.css',async(_req,reply)=>reply.type('text/css; charset=utf-8').send(await readFile(new URL('../../web/product-shell.css',import.meta.url))));
@@ -117,7 +117,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const restored=(req.query as {restored?:string}).restored;
     const notice=found.canRecover&&['draft','private','public'].includes(restored??'')?`<p class="atlas-recovery-notice" role="status">资产已恢复为${restored==='public'?'公开':restored==='private'?'私有':'草稿'}，原所有者不变。</p>`:'';
     const markup=(await prototypeDiscovery(discoveryData(found.items),found.mixed?fallback:assetList(rows,false),found.topics,found.total,found.next_cursor,found.mixed,found.canRecover,found.onlyDeleted)).replace('<div class="contextbar">',tabs+notice+'<div class="contextbar">');
-    return send(reply,page('发现',markup,actor,csrf,'<script type="module" src="/product-discovery.mjs"></script>','discovery'));
+    return send(reply,page('发现',markup,actor,csrf,'<link rel="stylesheet" href="/asset-index.css"><script type="module" src="/product-discovery.mjs"></script>','discovery'));
   });
   for(const kind of ['register','login'] as const) {
     const title=kind==='register'?'注册':'登录';
@@ -277,7 +277,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const extras=req.query as {type?:string;sort?:string;removed?:string};
     const type=extras.type&&isType(extras.type)?extras.type:'',sort=['name','old'].includes(extras.sort||'')?extras.sort!:'recent';
     const list=await assets.owned(actor.id,undefined,{q,status,type,sort,includeDeleted:actor.role==='admin'});
-    return send(reply,page('我的资产',workspace(list,{q,status,type,sort},statuses,csrf,extras.removed==='1'),actor,csrf,'<script type="module" src="/atlas.mjs"></script>','library'));
+    return send(reply,page('我的资产',workspace(list,{q,status,type,sort},statuses,csrf,extras.removed==='1'),actor,csrf,'<link rel="stylesheet" href="/asset-index.css"><script type="module" src="/atlas.mjs"></script>','library'));
   });
   app.post('/workspace/capture',{bodyLimit:52000},async(req,reply)=>{
     const {actor,csrf}=await context(req);if(!actor)return reply.redirect('/login',303);

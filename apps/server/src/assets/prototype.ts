@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import type { Asset } from './store.js';
+import { mark, sky, symbols } from './index-art.js';
 import type { Topic } from '../discovery/store.js';
 
 const root=new URL('../../../../outputs/aidatastory-product-prototype/',import.meta.url);
@@ -26,9 +27,17 @@ export async function prototypeDiscovery(assets:ReturnType<typeof discoveryData>
   const data=JSON.stringify(assets).replace(/</g,'\\u003c');
   return section.replace('每个星点对应一条示例资产 <span class="caption-extra">· 连线为作者声明关联示例</span>',mixed?'公开与本人资产 · 私有和草稿仅自己可见':'每个星点对应一条公开资产')
     .replace('放大查看资产名称，点击星点探索详情','拖动旋转 · 滚轮缩放 · 点击资产查看详情')
-    .replace('发现你的下一个好方法。','发现可复用的 AI 资产')
-    .replace('</h1></div><label>排序 <select id="list-sort">','</h1><p id="list-summary" class="list-summary" aria-live="polite"></p></div><div class="list-sort-wrap"><label>排序 <select id="list-sort" aria-label="排序">')
-    .replace('</select></label></div><div id="asset-list">','</select></label></div></div><div id="asset-list">')
+    .replace('<section id="discovery">',`<section id="discovery">${symbols}
+      <header class="ix-heading" id="ix-discover" hidden>
+        <div><h1>资产发现</h1><p id="list-summary"></p></div>${sky}
+      </header>`)
+    .replace('公开资产列表','资产列表')
+    .replace('搜索公开资产、主题或用途','搜索名称、用途或关键词…')
+    .replace('搜索公开资产',mixed?'搜索可见资产':'搜索公开资产')
+    .replace('>星图</button>',`>${mark('graph')}星图</button>`)
+    .replace('>列表</button>',`>${mark('list')}列表</button>`)
+    .replace('<span aria-hidden="true">⌕</span>',mark('search'))
+    .replace(/<div class="list-heading">.*?<select id="list-sort">/, '<div class="list-sort-wrap"><label><span class="sr-only">排序</span><select id="list-sort" aria-label="排序">')
     .replace('id="topic-filter"','id="topic-filter" aria-label="筛选主题"')
     .replace('id="fit-view">全景</button>','id="fit-view">全景</button><button id="more-points" hidden>更多星点</button>')
     .replace('<span id="status"',`<label class="tag-filter"><span class="sr-only">筛选标签</span><input id="tag-filter" form="search-form" placeholder="标签" maxlength="80"></label>${canRecover?`<button id="deleted-filter" type="button" class="atlas-recovery-filter" aria-pressed="${onlyDeleted}">仅看已删除</button>`:''}<span id="status"`)
