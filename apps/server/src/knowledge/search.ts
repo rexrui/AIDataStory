@@ -19,9 +19,10 @@ export const docVersion="('d:'||d.id||':'||d.version)";
 
 // If a legacy revision was not projected (e.g. a concurrent publish), never
 // fall back to matching its untrusted plain-text link labels.
-export function assetMatches(word:string,ownerCheck:string,legacy:string,extra="''",viewer='$1',labels="r.content->>'tags'"){
+export function assetMatches(word:string,ownerCheck:string,legacy:string,extra="''",viewer='$1',labels="r.content->>'tags'",fulltext=false){
  const body=`CASE WHEN ${legacyBody} THEN coalesce((${legacy}::jsonb->r.id::text) ? ${word},false)
   ELSE strpos(lower(coalesce(r.content->>'body','')),${word})>0 END`;
+ if(fulltext)return `(strpos(lower(coalesce(r.content->>'title','')),${word})>0 OR ${body})`;
  return `(strpos(lower(concat_ws(' ',r.content->>'title',r.content->>'summary',${labels},${extra})),${word})>0
  OR ${body}
  OR EXISTS (SELECT 1 FROM jsonb_array_elements(r.content->'materials') m

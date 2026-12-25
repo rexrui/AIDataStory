@@ -137,7 +137,7 @@ export function savedFilters(host,input){
  input.removeAttribute('maxlength');
  input.addEventListener('input',()=>input.setCustomValidity(''));
  const key='aidatastory:queries:'+account+':'+location.pathname;
- const allowed=['q','type','topic','topic_id','status','days','tag','view','sort','scope','feed','page_size'];
+ const allowed=['mode','limit','q','type','topic','topic_id','status','days','tag','view','sort','scope','feed','page_size'];
  const clean=value=>{
   const params=new URLSearchParams(value);
   return new URLSearchParams(allowed.filter(k=>params.get(k)).map(k=>[k,params.get(k)])).toString();

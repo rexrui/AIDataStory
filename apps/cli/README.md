@@ -12,7 +12,7 @@
 export AIDATASTORY_URL=https://iceblueai.com
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
 shasum -a 256 aidatastory.mjs
-# SHA-256: e969983af344325767fee4591ad2ae55b0b44356286c0cf837554a06d5e56e8f
+# SHA-256: 6e07a0228d89aec80b1d0346f879bec8616bca5a710c7a8f89ec0c42beb28886
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 ```
@@ -160,6 +160,20 @@ node ./aidatastory.mjs pull "$ASSET_ID" --revision "$REVISION_ID" --out ./asset-
 ```
 - 上述命令可加 `--mine` 读取本人的非草稿资产，需要 private_read。读取公开内容不需要此参数。
 
+### 全文搜索与公开统计
+
+```sh
+node ./aidatastory.mjs search "巡检 Delta" --mode fulltext --limit 10 --json
+node ./aidatastory.mjs search "巡检 Delta" --mode fulltext --limit 10 --cursor "$NEXT_CURSOR" --json
+node ./aidatastory.mjs show "$ASSET_ID" --json
+```
+
+`--mode fulltext` 只查当前可读修订的标题和正文，忽略英文大小写，空白分隔的词均须命中。默认先排标题完全匹配、标题部分命中、仅正文命中，同级按修订时间与 ID 排序。省略模式仍可搜索摘要、标签及其他可见材料。全文结果保留原 summary，另含 matched_fields（title、body）与纯文本 snippet。分页 limit 为 1–100，默认 20。next_cursor 为空时结束，切换模式、条件或权限后从头查询。
+
+公开 `show` 附加 stats。views、downloads、reuses 分别是打开公开网页详情、完整下载公开附件、在网页明确确认复用的登录非作者人数，同一资产每项终身只计一次。rating_count、rating_sum、rating_average 为有效票数、总分和均分，零票均分为 null。确认复用后在网页可评 1–5 分、改分、撤销评分，撤销保留复用。
+
+仅取清单不计浏览或下载。`pull` 和 `export` 使用有效登录凭证时，服务端完整发送与声明大小一致的附件后计下载，重试或换附件不重复计数，不推断复用。匿名请求无法识别用户，不计入人数。服务端无法确认本地落盘结果。
+
 ### 查看直接关系
 
 ```sh
@@ -168,7 +182,7 @@ node ./aidatastory.mjs show "$ASSET_ID" --relations --limit 10 --cursor "$NEXT_C
 node ./aidatastory.mjs show "$ASSET_ID" --relations --mine --json
 ```
 
-默认 `show`、`pull` 和 `export` 的输出保持不变。只有 `show --relations` 会在详情增加 `relations`，对应 `GET /api/v1/assets/{id}?include=relations`。公开查询的两端均取当前公开修订。即使携带凭证，也要显式传 `--mine` 并具备 `private_read` 才能看本人私有工作版关系。此范围要求两端均属于本人且工作状态为 private，排除草稿、隐藏、删除和失权资产。
+原有字段保持不变。只有 `show --relations` 会在详情增加 `relations`，对应 `GET /api/v1/assets/{id}?include=relations`。公开查询的两端均取当前公开修订。即使携带凭证，也要显式传 `--mine` 并具备 `private_read` 才能看本人私有工作版关系。此范围要求两端均属于本人且工作状态为 private，排除草稿、隐藏、删除和失权资产。
 
 - `items` 每项是一条直接关系。相对于中心资产，`out` 表示中心指向对端，`in` 表示对端指向中心。`peer` 包含 asset_id、revision_id、title 和站内 href。
 - `source` 区分手动关联 manual、正文引用 inline、资料引用 material。手动关系的 `kind` 为 ref、depends、calls、contains、derived、alternative 或 collaborates。正文和资料分别用 inline 和 material。文档端点可带 source_document 或 target_document，包含可见标题和入口。

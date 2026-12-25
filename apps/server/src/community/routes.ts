@@ -5,6 +5,8 @@ import type { Profile } from '../identity/store.js';
 import { equalHex } from '../identity/security.js';
 import { esc, page } from '../identity/views.js';
 import { field, uuid, types } from '../assets/model.js';
+import {changeUsage,usage} from './usage.js';
+import {usageView} from './usage-view.js';
 import { topicLabel } from '../assets/workspace.js';
 import { readItem } from '../discovery/store.js';
 import { prepareBody } from '../knowledge/store.js';
@@ -65,6 +67,12 @@ export function community(db:Db,app:FastifyInstance,context:(req:FastifyRequest)
   const user=s.actor.id;
   if(action==='unfavorite'){await db.query('DELETE FROM favorites WHERE user_id=$1 AND asset_id=$2',[user,id]);return reply.redirect('/assets/'+id,303);}
   if(!await readItem(db,id))return absent(reply,s);
+  if(['reuse','rate','unrate'].includes(action)){
+    const status=await changeUsage(db,id,user,f);
+    if(status!==200)return reply.code(status).send();
+    if(req.headers.accept?.includes('application/json'))return usage(db,id,user);
+    return reply.redirect('/assets/'+id+'#community',303);
+  }
   if(action==='favorite')await db.query(`INSERT INTO favorites(user_id,asset_id) SELECT $1,a.id FROM assets a WHERE a.id=$2 AND ${publicWhere} ON CONFLICT DO NOTHING`,[user,id]);
   else if(action==='comment'){
     const body=field(f,'body');if(!body||body.length>1000)return reply.code(400).send();
@@ -107,12 +115,14 @@ export function community(db:Db,app:FastifyInstance,context:(req:FastifyRequest)
    :await db.query("UPDATE reports SET status='dismissed',decision=$2,decided_by=$3 WHERE id=$1 AND status='open' RETURNING id",[id,decision,s.actor.id]);
   return result.rows.length?reply.redirect('/admin/reports',303):reply.code(409).send();
  });
- return {async details(a:{id:string;type:string;content:{body:string}},s:Session,reported:boolean){
+ return {async details(a:{id:string;owner?:string;type:string;content:{body:string}},s:Session,reported:boolean){
    const rows=(await db.query<{id:string;user_id:string;nickname:string;body:string}>(`SELECT c.id,c.user_id,u.nickname,c.body FROM comments c JOIN users u ON u.id=c.user_id JOIN assets a ON a.id=c.asset_id WHERE c.asset_id=$1 AND ${publicWhere} ORDER BY c.created_at DESC LIMIT 50`,[a.id])).rows;
    const fav=s.actor&&(await db.query('SELECT 1 FROM favorites WHERE user_id=$1 AND asset_id=$2',[s.actor.id,a.id])).rows.length>0;
    const start=`<form method="post" action="/assets/${a.id}/social">${token(s.csrf)}`;
+   const panel=usageView(await usage(db,a.id,s.actor?.id),start,!s.actor?'guest':!a.owner||a.owner===s.actor.id?'author':'reader');
    const report=s.actor?`<details class="report-disclosure"><summary>举报此资产</summary>${start}<label>原因 <select name="reason">${Object.entries(reasons).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></label><label>补充说明 <textarea name="note" maxlength="500"></textarea></label>${button('action','report','提交举报')}</form></details>`:'';
    return `<section id="community" class="wb-paper wb-editor"><header class="reuse-strip"><h2>交流与复用</h2><div>${s.actor?`${start}${button('action',fav?'unfavorite':'favorite',fav?'取消收藏':'收藏资产')}</form>`:''}</div></header>
+   ${panel}
    ${s.actor?`${start}<label>评论<textarea name="body" rows="2" maxlength="1000" required placeholder="分享你的用法，或向作者提个问题…"></textarea></label>${button('action','comment','发表评论')}</form>`:'<p><a href="/login">登录后收藏、评论或举报</a></p>'}
    ${rows.map(c=>`<article class="wb-row"><div><strong>${esc(c.nickname)}</strong><p>${esc(c.body)}</p></div>${c.user_id===s.actor?.id?`${start}<input type="hidden" name="comment_id" value="${c.id}">${button('action','delete-comment','删除评论')}</form>`:''}</article>`).join('')}${report}${reported?'<p role="status">举报已提交。</p>':''}</section>`;
  }};

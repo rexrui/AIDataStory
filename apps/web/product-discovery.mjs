@@ -4,18 +4,20 @@ import { mountGraph } from '/asset-topology.mjs';
 import { atlasBounds, atlasTopics, topicLayout } from '/discovery-atlas.mjs';
 import { initialState } from '/discovery-state.mjs';
 import { enhanceSelect } from '/discovery-compact-select.mjs';
-import { escapeHTML as esc } from '/discovery-views.mjs';
+import { highlight, escapeHTML as esc } from '/discovery-views.mjs';
 
 const catalogClock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
 function catalogRow(a){
- const id=esc(a.id),title=esc(a.title),summary=esc(a.description||'暂无说明');
+ const id=esc(a.id),title=esc(a.title);
+ const hit=a.matched_fields?.includes('body')&&a.snippet;
+ const description=hit?'正文 · '+hit:a.description||'暂无说明';
  const type=a.type==='AI App'?'App':a.type;
  const status=({public:'公开',private:'私有',draft:'草稿',hidden:'已隐藏',deleted:'已删除'})[a.visibility];
  const tags=a.tags.slice(1).filter(t=>t!==a.topic);
  return `<article class="asset-row catalog-grid catalog-entry ${a.visibility==='deleted'?'is-deleted':''} ${a.id===state.selectedId?'selected':''}" id="row-${id}">
   <div class="catalog-name asset-row-content"><div class="asset-symbol"><img src="/atlas-media/${esc(type)}.png" alt=""></div>
-   <div><h2><a href="${esc(detail(a.id))}" data-detail="${id}" title="${title}">${title}</a></h2><div class="catalog-author">${esc(a.author)}</div></div></div>
-  <div class="catalog-description" title="${summary}">${summary}</div>
+   <div><h2><a href="${esc(detail(a.id))}" data-detail="${id}" title="${title}">${highlight(a.title,state.query.text)}</a></h2><div class="catalog-author">${esc(a.author)}</div></div></div>
+  <div class="catalog-description" title="${esc(description)}">${hit?'正文 · '+highlight(hit,state.query.text):esc(description)}</div>
   <div class="catalog-topic row-meta"><span class="asset-topic">${esc(a.topic)}</span></div>
   <div class="catalog-tags" title="${esc(tags.join('、'))}"><div class="tag-lines">${tags.map(t=>`<span>${esc(t)}</span>`).join('')||'—'}</div></div>
   <div class="catalog-type">${esc(type)}${a.subtype?`<small>${esc(a.subtype)}</small>`:''}</div>
@@ -52,7 +54,7 @@ function points(raw){
  const theme=themes.find(t=>t.id===a.topic)??themes.find(t=>t.id==='__unassigned'), i=count.get(theme.id)??0;
  count.set(theme.id,i+1);
  const angle=i*2.399963,r=Math.sqrt((i+1)/(i+38)),x=theme.x+Math.cos(angle)*r*(theme.rx??150),y=theme.y+Math.sin(angle)*r*(theme.ry??67);
- return {x,y,color:theme.color,visibility:a.visibility??'public',mine:a.mine,modified:a.modified,id:a.id,type:types[a.type],subtype:subtypes[a.subtype]??'',title:a.title||'未命名资产',description:a.summary,author:a.author??'',displayTime:Number.isFinite(Date.parse(a.updated))?catalogClock.format(new Date(a.updated)):'—',updated:a.updated?.slice(0,10)??'',tags:[theme.name,...a.tags.split(/[,，、]/).map(t=>t.trim()).filter(Boolean)],topic:theme.name,featured:i===0};
+ return {x,y,color:theme.color,visibility:a.visibility??'public',mine:a.mine,modified:a.modified,id:a.id,type:types[a.type],subtype:subtypes[a.subtype]??'',title:a.title||'未命名资产',description:a.summary,matched_fields:a.matched_fields,snippet:a.snippet,author:a.author??'',displayTime:Number.isFinite(Date.parse(a.updated))?catalogClock.format(new Date(a.updated)):'—',updated:a.updated?.slice(0,10)??'',tags:[theme.name,...a.tags.split(/[,，、]/).map(t=>t.trim()).filter(Boolean)],topic:theme.name,featured:i===0};
  });
 }
 let assets=points(raw), total=initial.total,next=initial.next, request;
@@ -64,6 +66,12 @@ state.query={text:incoming.get('q')??'',tag:(incoming.get('tag')??'').slice(0,80
 const [type,subtype='']=(incoming.get('type')??'').split(':');
 if(Object.values(types).includes(type)){state.query.type=type;state.query.subtype=type==='Tool'&&Object.values(subtypes).includes(subtype)?subtype:'';}
 const typeSelect=$('asset-type'), sort=$('list-sort'), topic=$('topic-filter'), search=$('search-input'), tag=$('tag-filter');
+let loadedPages=1;
+const mode=$('full-mode'),placeholder=search.placeholder;
+mode.checked=incoming.get('mode')==='fulltext';
+function syncMode(){search.placeholder=mode.checked?'仅搜索标题和正文':placeholder;}
+syncMode();
+mode.onchange=()=>{syncMode();change({text:search.value.trim(),tag:tag.value.trim()});};
 const resultsPanel=$('results'), live=$('status'), context=$('context');
 const lookup=id=>assets.find(a=>a.id===id);
 const inspector=$('inspector');
@@ -115,11 +123,12 @@ for(const t of themes)topic.add(new Option(t.name,t.name));
 const typeControl=enhanceSelect(typeSelect),sortControl=enhanceSelect(sort),topicControl=enhanceSelect(topic);
 function save(){
  const q=state.query,url=new URL(location.href);
- for(const [key,value] of Object.entries({q:q.text,tag:q.tag,status:statusFilter.value,days:days.value,type:q.type+(q.subtype?':'+q.subtype:''),topic:q.topic,view:state.view,sort:sort.value==='relevance'?'':sort.value})){if(value)url.searchParams.set(key,value);else url.searchParams.delete(key);}
+ url.searchParams.delete('cursor');
+ for(const [key,value] of Object.entries({mode:mode.checked?'fulltext':'',q:q.text,tag:q.tag,status:statusFilter.value,days:days.value,type:q.type+(q.subtype?':'+q.subtype:''),topic:q.topic,view:state.view,sort:sort.value==='relevance'?'':sort.value})){if(value)url.searchParams.set(key,value);else url.searchParams.delete(key);}
  history.replaceState(null,'',url);
  for(const a of document.querySelectorAll('.feed-tabs a')){
   const tab=new URL(a.href);
-  for(const field of ['q','type','topic','tag','sort','view','days','status']){
+  for(const field of ['mode','limit','q','type','topic','tag','sort','view','days','status']){
    if(field==='status'&&tab.searchParams.has('feed')){tab.searchParams.delete(field);continue;}
    if(url.searchParams.has(field))tab.searchParams.set(field,url.searchParams.get(field));else tab.searchParams.delete(field);
   }
@@ -144,7 +153,7 @@ function showStatus(){
  resultsPanel.setAttribute('aria-busy',String(loading));
  feedback.hidden=!failed;
  const summary=$('list-summary');
- if(summary)summary.textContent=loading?'正在查找…':`${total} 条资产${state.query.topic?' · '+state.query.topic:''} · 选择一条开始探索`;
+ if(summary)summary.textContent=loading?'正在查找…':`找到 ${total} 条资产${state.query.topic?' · '+state.query.topic:''} · 选择一条开始探索`;
  $('more-points').disabled=loading||failed;$('more-results').disabled=loading||failed;
 }
 function showFilters(){
@@ -163,7 +172,7 @@ function render({fit=false}={}){
  const q=state.query, results=assets;
  const visibleThemes=themes.filter(t=>t.id!=='__unassigned'||results.some(a=>a.topic===t.name)||q.topic===t.name);
  const themesInView=atlasTopics(visibleThemes,results,{browse:!onlyDeleted&&!q.text&&!q.type&&!q.tag,topic:q.topic});
- const map=state.view==='graph'&&(results.length>0||themesInView.length>0);
+ const map=state.view==='graph'&&(results.length>0||(!q.text&&themesInView.length>0));
  $('discovery').classList.toggle('graph-mode',map);
  $('graph-panel').hidden=!map;
  $('list-panel').hidden=state.view!=='list'||!results.length;
@@ -202,8 +211,8 @@ async function load(append=false,refresh=false){
  warning.textContent='暂时无法更新资产，当前仍显示上次成功加载的结果。';
  retryAppend=append;loading=true;failed=false;showStatus();
  try{
-  const pages=refresh?Math.max(1,Math.ceil(raw.length/300)):1;
-  let data;
+  const pages=refresh?loadedPages:1;
+  let data,count=append?loadedPages:0;
   const rows=append?[...raw]:[];
   for(let i=0;i<pages;i++){
    const response=await fetch('/discovery-data?'+query,{cache:'no-store',signal:active.signal});
@@ -214,10 +223,11 @@ async function load(append=false,refresh=false){
    if(!response.ok)throw Error();
    data=await response.json();if(active.signal.aborted)return;
 
-   rows.push(...data.items);
+   rows.push(...data.items);count++;
    if(!data.next_cursor)break;
    query.set('cursor',data.next_cursor);
   }
+  loadedPages=count;
   const fresh=[...new Map(rows.map(a=>[a.id,a])).values()];
   if(refresh&&JSON.stringify(fresh)===JSON.stringify(raw)&&JSON.stringify(data.topics)===JSON.stringify(topicData)&&data.total===total){
    next=data.next_cursor;loading=false;showStatus();focus.refresh();return;
@@ -256,7 +266,7 @@ const reset=()=>{
   $('deleted-filter')?.setAttribute('aria-pressed','false');
  }
  statusFilter.disabled=false;statusFilter.value='';days.value='';
- sort.value='relevance';change({text:'',tag:'',type:'',subtype:'',topic:''});
+ mode.checked=false;syncMode();sort.value='relevance';change({text:'',tag:'',type:'',subtype:'',topic:''});
 };
 const deletedFilter=$('deleted-filter');
 if(deletedFilter)deletedFilter.onclick=()=>{
@@ -301,7 +311,7 @@ resultsPanel.addEventListener('click',e=>{
  const id=focus.center?.id||el.dataset.detail||el.pathname?.match(/^\/(?:workspace|assets)\/([a-f0-9-]{36})$/)?.[1];
  if(!id)return;
  try{sessionStorage.setItem(returnKey,JSON.stringify({
-  url:location.search,id,limit,pages:Math.ceil(raw.length/300),aggregate:state.aggregate,
+  url:location.search,id,limit,pages:loadedPages,aggregate:state.aggregate,
   camera:graph?.snapshot()??state.camera,focus:focus.snapshot()
  }));}catch{}
 },true);
