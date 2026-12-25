@@ -1,17 +1,14 @@
 const $=selector=>document.querySelector(selector);
 const root=$('#user-admin'),panel=$('#ua-panel'),form=$('#ua-filter'),list=$('#ua-list'),tail=$('#ua-tail');
 const {owner,csrf}=root.dataset;
-const role=value=>value==='admin'?'管理员':'普通用户';
 const account=(code,id)=>code?'@'+code:'ID '+id.slice(0,8);
 const label=u=>u.nickname+' '+account(u.user_code,u.id);
 const time=(timestamp,dateOnly=false)=>new Date(timestamp).toLocaleString('zh-CN',{
   timeZone:'Asia/Shanghai',dateStyle:'medium',...dateOnly?{}:{timeStyle:'medium'}
 });
 const changes={
-  promote:['普通用户 → 管理员','将获得用户管理及其他管理权限。','设为管理员'],
-  demote:['管理员 → 普通用户','将立即失去管理权限，普通账号仍可使用。','改为普通用户'],
-  disable:['正常 → 已停用','立即阻止登录和现有会话、授权凭据访问。账号和历史记录保留。','停用'],
-  restore:['已停用 → 正常','允许重新登录，原失效会话与凭据不会恢复。','恢复']
+  disable:['正常 → 已停用','该用户将立即失去登录和受限访问权限，已有会话与授权凭据失效。账号和历史记录保留。','停用'],
+  restore:['已停用 → 正常','恢复后需重新登录，旧会话和凭据不会恢复。','恢复']
 };
 function el(tag,text='',cls=''){
   const node=document.createElement(tag);
@@ -53,10 +50,14 @@ async function request(path,body){
 function userRow(u){
   const row=el('article','','ua-row'),identity=el('div'),status=el('span',u.disabled?'已停用':'正常',u.disabled?'ua-disabled':'ua-active');
   row.dataset.id=u.id;
-  identity.append(el('strong',u.nickname+(u.id===owner?' · 你':'')),el('small',account(u.user_code,u.id)));
-  const manage=button('管理',()=>detail(u));
-  manage.setAttribute('aria-label','管理 '+label(u));
-  row.append(identity,el('span',role(u.role)),status,el('span',time(u.created_at,true)),manage);
+  identity.append(el('strong',u.nickname),el('small',account(u.user_code,u.id)));
+  const actions=el('div','','ua-actions');
+  actions.append(button('查看记录',()=>detail(u)));
+  if(!u.disabled||u.restorable){
+    const action=u.disabled?'restore':'disable';
+    actions.append(button(changes[action][2],()=>confirmChange(u,action)));
+  }else actions.append(el('small','不可恢复'));
+  row.append(identity,status,el('span',time(u.created_at,true)),actions);
   return row;
 }
 const observer=new IntersectionObserver(entries=>{
@@ -158,38 +159,24 @@ $('#ua-history').onclick=()=>{
   history(records);
 };
 function detail(u){
-  show(u.nickname,account(u.user_code,u.id)+' · '+role(u.role)+' · '+(u.disabled?'已停用':'正常'));
-  panel.append(el('h3','角色'));
-  if(u.id===owner)panel.append(el('p','不能降低自己的权限或停用自己。请先设置另一位正常管理员，再由对方操作。'));
-  else if(!u.disabled){
-    const select=el('select');
-    select.setAttribute('aria-label','选择角色');
-    for(const value of ['member','admin'])select.add(new Option(role(value),value,false,value===u.role));
-    const check=button('检查变更',()=>confirmChange(u,select.value==='admin'?'promote':'demote'));
-    check.disabled=true;
-    select.onchange=()=>{check.disabled=select.value===u.role;};
-    panel.append(select,check);
-  }else panel.append(el('p',role(u.role)));
-  panel.append(el('h3','账号状态'));
+  show(u.nickname,account(u.user_code,u.id)+' · '+(u.disabled?'已停用':'正常'));
   if(u.disabled&&!u.restorable)panel.append(el('p','已注销或历史停用，无法恢复。'));
-  else if(u.id!==owner)panel.append(button(u.disabled?'恢复':'停用',()=>confirmChange(u,u.disabled?'restore':'disable')));
-  else panel.append(el('p','正常'));
   const records=el('div');
   panel.append(el('h3','最近变更'),records);
   history(records,u.id);
 }
 function confirmChange(u,action){
-  const [transition,impact,verb]=changes[action],cancel=()=>detail(u);
+  const [transition,impact,verb]=changes[action],cancel=()=>panel.close();
   show('确认'+verb,label(u)+' · '+transition,cancel);
   const reason=el('input'),hint=el('label','变更原因'),error=el('p'),actions=el('div','','ua-bar');
   error.setAttribute('role','alert');
   reason.maxLength=80;
   reason.required=true;
-  reason.placeholder='必填，最多 80 字，请勿写敏感信息';
+  reason.placeholder='必填，最多 80 字';
   hint.append(reason);
   const stop=button('取消',cancel),submit=button('确认'+verb,save,action==='disable'?'primary ua-danger':'primary');
   actions.append(stop,submit);
-  panel.append(el('p',impact+(action==='restore'?'恢复后角色为'+role(u.role)+'。':action==='disable'?'':'已有会话及授权凭据将失效。')),hint,error,actions);
+  panel.append(el('p',impact),hint,el('small','请勿输入密码、令牌或私人资料'),error,actions);
   stop.focus();
   async function save(){
     const value=reason.value.trim();
@@ -203,8 +190,8 @@ function confirmChange(u,action){
     try{
       const {user}=await request('',{id:u.id,action,reason:value,version:u.version,confirm:'1'});
       if(!row?.isConnected)return;
-      const {role,status}=form.elements;
-      const remove=role.value&&role.value!==user.role||status.value&&status.value!==(user.disabled?'disabled':'active');
+      const {status}=form.elements;
+      const remove=status.value&&status.value!==(user.disabled?'disabled':'active');
       const updated=userRow(user),focus=remove?(row.nextElementSibling||row.previousElementSibling):updated;
       if(remove){row.remove();seen.delete(u.id);total--;$('#ua-count').textContent='共 '+total+' 位用户';}
       else row.replaceWith(updated);
@@ -213,13 +200,13 @@ function confirmChange(u,action){
         if(!seen.size&&!next)tail.replaceChildren('没有符合条件的用户',button('清除筛选',()=>form.reset()));
         else if(tail.firstChild?.nodeType===3)tail.firstChild.textContent='已显示 '+seen.size+' / '+total;
       }
-      detail(user);
-      panel.addEventListener('close',()=>{(focus?.querySelector('button')||form.elements.q).focus({preventScroll:true});},{once:true});
+      panel.close();
+      (focus?.querySelector('button')||form.elements.q).focus({preventScroll:true});
     }catch(e){
       if(expired)return;
       panel.close();
       reset();
-      $('#ua-note').textContent=e.message==='409'?'该用户状态已更新，请重新核对。':'未能确认结果，正在重新读取，请核对变更记录。';
+      $('#ua-note').textContent=e.message==='409'?'账号状态已更新，请重新核对。':'未能确认结果，正在重新读取，请核对变更记录。';
     }finally{sending=false;}
   }
 }

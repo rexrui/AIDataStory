@@ -23,10 +23,10 @@ const baselineProbe=`SELECT editor_tags.active,users.user_code,users.disabled_at
 
 async function assertReady(db:Db):Promise<TagHealth>{
   await db.query('SELECT asset_id,user_id,viewed_at,downloaded_at,reused_at,rating,version FROM asset_usage LIMIT 0');
-  await db.query('SELECT id,actor_id,target_id,action,reason,previous_role,resulting_role,created_at FROM user_admin_events LIMIT 0');
+  await db.query('SELECT id,actor_id,target_id,action,reason,created_at FROM user_admin_events LIMIT 0');
   await db.query('SELECT user_id,event_id,disabled_at FROM user_admin_suspensions LIMIT 0');
   const admin=await db.query<{ok:boolean}>(`SELECT
-    has_column_privilege(current_user,'users','role','UPDATE') AND
+    NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='user_admin_events'::regclass AND attnum>0 AND NOT attisdropped AND attname IN ('previous_role','resulting_role')) AND
     has_column_privilege(current_user,'users','disabled_at','UPDATE') AND
     has_table_privilege(current_user,'sessions','DELETE') AND
     has_column_privilege(current_user,'machine_tokens','revoked_at','UPDATE') AND

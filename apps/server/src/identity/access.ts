@@ -1,8 +1,7 @@
 import type { Db } from '../db.js';
 import { identityStore } from './store.js';
 
-// All paths that can remove an active administrator use the same transaction
-// lock. Re-read the session *after* acquiring it, on that connection.
+// Re-read the session after acquiring the shared account change lock.
 export async function withIdentity<T>(db:Db,token:string,id:string,work:(tx:Db,role:string)=>Promise<T>){
   if(!db.serialized)throw new Error('Identity changes require a transaction');
   return db.serialized('identity:active-admins',async tx=>{
@@ -10,10 +9,6 @@ export async function withIdentity<T>(db:Db,token:string,id:string,work:(tx:Db,r
     if(!actor || actor.id!==id)return undefined;
     return work(tx,actor.role);
   });
-}
-
-export async function anotherAdmin(tx:Db,id:string){
-  return !!(await tx.query("SELECT 1 FROM users WHERE role='admin' AND disabled_at IS NULL AND id<>$1 LIMIT 1",[id])).rows.length;
 }
 
 export async function revokeAssistant(tx:Db,id:string){
