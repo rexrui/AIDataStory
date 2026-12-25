@@ -39,12 +39,11 @@ form.addEventListener('keydown',event=>{
  }
 });
 const chat=mountChat(document.querySelector('#capture-chat'),form.elements.csrf.value);
-for(const b of form.querySelectorAll('[data-intent]'))b.onclick=()=>{
- const input=note.value.trim().replace(/^(?:记一下|找)\s*/,'');
- note.value=b.dataset.intent+' '+input;
- note.focus();
- captureState(false);
- if(input)form.requestSubmit();
+form.querySelector('[data-intent]').onclick=()=>{
+ if(chat.start(note.value,'search')){note.value='';captureState(false);}
+};
+form.querySelector('#capture-help').onclick=()=>{
+ if(chat.start(note.value,'permission')){note.value='';captureState(false);}
 };
 form.querySelector('.capture-history').onclick=()=>chat.history();
 form.addEventListener('submit',event=>{

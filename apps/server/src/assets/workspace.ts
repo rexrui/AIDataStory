@@ -42,16 +42,15 @@ export function workspace(list:Asset[],f:{q:string;status:string;type:string;sor
     <path d="M25 0Q26 6 32 7Q26 8 25 14Q24 8 18 7Q24 6 25 0Z"/>
    </svg><span>AI 资产助手</span>
   </label>
-  <textarea id="atlas-note" name="note" required maxlength="4000" rows="1" aria-label="AI 资产助手" aria-describedby="capture-help" placeholder="记个想法，或搜「找巡检」…"></textarea>
+  <textarea id="atlas-note" name="note" required maxlength="4000" rows="1" aria-label="AI 资产助手" aria-describedby="capture-help" placeholder="说说你的想法，或让我查找资产…"></textarea>
   <span class="capture-preview" aria-hidden="true"></span>
   <div class="capture-meta">
-   <button type="button" data-intent="记一下">记录</button>
-   <button type="button" data-intent="找">查资产</button>
-   <small id="capture-help">站内处理 · 仅自己可见</small>
+   <button type="button" data-intent="找">站内查找</button>
+   <button type="button" id="capture-help" aria-haspopup="dialog">站内模式 · 开启 AI 对话</button>
    <small role="status"></small>
    <small class="capture-keys">⌘ / Ctrl + Enter</small>
   </div>
-  <button type="submit" aria-label="整理笔记" title="开始记录（⌘ / Ctrl + Enter）" disabled>
+  <button type="submit" aria-label="发送消息" title="发送消息（⌘ / Ctrl + Enter）" disabled>
    <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
   </button>
   <button type="button" class="capture-history" aria-label="查看对话历史" title="查看对话历史" aria-haspopup="dialog">
@@ -74,11 +73,22 @@ export function workspace(list:Asset[],f:{q:string;status:string;type:string;sor
    <div class="chat-log" role="log" aria-label="对话消息" tabindex="0"></div>
    <div class="chat-bottom">
     <div class="chat-status" role="status"></div>
-    <div class="chat-tools"><small>默认站内处理</small><button type="button" class="chat-ai">✦ AI 整理本轮</button></div><form class="chat-compose">
-     <textarea rows="2" aria-label="对话内容" placeholder="找我的资产、看公开库，或记个想法…" maxlength="4000" required></textarea>
-     <button class="chat-primary" type="submit" aria-label="发送消息">↑</button>
+    <div class="chat-tools">
+     <button type="button" class="chat-search">站内查找</button>
+     <button type="button" class="chat-ai" aria-controls="chat-consent">站内模式 · 开启 AI 对话</button>
+    </div>
+    <section id="chat-consent" aria-labelledby="consent-title" hidden>
+     <strong id="consent-title">允许发送对话给火山方舟吗？</strong>
+     <p>为连续回答，仅发送本条消息及本会话本次授权后最近最多 6 轮模型对话文字。不会自动发送站内查询结果、卡片、资产正文或附件。请勿输入敏感信息。可随时撤销，已发送的内容无法收回。</p>
+     <button type="button" class="chat-grant chat-primary">同意并发送</button>
+     <button type="button" class="chat-local">仅站内查找</button>
+     <button type="button" class="consent-close" aria-label="关闭授权提示">×</button>
+    </section>
+    <form class="chat-compose">
+     <textarea rows="2" aria-label="对话内容" placeholder="说说你的想法，或让我查找资产…" maxlength="4000" required></textarea>
+     <button class="chat-primary" type="submit" aria-label="发送消息" title="发送消息（⌘ / Ctrl + Enter）">↑</button>
     </form>
-    <small>默认站内处理 · 仅主动选择 AI 整理时发送本轮文字</small>
+    <small>Enter 换行 · ⌘ / Ctrl + Enter 发送</small>
    </div>
   </div>
  </dialog>`;
