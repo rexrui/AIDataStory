@@ -33,6 +33,9 @@ test('deployment build accepts both explicit destinations and escapes query para
   const html = readFileSync(join(out, 'index.html'), 'utf8');
   assert.match(html, /href="https:\/\/product.example\/discover\?via=web&amp;layout=atlas"/);
   assert.match(html, /href="https:\/\/product.example\/register"[^>]*>注册/);
+  assert.match(html,/href="https:\/\/product.example\/login"/);
+  assert.doesNotMatch(html,/只读 CLI|READ-ONLY CLI/);
+  assert.match(html,/按授权读写/);
   assert.doesNotMatch(html, /注册体验（演示）/);
   assert.doesNotMatch(html.match(/<header class="site-header">[\s\S]*?<\/header>/)[0], /wechat-open/);
   assert.match(html.match(/<section [^>]*id="flow"[\s\S]*?<\/section>/)[0], /aria-controls="wechat-card"[\s\S]*?如何联系/);

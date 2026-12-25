@@ -37,6 +37,11 @@ try{for(const width of [1440,390,320]){
  assert.equal(await p.locator('.asset-row').first().getByText('业务实践',{exact:true}).count(),1);
  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
  await p.getByRole('button',{name:'显示更多',exact:true}).click();assert.equal(await p.locator('.asset-row').count(),36);
+ const recheck=p.waitForResponse(r=>r.url().includes('/discovery-data?'));
+ await p.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+ await recheck;
+ await p.locator('#results[aria-busy="false"]').waitFor();
+ assert.equal(await p.locator('.asset-row').count(),36);
  await p.locator('.asset-row').nth(20).getByRole('button',{name:'在星图定位'}).click();
  if(process.env.ADS_STUDIO_EVIDENCE)await p.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/debug-'+width+'.png'});
  await p.locator('#inspector').getByRole('button',{name:'查看资产',exact:true}).waitFor();

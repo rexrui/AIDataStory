@@ -122,7 +122,7 @@ body:has(#graph-panel:not([hidden])) .header a[aria-current]{background:#25271b;
 }
 .catalog-track{min-width:0;overflow-x:auto;overscroll-behavior-x:contain}
 @container (min-width:800px){
- #main :is(#discovery #asset-list,.atlas-library) .catalog-track.custom-columns .catalog-grid{width:max-content;min-width:100%}
+ #main :is(#discovery #asset-list,.atlas-library) .catalog-track.custom-columns .catalog-grid{width:max(100%,var(--catalog-width));min-width:100%}
  .catalog-heading>span{position:relative;user-select:none}
  .column-grip{position:absolute;right:-14px;top:50%;transform:translateY(-50%);width:14px;height:36px;cursor:col-resize;touch-action:none;display:grid;place-items:center;z-index:1}
  .column-grip::after{content:"";width:1px;height:17px;background:currentColor;opacity:.4;border-radius:2px}
@@ -380,3 +380,40 @@ html[data-theme] .atlas-library .atlas-info p{display:block;color:var(--ui-muted
  #main .catalog-entry .catalog-actions.atlas-edit{justify-content:center;min-height:40px}
  #main #asset-list .catalog-actions button{width:auto;min-height:36px;padding-inline:10px}
 }
+
+#main .catalog-pages,.catalog-tools>div,.saved-filters{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap}
+#main .catalog-pages{padding:14px 0;color:var(--ui-muted);font-size:14px}
+#main .catalog-tools{background:var(--ui-panel);color:var(--ui-muted);padding:6px 12px;font-size:13px}
+.catalog-tools summary{cursor:pointer;width:max-content;margin-left:auto;color:var(--ui-accent);padding:4px}
+.catalog-tools>div{justify-content:flex-end;padding:8px 0 12px}
+#main .catalog-tools label{display:flex;align-items:center;gap:4px}
+#main .catalog-tools input{width:16px;height:16px;min-height:0;accent-color:var(--ui-accent)}
+#main :is(.catalog-tools,.saved-filters,.contextbar) :is(select:not([hidden]),button:not([hidden])){font-size:13px}
+#main :is(.catalog-tools,.saved-filters) :is(select,button),#main .catalog-filter{max-width:148px;min-height:34px;padding:5px 9px;border:1px solid var(--ui-line);border-radius:7px;background:var(--ui-panel);color:var(--ui-text)}
+#main .catalog-heading button.catalog-sort{padding:0;background:none;border:none;color:inherit;font:inherit;text-align:left;cursor:pointer;min-height:0;min-width:0}
+#main .catalog-heading button.catalog-sort:is(:hover,[data-order]){color:var(--ui-accent)}
+.catalog-sort[data-order=asc]:after{content:" ↑"}.catalog-sort[data-order=desc]:after{content:" ↓"}
+#main .atlas-filter,#main #discovery .contextbar{flex-wrap:wrap;gap:8px}
+#main .atlas-filter input[name=tag]{width:108px;min-width:0}
+#main .atlas-filter select[name=sort]{margin-left:0}
+#main .atlas-filter .saved-filters{justify-content:start}
+@media(min-width:821px){#main .atlas-filter input[type=search]{flex:1 1 190px}}
+@container (min-width:800px){
+ #main .catalog-track .catalog-grid>.omit-column{display:none!important}
+ #main :is(#discovery #asset-list,.atlas-library) .catalog-track[data-density=compact] .catalog-entry{padding-block:7px}
+ #main .catalog-track[data-density=compact] .catalog-description{-webkit-line-clamp:2}
+ #main :is(#discovery #asset-list,.atlas-library) .catalog-track[data-density=loose] .catalog-entry{padding-block:22px}
+ #main .catalog-track[data-density=loose] .catalog-description{-webkit-line-clamp:4}
+ #main .pin-edges .catalog-grid>:is(:first-child,:last-child){position:sticky;z-index:2;background:var(--ui-panel);align-self:stretch;align-content:center}
+ #main .pin-edges .catalog-grid>:first-child{left:0}
+ #main .pin-edges .catalog-grid>:last-child{right:0}
+ #main .pin-edges .catalog-heading>:is(:first-child,:last-child){background:var(--ui-soft)}
+ #main .pin-edges .catalog-entry .atlas-edit{align-self:center;background:var(--ui-soft)}
+}
+@container(max-width:799px){
+ #main .catalog-tools{display:none}
+ #main .catalog-track .catalog-entry{background:var(--ui-panel);border:1px solid var(--ui-line);border-radius:12px;margin:8px 0}
+ #main .atlas-filter input[name=tag]{width:100%}
+ #main .atlas-filter .saved-filters{grid-column:1/-1}
+}
+#main .catalog-entry:is(.selected,:target,.returned){box-shadow:inset 3px 0 var(--ui-accent);background:var(--ui-soft)}

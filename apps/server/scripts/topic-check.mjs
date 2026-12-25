@@ -10,7 +10,7 @@ import {auditContrast} from './contrast-audit.mjs';
 
 const {chromium}=await import(process.env.ADS_PLAYWRIGHT_MODULE?pathToFileURL(process.env.ADS_PLAYWRIGHT_MODULE).href:'playwright');
 const db=await openDb({dataDir:'memory://'}),origin='http://127.0.0.1';
-const app=createApp(db,{origin}),browser=await chromium.launch({executablePath:process.env.ADS_CHROME});
+const app=createApp(db,{origin,marketingDir:new URL('../../../outputs/aidatastory-homepage/',import.meta.url).pathname}),browser=await chromium.launch({executablePath:process.env.ADS_CHROME});
 try{
  const url=await app.listen({host:'127.0.0.1',port:0});
  async function register(nickname,email){
@@ -32,6 +32,10 @@ try{
   const p=await browser.newPage({viewport:{width,height:width===320?700:850},reducedMotion:'reduce'});
   p.setDefaultTimeout(4000);
   const errors=[];p.on('pageerror',err=>errors.push(err.message));
+  await p.goto(url+'/');
+  assert.equal(await p.locator('.account-entry').getAttribute('href'),'/login');
+  assert.equal(await p.locator('#preview-title a').getAttribute('href'),'/assets/'+id);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   // Simulate a stale cached asset referencing a topic absent from the catalog.
   await p.route('**/discover?view=list',async route=>{
    const response=await route.fetch();
@@ -63,7 +67,13 @@ try{
       assert.equal(await grips.first().isVisible(),false);
       const preview=p.locator('.catalog-preview:visible');
       for(const field of ['.catalog-tags','.catalog-description']){
-       await row.locator(field).click();
+       const target=row.locator(field);
+       await target.click();
+       if(field==='.catalog-tags'&&!await target.locator('.tag-more').isVisible()){
+        assert.equal(await target.locator('span:visible').count(),7);
+        assert.equal(await preview.count(),0);
+        continue;
+       }
        await preview.waitFor();
        assert.match(await preview.innerText(),field==='.catalog-tags'?/团队观察/:/说明结尾/);
        const box=await preview.boundingBox();
@@ -77,6 +87,7 @@ try{
       const size=async()=>Math.round((await first.boundingBox()).width);
       const initial=await size();
       const drag=async (dx,index=0)=>{
+       if(index)await grips.nth(index).evaluate(el=>el.scrollIntoView({block:'nearest',inline:'center'}));
        const {x,y,width,height}=await grips.nth(index).boundingBox();
        await p.mouse.move(x+width/2,y+height/2);
        await p.mouse.down();
@@ -107,8 +118,11 @@ try{
       assert.equal((await row.boundingBox()).height,height);
       await p.keyboard.press('Escape');
       await tip.waitFor({state:'hidden'});
-      for(const field of ['.catalog-description','.catalog-topic','.catalog-type','.catalog-state','time','.catalog-name']){
-       const cell=row.locator(field);
+      await row.locator('.catalog-type').hover();
+      await p.waitForTimeout(350);
+      assert.equal(await tip.count(),0,'short fields have no tooltip');
+      for(const field of ['.catalog-description','.catalog-name']){
+       const cell=field==='.catalog-name'?p.locator('.catalog-name').filter({hasText:'Research'}).first():row.locator(field);
        await cell.hover();
        await tip.waitFor();
        if(field==='.catalog-description')assert.match(await tip.innerText(),/说明结尾/);
@@ -121,6 +135,13 @@ try{
       assert.ok(Math.abs(await size()-initial+14)<=1);
       await grips.first().dblclick();
       assert.equal(await size(),initial);
+      const layout=p.locator('.catalog-tools');
+      await layout.locator('summary').click();
+      await layout.getByLabel('主题类型').uncheck();
+      assert.equal(await row.locator('.catalog-topic').isVisible(),false);
+      await layout.getByLabel('行距').selectOption('compact');
+      await layout.getByRole('button',{name:'恢复默认'}).click();
+      assert.equal(await row.locator('.catalog-topic').isVisible(),true);
      }
      if(width>=1200)assert.ok(await row.evaluate(el=>{
       const headings=document.querySelectorAll('.catalog-heading>span');
@@ -186,7 +207,7 @@ try{
     assert.equal(await p.locator('.custom-columns').count(),0);
     for(let i=7;i>=0;i--){
      const grip=handles.nth(i);
-     await grip.scrollIntoViewIfNeeded();
+     await grip.evaluate(el=>el.scrollIntoView({block:'nearest',inline:'center'}));
      const before=await sizes();
      const r=await grip.boundingBox(),x=r.x+r.width/2,y=r.y+r.height/2;
      await p.mouse.move(x,y);
@@ -205,6 +226,53 @@ try{
    await p.goto(url+'/discover?view=list');
    await p.locator('.column-grip').first().waitFor();
    assert.deepEqual(await sizes(),saved[0]);
+  }
+  await p.goto(url+'/');
+  await p.locator('.account-entry').click();
+  await p.waitForURL(url+'/workspace');
+  if(width===1440){
+   await p.goto(url+'/workspace?tag=调研&days=30&status=public&page_size=50');
+   await p.locator('.saved-filters button').click();
+   await p.locator('.catalog-sort').first().click();
+   await p.waitForURL(/sort=name/);
+   const filtered=p.url();
+   await p.locator('.atlas-edit').first().click();
+   await p.locator('.editor-back').first().click();
+   await p.waitForURL(filtered);
+   await p.locator('.catalog-entry.returned').waitFor();
+   await p.context().addCookies([reader]);
+   await p.goto(url+'/workspace');
+   assert.equal(await p.locator('.saved-filters select').isVisible(),false);
+   await p.context().addCookies([author]);
+   await p.reload();
+   await p.locator('.saved-filters select').selectOption({index:1});
+   await p.waitForURL(/days=30/);
+   assert.equal(await p.locator('.catalog-entry').count(),1);
+   await p.goto(url+'/discover?view=list');
+   const input=p.locator('#search-input');
+   await input.fill('a '.repeat(13));
+   await input.press('Enter');
+   assert.match(await input.evaluate(el=>el.validationMessage),/200.*12/);
+   await input.fill('');
+   await p.locator('select[aria-label="资产状态"]').selectOption('public');
+   await p.locator('#results[aria-busy="false"]').waitFor();
+   assert.equal(await p.locator('.catalog-entry').count(),1);
+   await p.locator('.catalog-sort').first().click();
+   await p.waitForURL(/sort=title/);
+   await p.locator('#results[aria-busy="false"]').waitFor();
+   await p.locator('[data-locate]').first().click();
+   await p.locator('#inspector').waitFor();
+   await p.getByRole('button',{name:'二度关联'}).click();
+   await p.getByText('暂无可见二度关联').waitFor();
+   await p.locator('#list-view').click();
+   await p.locator('#row-'+id+'.selected').waitFor();
+   await p.locator('#graph-view').click();
+   await p.locator('#inspector[data-asset="'+id+'"]').waitFor();
+   const refresh=p.waitForResponse(res=>res.url().includes('/discovery-data?'));
+   await p.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+   await refresh;
+   await p.locator('#results[aria-busy="false"]').waitFor();
+   await p.locator('#inspector[data-asset="'+id+'"]').waitFor();
   }
   assert.deepEqual(errors,[]);await p.close();
   console.log('Topic list checks passed: '+width);

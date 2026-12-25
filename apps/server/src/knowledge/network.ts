@@ -55,9 +55,9 @@ type Star={id:string;title:string;type:string;mine:boolean};
 type FocusEdge={kind:Edge['kind'];direction:'in'|'out';source:string;href?:string;target?:string;targetHref?:string;manage?:Edge};
 export type FocusGroup=Star&{edges:FocusEdge[]};
 type Link=Edge&{origin:string;destination:string;source:string;target:string};
-const direct=(viewer:string,id:string)=>`${authorizedEdges(viewer,`a.asset<>b.asset AND (a.asset=${id} OR b.asset=${id})`)},
+const direct=(viewer:string,id:string,two=false)=>`${authorizedEdges(viewer,two?'a.asset<>b.asset':`a.asset<>b.asset AND (a.asset=${id} OR b.asset=${id})`)},
   direct AS (
-   SELECT *,CASE WHEN origin=${id} THEN destination ELSE origin END AS neighbor FROM authorized
+   SELECT *,CASE WHEN origin=${id} THEN destination ELSE origin END AS neighbor FROM authorized WHERE origin=${id} OR destination=${id}
   )`;
 const starFields='asset AS id,title,kind AS type,mine';
 
@@ -81,7 +81,7 @@ export async function relations(db:Db,id:string,viewer:string|null,requested?:st
  return {page,total,more:total>page*size,groups:groupEdges(id,neighbors??[],edges??[],!publicRoot)};
 }
 
-export async function focus(db:Db,id:string,f:ReturnType<typeof filters>,access:Access,origins?:ReadonlySet<string>){
+export async function focus(db:Db,id:string,f:ReturnType<typeof filters>,access:Access,origins?:ReadonlySet<string>,two=false){
  if(f.cursor&&!uuid.test(f.cursor))throw new BadQuery();
  const {source,args}=await discoveryScope(db,f,access,origins);
  // Follow feeds use public revisions even for authenticated readers. Deleted
@@ -89,8 +89,16 @@ export async function focus(db:Db,id:string,f:ReturnType<typeof filters>,access:
  const roots=`SELECT ${rootFields('$8')},r.content->>'topic' AS topic,r.content->>'tags' AS tags
    ${source} AND a.deleted_at IS NULL`;
  const star=starFields;
- const {rows}=await db.query<{center:Star;neighbors:Star[];edges:Link[];similar:(Star&{reason:string})[]}>(`
-  ${visibleNodes(roots)}, ${direct('$8','$9')}, page AS (
+ // Reuse the authorized endpoints in this snapshot. Never follow an unfiltered ID.
+ const second=two?`, (SELECT json_agg(s) FROM (
+   SELECT DISTINCT ON (r.asset) r.asset AS id,r.title,r.kind AS type,r.mine,v.asset AS via,v.title AS via_title
+   FROM (SELECT origin AS via,destination AS target FROM authorized UNION ALL SELECT destination,origin FROM authorized) e
+   JOIN roots r ON r.asset=e.target JOIN roots v ON v.asset=e.via
+   WHERE e.via IN (SELECT neighbor FROM direct) AND e.target<>$9 AND e.target NOT IN (SELECT neighbor FROM direct)
+   ORDER BY r.asset,v.asset LIMIT 13
+ ) s) AS second`:'';
+ const {rows}=await db.query<{center:Star;second?:Star[];neighbors:Star[];edges:Link[];similar:(Star&{reason:string})[]}>(`
+  ${visibleNodes(roots)}, ${direct('$8','$9',two)}, page AS (
    SELECT ${star} FROM roots WHERE asset IN (SELECT neighbor FROM direct)
     AND ($10::uuid IS NULL OR asset>$10) ORDER BY asset LIMIT $11
   ), suggestions AS (
@@ -106,12 +114,12 @@ export async function focus(db:Db,id:string,f:ReturnType<typeof filters>,access:
    (SELECT json_agg(p ORDER BY id) FROM page p) AS neighbors,
    (SELECT json_agg(d ORDER BY src,dst,kind) FROM direct d
     WHERE neighbor IN (SELECT id FROM page ORDER BY id LIMIT $12)) AS edges,
-   (SELECT json_agg(s) FROM (SELECT * FROM suggestions WHERE reason IS NOT NULL ORDER BY id LIMIT 3) s) AS similar`,
+   (SELECT json_agg(s) FROM (SELECT * FROM suggestions WHERE reason IS NOT NULL ORDER BY id LIMIT 3) s) AS similar${second}`,
   [...args,access.viewer??null,id,f.cursor||null,f.limit+1,f.limit]);
  const {center,neighbors,edges,similar}=rows[0];
  if(!center)return null;
  const groups=groupEdges(id,(neighbors??[]).slice(0,f.limit),edges??[]);
- return {center,groups,similar:similar??[],next_cursor:neighbors?.length>f.limit?groups.at(-1)!.id:null};
+ return {center,groups,...(two?{second:(rows[0].second??[]).slice(0,12),second_more:(rows[0].second?.length??0)>12}:{}),similar:similar??[],next_cursor:neighbors?.length>f.limit?groups.at(-1)!.id:null};
 }
 function groupEdges(id:string,neighbors:Star[],edges:Link[],manage=false){
  const groups:FocusGroup[]=neighbors.map(star=>({...star,edges:[]}));

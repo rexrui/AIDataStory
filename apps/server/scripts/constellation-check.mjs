@@ -125,7 +125,7 @@ try{
  const longName=slot=>'跨团队客户研究与市场趋势年度报告 '+slot;
  for(let slot=7;slot<20;slot++)await db.query('INSERT INTO topics VALUES($1,$2,$3)',['group'+slot,longName(slot),slot]);
  for(let i=0;i<45;i++){
-  const topic='group'+(7+i%13);
+  const topic=i<10?'office':'group'+(7+i%13);
   await assetStore(db).create(owner,'skill',contentFrom('skill',{topic,title:'调研方法与原始资料索引 · Research document '+i,summary:'案例',body:'工作笔记'}),'draft',true);
  }
  for(const width of [1440,390,320]){
@@ -138,6 +138,10 @@ try{
    await verify(p,20);await auditContrast(p);
    if(process.env.ADS_STUDIO_EVIDENCE)await p.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/dense-'+width+'-'+theme+'.png'});
   }
+  await p.getByRole('button',{name:'聚合密集主题'}).click();
+  await verify(p,20);
+  assert.equal(await p.locator('.topic-label[data-topic="office"] small').textContent(),'12');
+  await p.getByRole('button',{name:'展开星点'}).click();
   await p.locator('#zoom-out').click();await verify(p,20);
   await p.locator('#fit-view').click();
   await p.locator('#zoom-in').click();await verify(p);

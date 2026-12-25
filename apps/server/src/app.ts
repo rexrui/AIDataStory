@@ -1,3 +1,4 @@
+import {periods,sorts,tooLong,queryHint} from './assets/catalog.js';
 import {maxFileBytes,reserveTransfer} from './assets/file-limits.js';
 import {editorBytes,editorURL} from './assets/editor-resource.js';
 import {hydrate as resolveRefs,normalizeRefs,prepareBody,referenceLimit,ambiguousReference} from './knowledge/store.js';
@@ -121,10 +122,22 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   for(const name of ['orbit','Agent','App','Prompt','Skill','Tool','draft','private','public'])app.get('/atlas-media/'+name+'.png',async(_r,p)=>p.type('image/png').send(await readFile(new URL('../../web/atlas-media/'+name+'.png',import.meta.url))));
   app.get('/identity.css',async(_req,reply)=>reply.type('text/css; charset=utf-8').send(await readFile(new URL('../../web/product-shell.css',import.meta.url))));
   app.get('/asset-copy.mjs',async(_req,reply)=>reply.type('text/javascript').send(await readFile(new URL('../../web/asset-copy.mjs',import.meta.url))));
-  app.get('/',async(_req,reply)=>{
+  app.get('/',async(req,reply)=>{
     if(!marketingDir) return reply.redirect('/discover');
     reply.header('content-security-policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
-    return send(reply,await readFile(join(marketingDir,'index.html'),'utf8'));
+    reply.header('cache-control','private, no-store');
+    const html=await readFile(join(marketingDir,'index.html'),'utf8');
+    const {actor}=await context(req);
+    // Never source these examples from the signed-in user's mixed catalog.
+    const examples:Record<string,unknown>={};
+    for(const {type,id,title,summary,tags} of await assets.examples().catch(()=>{
+      process.stderr.write('Public example cards unavailable.\n');return [];
+    })){
+      const key=type==='ai_app'?'app':type;
+      examples[key]={id,title,copy:summary,code:type.replace('_',' ').toUpperCase(),tags:tags.split(/[,，、]/).map(t=>t.trim()).filter(Boolean).slice(0,3)};
+    }
+    const entry=actor?html.replace('class="account-entry" href="/login">登录','class="account-entry" href="/workspace">我的资产'):html;
+    return send(reply,entry.replace('<body>',()=>'<body><script type="application/json" id="public-examples">'+JSON.stringify(examples).replace(/</g,'\\u003c')+'</script>'));
   });
   app.get('/galaxy.js',async(_req,reply)=>marketingDir?reply.type('text/javascript').send(await readFile(join(marketingDir,'galaxy.js'))):reply.code(404).send());
   app.get('/iceblue-wechat.jpg',async(_req,reply)=>marketingDir?reply.type('image/jpeg').send(await readFile(join(marketingDir,'iceblue-wechat.jpg'))):reply.code(404).send());
@@ -136,7 +149,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const [label,sub='']=(typeof raw.type==='string'?raw.type:'').split(':');
     const type=({'Prompt':'prompt','Skill':'skill','Tool':'tool','Agent':'agent','AI App':'ai_app'} as Record<string,string>)[label]??'';
     const subtype=({'MCP Server':'mcp_server',API:'api',CLI:'cli','插件':'plugin','其他':'other'} as Record<string,string>)[sub]??'';
-    const f=filters({q:raw.q,type,subtype,tag:raw.tag,topic_id:all.find(t=>t.name===raw.topic)?.id,sort:raw.sort==='title'?'title':raw.sort==='updated'?'updated':'recommended',cursor:raw.cursor,limit:focused?raw.limit:undefined},focused?50:300,focused?12:300);
+    const f=filters({q:raw.q,type,subtype,tag:raw.tag,topic_id:all.find(t=>t.name===raw.topic)?.id,days:raw.days,status:raw.status,sort:raw.sort==='relevance'?'recommended':raw.sort||'recommended',cursor:raw.cursor,limit:focused?raw.limit:undefined},focused?50:300,focused?12:300);
     if(following&&!actor||mine&&(!mixed||following))throw new BadQuery();
     const canRecover=mixed&&actor?.role==='admin',onlyDeleted=canRecover&&raw.deleted==='1';
     const access:Access={mine,viewer:mixed?actor?.id:undefined,following:following?actor?.id:undefined,interests:actor?.interests,deleted:onlyDeleted?'only':undefined};
@@ -150,17 +163,19 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const {id}=req.params as {id:string};
     try{
       const {f,access}=await discoveryQuery(req,(await context(req)).actor,true);
-      const result=uuid.test(id)&&await focus(db,id,f,access,postOrigins);
+      const result=uuid.test(id)&&await focus(db,id,f,access,postOrigins,(req.query as Form).depth==='2');
       return result||reply.code(404).send({error:'NOT_FOUND'});
-    }catch(error){if(error instanceof BadQuery)return reply.code(400).send({error:'INVALID_QUERY'});throw error;}
+    }catch(error){if(error instanceof BadQuery)return reply.code(400).send({error:'INVALID_QUERY',...(error.message===queryHint?{message:queryHint}:{})});throw error;}
   });
   app.get('/discovery-data',async(req,reply)=>{
     try{
-      const {actor}=await context(req),found=await discoveryResult(req,actor);
+      const {actor}=await context(req);
+      reply.header('x-catalog-account',actor?.id??'guest');
+      const found=await discoveryResult(req,actor);
       const graph=(req.query as {view?:string}).view==='relations'?await network(db,found.mixed?actor!.id:null,{assets:found.items.map(item=>item.id)}):undefined;
       return {...found,items:discoveryData(found.items),network:graph};
     }
-    catch(error){if(error instanceof BadQuery)return reply.code(400).send({error:'INVALID_QUERY'});throw error;}
+    catch(error){if(error instanceof BadQuery)return reply.code(400).send({error:'INVALID_QUERY',...(error.message===queryHint?{message:queryHint}:{})});throw error;}
   });
   app.post('/admin/duplicates',async(req,reply)=>{
     const {actor,csrf}=await context(req);
@@ -180,14 +195,14 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       return send(reply,page('疑似重复',await moderationPage(db,actor.id,csrf,after,done==='1'),actor,csrf));
     }
     let found;
-    try{found=await discoveryResult(req,actor);}catch(error){if(error instanceof BadQuery)return send(reply,page('筛选条件无效','<a href="/discover">清除筛选并返回发现</a>',actor,csrf),400);throw error;}
+    try{found=await discoveryResult(req,actor);}catch(error){if(error instanceof BadQuery)return send(reply,page('筛选条件无效',(error.message===queryHint?'<p>'+queryHint+'</p>':'')+'<a href="/discover">清除筛选并返回发现</a>',actor,csrf),400);throw error;}
     reply.header('content-security-policy',"default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
     const rows=found.items.map(a=>({...a,version:0,working_status:'draft' as const,working_revision_id:a.revision,published_revision_id:a.revision,hidden_at:null}));
-    const tabs=actor?`<div class="feed-tabs"><a href="/discover" class="secondary"${found.mixed&&!found.mine?' aria-current="page"':''}>全部可见资产</a><a href="/discover?scope=mine" class="secondary"${found.mine?' aria-current="page"':''}>我的资产</a><a href="/discover?feed=following" class="secondary"${!found.mixed?' aria-current="page"':''}>关注动态</a>${actor.role==='admin'?'<a class="secondary" href="/discover?view=list&duplicates=1">疑似重复</a>':''}</div>`:'';
+    const tabs=actor?`<div class="feed-tabs"><a href="/discover" class="secondary"${found.mixed&&!found.mine?' aria-current="page"':''}>全部资产</a><a href="/discover?scope=mine" class="secondary"${found.mine?' aria-current="page"':''}>仅看我的</a><a href="/discover?feed=following" class="secondary"${!found.mixed?' aria-current="page"':''}>我的关注</a>${actor.role==='admin'?'<a class="secondary" href="/discover?view=list&duplicates=1">疑似重复</a>':''}</div>`:'';
     const fallback=`<ul class="asset-list">${found.items.map(a=>`<li><a href="${a.mine||a.visibility==='deleted'?'/workspace/':'/assets/'}${a.id}${a.visibility==='deleted'?'?read=1':''}">${esc(a.content.title||'未命名资产')}</a> · ${esc(a.topic_name||'未分类')}${a.visibility==='deleted'?' · 已删除':''}</li>`).join('')}</ul>`;
     const restored=(req.query as {restored?:string}).restored;
     const notice=found.canRecover&&['draft','private','public'].includes(restored??'')?`<p class="atlas-recovery-notice" role="status">资产已恢复为${restored==='public'?'公开':restored==='private'?'私有':'草稿'}，原所有者不变。</p>`:'';
-    const markup=(await prototypeDiscovery(discoveryData(found.items),found.mixed?fallback:assetList(rows,false),found.topics,found.total,found.next_cursor,found.mixed,found.canRecover,found.onlyDeleted)).replace('<div class="contextbar">',tabs+notice+'<div class="contextbar">');
+    const markup=(await prototypeDiscovery(discoveryData(found.items),found.mixed?fallback:assetList(rows,false),found.topics,found.total,found.next_cursor,found.mixed,found.canRecover,found.onlyDeleted)).replace('<div class="contextbar">',tabs+notice+'<div class="contextbar" data-account="'+(actor?.id??'guest')+'">');
     return send(reply,page('发现',markup,actor,csrf,'<script type="module" src="/product-discovery.mjs"></script>','discovery'));
   });
   app.get('/copy-code.js',async(_req,reply)=>reply.type('text/javascript').send(copyCodeScript));
@@ -390,18 +405,23 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   app.get('/workspace',async(req,reply)=>{
     const {actor,csrf}=await context(req);
     if(!actor) return reply.redirect('/login');
-    const query=req.query as {q?:string;status?:string};
-    const q=typeof query.q==='string'?query.q.trim().slice(0,100):'';
+    const query=req.query as Form;
+    const q=field(query,'q').trim(),tag=field(query,'tag').trim().toLowerCase(),days=field(query,'days');
+    if(tooLong(q)||tag.length>80||!periods.includes(days))return send(reply,page('筛选条件无效','<p>'+(tooLong(q)?queryHint:'请检查标签长度与时间范围。')+'</p><a href="/workspace">清除筛选</a>',actor,csrf),400);
+    const size=['20','50','100'].includes(field(query,'page_size'))?Number(query.page_size):20;
+    let current=/^[1-9]\d{0,7}$/.test(field(query,'page'))?Number(query.page):1;
     const statuses=[['','全部状态'],['public','公开'],['private','私有'],['draft','草稿'],['hidden','已隐藏']];
     if(actor.role==='admin')statuses.push(['deleted','已删除']);
-    const status=statuses.some(([v])=>query.status===v)?query.status??'':'';
+    const status=statuses.some(([v])=>query.status===v)?field(query,'status'):'';
     const extras=req.query as {type?:string;sort?:string;removed?:string};
-    const type=extras.type&&isType(extras.type)?extras.type:'',sort=['name','old'].includes(extras.sort||'')?extras.sort!:'recent';
+    const type=extras.type&&isType(extras.type)?extras.type:'',sort=['name',...sorts].includes(extras.sort||'')?extras.sort!:'recent';
     const topics=[['','全部主题'],...(await readTopics(db)).map(t=>[t.id,t.name]),['__unassigned','未分类']];
     const requested=(req.query as Form).topic_id;
     const topic_id=topics.find(([id])=>id===requested)?.[0]??'';
-    const list=await assets.owned(actor.id,undefined,{q,status,type,sort,topic:topic_id,includeDeleted:status==='deleted'&&actor.role==='admin'});
-    return send(reply,page('我的资产',workspace(list,{q,status,type,sort,topic_id},topics,statuses,csrf,extras.removed==='1',await draftLinks(db,actor.id)),actor,csrf,'<script type="module" src="/atlas.mjs"></script>','library'));
+    const getPage=(page:number)=>assets.owned(actor.id,undefined,{q,status,type,sort,tag,days,size,page,topic:topic_id,includeDeleted:status==='deleted'&&actor.role==='admin'});
+    let list=await getPage(current);
+    if(!list.length&&current>1)list=await getPage(current=1);
+    return send(reply,page('我的资产',workspace(list,{q,status,type,sort,topic_id,tag,days,page:String(current),page_size:String(size)},actor.id,topics,statuses,csrf,extras.removed==='1',await draftLinks(db,actor.id)),actor,csrf,'<script type="module" src="/atlas.mjs"></script>','library'));
   });
   app.post('/workspace/capture',{bodyLimit:52000},async(req,reply)=>{
     const {actor,csrf}=await context(req);if(!actor)return reply.redirect('/login',303);

@@ -110,6 +110,10 @@ test('all 50 new recovery drafts are accessible even with newer existing-asset d
  const ids=(await db.query(`INSERT INTO document_drafts(owner_id,doc_id,kind,base_version,content,visibility)
  SELECT owner_id,gen_random_uuid(),type,0,'{}','draft' FROM assets CROSS JOIN generate_series(1,50) WHERE id=$1 RETURNING doc_id`,[id])).rows;
  assert.equal((await owner.post('/workspace/snapshot',data)).statusCode,200);
+ const full=await owner.post('/workspace/snapshot',{...data,docId:randomUUID(),version:'0'});
+ assert.equal(full.statusCode,422);
+ assert.equal(full.json().error,'DRAFT_LIMIT');
+ assert.equal((await owner.post('/workspace/snapshot',{...data,docId:ids[0].doc_id,version:'0'})).statusCode,409);
  const page=await owner.get('/workspace');
  for(const {doc_id} of ids)assert.ok(page.body.includes('new?resume='+doc_id));
  assert.ok(page.body.includes(id+'?resume=1'));

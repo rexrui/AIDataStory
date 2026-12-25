@@ -103,6 +103,13 @@ test('Node CLI over real HTTP: tool login, CRUD, consent, conflict and revocatio
  assert.equal((await check(['asset','list','--query','文件创建'])).items[0].asset_id,skill.asset_id);
  const a=await check(['asset','create'],0,JSON.stringify({title:'写作',type:'prompt',topic:'office',summary:'提纲',body:'请生成一份提纲',tags:['写作']}));
  assert.equal(a.status,'draft');
+ assert.equal((await check(['asset','list','--tag','写作','--days','7','--sort','title'])).items[0].asset_id,a.asset_id);
+ assert.equal((await check(['asset','list','--tag','不存在'])).items.length,0);
+ const result=await check(['search','--tag','写作','--days','7','--sort','title']);
+ assert.equal(result.total,0,'public search must not include a draft');
+ assert.match((await check(['search','a '.repeat(13)],2)).error.message,/200.*12/);
+ for(const query of ['a'.repeat(201),'a '.repeat(13)])assert.match((await check(['asset','list','--query',query],2)).error.message,/200.*12/);
+ await check(['asset','list','--days','9'],2);
  const id=a.asset_id;
  assert.equal((await check(['asset','list','--topic','office','--type','prompt','--status','draft','--query','写作'])).items[0].asset_id,id);
  assert.equal((await check(['asset','list','--topic','__unassigned','--query','文件创建'])).items[0].asset_id,skill.asset_id);

@@ -200,6 +200,7 @@ export function mountTools({editor,toolbar,form,button,state,isPlain,setClean}){
   tell('正在保存恢复稿…');
   writing=fetch('/workspace/snapshot',{method:'POST',body:JSON.stringify(Object.fromEntries(data)),headers:{'content-type':'application/json'},signal:AbortSignal.timeout(12000)})
    .then(async res=>{
+    if(res.status===422&&(await res.json()).error==='DRAFT_LIMIT')throw Error('已满 50 份新建恢复稿。本次未自动保存，请直接保存资产，或在「我的资产」清理恢复稿。');
     if(res.status===409){conflict=true;throw Error('版本已变更，请复制修改后刷新');}
     if(!res.ok)throw Error(res.status===403?'登录已失效，请先备份正文':'恢复稿未保存，请检查长度或网络');
     el.seq.value=(await res.json()).seq;

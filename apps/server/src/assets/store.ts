@@ -1,10 +1,11 @@
+import {recent,sortKey,tagSql,stateSql} from './catalog.js';
 import {legacyHits,normalizeRefs} from '../knowledge/store.js';
 import {assetMatches} from '../knowledge/search.js';
 import { randomUUID } from 'node:crypto';
 import type { Db } from '../db.js';
 import type { AssetType, Content } from './model.js';
 
-export type Asset={id:string;type:AssetType;version:number;working_status:'draft'|'private';working_revision_id:string;published_revision_id:string|null;hidden_at:string|null;deleted_at?:string|null;content:Content;author?:string;owner?:string;updated?:string;topic_name?:string|null};
+export type Asset={total?:number;id:string;type:AssetType;version:number;working_status:'draft'|'private';working_revision_id:string;published_revision_id:string|null;hidden_at:string|null;deleted_at?:string|null;content:Content;author?:string;owner?:string;updated?:string;topic_name?:string|null};
 const projection='a.id,a.type,a.version,a.working_status,a.working_revision_id,a.published_revision_id,a.hidden_at,r.content';
 export function assetStore(db:Db,origins?:ReadonlySet<string>){
   return {
@@ -13,20 +14,32 @@ export function assetStore(db:Db,origins?:ReadonlySet<string>){
         FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id AND r.asset_id=a.id JOIN users u ON u.id=a.owner_id
         LEFT JOIN topics t ON t.id=r.content->>'topic' WHERE a.id=$1 AND a.deleted_at IS NOT NULL AND u.disabled_at IS NULL`,[id])).rows[0];
     },
-    async owned(owner:string,id?:string,filter:{q:string;status:string;type?:string;topic?:string;sort?:string;includeDeleted?:boolean}={q:'',status:''}){
-      const order=filter.sort==='name'?"lower(r.content->>'title'),a.id":filter.sort==='old'?'a.updated_at ASC,a.id':'a.updated_at DESC,a.id';
+    async owned(owner:string,id?:string,filter:{q:string;status:string;type?:string;topic?:string;sort?:string;tag?:string;days?:string;page?:number;size?:number;includeDeleted?:boolean}={q:'',status:''}){
+      const sort=filter.sort==='name'?'title':filter.sort||'updated';
+      const {key,dir}=sortKey(sort);
+      const order=(['updated','recent','old','updated_desc'].includes(sort)?'a.updated_at':key)+' '+(sort==='recent'?'DESC':dir)+',a.id';
       const where=`FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id AND r.asset_id=a.id
         LEFT JOIN topics t ON t.id=r.content->>'topic'
         WHERE a.owner_id=$1 AND (a.deleted_at IS NULL OR $3::boolean) AND ($2::uuid IS NULL OR a.id=$2)
-        AND ($4::text='' OR CASE WHEN a.deleted_at IS NOT NULL THEN 'deleted' WHEN a.hidden_at IS NOT NULL THEN 'hidden' WHEN a.published_revision_id IS NOT NULL THEN 'public' ELSE a.working_status END=$4)
+        AND ($4::text='' OR ${stateSql}=$4)
         AND ($5::text='' OR a.type=$5)
-        AND ($6::text='' OR t.id=$6 OR ($6='__unassigned' AND t.id IS NULL))`;
-      const args=[owner,id??null,Boolean(filter.includeDeleted),filter.status,filter.type||'',filter.topic||''];
+        AND ($6::text='' OR t.id=$6 OR ($6='__unassigned' AND t.id IS NULL)) AND ($7='' OR ${tagSql('$7')}) ${recent(filter.days||'','a.updated_at')}`;
+      const args=[owner,id??null,Boolean(filter.includeDeleted),filter.status,filter.type||'',filter.topic||'',filter.tag||''];
       const words=filter.q.toLowerCase().split(/\s+/).filter(Boolean);
       const hits=await legacyHits(db,where,args,words,origins);
-      return (await db.query<Asset>(`SELECT ${projection},t.name AS topic_name,a.deleted_at,to_char(a.updated_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS updated ${where}
-        AND NOT EXISTS (SELECT 1 FROM unnest($7::text[]) word WHERE NOT ${assetMatches('word','a.owner_id=$1','$8')})
-        ORDER BY ${order} LIMIT 100`,[...args,words,hits])).rows;
+      return (await db.query<Asset>(`SELECT ${projection},count(*) OVER()::int AS total,t.name AS topic_name,a.deleted_at,to_char(a.updated_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS updated ${where}
+        AND NOT EXISTS (SELECT 1 FROM unnest($8::text[]) word WHERE NOT ${assetMatches('word','a.owner_id=$1','$9')})
+        ORDER BY ${order} LIMIT $10 OFFSET $11`,[...args,words,hits,filter.size??100,((filter.page??1)-1)*(filter.size??100)])).rows;
+    },
+    async examples(){
+      // Fetch only public card fields, one per type, never editor bodies or attachment metadata.
+      return (await db.query<{id:string;type:AssetType;title:string;summary:string;tags:string}>(`
+        SELECT DISTINCT ON (a.type) a.id,a.type,r.content->>'title' AS title,
+         coalesce(r.content->>'summary','') AS summary,coalesce(r.content->>'tags','') AS tags
+        FROM assets a JOIN asset_revisions r ON r.id=a.published_revision_id AND r.asset_id=a.id
+        JOIN users u ON u.id=a.owner_id
+        WHERE a.deleted_at IS NULL AND a.hidden_at IS NULL AND u.disabled_at IS NULL
+        ORDER BY a.type,r.created_at DESC,a.id`)).rows;
     },
     async visible(id?:string){
       return (await db.query<Asset>(`SELECT ${projection},a.owner_id AS owner,u.nickname AS author,t.name AS topic_name,to_char(r.created_at,'YYYY-MM-DD') AS updated FROM assets a JOIN asset_revisions r ON r.id=a.published_revision_id AND r.asset_id=a.id JOIN users u ON u.id=a.owner_id LEFT JOIN topics t ON t.id=a.published_topic_id

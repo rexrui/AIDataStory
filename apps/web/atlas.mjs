@@ -1,4 +1,4 @@
-import {mountColumns} from '/catalog-columns.mjs';
+import {mountColumns,savedFilters,validSearch} from '/catalog-columns.mjs';
 mountColumns(document.querySelector('.atlas-library'),'workspace');
 const filter=document.querySelector('.atlas-filter'),select=filter.elements.status,wrap=document.createElement('div'),trigger=document.createElement('button'),menu=document.createElement('div');
 wrap.className='atlas-picker';menu.className='atlas-menu';menu.setAttribute('role','menu');menu.hidden=true;trigger.type='button';trigger.setAttribute('aria-haspopup','menu');trigger.setAttribute('aria-expanded','false');trigger.textContent=select.selectedOptions[0].text+'　⌄';trigger.setAttribute('aria-label','资产状态筛选：'+select.selectedOptions[0].text);select.after(wrap);wrap.append(trigger,menu);select.hidden=true;
@@ -6,3 +6,27 @@ function toggle(open){menu.hidden=!open;trigger.setAttribute('aria-expanded',Str
 for(const opt of select.options){const b=document.createElement('button');b.type='button';b.setAttribute('role','menuitemradio');b.setAttribute('aria-checked',String(opt.selected));if(['public','draft','private'].includes(opt.value)){const i=new Image();i.src='/atlas-media/'+opt.value+'.png';i.alt='';b.append(i)}b.append(opt.text+(opt.selected?'　✓':''));b.onclick=()=>{select.value=opt.value;filter.requestSubmit()};menu.append(b)}
 trigger.onclick=()=>toggle(menu.hidden);wrap.onkeydown=e=>{if(e.key==='Escape'){toggle(false);trigger.focus()}if(['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();toggle(true);const items=[...menu.children],i=items.indexOf(document.activeElement);items[(i<0?(e.key==='ArrowDown'?0:items.length-1):(i+(e.key==='ArrowDown'?1:-1)+items.length)%items.length)].focus()}};document.addEventListener('pointerdown',e=>{if(!wrap.contains(e.target))toggle(false)});wrap.onfocusout=e=>{if(!wrap.contains(e.relatedTarget))toggle(false)};filter.elements.topic_id.onchange=filter.elements.sort.onchange=()=>filter.requestSubmit();
 const note=document.querySelector('#atlas-note'),send=document.querySelector('.atlas-capture button');note.oninput=()=>send.disabled=!note.value.trim();note.oninput();
+
+savedFilters(filter,filter.elements.q);
+filter.addEventListener('submit',e=>{if(!validSearch(filter.elements.q))e.preventDefault()});
+filter.elements.days.onchange=filter.elements.page_size.onchange=()=>filter.requestSubmit();
+const space=document.querySelector('.atlas-space');
+const lastKey='catalog:return:'+space.dataset.account;
+try{
+ const last=JSON.parse(sessionStorage.getItem(lastKey));
+ if(last?.url===location.pathname+location.search){
+  const row=[...document.querySelectorAll('[data-asset]')].find(el=>el.dataset.asset===last.id);
+  row?.classList.add('returned');
+  requestAnimationFrame(()=>row?.scrollIntoView({block:'center'}));
+  sessionStorage.removeItem(lastKey);
+ }
+}catch{}
+space.addEventListener('click',e=>{
+ const row=e.target.closest('[data-asset]');
+ if(!row||!e.target.closest('a'))return;
+ try{
+  const url=location.pathname+location.search;
+  sessionStorage.setItem(lastKey,JSON.stringify({url,id:row.dataset.asset}));
+  sessionStorage.setItem('catalog:back:'+row.dataset.asset,url);
+ }catch{}
+});

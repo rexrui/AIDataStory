@@ -412,6 +412,8 @@ test('focus folds authorized document sources, keeps both directions and never i
  assert.ok(!response.body.includes(privateDoc)&&!response.body.includes('秘密文档'));
  const {groups,similar}=response.json();
  assert.deepEqual(groups.map(g=>g.id),[tool]);
+ const second=(await guest.get(url+'?depth=2')).json().second;
+ assert.deepEqual(second.map(g=>[g.id,g.via]),[[extra,tool]]);
  assert.deepEqual(groups[0].edges.map(e=>e.direction+':'+e.kind).sort(),['in:depends','out:calls','out:inline']);
  const edge=groups[0].edges.find(e=>e.kind==='inline');
  assert.equal(edge.source,'操作指南');assert.equal(edge.href,docURL(id,doc));
@@ -425,6 +427,7 @@ test('focus folds authorized document sources, keeps both directions and never i
  await assetStore(db).removePublic(b.id,tool,1,'withdraw','private');
  const revoked=await guest.get(url);
  assert.deepEqual(revoked.json().groups,[]);
+ assert.deepEqual((await guest.get(url+'?depth=2')).json().second,[]);
  assert.ok(!revoked.body.includes(tool)&&!revoked.body.includes('退款查询'));
  assert.equal((await guest.get('/discovery-focus/'+tool)).statusCode,404);
 });
