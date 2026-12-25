@@ -97,6 +97,14 @@ const problems={
  429:'请求较多，请稍后重试。',502:'未能回复，请重试。',503:'AI 服务尚不可用。'
 };
 
+// A text acknowledgement can follow a live proposal without replacing it.
+export function proposalState(turn,latest,now=Date.now()){
+ if(turn.saved)return 'saved';
+ if(turn.cancelled||turn!==latest)return 'inactive';
+ if(!turn.proposalId||!(turn.expires>now))return 'expired';
+ return 'active';
+}
+
 export function mountChat({trigger,data,state,remember,invalidate}){
  const {csrf,account}=data,guest=account==='guest',labels=data;
  const dialog=node('dialog');
@@ -249,15 +257,18 @@ export function mountChat({trigger,data,state,remember,invalidate}){
      status.textContent=e.code==='SOURCE_CHANGED'?'资产已更新，请重新查看差异。':message(e);
    }finally{waiting=false;ready();}
  }
- function proposal(turn){
+ let expiryTimer;
+ function proposal(turn,latest){
+   const state=proposalState(turn,latest);
    const update=turn.card.action==='update';
-   if(turn.saved){
+   if(state==='saved'){
      const link=node('a','draft-link',update?'已保存 · 查看工作版':'已保存 · 查看草稿');
      link.href='/workspace/'+encodeURIComponent(turn.saved);
      return link;
    }
-   if(turn.cancelled||turn!==chat.turns.at(-1))return node('small','','预览已取消或更新');
-   if(!turn.proposalId||!(turn.expires>Date.now()))return node('small','','预览已过期，请重新生成。');
+   if(state==='inactive')return node('small','','预览已取消或更新');
+   const expired=()=>node('small','','预览已过期，请重新生成。');
+   if(state==='expired')return expired();
    const card=renderCard(turn.card,labels);
    const actions=node('div','card-actions');
    if(!update&&!turn.derived)actions.append(button('预览填入',()=>{
@@ -270,9 +281,12 @@ export function mountChat({trigger,data,state,remember,invalidate}){
      button(update?'确认保存修改':'确认创建草稿',()=>decide(turn,true),'chat-primary'));
    if(turn.card.fields.tags)card.append(node('small','','标签名全平台共用。'));
    card.append(node('small','',update?'仅更新工作版，公开版本不变':'仅保存草稿，公开版本不变'),actions);
+   expiryTimer=setTimeout(()=>card.replaceWith(expired()),turn.expires-Date.now());
    return card;
  }
  function render(){
+   clearTimeout(expiryTimer);
+   const latestCard=chat.turns.findLast(turn=>turn.card);
    remember({id:chat.id});
    log.replaceChildren();
    if(!chat.turns.length){
@@ -322,7 +336,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
          }
        }
      }
-     if(turn.card)response.append(proposal(turn));
+     if(turn.card)response.append(proposal(turn,latestCard));
      log.append(node('div','chat-user',turn.text),response);
    }
    log.scrollTop=log.scrollHeight;
