@@ -67,7 +67,7 @@ const typeSelect=$('asset-type'), sort=$('list-sort'), topic=$('topic-filter'), 
 const resultsPanel=$('results'), live=$('status'), context=$('context');
 const lookup=id=>assets.find(a=>a.id===id);
 const inspector=$('inspector');
-const focus=mountFocus(inspector,{types,lookup,onRevoked:()=>void load(),onUpdate:current=>{
+const focus=mountFocus(inspector,{types,lookup,onHighlight:(...args)=>graph?.highlight(...args),onRevoked:()=>void load(),onUpdate:current=>{
  state.selectedId=current?.center.id??null;
  resultsPanel.classList.toggle('focused',!!current);
  // Deleted assets have an inspector, but stay selected on the panorama.
@@ -127,7 +127,14 @@ function save(){
  }
 }
 function detail(id){
- const record=lookup(id)??(focus.center?.id===id?focus.center:null);
+ const record=focus.center?.id===id?focus.center:lookup(id);
+ if(record?.href){
+  const url=new URL(record.href,location.origin);
+  if(url.origin===location.origin){
+   url.searchParams.set('from',location.pathname+location.search);
+   return url.pathname+url.search;
+  }
+ }
  const from=encodeURIComponent(location.pathname+location.search);
  if(record?.visibility==='deleted'||(record?.mine&&(record.modified||record.visibility!=='public'||!lookup(id))))return '/workspace/'+encodeURIComponent(id)+'?read=1&from='+from;
  return '/assets/'+encodeURIComponent(id)+'?from='+from;
@@ -173,7 +180,7 @@ function render({fit=false}={}){
  if(map){
   const frame={assets:results,themes:themesInView,state,bounds:atlasBounds(visibleThemes),overview:!q.text&&!q.type&&!q.topic&&!q.tag};
   try{
-   if(!graph)graph=mountGraph($('universe'),{...frame,onSelect:item=>focus.select(item),onTopic:value=>change({topic:value}),onType:value=>change({type:value,subtype:''}),onCameraChange:camera=>{state.camera=camera;}});
+   if(!graph)graph=mountGraph($('universe'),{...frame,onSelect:item=>focus.select(item),onHighlight:id=>focus.highlight(id),onTopic:value=>change({topic:value}),onType:value=>change({type:value,subtype:''}),onCameraChange:camera=>{state.camera=camera;}});
    else graph.update(frame);
    if(fit)requestAnimationFrame(()=>graph?.fit());
   }catch{graph?.destroy();graph=null;setView('list');return;}
@@ -219,10 +226,7 @@ async function load(append=false,refresh=false){
   mixed=data.mixed;topicData=data.topics;themes=themesFor(topicData,raw);
   if([...topic.options].slice(1).map(t=>t.value).join('\0')!==themes.map(t=>t.name).join('\0'))topic.replaceChildren(new Option('全部主题',''),...themes.map(t=>new Option(t.name,t.name)));
   assets=points(raw);total=data.total;next=data.next_cursor;loading=false;
-  if(refresh&&focus.center){
-   if(!lookup(focus.center.id)&&!next)focus.clear();
-   else focus.refresh();
-  }
+  if(refresh&&focus.center)focus.refresh();
   if(!lookup(state.selectedId)&&!focus.center)state.selectedId=null;
   render({fit:!append&&!refresh});
  }catch{if(!active.signal.aborted){loading=false;failed=true;showStatus();}}
@@ -294,9 +298,12 @@ const returnKey='catalog:discover:'+bar.dataset.account;
 resultsPanel.addEventListener('click',e=>{
  const el=e.target.closest('[data-detail],a[href]');
  if(!el)return;
- const id=el.dataset.detail||el.pathname?.match(/^\/(?:workspace|assets)\/([a-f0-9-]{36})$/)?.[1];
+ const id=focus.center?.id||el.dataset.detail||el.pathname?.match(/^\/(?:workspace|assets)\/([a-f0-9-]{36})$/)?.[1];
  if(!id)return;
- try{sessionStorage.setItem(returnKey,JSON.stringify({url:location.search,id,limit,pages:Math.ceil(raw.length/300)}));}catch{}
+ try{sessionStorage.setItem(returnKey,JSON.stringify({
+  url:location.search,id,limit,pages:Math.ceil(raw.length/300),aggregate:state.aggregate,
+  camera:graph?.snapshot()??state.camera,focus:focus.snapshot()
+ }));}catch{}
 },true);
 async function restore(){
  let last;
@@ -305,15 +312,24 @@ async function restore(){
  }catch{}
  if(last?.url!==location.search||typeof last.id!=='string')return;
  const query=location.search;
- for(let page=1;page<last.pages&&next&&!lookup(last.id);page++){
+ for(let page=1;page<last.pages&&next;page++){
   await load(true);
   if(failed||location.search!==query)return;
  }
- if(!lookup(last.id))return;
+ if(state.view==='graph'){
+  if(last.camera&&['rx','ry','roll','zoom'].every(k=>Number.isFinite(last.camera[k]))){
+   graph?.destroy();graph=null;state.camera=last.camera;
+  }
+  state.aggregate=!!last.aggregate;
+  cluster.setAttribute('aria-pressed',String(state.aggregate));
+  cluster.textContent=state.aggregate?'展开星点':'聚合密集主题';
+ }else if(!lookup(last.id))return;
  limit=Math.max(limit,Math.min(Number(last.limit)||24,assets.length));
  state.selectedId=last.id;
  render();
- if(state.view==='graph')focus.select(lookup(last.id));
+ if(state.view==='graph'){
+  if(graph&&!focus.restore(last.focus))focus.select(lookup(last.id));
+ }
  else requestAnimationFrame(()=>$('row-'+last.id)?.scrollIntoView({block:'center'}));
 }
 save();render();void restore();

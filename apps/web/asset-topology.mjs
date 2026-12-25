@@ -1,7 +1,7 @@
 // Canvas 3D projection adapted from the user's local knowledge-engine reference.
 // Only real assets and configured themes are nodes. Focus is a projection of
 // the same sky, leaving its camera and rotation preferences unchanged.
-export function mountGraph(canvas,{assets,themes,state,onSelect,onTopic,onType,onCameraChange}){
+export function mountGraph(canvas,{assets,themes,state,onSelect,onTopic,onType,onCameraChange,onHighlight}){
  const host=canvas.parentElement,ctx=canvas.getContext('2d'),labels=host.querySelector('#graph-labels');
  const abort=new AbortController(),signal=abort.signal,reduced=matchMedia('(prefers-reduced-motion: reduce)');
  let items=assets,topics=themes,s=state,w=0,h=0,frame=0,visible=true,drag=null,moved=false,hover=null,last=0;
@@ -243,14 +243,29 @@ export function mountGraph(canvas,{assets,themes,state,onSelect,onTopic,onType,o
  canvas.addEventListener('pointerleave',()=>{hover=null;schedule();},{signal});
  function schedule(){if(!frame&&visible&&!document.hidden)frame=requestAnimationFrame(draw);}
  const layer=document.createElement('div');layer.className='focus-stars';host.append(layer);
+ let highlighted;
+ function highlight(id,direction,kind){
+  highlighted=id?{id,direction,kind}:null;
+  for(const node of layer.children)node.classList.toggle('is-path',!!id&&node.dataset.peer===id);
+  schedule();
+ }
+ layer.onpointerover=e=>onHighlight(e.target.closest('[data-peer]')?.dataset.peer);
+ layer.onpointerleave=()=>onHighlight(layer.contains(document.activeElement)?document.activeElement.dataset.peer:undefined);
+ layer.onfocusin=e=>onHighlight(e.target.dataset.peer);
+ layer.onfocusout=()=>onHighlight();
  function focus(current){
+  highlighted=null;
   focusNodes=current?[current.center,...current.groups]:[];
   canvas.dataset.neighbors=String(current?.groups.length??0);
   hover=drag=null;pointers.clear();onLabel=false;measure=true;canvas.style.cursor='';
   layer.replaceChildren(...focusNodes.map((item,i)=>{
    const node=i?button('',()=>onSelect(item)):document.createElement('strong');
    const name=document.createElement('span');name.textContent=item.title;node.append(name);
-   if(i)node.setAttribute('aria-label','探索 '+item.title);
+   if(i){
+    node.dataset.peer=item.id;
+    node.setAttribute('aria-label','探索 '+item.title);
+    node.title=item.title;
+   }
    return node;
   }));
   syncMotion();
@@ -292,11 +307,17 @@ export function mountGraph(canvas,{assets,themes,state,onSelect,onTopic,onType,o
     const a=Math.atan2(y-cy,x-cx),vx=Math.cos(a),vy=Math.sin(a);
     const x0=cx+vx*19,y0=cy+vy*19,x1=x-vx*13,y1=y-vy*13;
     const midX=(x0+x1)/2-vy*14,midY=(y0+y1)/2+vx*14;
-    ctx.strokeStyle=ctx.fillStyle=palette[item.type]||ink;
+    const chosen=highlighted?.id===item.id;
+    ctx.globalAlpha=!highlighted||chosen?1:.2;
+    ctx.lineWidth=chosen?2.8:1.5;
+    ctx.strokeStyle=ctx.fillStyle=chosen?ink:palette[item.type]||ink;
+    const directions=item.edges.filter(e=>!chosen||!highlighted.direction||
+      (e.direction===highlighted.direction&&e.kind===highlighted.kind));
     ctx.beginPath();ctx.moveTo(x0,y0);ctx.quadraticCurveTo(midX,midY,x1,y1);ctx.stroke();
-    if(item.edges.some(e=>e.direction==='in'))arrow(x0,y0,Math.atan2(y0-midY,x0-midX));
-    if(item.edges.some(e=>e.direction==='out'))arrow(x1,y1,Math.atan2(y1-midY,x1-midX));
+    if(directions.some(e=>e.direction==='in'))arrow(x0,y0,Math.atan2(y0-midY,x0-midX));
+    if(directions.some(e=>e.direction==='out'))arrow(x1,y1,Math.atan2(y1-midY,x1-midX));
    }
+   ctx.globalAlpha=1;
    const el=layer.children[i];
    el.style.left=x+'px';el.style.top=y+'px';el.style.setProperty('--star',palette[item.type]||ink);
    el.classList.toggle('dense',i>0&&dense);
@@ -422,5 +443,5 @@ export function mountGraph(canvas,{assets,themes,state,onSelect,onTopic,onType,o
  for(const el of [hud,intro,tools,caption])layout.observe(el);
  const io=new IntersectionObserver(([e])=>{visible=e.isIntersecting;if(visible)schedule();else{cancelAnimationFrame(frame);frame=0;}});io.observe(canvas);
  rebuild();
- return{update(next){const changed=items!==next.assets||topics!==next.themes;items=next.assets;topics=next.themes;s=next.state;if(changed)rebuild();else schedule();},fit(){rx=-.12;ry=.22;roll=0;for(const n of nodes)n.labelSlot=null;setZoom(1);},zoom(f){setZoom(zoom*f);},focus,destroy(){abort.abort();resize.disconnect();layout.disconnect();io.disconnect();cancelAnimationFrame(frame);labels.replaceChildren();hud.remove();indexMenu.remove();heading.remove();pause.remove();keys.remove();layer.remove();onCameraChange({rx,ry,roll,zoom,paused});}};
+ return{update(next){const changed=items!==next.assets||topics!==next.themes;items=next.assets;topics=next.themes;s=next.state;if(changed)rebuild();else schedule();},fit(){rx=-.12;ry=.22;roll=0;for(const n of nodes)n.labelSlot=null;setZoom(1);},zoom(f){setZoom(zoom*f);},focus,highlight,snapshot:()=>({rx,ry,roll,zoom,paused}),destroy(){abort.abort();resize.disconnect();layout.disconnect();io.disconnect();cancelAnimationFrame(frame);labels.replaceChildren();hud.remove();indexMenu.remove();heading.remove();pause.remove();keys.remove();layer.remove();onCameraChange({rx,ry,roll,zoom,paused});}};
 }
