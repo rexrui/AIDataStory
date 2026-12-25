@@ -12,7 +12,7 @@
 export AIDATASTORY_URL=https://iceblueai.com
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
 shasum -a 256 aidatastory.mjs
-# SHA-256: 38d1634e1057e0a977debea041ca74a5f9fc33f9ab4a923095db94128c37bb1a
+# SHA-256: e969983af344325767fee4591ad2ae55b0b44356286c0cf837554a06d5e56e8f
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 ```
@@ -159,6 +159,21 @@ node ./aidatastory.mjs asset publish "$ID" --version "$VERSION" --confirm --conf
 node ./aidatastory.mjs pull "$ASSET_ID" --revision "$REVISION_ID" --out ./asset-with-files --json
 ```
 - 上述命令可加 `--mine` 读取本人的非草稿资产，需要 private_read。读取公开内容不需要此参数。
+
+### 查看直接关系
+
+```sh
+node ./aidatastory.mjs show "$ASSET_ID" --relations --limit 10 --json
+node ./aidatastory.mjs show "$ASSET_ID" --relations --limit 10 --cursor "$NEXT_CURSOR" --json
+node ./aidatastory.mjs show "$ASSET_ID" --relations --mine --json
+```
+
+默认 `show`、`pull` 和 `export` 的输出保持不变。只有 `show --relations` 会在详情增加 `relations`，对应 `GET /api/v1/assets/{id}?include=relations`。公开查询的两端均取当前公开修订。即使携带凭证，也要显式传 `--mine` 并具备 `private_read` 才能看本人私有工作版关系。此范围要求两端均属于本人且工作状态为 private，排除草稿、隐藏、删除和失权资产。
+
+- `items` 每项是一条直接关系。相对于中心资产，`out` 表示中心指向对端，`in` 表示对端指向中心。`peer` 包含 asset_id、revision_id、title 和站内 href。
+- `source` 区分手动关联 manual、正文引用 inline、资料引用 material。手动关系的 `kind` 为 ref、depends、calls、contains、derived、alternative 或 collaborates。正文和资料分别用 inline 和 material。文档端点可带 source_document 或 target_document，包含可见标题和入口。
+- `total` 按可见边计数。同一对端的不同类型、方向或文档各占一条。二跳、相似推荐和未采纳的建议不计入。无关系时 items 为空，total 为 0。
+- `--limit` 范围 1–50，默认 20。仅在 next_cursor 非空时继续。游标绑定中心资产、修订和读取范围，每页重验权限。中心改版或范围改变时丢弃旧游标从头查询（HTTP 400，退出 2）。中心不可见时退出 4。
 
 ## 自动化返回值与故障处理
 

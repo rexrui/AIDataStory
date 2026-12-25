@@ -1,3 +1,4 @@
+import {manifestRelations} from '../knowledge/network.js';
 import {fileList} from '../assets/model.js';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -93,6 +94,12 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
   const scope=await access(req,reply);if(!scope)return;
   const {id,revision,file}=req.params as {id:string;revision?:string;file?:string};
   if(!uuid.test(id)||revision&&!uuid.test(revision)||file&&!uuid.test(file))return machineError(req,reply,'INVALID_ARGUMENT');
+  const q=req.query as Record<string,string>;
+  const include=q.include==='relations';
+  if(q.include!==undefined&&(!include||route!==listPath+'/:id')||
+     !include&&(q.cursor!==undefined||q.limit!==undefined)||
+     include&&(q.limit!==undefined&&(typeof q.limit!=='string'||!/^(?:[1-9]|[1-4]\d|50)$/.test(q.limit))||
+       q.cursor!==undefined&&typeof q.cursor!=='string'))return machineError(req,reply,'INVALID_ARGUMENT');
   const a=await readItem(db,id,scope);
   if(!a||revision&&a.revision!==revision)return machineError(req,reply,'ASSET_NOT_FOUND');
   if(file){const meta=fileList(a.content).find(f=>f.id===file);if(!files||meta?.id!==file)return machineError(req,reply,'ASSET_NOT_FOUND');
@@ -106,7 +113,16 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
    const raw=content.tags.split(/[,，、]/u).map(t=>t.trim()).filter(Boolean);
    content={...content,tags:(await publicLabels(db,a.revision,raw)).join(', ')};
   }
-  return manifest({...a,content},req.headers['x-ads-files']==='all',Boolean(scope.owner));
+  const result=manifest({...a,content},req.headers['x-ads-files']==='all',Boolean(scope.owner));
+  if(!include)return result;
+  try{
+    const relations=await manifestRelations(db,id,a.revision,scope.owner,Number(q.limit??20),q.cursor);
+    if(!relations)return machineError(req,reply,'ASSET_NOT_FOUND');
+    return {...result,relations};
+  }catch(error){
+    if(error instanceof BadQuery)return machineError(req,reply,'INVALID_ARGUMENT');
+    throw error;
+  }
  });
  app.get('/settings/tokens',async(req,reply)=>{
   const {actor,csrf}=await context(req);if(!actor)return reply.redirect('/login');

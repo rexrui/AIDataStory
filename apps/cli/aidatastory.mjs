@@ -56,10 +56,11 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
   asset publish ID --version N --confirm [--confirm-duplicate VALUE]
   asset withdraw|delete ID --version N --confirm
   search [关键词] [--mine] [--type TYPE] [--subtype SUBTYPE] [--topic ID] [--tag TAG] [--days 7|30|90] [--sort updated|old|title] [--limit N] [--cursor CURSOR]
-  show ID [--mine] | pull|export ID --out DIRECTORY [--revision UUID] [--mine]
+  show ID [--mine] [--relations [--limit 1-50] [--cursor TOKEN]]
+  pull|export ID --out DIRECTORY [--revision UUID] [--mine]
 文档: https://iceblueai.com/cli/README.md`;
 const usage={
- search:['type','subtype','topic','tag','days','sort','limit','cursor','mine'],show:['mine'],pull:['revision','out','mine'],export:['revision','out','mine'],
+ search:['type','subtype','topic','tag','days','sort','limit','cursor','mine'],show:['mine','relations','limit','cursor'],pull:['revision','out','mine'],export:['revision','out','mine'],
  login:[],logout:[],whoami:[],'tag list':[],'topic list':[],
  'asset list':['status','type','topic','tag','days','sort','query','limit','cursor'],'asset get':['revision'],
  'asset history':['limit','cursor'],'asset revision':['revision'],'asset compare':['revision','against'],
@@ -92,7 +93,7 @@ async function inputObject(file){
 async function main(){
  let args;
  const options=Object.fromEntries(['url','type','subtype','topic','tag','days','sort','limit','cursor','revision','against','out','query','status','file','version','confirm-duplicate'].map(k=>[k,{type:'string'}]));
- for(const k of ['mine','json','help','confirm'])options[k]={type:'boolean'};
+ for(const k of ['mine','json','help','confirm','relations'])options[k]={type:'boolean'};
  try{args=parseArgs({allowPositionals:true,options,tokens:true});}catch{fail(2,commands);}
  const v=args.values;
  const names=args.tokens.filter(t=>t.kind==='option').map(t=>t.name);
@@ -103,6 +104,9 @@ async function main(){
  const command=group?first+' '+parts.shift():first;
  const arg=parts[0];
  if(!Object.hasOwn(usage,command)||parts.length>1||Object.keys(v).some(k=>!['url','json',...usage[command]].includes(k)))fail(2,commands);
+ if(command==='show'&&((v.cursor!==undefined||v.limit!==undefined)&&!v.relations||
+   v.limit!==undefined&&!/^(?:[1-9]|[1-4]\d|50)$/.test(v.limit)||v.cursor!==undefined&&!/^[\w-]{1,1200}$/.test(v.cursor)))
+   fail(2,'关系分页需要 --relations，有效游标及 1–50 的条数。');
  const preview=command==='asset check';
  const duplicate=v['confirm-duplicate'];
  if(duplicate!==undefined&&!duplicate.trim())fail(2,'请提供有效的重复确认值。');
@@ -231,7 +235,7 @@ async function main(){
  }
  if(command==='search'){print(await request('',{q:arg,type:v.type,subtype:v.subtype,topic_id:v.topic,tag:v.tag,days:v.days,sort:v.sort,limit:v.limit,cursor:v.cursor}));return;}
  if(!uuid.test(arg??'')||v.revision&&!uuid.test(v.revision))fail(2,'资产或修订 ID 格式错误。');
- if(command==='show'){print(await request('/'+arg));return;}
+ if(command==='show'){print(await request('/'+arg,v.relations?{include:'relations',limit:v.limit,cursor:v.cursor}:{}));return;}
  if(!v.out)fail(2,'请用 --out 指定一个尚不存在的目录。');
  const out=resolve(v.out);let stage,reserved=false;
  try{stage=await mkdtemp(join(dirname(out),'.aidatastory-'));}

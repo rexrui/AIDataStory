@@ -415,6 +415,11 @@ test('focus folds authorized document sources, keeps both directions and never i
  const second=(await guest.get(url+'?depth=2')).json().second;
  assert.deepEqual(second.map(g=>[g.id,g.via]),[[extra,tool]]);
  assert.deepEqual(groups[0].edges.map(e=>e.direction+':'+e.kind).sort(),['in:depends','out:calls','out:inline']);
+ const detail='/api/v1/assets/'+id+'?include=relations';
+ const result=(await guest.get(detail)).json().relations;
+ assert.equal(result.total,3);
+ assert.deepEqual(result.items.find(e=>e.kind==='inline').source_document,{title:'操作指南',href:docURL(id,doc)});
+ assert.ok(!JSON.stringify(result).includes(privateDoc));
  const edge=groups[0].edges.find(e=>e.kind==='inline');
  assert.equal(edge.source,'操作指南');assert.equal(edge.href,docURL(id,doc));
  assert.deepEqual(similar.map(g=>[g.id,g.reason]),[[extra,'同主题']]);
@@ -424,8 +429,12 @@ test('focus folds authorized document sources, keeps both directions and never i
  assert.equal((await guest.get(url+'?q='+encodeURIComponent('秘密文档'))).statusCode,404);
  assert.equal((await a.post(id,'save',{document:doc,version:'1',title:'不再共享'})).statusCode,303);
  assert.ok(!(await guest.get(url)).body.includes(doc));
+ const updated=(await guest.get(detail)).json().relations;
+ assert.equal(updated.total,2);
+ assert.ok(!JSON.stringify(updated).includes(doc));
  await assetStore(db).removePublic(b.id,tool,1,'withdraw','private');
  const revoked=await guest.get(url);
+ assert.deepEqual((await guest.get(detail)).json().relations,{items:[],total:0,next_cursor:null});
  assert.deepEqual(revoked.json().groups,[]);
  assert.deepEqual((await guest.get(url+'?depth=2')).json().second,[]);
  assert.ok(!revoked.body.includes(tool)&&!revoked.body.includes('退款查询'));

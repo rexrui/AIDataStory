@@ -5,6 +5,9 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "asset_id", "revision_id", "type", "title", "summary", "topic", "tags", "source", "license", "compatibility", "updated_at", "payload", "files", "links"],
+  "definitions": {
+    "relationDocument": {"type": "object", "additionalProperties": false, "required": ["title", "href"], "properties": {"title": {"type": "string"}, "href": {"type": "string"}}}
+  },
   "properties": {
     "schema_version": {"const": 1},
     "asset_id": {"type": "string", "format": "uuid"},
@@ -28,6 +31,26 @@
       }
     },
     "files": {"type": "array", "maxItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["id", "name", "size"], "properties": {"id": {"type": "string", "format": "uuid"}, "name": {"type": "string"}, "size": {"type": "integer", "minimum": 1, "maximum": 5242880}}}},
+    "relations": {
+      "description": "Only returned on show with include=relations. Direction is relative to the requested asset.",
+      "type": "object", "additionalProperties": false, "required": ["items", "total", "next_cursor"],
+      "properties": {
+        "total": {"type": "integer", "minimum": 0},
+        "next_cursor": {"type": ["string", "null"]},
+        "items": {"type": "array", "maxItems": 50, "items": {
+          "type": "object", "additionalProperties": false, "required": ["kind", "direction", "source", "peer"],
+          "properties": {
+            "kind": {"enum": ["inline", "material", "ref", "depends", "calls", "contains", "derived", "alternative", "collaborates"]},
+            "direction": {"enum": ["in", "out"]},
+            "source": {"enum": ["inline", "material", "manual"]},
+            "peer": {"type": "object", "additionalProperties": false, "required": ["asset_id", "revision_id", "title", "href"],
+              "properties": {"asset_id": {"type": "string", "format": "uuid"}, "revision_id": {"type": "string", "format": "uuid"}, "title": {"type": "string"}, "href": {"type": "string"}}},
+            "source_document": {"$ref": "#/definitions/relationDocument"},
+            "target_document": {"$ref": "#/definitions/relationDocument"}
+          }
+        }}
+      }
+    },
     "links": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["asset_id"], "properties": {"asset_id": {"type": "string", "format": "uuid"}}}}
   }
 }
