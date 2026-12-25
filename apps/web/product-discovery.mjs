@@ -1,3 +1,4 @@
+import {listTail} from '/list-tail.mjs';
 import {mountColumns,savedFilters,validSearch} from '/catalog-columns.mjs';
 import {mountFocus} from '/asset-focus.mjs';
 import { mountGraph } from '/asset-topology.mjs';
@@ -169,7 +170,7 @@ function showStatus(){
  feedback.hidden=!failed;
  const summary=$('list-summary');
  if(summary)summary.textContent=loading?'正在查找…':`${labels[actual]}检索 · 找到 ${total} 条资产${state.query.topic?' · '+state.query.topic:''} · 选择一条开始探索`;
- $('more-points').disabled=loading||failed;$('more-results').disabled=loading||failed;
+ $('more-points').disabled=loading||failed;
 }
 function showFilters(){
  const {type,subtype,topic,text,tag}=state.query;
@@ -183,7 +184,29 @@ function showFilters(){
   return button;
  }));
 }
+let appendRows,shown=0,restoring=true;
+const cursors=new Set();
+function extend(){
+ const fragment=document.createElement('template');
+ const rows=assets.slice(shown,limit);
+ fragment.innerHTML=rows.map(catalogRow).join('');
+ const appended=appendRows(fragment.content);
+ shown+=appended.length;
+ return {count:shown,next:shown<assets.length||next,total,added:appended.length,first:appended[0]?.querySelector('a')};
+}
+const tail=listTail($('more-results'),{start:$('asset-list'),step:async signal=>{
+ if(loading||failed||state.view!=='list')return;
+ if(shown>=assets.length&&next){
+  const cursor=next;
+  if(!await load(true,false,false,signal)||signal.aborted)return;
+  cursors.add(cursor);
+  if(cursors.has(next))next=null;
+ }
+ limit=shown+24;
+ return extend();
+}});
 function render({fit=false}={}){
+ tail.stop();
  const q=state.query, results=assets;
  const visibleThemes=themes.filter(t=>t.id!=='__unassigned'||results.some(a=>a.topic===t.name)||q.topic===t.name);
  const themesInView=atlasTopics(visibleThemes,results,{browse:!onlyDeleted&&!q.text&&!q.type&&!q.tag,topic:q.topic});
@@ -213,13 +236,18 @@ function render({fit=false}={}){
   if(selected)limit=Math.max(limit,results.indexOf(selected)+1);
   const visible=results.slice(0,limit);
   $('asset-list').innerHTML='<div class="catalog-grid catalog-heading"><span>资产名称</span><span>资产说明</span><span>主题类型</span><span>标签</span><span>资产类型</span><span>资产状态</span><span>更新时间</span><span>操作</span></div>'+visible.map(catalogRow).join('');
-  mountColumns($('asset-list'),'discovery');
-  $('more-results').hidden=limit>=results.length&&!next;
+  appendRows=mountColumns($('asset-list'),'discovery');
+  shown=visible.length;
+  tail.update(shown,shown<results.length||next,total);
+  if(!restoring&&!loading&&!failed)tail.resume();
  }
 }
-async function load(append=false,refresh=false,restoreFallback=false){
+async function load(append=false,refresh=false,restoreFallback=false,signal){
+ if(!append){tail.stop();cursors.clear();}
+ if(!append&&!refresh&&!restoring&&state.view==='list')window.scrollTo({top:0,behavior:'instant'});
  if(!refresh&&focus.center)focus.clear();
  request?.abort();const active=new AbortController();request=active;
+ signal?.addEventListener('abort',()=>{active.abort();if(request===active){loading=false;showStatus();}},{once:true});
  const query=new URLSearchParams(location.search);
  if(append&&next)query.set('cursor',next);
  // When restoring a fallback, replay the full-text pages with their own cursors.
@@ -236,7 +264,7 @@ async function load(append=false,refresh=false,restoreFallback=false){
    const response=await fetch('/discovery-data?'+query,{cache:'no-store',signal:active.signal});
    if(active.signal.aborted)return;
    const owner=response.headers.get('x-catalog-account');
-   if(owner&&owner!==bar.dataset.account){location.replace('/discover');return;}
+   if([401,403].includes(response.status)||owner&&owner!==bar.dataset.account){resultsPanel.replaceChildren();location.replace('/discover');return;}
    if(response.status===400){retry.hidden=true;warning.textContent='筛选条件无效，请修改或重置筛选。';}
    if(!response.ok)throw Error();
    data=await response.json();if(active.signal.aborted)return;
@@ -254,7 +282,7 @@ async function load(append=false,refresh=false,restoreFallback=false){
   loadedPages=count;
   const fresh=[...new Map(rows.map(a=>[a.id,a])).values()];
   if(refresh&&previous===actual&&JSON.stringify(fresh)===JSON.stringify(raw)&&JSON.stringify(data.topics)===JSON.stringify(topicData)&&data.total===total){
-   next=data.next_cursor;loading=false;showStatus();focus.refresh();return;
+   next=data.next_cursor;loading=false;showStatus();focus.refresh();if(state.view==='list'&&!restoring)tail.resume();return;
   }
   raw=fresh;
   mixed=data.mixed;topicData=data.topics;themes=themesFor(topicData,raw);
@@ -262,8 +290,11 @@ async function load(append=false,refresh=false,restoreFallback=false){
   assets=points(raw);total=data.total;next=data.next_cursor;loading=false;
   if(refresh&&focus.center)focus.refresh();
   if(!lookup(state.selectedId)&&!focus.center)state.selectedId=null;
+  if((signal||restoring&&append)&&!data.pagination_reset){showStatus();return true;}
+  if(data.pagination_reset)cursors.clear();
   render({fit:!append&&!refresh});
- }catch{if(!active.signal.aborted){loading=false;failed=true;showStatus();}}
+  return true;
+ }catch{if(!active.signal.aborted){loading=false;failed=!signal;showStatus();}}
 }
 function change(patch){
  if(Object.hasOwn(patch,'text')&&patch.text&&!validSearch(search))return;
@@ -308,7 +339,7 @@ sort.onchange=()=>{limit=24;save();void load();};
 $('reset-query').onclick=reset;
 document.querySelector('[data-clear]').onclick=reset;
 $('graph-view').onclick=()=>setView('graph');$('list-view').onclick=()=>setView('list');
-$('more-results').onclick=()=>{limit+=24;if(limit>assets.length&&next)void load(true);else render();};
+
 $('more-points').onclick=()=>{if(next)void load(true);};
 function leaveFocus(){
  const id=focus.center?.id;
@@ -335,7 +366,8 @@ resultsPanel.addEventListener('click',e=>{
  const id=focus.center?.id||el.dataset.detail||el.pathname?.match(/^\/(?:workspace|assets)\/([a-f0-9-]{36})$/)?.[1];
  if(!id)return;
  try{sessionStorage.setItem(returnKey,JSON.stringify({
-  url:location.search,id,limit,actual,pages:loadedPages,aggregate:state.aggregate,
+  index:assets.findIndex(item=>item.id===id),top:$('row-'+id)?.getBoundingClientRect().top,left:$('asset-list').querySelector('.catalog-track')?.scrollLeft,
+  control:el.tagName,url:location.search,id,limit,actual,pages:loadedPages,aggregate:state.aggregate,
   camera:graph?.snapshot()??state.camera,focus:focus.snapshot()
  }));}catch{}
 },true);
@@ -351,8 +383,9 @@ async function restore(){
   if(failed||location.search!==query)return;
  }
  for(let page=1;page<last.pages&&next;page++){
-  await load(true);
-  if(failed||location.search!==query||last.actual!==actual)return;
+  const loaded=await load(true);
+  if(!loaded||location.search!==query)return;
+  if(last.actual!==actual){render();return;}
  }
  if(state.view==='graph'){
   if(last.camera&&['rx','ry','roll','zoom'].every(k=>Number.isFinite(last.camera[k]))){
@@ -361,14 +394,29 @@ async function restore(){
   state.aggregate=!!last.aggregate;
   cluster.setAttribute('aria-pressed',String(state.aggregate));
   cluster.textContent=state.aggregate?'展开星点':'聚合密集主题';
- }else if(!lookup(last.id))return;
+ }else if(!lookup(last.id)){
+  const neighbor=assets[Math.min(assets.length-1,last.index)];
+  if(!neighbor){render();return;}
+  last.id=neighbor.id;
+  live.textContent='原记录已不可见，已定位到邻近记录';
+ }
  limit=Math.max(limit,Math.min(Number(last.limit)||24,assets.length));
  state.selectedId=last.id;
  render();
  if(state.view==='graph'){
   if(graph&&!focus.restore(last.focus))focus.select(lookup(last.id));
  }
- else requestAnimationFrame(()=>$('row-'+last.id)?.scrollIntoView({block:'center'}));
+ else {
+  const row=$('row-'+last.id);
+  if(!row)return;
+  row.querySelector(last.control==='BUTTON'?'button':'a')?.focus({preventScroll:true});
+  $('asset-list').querySelector('.catalog-track').scrollLeft=last.left||0;
+  if(Number.isFinite(last.top))window.scrollBy({top:row.getBoundingClientRect().top-last.top,behavior:'instant'});
+  else row.scrollIntoView({block:'center'});
+ }
 }
-save();render();void restore();
+save();render();void restore().finally(()=>{
+ restoring=false;
+ if(state.view==='list'&&!loading&&!failed)tail.resume();
+});
 $('discovery').dataset.ready='true';

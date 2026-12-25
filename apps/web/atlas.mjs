@@ -1,9 +1,10 @@
+import {mountPages} from '/page-list.mjs';
 import {mountChat} from '/capture-chat.mjs';
 import {mountColumns,savedFilters,validSearch} from '/catalog-columns.mjs';
 import {highlight} from '/discovery-views.mjs';
 const query=new URLSearchParams(location.search).get('q');
 if(query)for(const title of document.querySelectorAll('.atlas-title'))title.innerHTML=highlight(title.textContent,query);
-mountColumns(document.querySelector('.atlas-library'),'workspace');
+const appendRows=mountColumns(document.querySelector('.atlas-library'),'workspace');
 const filter=document.querySelector('.atlas-filter'),select=filter.elements.status,wrap=document.createElement('div'),trigger=document.createElement('button'),menu=document.createElement('div');
 wrap.className='atlas-picker';menu.className='atlas-menu';menu.setAttribute('role','menu');menu.hidden=true;trigger.type='button';trigger.setAttribute('aria-haspopup','menu');trigger.setAttribute('aria-expanded','false');trigger.textContent=select.selectedOptions[0].text+'　⌄';trigger.setAttribute('aria-label','资产状态筛选：'+select.selectedOptions[0].text);select.after(wrap);wrap.append(trigger,menu);select.hidden=true;
 function toggle(open){menu.hidden=!open;trigger.setAttribute('aria-expanded',String(open));}
@@ -61,27 +62,19 @@ savedFilters(filter,filter.elements.q);
 filter.addEventListener('submit',e=>{if(!validSearch(filter.elements.q))e.preventDefault()});
 filter.elements.days.onchange=filter.elements.page_size.onchange=()=>filter.requestSubmit();
 const space=document.querySelector('.atlas-space');
-const lastKey='catalog:return:'+space.dataset.account;
-function restoreRow(){
- try{
-  const last=JSON.parse(sessionStorage.getItem(lastKey));
-  if(last?.url===location.pathname+location.search){
-   const row=[...document.querySelectorAll('[data-asset]')].find(el=>el.dataset.asset===last.id);
-   row?.classList.add('returned');
-   if(row)setTimeout(()=>row.classList.remove('returned'),1800);
-   requestAnimationFrame(()=>row?.scrollIntoView({block:'center'}));
-   sessionStorage.removeItem(lastKey);
+mountPages('.atlas-space','.atlas-row',{
+ root:space.querySelector('.atlas-scroll'),appendRows,
+ prepare(fragment){
+  for(const title of fragment.querySelectorAll('.atlas-title')){
+   if(query)title.innerHTML=highlight(title.textContent,query);
+   const url=new URL(title.getAttribute('href'),location.origin);
+   url.searchParams.set('from',location.pathname+location.search);
+   title.href=url.href;
   }
- }catch{}
-}
-restoreRow();
-window.addEventListener('pageshow',e=>{if(e.persisted)restoreRow();});
+ }
+});
 space.addEventListener('click',e=>{
  const row=e.target.closest('[data-asset]');
  if(!row||!e.target.closest('a'))return;
- try{
-  const url=location.pathname+location.search;
-  sessionStorage.setItem(lastKey,JSON.stringify({url,id:row.dataset.asset}));
-  sessionStorage.setItem('catalog:back:'+row.dataset.asset,url);
- }catch{}
+ try{sessionStorage.setItem('catalog:back:'+row.dataset.asset,location.pathname+location.search);}catch{}
 });

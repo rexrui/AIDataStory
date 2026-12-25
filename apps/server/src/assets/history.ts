@@ -45,7 +45,7 @@ export function historyRoutes(app:FastifyInstance,db:Db,context:(r:FastifyReques
    if(!actor)return p.code(404).send();
    const {id}=req.params as {id:string},url='/workspace/'+id;
    const body=req.body as Record<string,string>,q=req.query as Record<string,string>;
-   const render=(html:string,status=200)=>p.code(status).type('text/html').send(page('历史版本','<section class="revision-list history">'+html+'</section>',actor,csrf,head));
+   const render=(html:string,status=200)=>p.code(status).type('text/html').send(page('历史版本','<section class="revision-list history" data-account="'+actor.id+'">'+html+'</section>',actor,csrf,head));
    try{
      if(write){
        if(typeof body?.csrf!=='string'||!equalHex(body.csrf,csrf))return p.code(403).send();
@@ -79,10 +79,10 @@ export function historyRoutes(app:FastifyInstance,db:Db,context:(r:FastifyReques
            <p>将用 ${stamp(s)} 的「${title}」创建新的工作版。历史记录${a.published_revision_id?'和当前公开版':''}保持不变。${s.files.length||s.materials.length?'附件和引用资料将设为仅自己。':''}</p>
            <form method="post" action="${url}/history/restore">${hidden('csrf',csrf)+hidden('version',String(a.version))+hidden('revision',s.revision_id)+hidden('confirm','1')}
            <button class="secondary studio-button" type="button" autofocus data-close>取消</button><button class="primary studio-button">确认恢复</button></form></dialog>`;
-         return `<details class="history-row"${q.revision?' open':''}><summary><time>${stamp(s)}</time>　<strong>${title}</strong>　<small>${s.working?'当前工作版 ':''}${s.published?'公开版 ':''}${diff.label}</small></summary>
+         return `<details class="history-row" data-asset="${s.revision_id}"${q.revision?' open':''}><summary><time>${stamp(s)}</time>　<strong>${title}</strong>　<small>${s.working?'当前工作版 ':''}${s.published?'公开版 ':''}${diff.label}</small></summary>
            <p>修订 ${s.revision_id}　<a href="?against=${s.revision_id}&amp;offset=${offset}">选作对照</a></p>${diff.html}<div class="history-actions">${action}</div></details>`;
        }).join('')}
-       <nav>${offset?'<a href="'+link(Math.max(0,offset-10))+'">上一页</a>':''} ${next_cursor?'<a href="'+link(offset+10)+'">下一页</a>':''}</nav>`);
+       <nav data-pages data-version="${a.version}">${offset?'<a href="'+link(Math.max(0,offset-10))+'">上一页</a>':''} ${!q.revision&&next_cursor?'<a rel="next" href="'+link(offset+10)+'">下一页</a>':''}</nav>`);
    }catch(e){
      if(!(e instanceof HistoryError))throw e;
      if(e.status===404||e.status===400)return p.code(e.status).send();
