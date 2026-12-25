@@ -1,4 +1,4 @@
-import {lookup,visible,hydrate,resolve,type Trail,type Ref} from './chat-search.js';
+import {lookup,visible,hydrate,resolve,type Row,type Trail,type Ref} from './chat-search.js';
 import {createHash,randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
 import type {Db} from '../db.js';
@@ -87,6 +87,16 @@ async function checkedSource(db:Db,owner:string,source:Ref,lock=false){
  if(!row)throw new Reject(status,status===409?'SOURCE_CHANGED':'SOURCE_UNAVAILABLE');
  return row;
 }
+const isNote=(s:string)=>!!s.trim()&&!/^(?:好[的啊吧]?|确认|确定|另存|保存|取消|提交|是|行|可以|ok|同意|继续|确认保存|确认另存|发布)[\p{P}\s]*$/iu.test(s.trim());
+// A stored card carries only the author's input. Reconstruct any quoted
+// fields from the exact authorized revision, never from the conversation.
+function project(card:Card,row:Row):Card{
+ const f=card.fields;
+ const fields={...f,title:f.title||('摘记 · '+row.title).slice(0,120),summary:f.summary||row.summary||'',
+   body:row.mine?[row.body||row.summary||row.title,f.body].filter(Boolean).join('\n'):
+      (f.body||'')+'\n\n引用摘要：'+(row.summary||row.title)};
+ return {...card,fields};
+}
 async function page(db:Db,owner:string,c:Chat,before?:string){
  const cursor=(i:number)=>hash([owner,c.id,c.seq,i].join(':'));
  const end=before?c.turns.findIndex((_,i)=>cursor(i)===before):c.turns.length;
@@ -102,6 +112,7 @@ async function page(db:Db,owner:string,c:Chat,before?:string){
      turns.push({text:t.text,at:t.at,base:0,parent:-1,reply:'来源已变更或不可用，请重新查询。'});
      continue;
    }
+   if(source&&t.card)t.card=project(t.card,get(source)!);
    turns.push({...t,results,derived:!!source,more:search&&!search.focus&&search.shown<search.items.length});
  }
  for(const t of turns)if(t.saved&&!((await db.query('SELECT id FROM assets WHERE id=$1 AND owner_id=$2 AND deleted_at IS NULL AND hidden_at IS NULL',[t.saved,owner])).rows.length)){
@@ -240,20 +251,22 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
       ensure(b.base===undefined||index>=0);
       const origin=c.turns[index];
       if(origin?.source&&model)throw new Reject(403,'FORBIDDEN');
-      const found=modern&&!model&&b.base===undefined?await lookup(conn,owner,text,origin?.search):undefined;
+      const found=modern&&!model&&b.base===undefined&&(!origin?.needsNote||/^(取消来源|放弃来源|取消选择|找|看公开库)/.test(text.trim()))
+        ?await lookup(conn,owner,text,origin?.search):undefined;
       const resume=!found&&!model&&origin?.source&&(origin.needsNote||!/^(新建|记成|记一下)/.test(text));
       const source=found?.source??(resume?origin.source:undefined);
       const row=source?await checkedSource(conn,owner,source):undefined;
       const current=found||origin?.search&&!resume||origin?.source&&!source?undefined:origin?.card??chatCard(c,origin?.base??0);
       let response:Awaited<ReturnType<Suggest>>=model??found??local(text,current);
-      if(row&&!found?.needsNote&&!current){
-        ensure(row.mine||!!text.trim()&&!/^(确认|另存|保存|确定|取消)$/.test(text.trim()),422,'NOTE_REQUIRED');
+      if(row&&found?.source&&!row.mine){
+        found.needsNote=true;
+        response={reply:'仅引用公开标题和摘要。请补充你的摘记，再确认另存。'};
+      }else if(row&&!current){
         const extra=local(text);
-        const note=extra.suggestions?.body||text.trim();
-        const original=row.body||row.summary||row.title;
-        response={type:row.mine?row.type:extra.type||'prompt',reply:'核对后另存为独立草稿，原资产不变。',suggestions:{
-          title:('摘记 · '+row.title).slice(0,120),summary:row.summary||'',
-          body:row.mine?original+(found?.addition?'\n'+found.addition:''):note+'\n\n引用摘要：'+(row.summary||row.title)
+        const note=extra.suggestions?.body||'';
+        ensure(row.mine||isNote(note),422,'NOTE_REQUIRED');
+        response={type:row.mine?row.type:extra.type||'prompt',reply:'核对后另存为独立草稿，原资产不变。不复制附件和标签。',suggestions:{
+          body:row.mine?found?.addition||'':note
         }};
       }
       const turn:Turn={search:found?.search??(resume?origin.search:undefined),source,needsNote:found?.needsNote,text,reply:response.reply||'已整理为资产预览。',at:new Date().toISOString(),parent:index,base:current?.version??0};
@@ -262,7 +275,12 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
         if(!source&&!fields.source&&origin&&!current&&/^https?:\/\/\S+$/.test(origin.text))fields.source=origin.text;
         const type=response.type;
         const topics=(await readTopics(conn)).map(t=>[t.id,t.name] as const);
-        ensure(!validate(type,contentFrom(type,fields),false,topics),422,'INVALID_CARD');
+        if(row&&current){
+          if(!current.fields.title&&!/(标题|名称)/.test(text))delete fields.title;
+          if(!current.fields.summary&&!/(摘要|用途)/.test(text))delete fields.summary;
+        }
+        const preview=row?project({type,fields,version:0,changed:[]},row).fields:fields;
+        ensure(!validate(type,contentFrom(type,preview),false,topics),422,'INVALID_CARD');
         turn.card={type,version:(c.turns.findLast(t=>t.card)?.card?.version??0)+1,fields,
           changed:Object.keys(fields).filter(k=>fields[k]!==current?.fields[k])};
         if(modern){turn.proposalId=randomUUID();turn.expires=Date.now()+600000;}
@@ -278,8 +296,9 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
       if(op==='cancel')proposal.cancelled=true;
       else{
         ensure(b.confirmed===true&&(!b.confirmation||typeof b.confirmation==='string'));
-        if(proposal.source)await checkedSource(conn,owner,proposal.source,true);
-        const {type,fields}=proposal.card;
+        const origin=proposal.source?await checkedSource(conn,owner,proposal.source,true):undefined;
+        if(origin&&!origin.mine)ensure(isNote(proposal.card.fields.body||''),422,'NOTE_REQUIRED');
+        const {type,fields}=origin?project(proposal.card,origin):proposal.card;
         const content=contentFrom(type,fields);
         const topics=(await readTopics(conn)).map(t=>[t.id,t.name] as const);
         ensure(!validate(type,content,false,topics),422,'INVALID_CARD');
@@ -288,7 +307,7 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
         const plan=await planTags(conn,owner,parseTagSelections(content.tags));
         content.tags=plan.labels.join(', ');
         asset_id=randomUUID();
-        await assetStore(conn).create(owner,type,content,'draft',false,asset_id,plan.bindings);
+        await assetStore(conn).create(owner,type,content,'draft',false,asset_id,plan.bindings,!!origin);
         proposal.saved=asset_id;
       }
     }

@@ -199,7 +199,10 @@ export function mountChat(dialog,csrf){
        if(turn===chat.turns.at(-1)){
          if(turn.derived)response.append(button('取消来源',()=>ask('取消来源')));
          if(turn.more)response.append(button('展开更多',()=>ask('展开更多')));
-         if(!turn.derived&&turn.results.length>=2)response.append(button('比较前两项',()=>ask('比较第一和第二个')));
+         if(!turn.derived&&turn.results.length>=2){
+           const [a,b]=turn.results;
+           response.append(button('比较第 '+a.n+'、'+b.n+' 项',()=>ask('比较第'+a.n+'和第'+b.n+'个')));
+         }
        }
      }
      if(turn.card){

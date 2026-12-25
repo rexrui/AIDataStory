@@ -2,7 +2,7 @@ import type {Db} from '../db.js';
 import {types,type AssetType} from './model.js';
 
 export type Ref={id:string;revision:string;public:boolean};
-type Row=Ref&{title:string;summary:string;type:AssetType;mine:boolean;body:string};
+export type Row=Ref&{title:string;summary:string;type:AssetType;mine:boolean;body:string};
 export type Search={q:string;public:boolean;type?:AssetType;items:Ref[];shown:number;focus?:number[]};
 export type Trail={search?:Search;source?:Ref;needsNote?:boolean;addition?:string};
 const from=(pub:boolean)=>' FROM assets a JOIN asset_revisions r ON r.id=a.'+(pub?'published':'working')+String.raw`_revision_id AND r.asset_id=a.id
@@ -20,13 +20,14 @@ export async function resolve(db:Db,actor:string,ref:Ref,lock=false){
 // Resolve each visible page with at most two reads, even across multi-turn comparisons.
 export async function hydrate(db:Db,actor:string,turns:Trail[]){
  const refs=turns.flatMap(t=>[...(t.search?.items.slice(0,t.search.shown)??[]),...(t.source?[t.source]:[])]);
- const rows=new Map<string,Pick<Row,'id'|'revision'|'title'|'summary'|'type'>>();
+ const rows=new Map<string,Row>();
  const key=(r:Ref)=>String(r.public)+':'+r.id+':'+r.revision;
  for(const pub of [false,true]){
    const ids=[...new Set(refs.filter(r=>r.public===pub).map(r=>r.id))];
    if(!ids.length)continue;
    const result=await db.query<Row>(`SELECT a.id,r.id AS revision,a.type,r.content->>'title' AS title,
-      r.content->>'summary' AS summary`+from(pub)+' AND a.id=ANY($2::uuid[])',[actor,ids]);
+      r.content->>'summary' AS summary,a.owner_id=$1 AS mine,
+      CASE WHEN a.owner_id=$1 AND a.id=ANY($3::uuid[]) THEN left(r.content->>'body',30000) ELSE '' END AS body`+from(pub)+' AND a.id=ANY($2::uuid[])',[actor,ids,turns.flatMap(t=>t.source?[t.source.id]:[])]);
    for(const row of result.rows)rows.set(key({...row,public:pub}),row);
  }
  return (ref:Ref)=>rows.get(key(ref));
@@ -49,8 +50,11 @@ export async function lookup(db:Db,owner:string,input:string,prior?:Search):Prom
  const raw=input.trim();
  const named=raw.match(/^从我的(.+?)另存(?:[，,。 ]*(?:末尾加上|加上|补充)(.+))?[。！]?$/);
  const text=named?'找我的'+named[1]:raw;
- if(prior&&/^(?:它|这个|那个|哪一个|哪条|这条)/.test(text))
+ if(prior&&/^(?:它|这个|那个|哪一个|哪条|这条)/.test(text)){
+   const n=prior.focus?.length===1?prior.focus[0]:prior.shown===1?1:0;
+   if(n)return lookup(db,owner,(/另存/.test(text)?'用第'+n+'个另存':'打开第'+n+'个'),prior);
    return {search:prior,reply:'请说具体编号，例如「打开第一个」或「用第二个另存」。'};
+ }
  if(prior&&/^(?:取消来源|取消选择|取消引用|放弃来源)$/.test(text))
    return {search:{...prior,focus:undefined},reply:'已取消选择，不会创建草稿。'};
  if(/^(?:展开|更多|下一页|再看\s*[5五]\s*条|继续显示|加载更多|显示更多|继续看)/.test(text)){
@@ -59,17 +63,15 @@ export async function lookup(db:Db,owner:string,input:string,prior?:Search):Prom
    return {search:{...prior,shown,focus:undefined},reply:shown===prior.shown?'没有更多结果，请换个关键词。':'已展开到第 '+shown+' 条。'};
  }
  const save=/另存|存为|摘记|作为来源|做.+版/.test(text);
- const focus=[...new Set(parseNumbers(text))];
- const compare=/比较|对比/.test(text)||focus.length===2&&/^(第|①)/.test(text);
- if(!/^(记|新建)/.test(text)&&(compare||/^(?:用|选|打开|查看|看看|第|把第|[①-⑩])/.test(text)&&focus.length||prior&&save)){
+ const focus=[...new Set(parseNumbers(text.split(/另存|摘记|作为来源|补充|做|[，。]/)[0]))];
+ const compare=/^(?:比较|对比)/.test(text)||focus.length===2&&/^(第|①)/.test(text);
+ if(!/^(记|新建)/.test(text)&&(compare||/^(?:用|选|打开|查看|看看|第|把第|[①-⑩])/.test(text)&&focus.length||prior&&/^(?:另存|摘记|存为)/.test(text))){
    if(!prior||focus.some(n=>n<1||n>prior.shown)||focus.length!==(compare?2:1)||save&&compare)
     return {search:prior,reply:'请用已显示的编号指定来源。比较需要两个不同编号，另存只能选择一个。'};
    const search={...prior,focus};
    if(!save)return {search,reply:compare?'以下并列两条原始摘要，可打开原文核对。':'已选中该条，输入「用第'+focus[0]+'个另存」可整理摘记。'};
    const source=prior.items[focus[0]-1];
-   const {row}=await resolve(db,owner,source);
-   if(!row)return {search,reply:'来源已变更或不可用，请重新查询。'};
-   return {search,source,needsNote:!row.mine,reply:row.mine?'已用本人纯文本生成独立预览，不复制附件和标签。':'仅引用公开标题和摘要。请补充你的摘记，再确认另存。'};
+   return {search,source,reply:'请核对选中的来源。'};
  }
  if(!find.test(text)&&!/^(公开库|我的资产)$/.test(text))return;
  if(/^(?:找|查|搜索|查找)$/.test(text))return {reply:'想找什么？例如「找巡检」或「看公开库」。',search:prior};

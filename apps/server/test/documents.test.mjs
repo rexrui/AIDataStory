@@ -321,14 +321,22 @@ test('assistant: scoped title search, compare, explicit excerpt, revoked and ver
  assert.doesNotMatch(JSON.stringify(chat),/first body/);
  chat=await send(other,'用第一个另存',chat);
  assert.ok(!last(chat).card);
- chat=await send(other,'整理之后用于产品交流',chat);
+ for(const text of ['确认。','好','取消','确定！']){
+   const r=await other.post(root+'turn',{protocol:2,requestId:randomUUID(),id:chat.id,seq:chat.seq,text});
+   assert.equal(r.statusCode,422,r.body);
+ }
+ chat=await send(other,'我的摘记是第3次巡检，整理之后用于产品交流',chat);
  assert.match(last(chat).card.fields.body,/整理之后/);
  assert.doesNotMatch(JSON.stringify(chat),/first body/);
  const own=await send(owner,'找旧标题');
  const copy=await send(owner,'用第一个另存',own);
  assert.equal(last(copy).card.fields.body,'first body');
+ const snapshots=await db.query("SELECT content FROM document_drafts WHERE kind='capture_chat'");
+ assert.doesNotMatch(JSON.stringify(snapshots.rows),/first body|Original|用途/);
+ const select=(who,c)=>who.post(root+'turn',{protocol:2,requestId:randomUUID(),id:c.id,seq:c.seq,text:'用第一个另存'});
  await db.query('update assets set published_revision_id=null where id=$1',[id]);
  assert.equal((await save(other,chat)).statusCode,404);
+ assert.equal((await select(other,chat)).statusCode,404);
  const history=(await other.get(root+chat.id+'?protocol=2')).json();
  assert.ok(!last(history).card);
  assert.doesNotMatch(JSON.stringify(history),/Original|用途/);
@@ -342,6 +350,7 @@ test('assistant: scoped title search, compare, explicit excerpt, revoked and ver
  const changed=await owner.post('/workspace/'+id,{type:'prompt',title:'修订后标题 | Updated',summary:'更新',body:'new body',topic:'office',visibility:'public',action:'save',docId:id,version:'1',seq:'0'});
  assert.ok(changed.headers.location,changed.body.replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').slice(0,500));
  assert.equal((await save(owner,copy)).statusCode,409);
+ assert.equal((await select(owner,copy)).statusCode,409);
 
 });
 test('assistant: result numbering, five then ten, no implicit result beyond displayed set',async t=>{
@@ -362,7 +371,9 @@ test('assistant: result numbering, five then ten, no implicit result beyond disp
  assert.match((await send('第六个')).reply,/已显示/);
  assert.equal((await send('展开更多')).results.length,10);
  assert.deepEqual((await send('比较①②')).results.map(x=>x.n),[1,2]);
- assert.equal((await send('用第二个另存')).card.type,'skill');
+ assert.deepEqual((await send('打开第六个')).results.map(x=>x.n),[6]);
+ assert.deepEqual((await send('它讲什么')).results.map(x=>x.n),[6]);
+ assert.equal((await send('用第二个另存，补充3点')).card.type,'skill');
  assert.ok(!(await send('取消来源')).card);
  assert.match((await send('从我的巡检 11另存，末尾加上交接签字。')).card.fields.body,/交接签字/);
  assert.equal((await send('找不存在的词')).results.length,0);
