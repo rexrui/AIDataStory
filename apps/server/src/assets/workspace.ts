@@ -34,5 +34,23 @@ export function workspace(list:Asset[],f:{q:string;status:string;type:string;sor
   </div>`;
  }).join('')}
  ${list.length?'':`<div class="studio-empty"><h3>${active?'没有符合条件的资产':'还没有资产'}</h3><a href="${active?'/workspace':'/workspace/new'}">${active?'清除筛选':'创建第一条资产'}</a></div>`}${total?`<nav class="catalog-pages" aria-label="分页">共 ${total} 条　${current>1?`<a rel="prev" href="${pageLink(current-1)}">上一页</a>`:''} ${current} / ${pages} ${current<pages?`<a rel="next" href="${pageLink(current+1)}">下一页</a>`:''}</nav>`:''}
- </div></div></div><form class="atlas-capture" method="post" action="/workspace/capture"><input type="hidden" name="csrf" value="${esc(csrf)}"><div><label for="atlas-note">✦ AI<span> 快速记录</span></label><select name="type" aria-label="记录为哪类资产">${options(Object.keys(types).map(k=>[k,label(k)]),f.type||'prompt')}</select></div><textarea id="atlas-note" name="note" required maxlength="4000" rows="1" placeholder="描述一个想法，或粘贴一段笔记…"></textarea><button aria-label="整理笔记" title="发送至火山方舟并整理">↑</button></form></div>`;
+ </div></div></div><form class="atlas-capture" method="post" action="/workspace/capture" autocomplete="off">
+  <input type="hidden" name="csrf" value="${esc(csrf)}">
+  <label for="atlas-note">
+   <svg aria-hidden="true" viewBox="0 0 32 32" width="32" height="32" fill="currentColor">
+    <path d="M14 4C15.5 13 18 15.5 27 17C18 18.5 15.5 21 14 30C12.5 21 10 18.5 1 17C10 15.5 12.5 13 14 4Z"/>
+    <path d="M25 0Q26 6 32 7Q26 8 25 14Q24 8 18 7Q24 6 25 0Z"/>
+   </svg><span>AI 快速记录</span>
+  </label>
+  <textarea id="atlas-note" name="note" required maxlength="4000" rows="1" aria-label="AI 快速记录" aria-describedby="capture-help" placeholder="写下想法，AI 自动分类"></textarea>
+  <span class="capture-preview" aria-hidden="true"></span>
+  <div class="capture-meta">
+   <small id="capture-help">提交至火山方舟<span>自动分类</span> · GitHub 仅查公开简介</small>
+   <small role="status"></small>
+   <small class="capture-keys">⌘ / Ctrl + Enter</small>
+  </div>
+  <button type="submit" aria-label="整理笔记" title="发送至火山方舟并整理（⌘ / Ctrl + Enter）" disabled>
+   <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+  </button>
+ </form></div>`;
 }
