@@ -10,7 +10,7 @@ export interface Db {
 
 // 009-knowledge.sql is the retired pre-asset knowledge tree and stays intentionally
 // unregistered; never auto-scan the migrations directory (IB-02 / QA05 audit Q1).
-export const migrationFiles=['001-identity.sql','002-assets.sql','003-discovery.sql','004-community.sql','005-machine.sql','006-account-safety.sql','007-editor-tags.sql','008-documents.sql','010-asset-knowledge.sql','011-relationship-ai.sql','012-cli.sql','013-duplicates.sql','014-user-code.sql','015-owner-tags.sql','016-platform-tags.sql','017-assistant.sql','018-assistant-search.sql','019-usage.sql','020-asset-stars.sql'] as const;
+export const migrationFiles=['001-identity.sql','002-assets.sql','003-discovery.sql','004-community.sql','005-machine.sql','006-account-safety.sql','007-editor-tags.sql','008-documents.sql','010-asset-knowledge.sql','011-relationship-ai.sql','012-cli.sql','013-duplicates.sql','014-user-code.sql','015-owner-tags.sql','016-platform-tags.sql','017-assistant.sql','018-assistant-search.sql','019-usage.sql','020-asset-stars.sql','021-user-admin.sql'] as const;
 // The 8d32168 baseline already applied 001-008 and 010-014 (idempotent replay on
 // every old boot). When that full baseline is detected we stamp these as applied
 // once instead of replaying them — in particular 007's global backfill/trigger.
@@ -23,6 +23,28 @@ const baselineProbe=`SELECT editor_tags.active,users.user_code,users.disabled_at
 
 async function assertReady(db:Db):Promise<TagHealth>{
   await db.query('SELECT asset_id,user_id,viewed_at,downloaded_at,reused_at,rating,version FROM asset_usage LIMIT 0');
+  await db.query('SELECT id,actor_id,target_id,action,reason,previous_role,resulting_role,created_at FROM user_admin_events LIMIT 0');
+  await db.query('SELECT user_id,event_id,disabled_at FROM user_admin_suspensions LIMIT 0');
+  const admin=await db.query<{ok:boolean}>(`SELECT
+    has_column_privilege(current_user,'users','role','UPDATE') AND
+    has_column_privilege(current_user,'users','disabled_at','UPDATE') AND
+    has_table_privilege(current_user,'sessions','DELETE') AND
+    has_column_privilege(current_user,'machine_tokens','revoked_at','UPDATE') AND
+    has_table_privilege(current_user,'user_admin_events','INSERT') AND
+    has_table_privilege(current_user,'user_admin_suspensions','INSERT') AND
+    has_table_privilege(current_user,'user_admin_suspensions','DELETE') AND
+    EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='user_admin_suspensions'::regclass AND contype='u'
+      AND pg_get_constraintdef(oid)='UNIQUE (event_id)') AND
+    (SELECT count(*)=4 FROM pg_constraint WHERE contype='f' AND convalidated AND (
+      (conrelid='user_admin_events'::regclass AND confrelid='users'::regclass
+        AND pg_get_constraintdef(oid) IN ('FOREIGN KEY (actor_id) REFERENCES users(id)','FOREIGN KEY (target_id) REFERENCES users(id)'))
+      OR (conrelid='user_admin_suspensions'::regclass AND pg_get_constraintdef(oid) IN
+        ('FOREIGN KEY (user_id) REFERENCES users(id)','FOREIGN KEY (event_id) REFERENCES user_admin_events(id)')))) AND
+    EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='user_admin_events'::regclass AND contype='p'
+      AND pg_get_constraintdef(oid)='PRIMARY KEY (id)') AND
+    EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='user_admin_suspensions'::regclass AND contype='p'
+      AND pg_get_constraintdef(oid)='PRIMARY KEY (user_id)') AS ok`);
+  if(!admin.rows[0]?.ok)throw new Error('User administration schema or permissions incomplete; refusing to start.');
   const usage=await db.query<{ok:boolean}>(`SELECT
     has_table_privilege(current_user,'asset_usage','INSERT') AND
     has_table_privilege(current_user,'asset_usage','UPDATE') AND
@@ -61,7 +83,7 @@ async function assertReady(db:Db):Promise<TagHealth>{
   const health=await verifyTagSchema(db);
   if(!health.ok){
     process.stderr.write(formatTagHealth(health)+'\n');
-    throw new Error('Tag schema self-check failed; refusing to start. Apply migrations 015 through 020 and reconcile bindings.');
+    throw new Error('Tag schema self-check failed; refusing to start. Apply migrations 015 through 021 and reconcile bindings.');
   }
   return health;
 }

@@ -27,7 +27,7 @@ export function identityStore(db:Db) {
     async issue(id:string, previous:string) {
       const token=randomToken();
       await db.query(`WITH revoked AS (DELETE FROM sessions WHERE token_hash=$4 AND user_id=$1)
-        INSERT INTO sessions(user_id,token_hash,expires_at) VALUES($1,$2,$3::timestamptz)`,[id,digest(token),expiry(),digest(previous)]);
+        INSERT INTO sessions(user_id,token_hash,expires_at) SELECT id,$2,$3::timestamptz FROM users WHERE id=$1 AND disabled_at IS NULL FOR UPDATE`,[id,digest(token),expiry(),digest(previous)]);
       return token;
     },
     async actor(token:string) {
