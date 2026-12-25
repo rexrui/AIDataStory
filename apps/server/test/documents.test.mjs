@@ -730,7 +730,13 @@ test('terminology, writing advice and draft requests stay distinct from search',
   const turn=c.turns.at(-1);
   assert.ok(turn.model&&!turn.card&&!turn.results,text);
  }
+ for(const text of ['帮我建个新资产吧','新建一个 Skill 草稿','create a new asset']){
+  c=await me.send(c,text);
+  assert.ok(!c.turns.at(-1).card&&!c.turns.at(-1).model,text);
+  assert.equal(calls.length,3);
+ }
  const draft=await me.send(c,'给我建个Agent，叫红茶老师，带我泡茶');
  assert.equal(draft.turns.at(-1).card?.type,'agent');
+ assert.doesNotMatch(JSON.stringify(calls),/建个新资产|新建一个 Skill 草稿|create a new asset/);
  assert.equal(calls.length,4);
 });

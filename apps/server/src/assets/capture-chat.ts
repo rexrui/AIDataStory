@@ -284,7 +284,7 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
         let budget=8000-text.length;
         for(let i=index;i>=0&&history.length<6;i=c.turns[i].parent){
           const t=c.turns[i];
-          if(t.routingVersion!==2||!t.dialogueText||t.card||!t.model||!c.grant||t.epoch!==c.grant)continue;
+          if(t.routingVersion!==3||!t.dialogueText||t.card||!t.model||!c.grant||t.epoch!==c.grant)continue;
           if(!safeForModel(t.text)||!safeForModel(t.reply))continue;
           budget-=t.text.length+t.reply.length;
           if(budget<0)break;
@@ -355,7 +355,7 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
           body:row.mine?found?.addition||'':note
         }};
       }
-      const turn:Turn={routingVersion:grant&&!decision?2:undefined,dialogueText:grant&&!decision?true:undefined,askType:decision?.askType,model:grant?true:undefined,epoch:grant,search:found?.search??(resume?origin.search:undefined),source,needsNote:found?.needsNote,text,reply:response.reply||'已整理为资产预览。',at:new Date().toISOString(),parent:index,base:current?.version??0};
+      const turn:Turn={routingVersion:grant&&!decision?3:undefined,dialogueText:grant&&!decision?true:undefined,askType:decision?.askType,model:grant?true:undefined,epoch:grant,search:found?.search??(resume?origin.search:undefined),source,needsNote:found?.needsNote,text,reply:response.reply||'已整理为资产预览。',at:new Date().toISOString(),parent:index,base:current?.version??0};
       if(response.type&&response.suggestions){
         const fields={...(current?.type===response.type?current.fields:{}),...response.suggestions};
         if(dialogue&&!source&&!decision?.preview?.target){

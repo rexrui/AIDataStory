@@ -115,8 +115,13 @@ export async function decide(db:Db,owner:string,input:string,prior?:Prior,answer
    if(site&&(!standalone||/第[一二三四五六七八九十\d]|上面|刚才|结果|附件|原文/.test(text))||/《|我的资产中|附件|查询结果/.test(text))return clarify;
    const kind=text.match(typePattern)?.[0].toLowerCase().replace(' ','_');
    const compose=kind?kinds[kind]:undefined;
+   // A generic create request has no content to transmit, even if an
+   // unrelated answer happens to be present in the conversation.
+   const subject=text.replace(typePattern,'').replace(/^(?:新建|新增|创建|保存|记为|记成|存为|存成|create\b|save\b|make\b)/i,'')
+     .replace(/一?[个份条]|我的|本人|新的?|草稿|资产|记录|吧|呀|啊|一下|\b(?:an?|new|my|draft|asset|please)\b|[。！!，,\s]/gi,'');
+   if(!continued&&!subject)return {reply:compose?'请说明草稿的主题或正文。':'请补充要创建的资产类型和内容。'};
    if(!compose){
-     if(saveDiscussion||/草稿|资产库|新建资产/.test(text))
+     if(saveDiscussion||/草稿|资产|\b(?:asset|draft)\b/i.test(text))
        return {askType:true,reply:'想保存为什么类型？请选择 Prompt、Skill、Agent、Tool 或 AI App。'};
      return;
    }
