@@ -41,6 +41,7 @@ import {chatCard,readChat} from './assets/capture-chat.js';
 import {managementWrites} from './machine/management.js';
 import {planTags,TagPolicyError,publicLabels,publicLabelsBatch,applyPublicNames,type PlannedTag} from './tags/store.js';
 import {verifyTagSchema} from './tags/health.js';
+import { userAdminRoutes } from './identity/admin.js';
 import { accountRoutes } from './identity/account.js';
 import {attachmentPreviews,documentCsp} from './assets/preview-routes.js';
 
@@ -129,6 +130,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     if(bucket.count>=12) return false;
     bucket.count++; attempts.set(ip,bucket); return true;
   }
+  userAdminRoutes(db,app,context);
   accountRoutes(db,app,context,secure,ip=>{if(!allowAuth(ip))return null;hashes++;return ()=>{hashes--;};});
   app.get('/healthz',async()=>({status:'ok'}));
   // IB-05 compatibility result for operators/QA; liveness stays on /healthz.
