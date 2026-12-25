@@ -23,7 +23,8 @@ import { identityStore, topics, validCode } from './identity/store.js';
 import { authForm, copyCodeScript, esc, page, settingsForm } from './identity/views.js';
 import { assetStore } from './assets/store.js';
 import {workspace} from './assets/workspace.js';
-import { fileList,contentFrom, field as assetField, isType, uuid, validate, type AssetType } from './assets/model.js';
+import {recordView,trackDownload} from './community/usage.js';
+import { types,fileList,contentFrom, field as assetField, isType, uuid, validate, type AssetType } from './assets/model.js';
 import { attachmentFor, locateAttachment, diskAttachments, parseAssetForm, type AttachmentStorage } from './assets/files.js';
 import { assetDetail, assetList, assetPreview, editor } from './assets/views.js';
 import { discoveryView, discoveryData, registerProductAssets } from './assets/discovery.js';
@@ -164,7 +165,10 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const [label,sub='']=(typeof raw.type==='string'?raw.type:'').split(':');
     const type=({'Prompt':'prompt','Skill':'skill','Tool':'tool','Agent':'agent','AI App':'ai_app'} as Record<string,string>)[label]??'';
     const subtype=({'MCP Server':'mcp_server',API:'api',CLI:'cli','插件':'plugin','其他':'other'} as Record<string,string>)[sub]??'';
-    const f=filters({q:raw.q,type,subtype,tag:raw.tag,topic_id:all.find(t=>t.name===raw.topic)?.id,days:raw.days,status:raw.status,sort:raw.sort==='relevance'?'recommended':raw.sort||'recommended',cursor:raw.cursor,limit:focused?raw.limit:undefined},focused?50:300,focused?12:300);
+    const full=raw.mode==='fulltext';
+    const sort=raw.sort&&raw.sort!=='relevance'?raw.sort:full?'updated':'recommended';
+    const f=filters({mode:raw.mode,q:raw.q,type,subtype,tag:raw.tag,topic_id:all.find(t=>t.name===raw.topic)?.id,days:raw.days,status:raw.status,sort,cursor:raw.cursor,
+      limit:focused||full?raw.limit:undefined},focused?50:full?100:300,focused?12:full?20:300);
     if(following&&!actor||mine&&(!mixed||following))throw new BadQuery();
     const canRecover=mixed&&actor?.role==='admin',onlyDeleted=canRecover&&raw.deleted==='1';
     const access:Access={mine,viewer:mixed?actor?.id:undefined,following:following?actor?.id:undefined,interests:actor?.interests,deleted:onlyDeleted?'only':undefined};
@@ -464,6 +468,14 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const topics=[['','全部主题'],...(await readTopics(db)).map(t=>[t.id,t.name]),['__unassigned','未分类']];
     const requested=(req.query as Form).topic_id;
     const topic_id=topics.find(([id])=>id===requested)?.[0]??'';
+    if(query.mode==='fulltext'){
+      const params=new URLSearchParams({scope:'mine',view:'list',mode:'fulltext',limit:String(size)});
+      const topic=topics.find(([id])=>id===topic_id)?.[1];
+      const order=sort==='recent'?'updated':sort==='name'?'title':sort;
+      for(const [k,v] of Object.entries({q,tag,days,type:type?types[type]:'',topic:topic_id?topic:'',sort:order,
+        ...(status==='deleted'?{deleted:'1'}:{status})}))if(v)params.set(k,v);
+      return reply.redirect('/discover?'+params,303);
+    }
     const getPage=(page:number)=>assets.owned(actor.id,undefined,{q,status,type,sort,tag,days,size,page,topic:topic_id,includeDeleted:status==='deleted'&&actor.role==='admin'});
     let list=await getPage(current);
     if(!list.length&&current>1)list=await getPage(current=1);
@@ -593,6 +605,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const from=(req.query as {from?:string}).from;
     const back=typeof from==='string'&&/^\/discover(?:\?[^\r\n]{0,1000})?$/.test(from)?from:'/discover';
     reply.header('content-security-policy',"default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    await recordView(db,req,id,actor?.id);
     const extra=await social.details(current,{actor,csrf},(req.query as {reported?:string}).reported==='1');
     return send(reply,page('资产详情',assetDetail(current.type,await hydrate(db,actor?.id??null,displayContent),fileUrl,current,back,undefined,undefined,await connections(db,id,actor?.id??null,'',req.query as {relationPage?:string},true))+extra,actor,csrf,'<script type="module" src="/asset-copy.mjs"></script>','detail'));
   });
@@ -613,6 +626,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const asset=scope==='assets'?(await assets.visible(id))[0]:actor?await editable(actor,id):undefined;
     const file=asset&&fileList(asset.content).find(f=>f.id===fileId);
     if(file?.access==='private'&&scope==='assets'&&actor?.id!==asset?.owner&&actor?.role!=='admin')return notFound(reply);
+    if(scope==='assets'&&file&&file.access!=='private')trackDownload(db,req,reply,id,actor?.id,file.size);
     return file?.id===fileId?files.download(reply,file):notFound(reply);
   });
   for(const scope of ['assets','workspace'] as const)app.get(`/${scope}/:id/files/:fileId/image`,async(req,p)=>{

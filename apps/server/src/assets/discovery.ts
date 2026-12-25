@@ -43,7 +43,7 @@ export function discoveryView(assets:ReturnType<typeof discoveryData>,fallback:s
   return `<section id="discovery"><div class="searchbar">
   <form id="search-form" role="search">
    <label class="type-field"><span class="sr-only">资产类型</span><select id="asset-type" aria-label="资产类型"><option value="">全部类型</option><option>Prompt</option><option>Skill</option><option>Tool</option><optgroup label="Tool 子类型"><option value="Tool:MCP Server">Tool · MCP Server</option><option value="Tool:API">Tool · API</option><option value="Tool:CLI">Tool · CLI</option><option value="Tool:插件">Tool · 插件</option><option value="Tool:其他">Tool · 其他</option></optgroup><option>Agent</option><option>AI App</option></select></label>
-   <label class="input-field"><span aria-hidden="true">⌕</span><span class="sr-only">${mixed?'搜索可见资产':'搜索公开资产'}</span><input id="search-input" maxlength="200" placeholder="搜索资产、子文档或已解析附件" autocomplete="off"></label>
+   <div class="input-field"><label class="full-mode"><input type="checkbox" id="full-mode" aria-label="全文检索，仅搜索标题和正文">全文</label><span aria-hidden="true">⌕</span><span class="sr-only">${mixed?'搜索可见资产':'搜索公开资产'}</span><input id="search-input" maxlength="200" placeholder="搜索资产、子文档或已解析附件" autocomplete="off" aria-label="搜索资产"></div>
    <button class="primary search-submit" type="submit">搜索 <span aria-hidden="true">↗</span></button>
   </form>
   <div class="view-switch" role="group" aria-label="结果视图"><button id="graph-view" aria-pressed="true">星图</button><button id="list-view" aria-pressed="false">列表</button></div>
@@ -59,7 +59,7 @@ export function discoveryView(assets:ReturnType<typeof discoveryData>,fallback:s
   </div>
   <section id="list-panel" class="list-panel" hidden aria-label="${scope}资产列表"><div class="list-heading"><div><span class="eyebrow">DISCOVER & REUSE</span><h1>发现可复用的 AI 资产</h1><p id="list-summary" class="list-summary" aria-live="polite"></p></div><div class="list-sort-wrap"><label>排序 <select id="list-sort" aria-label="排序"><option value="relevance">默认顺序</option><option value="updated">最近更新</option><option value="title">名称</option></select></label></div></div><div id="asset-list"></div><button id="more-results" class="secondary">显示更多</button></section>
   <aside id="inspector" class="inspector" aria-label="资产与关联" tabindex="-1" hidden><div data-center></div><header><strong>直接关联</strong>${help}</header><section data-connections aria-live="polite"></section></aside>
-  <section id="empty-state" class="empty-state" hidden><span aria-hidden="true">⌕</span><h2>还没有找到匹配的资产</h2><p>试试更简短的关键词，或清除类型与主题筛选。</p><button class="primary" data-clear>清除筛选</button></section>
+  <section id="empty-state" class="empty-state" hidden><span aria-hidden="true">⌕</span><h2>未找到匹配资产</h2><p>试试更简短的关键词，或清除类型与主题筛选。</p><button class="primary" data-clear>清除筛选</button></section>
  </div>
  <footer class="demo-footer"><a href="/">← 宣传首页</a><span>${mixed?'AIDataStory · 当前可见资产':'AIDataStory · 公开资产'}</span></footer>
 </section>
@@ -67,4 +67,4 @@ export function discoveryView(assets:ReturnType<typeof discoveryData>,fallback:s
 <script id="discover-context" type="application/json">${scriptData({topics,total,next,mixed,canRecover,onlyDeleted})}</script>
 <noscript><section class="list-panel">${fallback}</section></noscript>`;
 }
-export const discoveryData=(items:readonly {id:string;type:string;content:Asset['content'];author:string;updated:string;topic_name?:string|null;visibility?:string;modified?:boolean;mine?:boolean}[])=>items.map(({id,type,content,author,updated,topic_name,visibility,mine,modified})=>({id,type,title:content.title,summary:content.summary,topic:topic_name===null&&(mine||visibility==='deleted')?'__unassigned':content.topic,tags:content.tags,subtype:content.subtype,author,updated,visibility:visibility??'public',mine:!!mine,modified:!!modified}));
+export const discoveryData=(items:readonly {id:string;type:string;content:Asset['content'];author:string;updated:string;topic_name?:string|null;visibility?:string;modified?:boolean;mine?:boolean;matched_fields?:string[];snippet?:string}[])=>items.map(({id,type,content,author,updated,topic_name,visibility,mine,modified,matched_fields,snippet})=>({...(matched_fields?{matched_fields,snippet}:{}),id,type,title:content.title,summary:content.summary,topic:topic_name===null&&(mine||visibility==='deleted')?'__unassigned':content.topic,tags:content.tags,subtype:content.subtype,author,updated,visibility:visibility??'public',mine:!!mine,modified:!!modified}));
