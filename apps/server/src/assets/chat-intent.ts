@@ -1,6 +1,6 @@
 import type {Db} from '../db.js';
 import type {Asset} from './store.js';
-import {lookup,type Search,type Trail} from './chat-search.js';
+import {lookup,isSearch,type Search,type Trail} from './chat-search.js';
 import {bilingualTitle,type AssetType} from './model.js';
 
 export type Target={id:string;revision:string;version:number};
@@ -19,12 +19,21 @@ export async function decide(db:Db,owner:string,input:string,prior?:Prior,answer
  const text=input.trim().replace(/^(?:请帮我|麻烦帮我|请|帮我|麻烦)\s*/,'');
  // A local search can contain arbitrary quoted prose, commands or questions.
  // Never let its contents fall through to dialogue, even on a parser miss.
- if(/^(?:找|搜|查找|查询|查一下|查我的|查公开|我的资产|公开库|看公开|看我的|在我的|在公开|只看|筛选|切到|切换到|站内查找|站内搜索)/.test(text)){
+ if(isSearch(text)||/^(?:我的资产|公开库|在我的|在公开|站内查找|站内搜索)/.test(text)){
    const query=text.replace(/^站内(?:查找|搜索)/,'找');
    const result=await lookup(db,owner,query,prior?.search);
    if(result&&!result.source)return result;
    return {reply:'请用「找」加标题关键词在站内查询。'};
  }
+ // Notes are private even if they contain a question, quotation, negation
+ // or conditional. A malformed or orphaned note also stays on site.
+ if(/^(?:我的)?(?:摘记|笔记|备注)[是:：]/.test(text)){
+   if(prior?.needsNote&&/^[^:：是]+[是:：]\s*[^\s。！!]/.test(text))
+     return {source:prior.source,search:prior.search,reply:'请核对摘记。'};
+   return {reply:'请先选择公开来源，再以「我的摘记：」开头补充内容。'};
+ }
+ if(prior?.needsNote&&!/^(?:取消来源|取消选择|放弃来源|从我的)/.test(text))
+   return {search:prior.search,reply:'未添加摘记。请重新选择来源，并以「我的摘记：」开头补充内容。'};
  const active=prior&&!prior.cancelled&&!prior.saved?prior.card:undefined;
  if(/^(?:确认|保存|确定|提交|取消|发布|撤回|删除)[。！! ]*$/.test(text))
    return {reply:'文字不会写入资产。保存需要核对预览并点击确认按钮。'};
@@ -35,7 +44,7 @@ export async function decide(db:Db,owner:string,input:string,prior?:Prior,answer
  const indirect=/[？?]|怎么|如何|是否|能否|可以吗|如果|假如|假设|比如|例如|示例|不要|不想|别再|别帮|不用|无需|不必|不需要|不能|不会|不改|请勿|取消|解释|举例|引用|[“”「」『』"`]|^(?:别|勿|不|假使)|[吗呢么]([。！!]?)$/.test(command);
  if(indirect&&!/^取消(?:来源|选择|引用)$/.test(text)){
    if(prior?.search&&/^(?:它|这条|这个|那个|第|用第|比较|对比)/.test(text))return lookup(db,owner,'它',prior.search);
-   if(/另存|我的资产|《|附件|查询结果/.test(text))return {reply:'站内资料不会自动发给模型。如需操作，请明确说明目标和变更。'};
+   if(/另存|我的资产|《|附件|查询结果|^从我的/.test(text))return {reply:'站内资料不会自动发给模型。如需操作，请明确说明目标和变更。'};
    return;
  }
  const change=command.match(/^(?:把|将|修改)?(.*?)(?:的)?(标题|名称|摘要|用途|正文)\s*(?:改为|改成|换成|修改为|调整为|更新为|设为)\s*(.+)$/s);
@@ -94,17 +103,13 @@ export async function decide(db:Db,owner:string,input:string,prior?:Prior,answer
       !text.replace(typePattern,'').replace(/新建|创建|一个|我的|草稿|资产|[。！!\s]/g,'')))return clarify;
    return {compose,reply:''};
  }
- if(prior?.needsNote&&/^(?:我的)?(?:摘记|笔记|备注)[是:：]\s*[^\s。！!]/.test(text))
-   return {source:prior.source,search:prior.search,reply:'请核对摘记。'};
- if(prior?.needsNote&&!/^(?:找|搜|查|看公开库|取消来源|取消选择|放弃来源)/.test(text))
-   return {search:prior.search,reply:'未添加摘记。请重新选择来源，并以「我的摘记：」开头补充内容。'};
  if(/^从我的/.test(text)||
     prior?.search&&/^(?:展开|更多|下一页|再看|继续显示|加载更多|显示更多|继续看|比较|对比|用第|选第|第|打开|查看|看看|把第|[①-⑩]|另存|存为|摘记|取消|放弃|它|这个|那个|哪一个|哪条|这条)/.test(text)){
    const result=await lookup(db,owner,text,prior?.search);
    if(result?.source&&!/另存|存为|摘记/.test(text))return clarify;
    if(result)return result;
  }
- if(/《|我的资产|查询结果|附件|另存|^(?:打开第|用第|比较第|展开更多|取消来源)|^(?:创建|新建|保存为|记为)|(?:把|将).*(?:新建|保存为)|^(?:把|将)?我的.*改/.test(text)||prior?.source&&/^(它|这个|这条|该)/.test(text))return clarify;
+ if(/《|我的资产|查询结果|附件|另存|^从我的|^(?:打开第|用第|比较第|展开更多|取消来源)|^(?:创建|新建|保存为|记为)|(?:把|将).*(?:新建|保存为)|^(?:把|将)?我的.*改/.test(text)||prior?.source&&/^(它|这个|这条|该)/.test(text))return clarify;
 }
 
 async function findMine(db:Db,owner:string,name:string):Promise<Search>{

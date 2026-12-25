@@ -545,3 +545,34 @@ test('dialogue: ambiguous titles need a displayed number, unchanged attachments 
  assert.match(q.turns.at(-1).card.fields.body,/周末回顾/);
  assert.doesNotMatch(JSON.stringify(q),/测试附件|first body/);
 });
+test('dialogue: local search aliases and conditional excerpts never enter current or future Ark input',async t=>{
+ const {owner,other,db}=await session(t),{calls}=modelStub(t);
+ const {grant,send}=assistant(other);
+ let c=await grant();
+ for(const text of ['查巡检标记','帮我查另一个标记','搜一下“如果下雨？”','我的查找标记','公开查标记','从我的本地标记另存','找公开库旧标题','用第一个另存']){
+   c=await send(c,text);
+   assert.equal(calls.length,0,text);
+ }
+ c=await send(c,'我的摘记：如果下雨则取消活动');
+ assert.match(c.turns.at(-1).card.fields.body,/如果下雨则取消活动/);
+ assert.equal(calls.length,0);
+ c=await send(c,'怎么看雨天的客流');
+ assert.equal(calls.length,1);
+ assert.equal(calls[0].length,2);
+ // Simulate a turn previously misclassified by a server without the text allowlist.
+ await db.query(`UPDATE document_drafts SET content=jsonb_set(content #- '{turns,9,dialogueText}',
+   '{turns,9,text}','"查历史误分类标记"') WHERE doc_id=$1`,[c.id]);
+ c=await send(c,'怎么写邀请');
+ assert.equal(calls[1].length,2);
+ c=await grant(c,false);
+ c=await grant(c);
+ c=await send(c,'怎么选时间');
+ assert.equal(calls[2].length,2);
+ const mine=assistant(owner);
+ let own=await mine.grant();
+ own=await mine.send(own,'从我的旧标题另存');
+ assert.equal(own.turns.at(-1).card.fields.body,'first body');
+ await mine.send(own,'怎么写活动公告');
+ assert.equal(calls.length,4);
+ assert.doesNotMatch(JSON.stringify(calls),/标记|下雨|取消活动|旧标题|first body|另存|摘记/);
+});
