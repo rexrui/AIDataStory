@@ -33,6 +33,7 @@ import { machine, machineError } from './machine/routes.js';
 import {inspect,ReviewUnavailable,type Review} from './assets/duplicates.js';
 import {decide,moderationPage,reviewPanel} from './assets/duplicate-panel.js';
 import {assist,checkSubmission,filterSuggestions} from './assets/assist.js';
+import {chatCard,readChat} from './assets/capture-chat.js';
 import {managementWrites} from './machine/management.js';
 import { accountRoutes } from './identity/account.js';
 import {attachmentPreviews,documentCsp} from './assets/preview-routes.js';
@@ -426,6 +427,15 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   app.post('/workspace/capture',{bodyLimit:768*1024},async(req,reply)=>{
     const {actor,csrf}=await context(req);if(!actor)return reply.redirect('/login',303);
     const form=req.body as Form;if(!equalHex(field(form,'csrf'),csrf))return reply.code(403).send();
+    if(form.sessionId!==undefined){
+      const chat=await readChat(db,actor.id,field(form,'sessionId'));
+      const card=chatCard(chat,Number(field(form,'version')));
+      if(!card)return notFound(reply);
+      const content=contentFrom(card.type,card.fields);
+      const filled=editor({type:card.type,content,csrf,canUpload:!!files,saveStatus:'draft',
+        available:choices(await readTopics(db)),notice:'已带入会话卡片 v'+card.version+' · 尚未保存，请核对后保存。'});
+      return send(reply,page('新建资产',filled,actor,csrf));
+    }
     const note=typeof form.note==='string'?form.note:'',type=field(form,'type');
     if(!isType(type)||!note.trim()||note.length>4000)return reply.code(400).send();
     const topics=await readTopics(db);
