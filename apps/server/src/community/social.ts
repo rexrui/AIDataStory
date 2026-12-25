@@ -58,7 +58,7 @@ export async function commentPage(db:Db,id:string,user?:string,cursor:unknown=''
 
 export async function interact(tx:Db,id:string,user:string,f:Record<string,unknown>){
  const action=field(f,'action');
- const keys=['csrf','action',...(action==='comment'?['body']:action==='delete-comment'?['comment_id']:[])];
+ const keys=['csrf','action',...(action==='comment'?['body','request_id']:action==='delete-comment'?['comment_id']:[])];
  if(Object.keys(f).some(k=>!keys.includes(k)))return 400;
  const args=[id,user];
  if(action==='star'||action==='unstar'){
@@ -75,9 +75,15 @@ export async function interact(tx:Db,id:string,user:string,f:Record<string,unkno
  if(action==='comment'){
   const body=field(f,'body');
   if(!body||body.length>1000||body.includes('\0'))return 400;
-  const cid=randomUUID();
-  await tx.query('INSERT INTO comments(asset_id,user_id,id,body) VALUES($1,$2,$3,$4)',[id,user,cid,body]);
-  html=render((await tx.query<Item>(`SELECT ${fields} ${visibleComments} AND c.id=$3`,[id,user,cid])).rows[0]);
+  // One submission per account and asset. Legacy forms still get a fresh ID.
+  const request=field(f,'request_id');
+  if(Object.hasOwn(f,'request_id')&&!uuid.test(request))return 400;
+  const cid=request?digest('comment:'+id+':'+user+':'+request).slice(0,32):randomUUID();
+  await tx.query(`INSERT INTO comments(asset_id,user_id,id,body) VALUES($1,$2,$3,$4)
+   ON CONFLICT(id) DO NOTHING`,[id,user,cid,body]);
+  const item=(await tx.query<Item>(`SELECT ${fields} ${visibleComments} AND c.id=$3 AND c.user_id=$2`,[id,user,cid])).rows[0];
+  if(!item||item.body!==body)return 409;
+  html=render(item);
  }else if(action==='delete-comment'){
   const cid=field(f,'comment_id');
   if(!uuid.test(cid))return 400;
