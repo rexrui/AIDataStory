@@ -6,7 +6,7 @@
 
 **把好用的提示词、技能和 AI 工具放在一起，下一次做同类任务时直接复用。**
 
-[**浏览公开资产 ↗**](https://iceblueai.com/discover)　·　[我的资产](https://iceblueai.com/workspace)　·　[命令行入门](#命令行入门)　·　[本地开发](#本地开发)
+[**浏览公开资产 ↗**](https://iceblueai.com/discover) · [命令行入门](#命令行入门) · [本地开发](#本地开发)
 
 </div>
 
