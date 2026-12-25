@@ -2,22 +2,22 @@ import type {usage} from './usage.js';
 
 export function usageView({stats,reused,rating,version}:Awaited<ReturnType<typeof usage>>,form:string,role:'guest'|'author'|'reader'){
  const controls=`<div class="usage-controls">
-  <button type="button" data-reuse ${reused?'hidden':''}>我已复用</button>
+  <button class="secondary" type="button" data-reuse ${reused?'hidden':''}>我已复用</button>
   <dialog aria-labelledby="reuse-title">
    <h3 id="reuse-title">确认已复用这项资产？</h3>
    <p>确认后将计入复用人数，无法撤销。你可以稍后评分。</p>
-   <div><button type="button" autofocus data-cancel>取消</button><button type="button" data-confirm>确认复用</button></div>
+   <div><button class="secondary" type="button" autofocus data-cancel>取消</button><button class="primary" type="button" data-confirm>确认复用</button></div>
    <span role="status"></span>
   </dialog>
   <div data-reused ${reused?'':'hidden'}>
    <strong>✓ 已复用</strong>
-   <div data-current ${rating?'':'hidden'}>我的评分 <b>${rating} 分</b>
-    <button type="button" data-edit>修改评分</button><button type="button" data-remove>撤销评分</button>
+   <div data-current ${rating?'':'hidden'}>我的评分 <b>${rating?rating+' 分':''}</b>
+    <button class="secondary" type="button" data-edit>修改评分</button><button class="secondary" type="button" data-remove>撤销评分</button>
    </div>
    ${form}<input type="hidden" name="version" value="${version}">
     <fieldset ${rating?'hidden':''}><legend>我的评分</legend>
      <div class="rating-options">${[1,2,3,4,5].map(n=>`<label><input type="radio" name="rating" value="${n}" aria-label="${n} 分" required ${n===rating?'checked':''}><span>${n}</span></label>`).join('')}</div>
-     <button type="submit">提交评分</button>
+     <button class="primary" type="submit">提交评分</button>
     </fieldset>
    </form>
   </div>

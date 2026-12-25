@@ -17,7 +17,7 @@ function catalogRow(a){
  return `<article class="asset-row catalog-grid catalog-entry ${a.visibility==='deleted'?'is-deleted':''} ${a.id===state.selectedId?'selected':''}" id="row-${id}">
   <div class="catalog-name asset-row-content"><div class="asset-symbol"><img src="/atlas-media/${esc(type)}.png" alt=""></div>
    <div><h2><a href="${esc(detail(a.id))}" data-detail="${id}" title="${title}">${highlight(a.title,state.query.text)}</a></h2><div class="catalog-author">${esc(a.author)}</div></div></div>
-  <div class="catalog-description" title="${esc(description)}">${hit?highlight(description,state.query.text):esc(description)}</div>
+  <div class="catalog-description" title="${esc(description)}">${hit?'正文 · '+highlight(hit,state.query.text):esc(description)}</div>
   <div class="catalog-topic row-meta"><span class="asset-topic">${esc(a.topic)}</span></div>
   <div class="catalog-tags" title="${esc(tags.join('、'))}"><div class="tag-lines">${tags.map(t=>`<span>${esc(t)}</span>`).join('')||'—'}</div></div>
   <div class="catalog-type">${esc(type)}${a.subtype?`<small>${esc(a.subtype)}</small>`:''}</div>
