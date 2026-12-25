@@ -656,7 +656,8 @@ test('assistant goals: natural scoped search, comparison, explicit copies and se
  const compared=(await guest(compare,g.context)).json();
  assert.equal(compared.results.length,2);
  assert.match(compared.reply,/摘要单独提到/);
- assert.match(last(await me.send(c,compare)).reply,/比较结果/);
+ c=await me.send(c,compare);
+ assert.match(last(c).reply,/比较结果/);
  assert.doesNotMatch(JSON.stringify((await db.query("SELECT content FROM document_drafts WHERE kind='capture_chat'")).rows),/摘要单独提到/);
  assert.equal((await guest(copy,g.context)).json().loginRequired,true);
  assert.equal((await guest('找我的视频复刻')).json().loginRequired,true);
@@ -665,6 +666,14 @@ test('assistant goals: natural scoped search, comparison, explicit copies and se
  const hidden=(await guest(compare,g.context)).json();
  assert.ok(hidden.results.every(r=>r.unavailable));
  assert.doesNotMatch(hidden.reply,/标记/);
+ const unavailable=(await guest('打开第一个',g.context)).json();
+ assert.match(unavailable.reply,/重新查询/);
+ assert.doesNotMatch(unavailable.reply,/另存/);
+ await db.query('UPDATE assets SET hidden_at=null,deleted_at=now(),published_revision_id=null,published_topic_id=null,version=version+1 WHERE owner_id=$1',[actor]);
+ const stale=last(await me.send(c,'第一条呢'));
+ assert.ok(stale.results[0].unavailable);
+ assert.match(stale.reply,/重新查询/);
+ assert.doesNotMatch(stale.reply,/另存|标记/);
  assert.equal(calls.length,1);
 });
 
@@ -739,4 +748,38 @@ test('terminology, writing advice and draft requests stay distinct from search',
  assert.equal(draft.turns.at(-1).card?.type,'agent');
  assert.doesNotMatch(JSON.stringify(calls),/建个新资产|新建一个 Skill 草稿|create a new asset/);
  assert.equal(calls.length,4);
+});
+
+test('text confirmation retains only the latest preview and cannot revive superseded, consumed or cancelled cards',async t=>{
+ const {owner,db}=await session(t),me=assistant(owner);
+ const count=async()=>Number((await db.query('SELECT count(*) FROM assets')).rows[0].count);
+ const before=await count();
+ let c=await me.send({},'新建一个 Skill，标题是月例会，正文是先收集问题再讨论');
+ const first=c.turns.at(-1).proposalId;
+ c=await me.send(c,'摘要改为月度议题准备');
+ const {proposalId,expires}=c.turns.at(-1);
+ assert.ok(first&&proposalId&&first!==proposalId);
+ c=await me.send(c,'确认');
+ assert.equal(await count(),before);
+ assert.ok(c.turns[0].cancelled);
+ assert.equal(c.turns[1].proposalId,proposalId);
+ assert.equal(c.turns[1].expires,expires);
+ assert.ok(!c.turns[1].cancelled&&!c.turns[2].card);
+ const save=(chat,id,requestId=randomUUID())=>me.post('save-draft',chat,{requestId,proposalId:id,confirmed:true});
+ assert.equal((await save(c,first)).statusCode,410);
+ const key=randomUUID(),saved=await save(c,proposalId,key);
+ assert.equal(saved.statusCode,201,saved.body);
+ assert.equal((await save(c,proposalId,key)).json().asset_id,saved.json().asset_id);
+ assert.equal((await save(saved.json(),proposalId)).statusCode,409);
+ const asset=(await db.query('SELECT a.working_status,a.published_revision_id,r.content FROM assets a JOIN asset_revisions r ON a.working_revision_id=r.id WHERE a.id=$1',[saved.json().asset_id])).rows[0];
+ assert.equal(asset.working_status,'draft');
+ assert.equal(asset.published_revision_id,null);
+ assert.equal(asset.content.summary,'月度议题准备');
+ let other=await me.send({},'新建一个 Prompt，标题是答疑，正文是提炼问题');
+ const cancelled=other.turns.at(-1).proposalId;
+ other=(await me.post('cancel',other,{proposalId:cancelled})).json();
+ other=await me.send(other,'确认');
+ assert.ok(other.turns[0].cancelled);
+ assert.equal((await save(other,cancelled)).statusCode,410);
+ assert.equal(await count(),before+1);
 });

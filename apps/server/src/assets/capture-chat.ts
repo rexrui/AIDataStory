@@ -3,7 +3,7 @@ import {guestChat} from './chat-guest.js';
 import {decide,working,type Target,type Decision} from './chat-intent.js';
 import {draftFor} from './documents.js';
 import {checkSubmission} from './assist.js';
-import {lookup,visible,comparisonReply,hydrate,resolve,type Row,type Trail,type Ref} from './chat-search.js';
+import {lookup,visible,resultReply,hydrate,resolve,type Row,type Trail,type Ref} from './chat-search.js';
 import {createHash,randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
 import type {Db} from '../db.js';
@@ -144,7 +144,7 @@ async function page(db:Db,owner:string,c:Chat,before?:string){
      }
    }
    const results=search?visible(get,search):undefined;
-   if(search)t.reply=comparisonReply(get,search,t.reply);
+   if(search)t.reply=resultReply(get,search,t.reply);
    if(source&&!get(source)){
      turns.push({text:t.text,at:t.at,base:0,parent:-1,reply:'来源已变更或不可用，请重新查询。'});
      continue;

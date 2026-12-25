@@ -2,7 +2,7 @@ import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import type {Db} from '../db.js';
 import {localIntent} from './chat-local.js';
-import {hydrate,visible,comparisonReply,type Search} from './chat-search.js';
+import {hydrate,visible,resultReply,type Search} from './chat-search.js';
 
 // Deliberately ephemeral. A restart expires guest selections, never private sessions.
 export function guestChat(app:FastifyInstance,db:Db){
@@ -35,6 +35,6 @@ export function guestChat(app:FastifyInstance,db:Db){
   if(!search?.public)return {reply};
   const get=await hydrate(db,guest,[decision]),results=visible(get,search);
   const data=Buffer.from(JSON.stringify({expires:now+600000,search})).toString('base64url');
-  return {reply:comparisonReply(get,search,reply),results,more:!search.focus&&search.shown<search.items.length,context:data+'.'+sign(data)};
+  return {reply:resultReply(get,search,reply),results,more:!search.focus&&search.shown<search.items.length,context:data+'.'+sign(data)};
  });
 }

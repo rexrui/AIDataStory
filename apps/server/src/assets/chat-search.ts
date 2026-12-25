@@ -37,7 +37,8 @@ export async function hydrate(db:Db,actor:string,turns:Trail[]){
 }
 // Render differences only from the current authorized projection. Persist just
 // the original selection, so hiding or revising either item also masks this text.
-export function comparisonReply(get:Awaited<ReturnType<typeof hydrate>>,s:Search,reply:string){
+export function resultReply(get:Awaited<ReturnType<typeof hydrate>>,s:Search,reply:string){
+ if(s.focus?.length===1&&!get(s.items[s.focus[0]-1]))return '来源已变更或不可用，请重新查询。';
  if(s.focus?.length!==2||!reply.startsWith('以下并列'))return reply;
  const [a,b]=s.focus.map(n=>get(s.items[n-1]));
  if(!a||!b)return '比较结果已失效，请重新查找后再比较。';
