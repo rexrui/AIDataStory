@@ -34,15 +34,19 @@ function fitTags(track){
    more.setAttribute('aria-label','还有 '+(tags.length-kept)+' 个标签，查看全部标签');
   }
  });
- for(const lines of track.querySelectorAll('.tag-lines')){
-  if(lines.childElementCount<=2)continue;
-  const more=document.createElement('button');
-  more.type='button';
-  more.className='tag-more';
-  more.hidden=true;
-  lines.append(more);
-  observer.observe(lines);
+ function attach(container){
+  for(const lines of container.querySelectorAll('.tag-lines')){
+   if(lines.childElementCount<=2)continue;
+   const more=document.createElement('button');
+   more.type='button';
+   more.className='tag-more';
+   more.hidden=true;
+   lines.append(more);
+   observer.observe(lines);
+  }
  }
+ attach(track);
+ return attach;
 }
 
 function previews(track,headings){
@@ -105,23 +109,27 @@ function previews(track,headings){
   const y=up?r.top-tip.offsetHeight-6:r.bottom+6;
   tip.style.top=Math.max(10,Math.min(y,innerHeight-tip.offsetHeight-10))+'px';
  }
- for(const row of track.querySelectorAll('.catalog-entry')){
-  [...row.children].forEach((cell,index)=>{
-   if(cell.matches('.catalog-actions')||cell.textContent.trim()==='—')return;
-   cell.removeAttribute('title');
-   cell.querySelectorAll('[title]').forEach(el=>el.removeAttribute('title'));
-   if(!cell.querySelector('a'))cell.tabIndex=0;
-   cell.onpointerenter=e=>{
-    if(e.pointerType!=='mouse'||e.buttons)return;
-    close();
-    timer=setTimeout(()=>show(cell,index),260);
-   };
-   cell.onpointerleave=e=>{if(e.pointerType==='mouse')leave()};
-   cell.addEventListener('focusin',e=>{if(e.target.matches(':focus-visible'))show(cell,index)});
-   cell.addEventListener('focusout',leave);
-   cell.onclick=e=>{if(!e.target.closest('a'))show(cell,index)};
-  });
+ function bind(container){
+  for(const row of container.querySelectorAll('.catalog-entry')){
+   [...row.children].forEach((cell,index)=>{
+    if(cell.matches('.catalog-actions')||cell.textContent.trim()==='—')return;
+    cell.removeAttribute('title');
+    cell.querySelectorAll('[title]').forEach(el=>el.removeAttribute('title'));
+    if(!cell.querySelector('a'))cell.tabIndex=0;
+    cell.onpointerenter=e=>{
+     if(e.pointerType!=='mouse'||e.buttons)return;
+     close();
+     timer=setTimeout(()=>show(cell,index),260);
+    };
+    cell.onpointerleave=e=>{if(e.pointerType==='mouse')leave()};
+    cell.addEventListener('focusin',e=>{if(e.target.matches(':focus-visible'))show(cell,index)});
+    cell.addEventListener('focusout',leave);
+    cell.onclick=e=>{if(!e.target.closest('a'))show(cell,index)};
+   });
+  }
  }
+ bind(track);
+ return bind;
 }
 const account=document.querySelector('[data-account]')?.dataset.account||'guest';
 
@@ -187,8 +195,8 @@ export function mountColumns(root,scope){
  track.className='catalog-track';
  heading.before(track);
  track.append(...root.querySelectorAll(':scope > .catalog-grid'));
- fitTags(track);
- previews(track,cells);
+ const attach=fitTags(track);
+ const bind=previews(track,cells);
  const measure=()=>cells.map((cell,i)=>cell.getBoundingClientRect().width||widths?.[i]||minimum[i]);
  const settingsKey=key+':layout:'+account;
  const layout=document.createElement('details');
@@ -316,4 +324,13 @@ export function mountColumns(root,scope){
    grip.scrollIntoView({block:'nearest',inline:'nearest'});
   };
  });
+ return fragment=>{
+  const rows=[...fragment.children];
+  for(const row of rows)for(const [i,box] of options.entries()){
+   if(box&&!box.checked)row.children[i].classList.add('omit-column');
+  }
+  attach(fragment);bind(fragment);
+  track.append(fragment);
+  return rows;
+ };
 }

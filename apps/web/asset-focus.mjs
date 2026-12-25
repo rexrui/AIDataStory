@@ -1,3 +1,4 @@
+import {listTail} from '/list-tail.mjs';
 import {labels} from '/knowledge.mjs';
 import {escapeHTML as esc,inspectorHTML,relationshipRows,appendFocusPage} from '/discovery-views.mjs';
 
@@ -50,9 +51,9 @@ export function mountFocus(inspector,{types,lookup,onUpdate,onRevoked,onHighligh
   current.offset=0;current.groups=[];current.cursor=null;
   void load();
  };
- let current,active;
+ let current,active,tail;
  function clear(){
-  collapse(false);active?.abort();current=null;path.length=0;
+  tail?.destroy();collapse(false);active?.abort();current=null;path.length=0;
   inspector.querySelector('[data-relation-help]').onblur?.();
   inspector.hidden=true;summary.replaceChildren();body.replaceChildren();
   delete inspector.dataset.asset;
@@ -67,6 +68,7 @@ export function mountFocus(inspector,{types,lookup,onUpdate,onRevoked,onHighligh
  }
  function select(item,back=false,saved={}){
   if(!item||item.id===current?.center.id)return;
+  tail?.destroy();
   if(current&&!back)path.push(current.center.id);
   active?.abort();
   const {id,title,type,mine}=item;
@@ -87,11 +89,11 @@ export function mountFocus(inspector,{types,lookup,onUpdate,onRevoked,onHighligh
   onUpdate(current);
   if(!deleted)void load(true,saved.scroll);
  }
- function render(){
+ function render(from=0){
   const {groups,similar,cursor}=current;
-  const rows=groups.map(group=>'<article data-peer="'+esc(group.id)+'"><button data-neighbor="'+esc(group.id)+'">'+esc(group.title)+
+  const rows=groups.slice(from).map(group=>'<article data-peer="'+esc(group.id)+'"><button data-neighbor="'+esc(group.id)+'">'+esc(group.title)+
    '</button>'+relationshipRows(current.center,group,labels)+'</article>').join('');
-  const more=cursor?'<button data-load-focus>加载更多</button>':'';
+  const more='<div data-tail></div>';
   const like=similar.length?'<strong>相似推荐</strong>'+similar.map(s=>'<div class="focus-similar"><button data-similar="'+
    esc(s.id)+'">'+esc(s.title)+'</button><small>'+esc(s.reason)+'</small></div>').join(''):'';
   if(current.two){
@@ -99,34 +101,50 @@ export function mountFocus(inspector,{types,lookup,onUpdate,onRevoked,onHighligh
    body.innerHTML='<strong>二度关联'+(current.secondMore?' · 前 12 条':'')+'</strong>'+(paths||'<p>暂无可见二度关联</p>');
    onUpdate(current);return;
   }
-  body.innerHTML=(rows||'<p>暂无可见关联</p>')+more+like;
+  if(from){
+   body.querySelector('[data-tail]').insertAdjacentHTML('beforebegin',rows);
+  }else{
+   tail?.destroy();
+   body.innerHTML=(rows||'<p>暂无可见关联</p>')+more+like;
+   const host=body.querySelector('[data-tail]');
+   tail=listTail(host,{root:body,start:body.firstElementChild,step:signal=>load(false,body.scrollTop,signal)});
+   tail.update(groups.length,cursor,current.total);
+  }
   onUpdate(current);
  }
- async function load(refresh=false,scroll=refresh?body.scrollTop:0){
+ async function load(refresh=false,scroll=refresh?body.scrollTop:0,signal){
+  if(!signal)tail?.destroy();
   active?.abort();
   const request=active=new AbortController();
+  signal?.addEventListener('abort',()=>request.abort(),{once:true});
   // A cursor cannot attest to earlier permissions. Rebuild the whole
   // requested window; keep only the numeric offset for a failed retry.
   if(current.groups.length)current.offset=refresh?Math.max(0,current.groups.length-current.pageSize):current.groups.length;
   const {center,offset,pageSize}=current;
-  const previous=new Set(current.groups.map(g=>g.id));
+  const previous=current.groups;
   const params=new URLSearchParams(location.search);
   params.delete('cursor');
   if(['fulltext','semantic'].includes(params.get('mode'))){
    params.delete('limit');
    params.set('mode',current.fallback?'fulltext':document.getElementById('discovery')?.dataset.effectiveMode||params.get('mode'));
   }params.set('depth',current.two?'2':'1');
-  body.textContent='正在查找关联…';
-  current.groups=[];current.similar=[];current.cursor=null;
-  onUpdate(current);
+  if(!signal){
+   body.textContent='正在查找关联…';
+   current.groups=[];current.similar=[];current.cursor=null;
+   onUpdate(current);
+  }
   try{
-   const groups=[];
+   const groups=[],seen=new Set();
    let data;
    do{
     // Preserve the initial page size; the API accepts at most 50 per request.
     if(offset)params.set('limit',Math.min(50,offset+pageSize-groups.length));
     const response=await fetch('/discovery-focus/'+center.id+'?'+params,{signal:request.signal,cache:'no-store'});
     if(request.signal.aborted)return;
+    const owner=response.headers.get('x-catalog-account');
+    if([401,403].includes(response.status)||owner&&owner!==document.querySelector('.contextbar').dataset.account){
+     clear();location.replace('/discover');return;
+    }
     if(response.status===404){
      if(path.length)previousCenter();
      else {clear();onRevoked();}
@@ -134,7 +152,7 @@ export function mountFocus(inspector,{types,lookup,onUpdate,onRevoked,onHighligh
     }
     // A changed revision can invalidate a continuation. Restart once without it.
     if(response.status===400&&params.has('cursor')){
-     current.offset=0;current.pageSize=undefined;
+     current.groups=[];current.offset=0;current.pageSize=undefined;
      return load(true,0);
     }
     if(!response.ok)throw Error();
@@ -146,7 +164,8 @@ export function mountFocus(inspector,{types,lookup,onUpdate,onRevoked,onHighligh
      break;
     }
     if(!data.next_cursor||!offset||groups.length>=offset+pageSize)break;
-    if(!data.groups.length)throw Error();
+    if(!data.groups.length||seen.has(data.next_cursor))throw Error();
+    seen.add(data.next_cursor);
     params.set('cursor',data.next_cursor);
    }while(true);
    current.center={...center,...star(data.center)};
@@ -154,20 +173,22 @@ export function mountFocus(inspector,{types,lookup,onUpdate,onRevoked,onHighligh
    current.pageSize??=groups.length||12;
    inspector.querySelector('header strong').textContent=current.two?'二度关联':
     Number.isInteger(data.total)?'直接关联 · '+data.total:'直接关联';
-   current.groups=groups.map(star);current.second=(data.second??[]).map(star);current.secondMore=data.second_more;
+   current.total=data.total;
+   current.groups=[...new Map(groups.map(g=>[g.id,star(g)])).values()];current.second=(data.second??[]).map(star);current.secondMore=data.second_more;
+   const oldSimilar=JSON.stringify(current.similar);
    current.similar=data.similar.map(star);
    current.cursor=data.next_cursor;
-   render();
-   if(current.fallback){
+   const keep=signal&&!data.pagination_reset&&JSON.stringify(previous)===JSON.stringify(current.groups.slice(0,previous.length))
+    &&JSON.stringify(current.similar)===oldSimilar;
+   render(keep?previous.length:0);
+   if(!keep&&current.fallback){
     body.insertAdjacentHTML('afterbegin','<p role="status">语义检索暂不可用，已用全文检索</p><button class="secondary" data-retry-focus>重试语义</button>');
    }
-   body.scrollTop=scroll||0;
-   if(offset&&!refresh&&!data.pagination_reset){
-    const next=groups.findIndex(g=>!previous.has(g.id));
-    (body.querySelectorAll('[data-neighbor]')[next]??inspector).focus();
-   }
+   if(!keep)body.scrollTop=scroll||0;
+   return {count:current.groups.length,next:current.cursor,total:current.total,added:current.groups.length-previous.length,
+    first:body.querySelectorAll('[data-neighbor]')[previous.length]};
   }catch{
-   if(request.signal.aborted)return;
+   if(request.signal.aborted||signal)return;
    body.innerHTML='<p>关联暂时无法加载</p><button data-load-focus>重试</button>';
    if(offset)body.querySelector('[data-load-focus]').focus();
   }
