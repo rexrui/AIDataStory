@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>AIDataStory · AI 资产助手交互走查</title>
+<style>
+* { box-sizing:border-box }
+body { --bg:#f2f6f6; --paper:white; --line:#d5dfe1; --ink:#18343e; --muted:#516b75; --accent:#00675e; --on:white; --tint:#e4f4ef;
+ margin:0; background:var(--bg);color:var(--ink);font:16px/1.7 system-ui,sans-serif }
+body.dark { --bg:#101719;--paper:#192224;--line:#455558;--ink:#f8f5ee;--muted:#b3c3c6;--accent:#ffad91;--tint:#3b2e2b;--on:#291d19 }
+main { max-width:1120px;margin:auto;height:100dvh;display:grid;grid-template-columns:245px 1fr;background:var(--paper) }
+aside {padding:28px 18px;background:var(--bg)}
+section {display:grid;grid-template-rows:auto 1fr auto;min-width:0;min-height:0}
+header,footer {padding:12px 5%;border-bottom:1px solid var(--line)}
+header, .row {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+footer {border-top:1px solid var(--line)}
+button,textarea {font:inherit;background:transparent;color:inherit;min-height:44px}
+button {font-size:14px;border:1px solid var(--muted);border-radius:12px;padding:6px 12px;cursor:pointer}
+button:hover,.active {background:var(--tint);color:var(--accent)}
+.primary {background:var(--accent);color:var(--on);border-color:transparent}
+button:focus-visible,textarea:focus-visible {outline:3px solid var(--accent);outline-offset:2px}
+aside button {width:100%;margin-top:8px;text-align:left;border-color:transparent}
+small,.note {display:block;color:var(--muted);font-size:13px}
+.brand {font-size:21px;font-weight:750;letter-spacing:-.6px;margin-bottom:32px}
+em {color:var(--accent);font-style:normal;font-weight:650}
+#feed {padding:24px 6%;overflow:auto;overflow-wrap:anywhere}
+h1 {font-size:clamp(23px,3vw,30px);line-height:1.4;letter-spacing:-.8px;margin:8px 0}
+p {margin:8px 0 16px}
+.me {background:var(--tint);padding:10px 16px;max-width:86%;margin:18px 0 22px auto;border-radius:18px 18px 2px 18px;width:fit-content}
+article {border:1px solid var(--line);border-radius:16px;padding:16px;margin:12px 0}
+article p {white-space:pre-line}
+textarea {width:100%;border:none;resize:none}
+#choices {display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+#choices button {border:0;color:var(--accent);background:var(--tint);font-size:13px}
+@media(max-width:720px){main{display:block} aside{display:none} section{height:100dvh} header,footer,#feed{padding:10px 14px} button{padding:6px 9px} header strong{font-size:15px} }
+</style>
+<main>
+<aside><div class="brand"><em>✦</em> AIDataStory</div><small>场景走查</small>
+<button data-act="find" class="active">01　找回巡检资料</button>
+<button data-act="note">02　记录一个新想法</button>
+<button data-act="public">03　参考公开技能</button>
+</aside>
+<section>
+<header><strong>AI 资产助手</strong><div class="row"><button id="mode">暗色</button><button data-act="clear">重新开始</button></div></header>
+<div id="feed" role="log" aria-live="polite"></div>
+<footer>
+<div id="choices"></div>
+<textarea id="input" rows="2" placeholder="试试「找巡检」或「记成 Skill，核对库存」" aria-label="模拟消息"></textarea>
+<div class="row"><small>离线原型 · 示例数据 · 刷新即清空</small><button class="primary" id="send">发送 ↑</button></div>
+</footer>
+</section>
+</main>
+<script>
+const $=s=>document.querySelector(s),feed=$('#feed'),input=$('#input')
+const mine=[['门店巡检助手','Agent','检查门店陈列和冷柜温度。'],['冷链巡检清单','Skill','测温、检查封条，异常时联系店长。']]
+const shared=[['日常巡检','Skill','检查设备，记录异常。'],['夜间巡检','Skill','异常拍照后通知值班经理。']]
+let group, pending, source, version=0
+const add=(parent,tag,text,cls='')=>{
+ const el=document.createElement(tag)
+ el.className=cls
+ el.textContent=text
+ parent.append(el)
+ return el
+}
+function button(parent,label,fn,cls=''){
+ const el=add(parent,'button',label,cls)
+ el.onclick=()=>{fn();bottom()}
+}
+function bottom(){feed.scrollTop=feed.scrollHeight}
+function say(text){add(feed,'div',text,'me')}
+function answer(text){add(feed,'p',text)}
+function reset(){
+ feed.replaceChildren()
+ input.value=''
+ pending=source=group=null
+ version=0
+ add(feed,'em','✦　我的资产 · 含草稿')
+ add(feed,'h1','今天想找什么，或者记下什么？')
+ answer('点选下方示例，体验查找、比较和保存。这里只模拟巡检场景，不连接真实账户。')
+}
+function search(list){
+ group=list
+ source=null
+ say(list===mine?'找我之前的巡检资料':'切到公开资产，只看巡检 Skill')
+ add(feed,'em',(list===mine?'我的资产':'公开资产')+' · 标题含「巡检」 · 2 项')
+ list.forEach(([title,type,summary],i)=>{
+  const card=add(feed,'article','')
+  add(card,'small',type+'　/　'+(list===mine?'本人工作版':'公开版 r7'))
+  add(card,'strong',(i+1)+'　'+title)
+  add(card,'p',summary)
+  button(card,list===mine?'基于这份另存':'选用标题和摘要',()=>select(list,i))
+ })
+}
+function select(list,i){
+ group=list
+ source=list[i]
+ say('用《'+source[0]+'》另存一份')
+ if(list===shared){
+  answer('只引用标题和摘要。请补充你自己的步骤，原文与附件不会复制。')
+  input.value='记成 Skill，异常时登记设备编号，十分钟内通知店长。'
+  input.focus()
+ }else preview(source[2],source)
+}
+function preview(text,ref){
+ if(pending)pending()
+ source=null
+ const card=add(feed,'article','')
+ const state=add(card,'small',(ref&&mine.includes(ref)?ref[1]:'Skill')+' · v'+(++version)+' · 未保存')
+ const title=ref?ref[0]+' · 我的版本':'门店操作清单'
+ add(card,'strong',title)
+ if(ref)add(card,'small','来源　'+ref[0]+' · '+(shared.includes(ref)?'公开摘要　'+ref[2]:'本人工作版'))
+ add(card,'p',text)
+ add(card,'small','仅本人可见 · 不复制标签和附件')
+ const controls=add(card,'div','','row')
+ const stop=label=>{clearTimeout(timer);state.textContent=label;controls.remove();pending=null}
+ const timer=setTimeout(()=>stop('预览已过期，请重新生成'),600000)
+ pending=()=>stop('已被新预览替代')
+ button(controls,'修改',()=>{input.value='记成 Skill，'+text;source=ref;input.focus();stop('修改中')})
+ button(controls,'取消',()=>stop('已取消，未保存'))
+ button(controls,'确认另存为我的草稿',()=>{
+  stop('✓ 模拟保存成功 · 原资产未改动')
+  button(card,'查看模拟草稿',()=>answer('草稿 · '+title+'　'+text))
+ },'primary')
+}
+function submit(){
+ const q=input.value.trim()
+ if(!q)return
+ input.value=''
+ if(/^记成 Skill[，,]/i.test(q)&&q.slice(9).trim()){
+  say(q);preview(q.slice(9).trim(),source)
+ }else if(/公开/.test(q))search(shared)
+ else if(/比较|区别/.test(q)&&group){say(q);group.forEach(item=>answer(item[0]+' · '+item[2]))}
+ else if(/第二个/.test(q)&&group)select(group,1)
+ else if(/巡检/.test(q))search(mine)
+ else {say(q);answer('请选择下方演示路径。只有预览上的确认按钮可以模拟保存。')}
+ bottom()
+}
+const actions={clear:reset,find:()=>search(mine),public:()=>search(shared),note:()=>{source=null;input.value='记成 Skill，闭店前检查冷柜，记录温度，异常时通知店长。';submit()}}
+for(const el of document.querySelectorAll('[data-act]'))el.onclick=()=>{actions[el.dataset.act]();bottom()}
+for(const [label,fn] of [['快速记',actions.note],['查巡检',actions.find],['看公开库',actions.public],['比较两项',()=>{input.value='比较两项';submit()}]])button($('#choices'),label,fn)
+$('#mode').onclick=e=>{e.target.textContent=document.body.classList.toggle('dark')?'亮色':'暗色'}
+$('#send').onclick=submit
+input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();submit()}}
+reset()
+search(mine)
+feed.scrollTop=0
+</script>
+</html>
