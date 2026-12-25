@@ -363,7 +363,7 @@ html[data-theme] .atlas-library .atlas-info p{display:block;color:var(--ui-muted
 #main #asset-list .catalog-actions button{width:100%;min-height:30px;padding:4px 6px;font-size:13px}
 #main .catalog-actions.atlas-edit{justify-self:stretch;min-height:36px;border-radius:7px;background:var(--ui-soft);font-weight:600}
 @container (max-width:1050px){
- #main :is(#discovery #asset-list,.atlas-library) .catalog-grid{grid-template-columns:var(--catalog-columns,minmax(0,1.2fr) minmax(0,1.1fr) 72px minmax(0,.8fr) 55px 71px 84px 86px);gap:8px;padding-inline:8px}
+ #main :is(#discovery #asset-list,.atlas-library) .catalog-grid{grid-template-columns:var(--catalog-columns,minmax(0,1.2fr) minmax(0,1.1fr) 72px minmax(0,.8fr) 68px 71px 84px 86px);gap:8px;padding-inline:8px}
 }
 @container (max-width:799px){
  #main :is(#discovery #asset-list,.atlas-library) .catalog-heading{display:none}
@@ -390,9 +390,25 @@ html[data-theme] .atlas-library .atlas-info p{display:block;color:var(--ui-muted
 #main .catalog-tools input{width:16px;height:16px;min-height:0;accent-color:var(--ui-accent)}
 #main :is(.catalog-tools,.saved-filters,.contextbar) :is(select:not([hidden]),button:not([hidden])){font-size:13px}
 #main :is(.catalog-tools,.saved-filters) :is(select,button),#main .catalog-filter{max-width:148px;min-height:34px;padding:5px 9px;border:1px solid var(--ui-line);border-radius:7px;background:var(--ui-panel);color:var(--ui-text)}
-#main .catalog-heading button.catalog-sort{padding:0;background:none;border:none;color:inherit;font:inherit;text-align:left;cursor:pointer;min-height:0;min-width:0}
-#main .catalog-heading button.catalog-sort:is(:hover,[data-order]){color:var(--ui-accent)}
-.catalog-sort[data-order=asc]:after{content:" ↑"}.catalog-sort[data-order=desc]:after{content:" ↓"}
+#main :is(.atlas-filter,.catalog-tools,.saved-filters) select,#main select.catalog-filter{
+ appearance:auto;background-image:none;padding-right:6px;cursor:pointer;
+}
+html[data-theme=light] #discovery select.catalog-filter{color-scheme:light}
+#main select.catalog-filter:disabled{opacity:.6;cursor:not-allowed}
+#main .catalog-heading button.catalog-sort{
+ display:flex;align-items:center;gap:4px;max-width:100%;min-width:0;min-height:26px;margin-block:-3px;
+ padding:0;background:transparent;border:0;color:inherit;font:inherit;text-align:left;text-wrap:balance;cursor:pointer;
+}
+#main .catalog-heading .catalog-sort:is(:hover,:focus-visible,[data-order]){color:var(--ui-accent)}
+.catalog-sort::after{
+ content:"";flex:none;width:9px;height:12px;background:currentColor;opacity:.72;
+ clip-path:polygon(50% 0,100% 40%,0 40%,50% 0,50% 100%,0 60%,100% 60%,50% 100%);
+}
+.catalog-sort:is(:hover,:focus-visible,[data-order])::after{opacity:1}
+.catalog-sort[data-order]::after{
+ clip-path:polygon(50% 0,100% 40%,87% 49%,60% 25%,60% 100%,40% 100%,40% 25%,13% 49%,0 40%);
+}
+.catalog-sort[data-order=desc]::after{transform:rotate(180deg)}
 #main .atlas-filter,#main #discovery .contextbar{flex-wrap:wrap;gap:8px}
 #main .atlas-filter input[name=tag]{width:108px;min-width:0}
 #main .atlas-filter select[name=sort]{margin-left:0}

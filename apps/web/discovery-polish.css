@@ -8,7 +8,8 @@ body:has(#discovery) .header a[aria-current]{background:#f19b8510;color:var(--d-
 #discovery :is(.searchbar,.contextbar,.demo-footer){background:var(--d-bg)!important;border-color:var(--d-line)!important;color:var(--d-muted)}
 #discovery .demo-footer a{color:var(--ui-accent)}
 #discovery :is(#search-form,.view-switch){background:var(--d-panel)!important;border-color:var(--d-line)!important;box-shadow:none}
-#discovery :is(button,input,select,.compact-trigger){color:var(--d-ink)!important;border-color:var(--d-line)!important;background:var(--d-panel)!important;font-family:inherit}
+/* Shared catalog controls use the selected theme, not the legacy graphite palette. */
+#discovery :is(button,input,select,.compact-trigger):not(:where(.catalog-sort,.tag-more,.catalog-filter,.catalog-tools *,.saved-filters *)){color:var(--d-ink)!important;border-color:var(--d-line)!important;background:var(--d-panel)!important;font-family:inherit}
 #discovery input::placeholder{color:#9babae}
 #discovery .search-submit,#discovery .view-switch button[aria-pressed=true]{background:#ebc9b5!important;color:#211b18!important;border-color:#ebc9b5!important}
 #discovery .view-switch{padding:4px;border-radius:10px}
@@ -33,7 +34,7 @@ body:has(#discovery) .compact-options button:is(:hover,:focus-visible,[aria-chec
 #discovery .list-heading h1{font-size:24px;line-height:1.4;margin:5px 0;color:var(--d-ink);letter-spacing:-.02em}
 #discovery .list-heading .eyebrow{font:11px/1.4 ui-monospace,monospace;color:#d6b6a6;letter-spacing:.1em}
 #discovery .list-summary{font-size:13px;color:var(--d-muted);margin:6px 0 0}
-#discovery #asset-list{border-color:var(--d-line);background:var(--d-panel)}
+#discovery #asset-list{border-color:var(--d-line);background:var(--ui-panel,var(--d-panel))}
 #discovery #asset-list .asset-row{background:var(--d-panel);border-color:var(--d-line);padding:14px 20px;grid-template-columns:40px minmax(0,1fr) auto;gap:16px;align-items:center}
 #discovery #asset-list .asset-row:is(:hover,:focus-within,.selected){background:#22292c}
 #discovery #asset-list .asset-row h2{font-size:16px;line-height:1.5;margin:0;color:var(--d-ink)}

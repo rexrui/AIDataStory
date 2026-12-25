@@ -63,6 +63,13 @@ try{
      assert.match(await row.locator('time').textContent(),/\d{4}-\d\d-\d\d\s+\d\d:\d\d/);
      assert.ok(await row.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
      const grips=p.locator('.column-grip');
+     if(key!=='workspace'){
+      const filters=p.locator('select.catalog-filter');
+      assert.equal(await filters.count(),2);
+      assert.ok(await filters.evaluateAll(nodes=>nodes.every(el=>
+       getComputedStyle(el).backgroundColor===getComputedStyle(document.querySelector('#asset-list .catalog-tools')).backgroundColor
+      )),theme+' discovery filters match panel');
+     }
      if(width<800){
       assert.equal(await grips.first().isVisible(),false);
       const preview=p.locator('.catalog-preview:visible');
@@ -83,6 +90,12 @@ try{
      }
      else if(key!=='following'){
       assert.equal(await grips.count(),8);
+      const sorts=p.locator('.catalog-heading .catalog-sort');
+      assert.equal(await sorts.count(),5);
+      assert.ok(await sorts.evaluateAll(nodes=>nodes.every(el=>
+       getComputedStyle(el).backgroundColor==='rgba(0, 0, 0, 0)' &&
+       getComputedStyle(el,'::after').content!=='none' && el.scrollWidth<=el.parentElement.clientWidth+1
+      )),theme+' '+key+' sortable headings have clear backgrounds and indicators');
       const first=p.locator('.catalog-heading>span').first();
       const size=async()=>Math.round((await first.boundingBox()).width);
       const initial=await size();
@@ -109,6 +122,8 @@ try{
       assert.equal(await more.isVisible(),false);
       await drag(-450,3);
       await more.waitFor();
+      assert.ok(await more.evaluate(el=>getComputedStyle(el).backgroundColor===
+       getComputedStyle(el.closest('.catalog-tags').querySelector('span')).backgroundColor),key+' count badge matches tags');
       assert.equal(await more.textContent(),'+'+(7-await tags.locator('span:visible').count()));
       const height=(await row.boundingBox()).height;
       await more.hover();
@@ -235,6 +250,7 @@ try{
    await p.locator('.saved-filters button').click();
    await p.locator('.catalog-sort').first().click();
    await p.waitForURL(/sort=name/);
+   await p.locator('.catalog-sort[data-order="asc"]').first().waitFor();
    const filtered=p.url();
    await p.locator('.atlas-edit').first().click();
    await p.locator('.editor-back').first().click();
@@ -260,6 +276,9 @@ try{
    await p.locator('.catalog-sort').first().click();
    await p.waitForURL(/sort=title/);
    await p.locator('#results[aria-busy="false"]').waitFor();
+   await p.locator('.catalog-sort[data-order="asc"]').first().click();
+   await p.waitForURL(/sort=title_desc/);
+   await p.locator('.catalog-sort[data-order="desc"]').first().waitFor();
    await p.locator('[data-locate]').first().click();
    await p.locator('#inspector').waitFor();
    await p.getByRole('button',{name:'二度关联'}).click();
