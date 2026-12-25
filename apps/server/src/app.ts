@@ -1,3 +1,4 @@
+import {registerShellResources} from './identity/shell-resources.js';
 import {createHash} from 'node:crypto';
 import {periods,sorts,tooLong,queryHint} from './assets/catalog.js';
 import {maxFileBytes,reserveTransfer} from './assets/file-limits.js';
@@ -78,7 +79,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const route=req.routeOptions.url??'';
     if(req.method!=='GET'||reply.statusCode!==200||!Buffer.isBuffer(payload)||
        !/^\/(?:[a-z0-9-]+\.(?:m?js|css)|atlas-media\/[A-Za-z]+\.png|iceblue-wechat\.jpg)$/.test(route)||
-       reply.hasHeader('set-cookie')||req.url===editorURL)return payload;
+       reply.hasHeader('set-cookie')||route.startsWith('/shell-')||req.url===editorURL)return payload;
     const tag='"'+createHash('sha256').update(payload).digest('base64url')+'"';
     reply.headers({'cache-control':'public, no-cache',etag:tag});
     if(req.headers['if-none-match']===tag){reply.code(304);return null;}
@@ -174,6 +175,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   });
   app.get('/galaxy.js',async(_req,reply)=>marketingDir?reply.type('text/javascript').send(await readFile(join(marketingDir,'galaxy.js'))):reply.code(404).send());
   app.get('/iceblue-wechat.jpg',async(_req,reply)=>marketingDir?reply.type('image/jpeg').send(await readFile(join(marketingDir,'iceblue-wechat.jpg'))):reply.code(404).send());
+  registerShellResources(app);
   registerProductAssets(app);
   async function discoveryQuery(req:FastifyRequest,actor:Awaited<ReturnType<typeof store.actor>>,focused=false){
     const raw=req.query as Record<string,string>, all=await readTopics(db);
