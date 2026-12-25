@@ -13,7 +13,7 @@ const query=/^有(?:做|能|可以|用来|关|没有)|找|搜|检索|查一?下|
 const comparison=/对比|比较|比一比|比一下|区别|差异|差在|差别|有何不同|有何异同|不同|一样吗|哪个更|哪条更|\b(?:compare|difference|differ|versus|vs)\b/i;
 const reference=/末尾|最前|最后|首条|头一|前面|这份|那份|该项|该条|上一项|下一项|第[一二两三四五六七八九十\d]|[①-⑩]|前两|这两|两条|两份|这俩|它们?|那两|上述|上面|这些|那个|这个|这条|那条|刚才|刚刚|其中|上一个|后一条|前一条|结果|来源|原文|摘要|正文|附件|\b(?:those|these|them|it|first|second|third|last|results?|previous|above|the two)\b/i;
 const saveCopy=/整理(?:为|成)(?:我的|本人)?(?:新)?草稿|复制到我的|保存到我的|另存|另建副本|存一份|存个副本|另存一份|做个副本|保存一份|复制一份|存(?:为|成)(?:我的)?(?:新)?草稿|\bsave (?:a copy|.+ as (?:a )?draft)\b/i;
-const writing=/存下来|新增|收录|做成|换一下|换个|改一改|调整|编辑|设为|创建|新建|保存|写入|整理[成为]|存[成入为到]|记[为成]|收进|改[成为下]|修改|更新|换成|改一下|\b(?:create|save|update|change|edit)\b/i;
+const writing=/改(?:个)?名|更名|重命名|存下|存些|存一|存下来|新增|收录|做成|换一下|换个|改一改|调整|编辑|设为|创建|新建|保存|写入|整理[成为]|存[成入为到]|记[为成]|收进|改[成为下]|修改|更新|换成|改一下|\b(?:create|save|update|change|edit)\b/i;
 export const uncertain=/怎么|如何|能否|是否|假设|假如|如果|要是|比如|例如|举例|示例|引用|解释|不要|不想|不需要|不用|不必|无需|别|勿|取消|并非|不打算|不改|并不|暂时不|不希望|不准|不许|莫要|先别|不要再|要不要|能不能|可不可以|能否|你说|他说|她说|有人说|假使|要是|万一|假定|先不|暂不|^不|[?？]|[吗呢么][。！! ]*$|\b(?:if|not|never|don't|do not|how|example|suppose|would|could|should|can i)\b/i;
 const ordinal=['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth'];
 function numbers(text:string){
@@ -24,12 +24,13 @@ function numbers(text:string){
 }
 export const cleanRequest=(s:string)=>s.trim().replace(/^(?:请问|麻烦你|麻烦|能不能|可以|能|请|帮我|帮忙|我想要|我想|请你|劳驾|再帮我|please\b|could you\b|can you\b|help me\b|i want to\b|i'd like to\b|\s)+/i,'').trim();
 
-const page=/翻(?:到|一|下|后|页)|往后翻|下一批|下一页|下五条|后五条|再来(?:几|五|一批)|接着看|再往后|继续看|展开更多|查看更多|加载更多|显示更多|^(?:展开|更多|继续显示|再看五条|more|next(?: page)?)[。.！! ]*$|\b(?:next page|show more|more results)\b/i;
+const page=/(?:向|往|再|继续)?[下后]翻|翻[下后]|翻动|翻篇|后面(?:的|还有|呢|几)|再(?:给我|显示|看|来|多看|展示|列出|多来)(?:下|后|几|些|一点|[0-9五]|一[批页组])|继续(?:翻|往|列|加载|展示)|下[一个]*[页批组]|翻(?:到|一|下|后|页)|往后翻|下一批|下一页|下五条|后五条|再来(?:几|五|一批)|接着看|再往后|继续看|展开更多|查看更多|加载更多|显示更多|^(?:展开|更多|继续显示|再看五条|more|next(?: page)?)[。.！! ]*$|\b(?:next page|show more|more results)\b/i;
 const localObject=/我(?:名下|那|这|的(?:那|这)|保存的|之前的)|这(?:条|项|份|篇|款)|那(?:条|项|份|篇|款)|(?:上|下|前|后)(?:一|个)?(?:条|项|份|篇)|(?:第|前|后)[一二两三四五六七八九十0-9]+(?:条|项|份|篇)|《|原文|附件|摘记|检索结果|查询结果|工作版|已发布|\b(?:my (?:saved|private|published)|previous item|last item)\b/i;
 const operation=/改|换|存|删|发给|送给|交给|外发|转发|导出|上传|分享|发布|下架|撤回|公开|复制|移动|整理|重命名|润色|翻译|总结|模型|AI|\b(?:send|share|save|edit|rename|delete|publish|export|summarize)\b/i;
 // Enforce locality independently of whether a precise command was understood.
 export function privateRequest(s:string){
- return noun.test(s)||localObject.test(s)||page.test(s)||isSearch(s)||saveCopy.test(s)||
+ return /(?:改(?:个|下|一下)?名|更名|重命名|rename|另起个名|换(?:个|一下)?名字)|^(?:我想|想要?|给我|能否|能|帮忙)?(?:存(?!在|款|储量)|保存|记下|收录|收藏|留下|归档|更新|编辑|变更|写入|收进|录入)|^(?:改|调整|修改|处理)(?:下|一下|一改|改|吧|它|那个|这个)?[。！! ]*$|^(?:把|将|给|用|让|为)?(?:它|那个|这个|上个|下个|第[一二三四五六七八九十0-9]+个).*(?:更新|调整|修改|保存|删除|发布|替换|改名|编辑)|^(?:把|将)第[一二三四五六七八九十0-9]+个.*改|^(?:update|edit|delete|publish|save|store)\b/i.test(s)||
+  shared.test(s)&&operation.test(s)||noun.test(s)||localObject.test(s)||page.test(s)||isSearch(s)||saveCopy.test(s)||
   own.test(s)&&(operation.test(s)||kind.test(s)||query.test(s))||
   /(?:名字|标题|名称|摘要|正文|用途).{0,4}(?:改|换|调整|更新|修改)|(?:把|将).*(?:交给|发给|传给|外发|上传).*(?:模型|AI)|^(?:上一页|下一页|打开第|选第|用第|翻页|另存|保存|改名|重命名|取消|撤销)/i.test(s);
 }
@@ -41,6 +42,8 @@ export async function localIntent(db:Db,owner:string,text:string,prior?:Search,g
  const indirect=uncertain.test(text)||/[“”「」『』"`]/.test(s);
  const editing=writing.test(s)&&!isSearch(s)&&!/^站内/.test(s)&&!/^(?:find|search|show|list|look up)\b/i.test(s);
  if(!editing&&/^(?:聊聊|换个话题|不说这个|换个问题|let's talk|new topic)/i.test(s)&&!noun.test(s)&&!reference.test(s))return;
+ if(shared.test(s)&&/(?:改名|更名|修改|更新|重命名|(?:摘要|标题|名称|正文).*(?:换|改|设为)|\b(?:edit|update|rename|change)\b)/i.test(s)&&!isSearch(s))
+  return {reply:'公开结果不能修改。请在我的资产中选择本人的工作版。'};
  const compare=comparison.test(s);
  if(page.test(s)&&!editing){
   if(!prior)return {reply:'请先说要查找的资产或关键词。'};

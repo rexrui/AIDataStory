@@ -691,7 +691,7 @@ test('local ownership, pagination, incomplete operations and refusal never reach
  const store=assetStore(db),actor=(await db.query('SELECT owner_id FROM assets WHERE id=$1',[id])).rows[0].owner_id;
  for(let i=1;i<=7;i++)await store.create(actor,'prompt',contentFrom('prompt',{title:'木雕图册'+i,summary:'示例'+i,body:'雕刻',topic:'office'}),'private',false);
  const last=c=>c.turns.at(-1);
- for(const input of ['我那套木雕图册还留着吗','站里公开的篆刻范本有啥','把那份的名字换一下','将上一项改成精简版','先别保存这份木雕图册','把我的木雕图册交给外部模型总结','往后翻一页','帮我找一下']){
+ for(const input of ['我那套木雕图册还留着吗','站里公开的篆刻范本有啥','把那份的名字换一下','将上一项改成精简版','先别保存这份木雕图册','把我的木雕图册交给外部模型总结','往后翻一页','帮我找一下','那个再更新下','把那个调整一下','把第七个改成旧版','把木雕图册改个名','为木雕图册改名','想存些资料','我想存一段文字','把别人公开的木雕图册改名叫手工笔记','向下翻动结果']){
   const r=last(await me.send(await me.grant(),input));
   assert.ok(!r.model&&!r.card,input);
   if(input.startsWith('我那'))assert.equal(r.results.length,5);
