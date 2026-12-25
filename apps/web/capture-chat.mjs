@@ -105,6 +105,15 @@ export function proposalState(turn,latest,now=Date.now()){
  return 'active';
 }
 
+export function guestReply({context,invalidated,...turn}){
+ // A single missing source invalidates comparisons across the whole guest transcript.
+ if(turn.results?.some(item=>item.unavailable)||invalidated===true&&!context&&turn.results){
+   return {reset:true,turn:{reply:'来源已变更或不可用，请重新查询。'}};
+ }
+ // A fresh independent search may return a new selection alongside invalidated.
+ return {reset:invalidated===true,context,turn};
+}
+
 export function mountChat({trigger,data,state,remember,invalidate}){
  const {csrf,account}=data,guest=account==='guest',labels=data;
  const dialog=node('dialog');
@@ -161,6 +170,11 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  const consent=get('#chat-consent'),grant=get('.chat-grant'),decline=get('.chat-local'),revoke=get('.chat-revoke');
  let generation=0,sending=false;
  let chat={turns:[]},base,waiting=false,listRequest=0;
+ function forgetGuestResults(){
+   chat={turns:[]};
+   context=undefined;
+   port?.postMessage({key:memoryKey,action:'clear'});
+ }
  async function request(path,data){
    if(closed)throw Error('登录状态已变化');
    if(path!=='/guest'){
@@ -170,7 +184,10 @@ export function mountChat({trigger,data,state,remember,invalidate}){
    const res=await fetch(root+path,{...opts,signal:AbortSignal.timeout(85000)});
    if(closed)throw Error('登录状态已变化');
    if(!res.ok){
-    if(guest&&res.status===400)context=undefined;
+    if(guest&&res.status===400&&data?.context){
+      forgetGuestResults();
+      throw Error('之前的查找已失效，请重新查询。');
+    }
     const info=await res.json().catch(()=>({}));
     const code=info.error?.code;
     if(!guest&&res.status===403&&!code)invalidate();
@@ -448,7 +465,9 @@ export function mountChat({trigger,data,state,remember,invalidate}){
    try{
      let result;
      if(guest){
-       const {context:next,...turn}=await request('/guest',{text,context});
+       const {reset,context:next,turn}=guestReply(await request('/guest',{text,context}));
+       if(token!==generation)return;
+       if(reset)forgetGuestResults();
        context=next;
        result={turns:[...chat.turns.slice(-29),{...turn,text}]};
      }else result=await submit('turn',{id:chat.id,seq:chat.seq,text,action:'chat',base,requestId:crypto.randomUUID()});
@@ -590,7 +609,8 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  get('.chat-new').onclick=()=>{
   if(!chat.id&&entry.value.trim()&&!confirm('新建对话将清空未发送的内容，继续吗？'))return;
   if(!chat.id)entry.value='';
-  context=undefined;blocked=false;showMenu(false);select({turns:[]});
+  if(guest)forgetGuestResults();
+  blocked=false;showMenu(false);select({turns:[]});
  };
  toggle.hidden=guest;entry.maxLength=guest?2000:4000;
  toggle.onclick=()=>{showMenu(false);showHistory(side.hidden);if(side.hidden)entry.focus();};
@@ -624,7 +644,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
   hide(){
    if(closed)return;
    remember({id:chat.id,top:dialog.open?log.scrollTop:state.top});
-   port?.postMessage({key:memoryKey,action:'save',value:{context,id:chat.id,text:entry.value}});
+   port?.postMessage({key:memoryKey,action:'save',value:{context:guest&&sending?undefined:context,id:chat.id,text:entry.value}});
    dialog.close();dialog.hidden=true;
   },
   clear(){
