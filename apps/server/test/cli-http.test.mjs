@@ -367,7 +367,7 @@ test('show --relations pages visible direct edges and keeps public and private r
 });
 
 test('fulltext CLI ranks title and body only, binds cursors and uses visible revisions',async t=>{
- const {db,check,issue}=await cliSetup(t);
+ const {app,db,check,issue}=await cliSetup(t);
  const store=(await import('../dist/assets/store.js')).assetStore(db);
  const {contentFrom}=await import('../dist/assets/model.js');
  const owner=(await check(['whoami'])).user_id;
@@ -380,6 +380,16 @@ test('fulltext CLI ranks title and body only, binds cursors and uses visible rev
  const third=await check([...args,'--cursor',second.next_cursor]);
  assert.deepEqual([first,second,third].map(p=>p.items[0].asset_id),[a,c,b]);
  assert.equal(first.total,3);
+ let cursor='';
+ for(const result of [first,second,third]){
+  const params=new URLSearchParams({scope:'public',q:'巡检 delta',limit:'1',mode:'fulltext',cursor});
+  const web=(await app.inject('/discovery-data?'+params)).json();
+  assert.equal(web.total,result.total);
+  assert.equal(web.next_cursor,result.next_cursor);
+  assert.equal(web.items[0].id,result.items[0].asset_id);
+  for(const key of ['revision_id','summary','snippet','matched_fields'])assert.deepEqual(web.items[0][key],result.items[0][key]);
+  cursor=web.next_cursor;
+ }
  assert.deepEqual(second.items[0].matched_fields,['title','body']);
  assert.equal(third.items[0].snippet,'正文 巡检 DELTA');
  assert.equal(third.next_cursor,null);
@@ -418,6 +428,11 @@ test('usage counts complete authenticated CLI transfers, protects reuse and seri
  await writeFile(join(dir,file.id),'hello');
  await check(['pull',id,'--out',join(dir,'guest')],0,'',false);
  assert.deepEqual(await stats(),{views:0,downloads:0,reuses:0,rating_count:0,rating_sum:0,rating_average:null});
+ const detail=headers=>app.inject({url:'/assets/'+id,headers});
+ for(const headers of [{},{cookie:owner.cookie},{cookie,'sec-purpose':'prefetch'}])assert.equal((await detail(headers)).statusCode,200);
+ assert.equal((await stats()).views,0);
+ for(const headers of [{cookie},{cookie},{cookie:other.cookie}])assert.equal((await detail(headers)).statusCode,200);
+ assert.equal((await stats()).views,2);
  for(const cmd of ['pull','export'])await check([cmd,id,'--out',join(dir,cmd)]);
  assert.equal((await stats()).downloads,1);
  assert.equal(await act(reuse,owner),403);
@@ -436,7 +451,7 @@ test('usage counts complete authenticated CLI transfers, protects reuse and seri
  assert.deepEqual(await Promise.all([act(clear,other),act(clear,other)]),[303,303]);
  assert.equal((await stats()).rating_average,4);
  assert.equal(await act({...clear,version:2}),303);
- assert.deepEqual(await stats(),{views:0,downloads:1,reuses:2,rating_count:0,rating_sum:0,rating_average:null});
+ assert.deepEqual(await stats(),{views:2,downloads:1,reuses:2,rating_count:0,rating_sum:0,rating_average:null});
  await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[id]);
  assert.equal(await act(reuse),404);
  await check(['show',id],4);

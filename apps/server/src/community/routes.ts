@@ -1,4 +1,3 @@
-import {changeUsage,usage as usageResult} from './usage.js';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Db } from '../db.js';
@@ -6,7 +5,7 @@ import type { Profile } from '../identity/store.js';
 import { equalHex } from '../identity/security.js';
 import { esc, page } from '../identity/views.js';
 import { field, uuid, types } from '../assets/model.js';
-import {usage} from './usage.js';
+import {changeUsage,usage} from './usage.js';
 import {usageView} from './usage-view.js';
 import { topicLabel } from '../assets/workspace.js';
 import { readItem } from '../discovery/store.js';
@@ -71,7 +70,7 @@ export function community(db:Db,app:FastifyInstance,context:(req:FastifyRequest)
   if(['reuse','rate','unrate'].includes(action)){
     const status=await changeUsage(db,id,user,f);
     if(status!==200)return reply.code(status).send();
-    if(req.headers.accept?.includes('application/json'))return usageResult(db,id,user);
+    if(req.headers.accept?.includes('application/json'))return usage(db,id,user);
     return reply.redirect('/assets/'+id+'#community',303);
   }
   if(action==='favorite')await db.query(`INSERT INTO favorites(user_id,asset_id) SELECT $1,a.id FROM assets a WHERE a.id=$2 AND ${publicWhere} ON CONFLICT DO NOTHING`,[user,id]);
