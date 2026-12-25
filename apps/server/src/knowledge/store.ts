@@ -128,11 +128,15 @@ export function prepareBody<T extends Body>(c:T,origins?:Origins){
 
 // Project only possible body hits within the caller's visibility and filters.
 // Bound the rich text in memory and send back just matching terms per revision.
-export async function legacyHits(db:Db,where:string,args:unknown[],words:string[],origins?:Origins,ownerCheck='a.owner_id=$1'){
+export async function legacyHits(db:Db,where:string,args:unknown[],words:string[],origins?:Origins,ownerCheck='a.owner_id=$1',bodyOnly=false){
  if(!words.length)return '{}';
  const hits:Record<string,string[]>={};
  const batch=32,terms='$'+(args.length+1),after='$'+(args.length+2);
- const sql=`WITH RECURSIVE roots AS (SELECT a.id,a.owner_id,r.id revision ${where}),
+ // Explicit title/body modes never consult child documents.
+ const sql=bodyOnly?`SELECT r.id::text AS id,r.content->>'body' AS body,r.content->>'bodyHtml' AS "bodyHtml"
+   ${where} AND ${legacyBody} AND (${after}::text IS NULL OR r.id::text>${after})
+   AND EXISTS (SELECT 1 FROM unnest(${terms}::text[]) word WHERE strpos(lower(r.content->>'body'),word)>0)
+   ORDER BY r.id::text LIMIT ${batch}`:`WITH RECURSIVE roots AS (SELECT a.id,a.owner_id,r.id revision ${where}),
   paths AS (${descendants('d.asset_id IN (SELECT id FROM roots)')}),
   candidates AS (
    SELECT r.id::text AS id,r.content->>'body' AS body,r.content->>'bodyHtml' AS "bodyHtml"

@@ -1,3 +1,5 @@
+import {digest as tokenDigest,sessionToken} from '../identity/security.js';
+import {guestChat} from './chat-guest.js';
 import {decide,working,type Target,type Decision} from './chat-intent.js';
 import {draftFor} from './documents.js';
 import {checkSubmission} from './assist.js';
@@ -8,7 +10,7 @@ import type {Db} from '../db.js';
 import type {Profile} from '../identity/store.js';
 import {equalHex} from '../identity/security.js';
 import {uuid,type AssetType,isType,contentFrom,validate,contentKeys} from './model.js';
-import {assetStore} from './store.js';
+import {assetStore,type Asset} from './store.js';
 import {inspect,ReviewUnavailable} from './duplicates.js';
 import {planTags,parseTagSelections,TagPolicyError} from '../tags/store.js';
 import {readTopics} from '../discovery/store.js';
@@ -80,7 +82,6 @@ async function persist(db:Db,owner:string,c:Chat){
  ensure(Buffer.byteLength(content)<=2*1024*1024,413,'LIMIT_EXCEEDED');
  const fresh=c.seq==='0';
  if(fresh){
-   await db.query('SELECT id FROM users WHERE id=$1 FOR UPDATE',[owner]);
    const count=await db.query<{n:number}>('SELECT count(*)::int AS n FROM document_drafts WHERE '+scope,[owner]);
    ensure(count.rows[0].n<100,422,'CHAT_LIMIT');
  }
@@ -120,11 +121,20 @@ async function page(db:Db,owner:string,c:Chat,before?:string){
  const turns:(Turn&{results?:unknown;more?:boolean;derived?:boolean})[]=[];
  const view=c.turns.slice(start,end);
  const get=await hydrate(db,owner,view);
+ const targets=view.flatMap(t=>t.card?.target?[t.card.target.id]:[]);
+ const current=new Map<string,Asset>();
+ if(targets.length){
+  const result=await db.query<Asset>(`SELECT a.id,a.version,a.working_revision_id,a.working_status,r.content
+   FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id AND r.asset_id=a.id
+   JOIN users u ON u.id=a.owner_id WHERE a.owner_id=$1 AND a.id=ANY($2::uuid[])
+   AND a.hidden_at IS NULL AND a.deleted_at IS NULL AND u.disabled_at IS NULL`,[owner,targets]);
+  for(const asset of result.rows)current.set(asset.id,asset);
+ }
  for(const original of view){
    const {search,source,needsNote,epoch,askType,dialogueText,...t}=original;
    if(t.card?.target){
      const {id,revision,version}=t.card.target;
-     const a=await working(db,owner,id);
+     const a=current.get(id);
      if(!a||!t.saved&&(a.version!==version||a.working_revision_id!==revision)){
        delete t.card;
        if(!t.saved){t.cancelled=true;t.reply='资产已更新或不可用，请重新核对。';}
@@ -141,8 +151,11 @@ async function page(db:Db,owner:string,c:Chat,before?:string){
    if(source&&t.card)t.card=project(t.card,get(source)!);
    turns.push({...t,results,derived:!!source,more:search&&!search.focus&&search.shown<search.items.length});
  }
- for(const t of turns)if(t.saved&&!((await db.query('SELECT id FROM assets WHERE id=$1 AND owner_id=$2 AND deleted_at IS NULL AND hidden_at IS NULL',[t.saved,owner])).rows.length)){
-   delete t.saved;t.cancelled=true;
+ const saved=turns.flatMap(t=>t.saved?[t.saved]:[]);
+ if(saved.length){
+   const found=await db.query<{id:string}>('SELECT id FROM assets WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND deleted_at IS NULL AND hidden_at IS NULL',[owner,saved]);
+   const ids=new Set(found.rows.map(a=>a.id));
+   for(const t of turns)if(t.saved&&!ids.has(t.saved)){delete t.saved;t.cancelled=true;}
  }
  return {id:c.id,seq:c.seq,protocol:c.protocol,modelEnabled:!!c.grant,turns,before:start?cursor(start):undefined};
 }
@@ -162,11 +175,12 @@ async function replay(db:Db,owner:string,r:Receipt){
 }
 
 export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Promise<{actor?:Profile|null,csrf:string}>,suggest:Suggest){
+ guestChat(app,db);
  const root='/workspace/chats';
  app.get(root,async(r,p)=>{
    const {actor}=await ctx(r);
    if(!actor)return p.code(403).send();
-   return (await db.query(`SELECT doc_id AS id,seq::text,content->>'title' AS title,updated_at AS updated
+   return (await db.query(`SELECT doc_id AS id,seq::text,content->>'title' AS title,updated_at AS updated,(content->>'grant' IS NOT NULL) AS "modelEnabled"
      FROM document_drafts WHERE `+scope+' ORDER BY updated_at DESC LIMIT 100',[actor.id])).rows;
  });
  app.get(root+'/:id',async(r,p)=>{
@@ -203,7 +217,17 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
   const text=typeof b.text==='string'?b.text:'';
   const keyed=modern&&(op==='turn'||op==='save-draft');
   const digest=hash(JSON.stringify(Object.keys(b).sort().filter(k=>!['csrf','permit'].includes(k)).map(k=>[k,b[k]])));
-  const tx=<T>(run:(conn:Db)=>Promise<T>)=>db.serialized?db.serialized('capture:'+owner,run):run(db);
+  const session=tokenDigest(sessionToken(r.headers.cookie));
+  const tx=<T>(run:(conn:Db)=>Promise<T>)=>{
+    const verified=async(conn:Db)=>{
+      // Acquire the account lock before the session, receipts and asset rows,
+      // in the same order as account suspension. No lock spans model I/O.
+      ensure((await conn.query('SELECT id FROM users WHERE id=$1 AND disabled_at IS NULL FOR UPDATE',[owner])).rows.length,403,'FORBIDDEN');
+      ensure((await conn.query('SELECT user_id FROM sessions WHERE user_id=$1 AND token_hash=$2 AND expires_at>now() FOR SHARE',[owner,session])).rows.length,403,'FORBIDDEN');
+      return run(conn);
+    };
+    return db.serialized?db.serialized('capture:'+owner,verified):verified(db);
+  };
   let reserved=false;
   const acquire=async(conn:Db)=>{
     if(!keyed)return;
@@ -291,13 +315,13 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
     }
     const c=await check(conn);
     if(op==='consent'){
+      if(!b.enabled)await conn.query("DELETE FROM assistant_requests WHERE owner_id=$1 AND chat_id=$2 AND op='consent'",[owner,id]);
       c.grant=b.enabled?randomUUID():undefined;
       await persist(conn,owner,c);
       return page(conn,owner,c);
     }
     if(grant){
       ensure(c.grant===grant,403,'CONSENT_REQUIRED');
-      ensure((await conn.query('SELECT id FROM users WHERE id=$1 AND disabled_at IS NULL',[owner])).rows.length,403,'FORBIDDEN');
     }
     if(op==='delete'){
       const removed=await conn.query('DELETE FROM document_drafts WHERE '+scope+' AND doc_id=$2 AND seq=$3 RETURNING doc_id',[owner,id,c.seq]);
