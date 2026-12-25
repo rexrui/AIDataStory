@@ -94,3 +94,12 @@ body:has(#capture-chat[open]){overflow:hidden}
  #capture-chat .card-actions button{padding-inline:6px}
  .atlas-space .atlas-capture{column-gap:4px}
 }
+
+#capture-chat .chat-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#capture-chat .chat-tools button{font-size:13px;color:var(--ui-accent);padding:6px 10px}
+#capture-chat .chat-empty strong{display:block;color:var(--ui-text,inherit);font-size:22px}
+#capture-chat .chat-empty button{display:block;max-width:100%;margin:10px auto;border:1px solid var(--ui-line);text-align:left}
+#capture-chat .card-actions{display:flex;flex-wrap:wrap;gap:5px}
+#capture-chat .draft-link{font-weight:600;color:var(--ui-accent);text-decoration:underline;text-underline-offset:4px;padding:10px}
+#capture-chat :focus-visible{outline:2px solid var(--ui-accent);outline-offset:2px}
+#capture-chat .chat-status{flex-wrap:wrap}

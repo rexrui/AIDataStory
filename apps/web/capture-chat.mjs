@@ -82,9 +82,15 @@ export function mountChat(dialog,csrf){
  const drafts=new Map();
  let chat={turns:[]},base,waiting=false,listRequest=0;
  async function request(path,data){
+   if(data)data={protocol:2,...data};else path+=(path.includes('?')?'&':'?')+'protocol=2';
    const opts=data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...data,csrf})}:{};
    const res=await fetch(root+path,{...opts,signal:AbortSignal.timeout(85000)});
-   if(!res.ok)throw Error(problems[res.status]||'暂时无法完成，请稍后再试。');
+   if(!res.ok){
+    const info=await res.json().catch(()=>({}));
+    const code=info.error?.code;
+    const labels={PREVIEW_EXPIRED:'预览已过期，请重新生成。',PROPOSAL_CONSUMED:'已经保存，请从历史打开草稿。',TAG_DISABLED:'标签已停用，请换个标签。',FORBIDDEN:'请检查登录状态。含链接或敏感内容请使用站内整理。',INVALID_CARD:'字段过长或格式有误，请修改后再试。',REQUEST_IN_FLIGHT:'正在处理，请稍后从历史查看。'};
+    throw Object.assign(Error(labels[code]||problems[res.status]||'暂时无法完成，请稍后再试。'),{info,code});
+   }
    return res.json();
  }
  function message(error){
@@ -101,6 +107,7 @@ export function mountChat(dialog,csrf){
  function ready(){
    entry.readOnly=waiting;
    send.disabled=waiting||!entry.value.trim();
+   get('.chat-ai').disabled=send.disabled;
    for(const b of dialog.querySelectorAll('.card-actions button,.chat-new,.chat-list button'))b.disabled=waiting;
  }
  function hint(){
@@ -120,16 +127,74 @@ export function mountChat(dialog,csrf){
    }
    dialog.append(form);form.submit();form.remove();
  }
+ async function submit(op,data){
+   const key=data.requestId;
+   try{return await request('/'+op,data);}
+   catch(err){
+     if(!key||err.info)throw err;
+     const recovered=await request('/requests/'+key+'?op='+op).catch(()=>null);
+     if(recovered?.status==='succeeded')return recovered;
+     throw Error('连接中断，请先刷新历史查看结果，再决定是否重试。');
+   }
+ }
+ async function decide(turn,save){
+   if(waiting)return;
+   waiting=true;ready();
+   try{
+     const args={id:chat.id,seq:chat.seq,proposalId:turn.proposalId};
+     if(!save)chat=await request('/cancel',args);
+     else{
+       const payload={...args,confirmed:true,requestId:crypto.randomUUID()};
+       try{chat=await submit('save-draft',payload);}
+       catch(e){
+         if(e.code!=='DUPLICATE_REVIEW')throw e;
+         const names=e.info.matches.map(m=>m.title).filter(Boolean).join('、');
+         if(!confirm('发现相似资产 '+names+'。仍要创建独立草稿吗？'))return;
+         chat=await submit('save-draft',{...payload,confirmation:e.info.confirmation,requestId:crypto.randomUUID()});
+       }
+     }
+     render();hint();
+     status.textContent=save?'已存入我的草稿。':'已取消预览，未创建资产。';
+     log.querySelector('.draft-link:last-child')?.focus();
+   }catch(e){status.textContent=message(e);}finally{waiting=false;ready();}
+ }
  function render(){
-   get('.chat-top strong').textContent=chat.turns[0]?.text.slice(0,80)||'AI 快速记录';
+   get('.chat-top strong').textContent=chat.turns[0]?.text.slice(0,80)||'AI 资产助手';
    log.replaceChildren();
    if(!chat.turns.length){
-     log.append(node('div','chat-empty','写下一个需求，或从历史中继续对话。'));
+     const intro=node('div','chat-empty');
+     intro.append(node('strong','','想留下什么？'),node('p','','用一句话开始，随时补充细节。只有点击确认才会创建草稿。'));
+     for(const example of ['记成 Skill，闭店前检查冷柜并登记温度','记下提示词，把会议纪要整理为行动清单']){
+       intro.append(button(example,()=>{entry.value=example;entry.focus();ready();}));
+     }
+     log.append(intro);
    }
+   if(chat.before)log.append(button('查看更早消息',async()=>{
+     if(waiting)return;
+     waiting=true;ready();
+     try{
+       const prev=await request('/'+chat.id+'?before='+chat.before);
+       chat.turns.unshift(...prev.turns);chat.before=prev.before;
+       render();log.scrollTop=0;
+     }catch(e){status.textContent=message(e);}finally{waiting=false;ready();}
+   }));
    for(const turn of chat.turns){
      const response=node('section','chat-response');
      response.append(node('div','chat-stamp','✦  AIDataStory　'+date.format(new Date(turn.at))+(turn.base?'　基于 v'+turn.base:'')),node('div','chat-reply',turn.reply));
-     if(turn.card)response.append(renderCard(turn.card,labels,revise,transfer));
+     if(turn.card){
+       const card=renderCard(turn.card,labels,revise,transfer);
+       const actions=card.querySelector('.card-actions');
+       actions.lastChild.textContent='在编辑器打开';
+       if(turn.saved){
+         const a=node('a','draft-link','已保存 · 打开我的草稿 →');
+         a.href='/workspace/'+turn.saved;
+         actions.replaceChildren(a);
+       }else if(turn.proposalId&&!turn.cancelled&&turn.expires>Date.now()){
+         if(turn.card.fields.tags)actions.before(node('small','','标签名全平台共用，草稿仅你可见。'));
+         actions.append(button('取消预览',()=>decide(turn,false)),button('确认另存为我的草稿',()=>decide(turn,true),'chat-primary'));
+       }else if(turn.proposalId)actions.append(node('small','',turn.cancelled?'预览已取消或更新':'预览已过期'));
+       response.append(card);
+     }
      log.append(node('div','chat-user',turn.text),response);
    }
    log.scrollTop=log.scrollHeight;
@@ -183,9 +248,10 @@ export function mountChat(dialog,csrf){
      if(current===listRequest)list.replaceChildren(node('p','',message(err)),button('重试加载',refresh));
    }
  }
- async function sendTurn(){
+ async function sendTurn(useAI=false){
    const text=entry.value;
    if(waiting||!text.trim())return;
+   if(useAI===true&&!confirm('是否仅将下列文字发给火山方舟整理一次？不会发送历史记录和资产内容。请勿提交私人材料。\n\n'+text))return;
    waiting=true;ready();
    entry.value='';
    status.replaceChildren();
@@ -193,7 +259,9 @@ export function mountChat(dialog,csrf){
    const bubble=node('div','chat-user',text),pending=node('div','chat-pending','✦  正在整理…');
    log.append(bubble,pending);log.scrollTop=log.scrollHeight;
    try{
-     const result=await request('/turn',{id:chat.id,seq:chat.seq,text,base});
+     const input={id:chat.id,seq:chat.seq,text};
+     const permit=useAI===true?(await request('/permit',input)).permit:undefined;
+     const result=await submit('turn',{...input,base,permit,requestId:crypto.randomUUID()});
      drafts.delete(chat.id);
      chat=result;base=undefined;
      render();hint();
@@ -207,6 +275,7 @@ export function mountChat(dialog,csrf){
      if(dialog.open&&!get('.chat-room').inert)entry.focus({preventScroll:true});
    }
  }
+ get('.chat-ai').onclick=()=>sendTurn(true);
  composer.onsubmit=e=>{e.preventDefault();sendTurn();};
  entry.onkeydown=e=>{
    if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){

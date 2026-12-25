@@ -68,7 +68,8 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   assert.match((await get('/assets/'+taggedId)).body,/Slides/);
   const orig=globalThis.fetch,key=process.env.ARK_API_KEY;
   try{process.env.ARK_API_KEY='local-test';globalThis.fetch=async()=>Response.json({output:[{content:[{type:'output_text',text:JSON.stringify({title:'测试标题',topic:'office',source:'https://not-in-input.test',visibility:'public',license:'x'})}]}]});
-    const suggestions=await post('/studio/suggest',{csrf,type:'skill',text:'测试标题'},owner);assert.deepEqual(suggestions.json(),{suggestions:{title:'测试标题',topic:'office'}});
+    const withConsent=async(b,user)=>post('/studio/suggest',{...b,permit:(await app.inject({url:'/workspace/chats/permit',method:'POST',headers:{origin,cookie:user},payload:{csrf:b.csrf,protocol:2,text:b.text}})).json().permit},user);
+    const suggestions=await withConsent({csrf,type:'skill',text:'测试标题'},owner);assert.deepEqual(suggestions.json(),{suggestions:{title:'测试标题',topic:'office'}});
     const auto={type:'auto',csrf:token((await get(create,stranger)).body),text:'一段工作说明'};
     assert.equal((await post('/studio/suggest',auto,owner)).statusCode,403);
     assert.equal((await post('/studio/suggest',{...auto,text:' '},stranger)).statusCode,400);
@@ -80,12 +81,12 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
         const text=JSON.stringify({type,summary:'整理建议',goal:'目标',topic:'invalid',csrf:'ignored',license:'no',bodyHtml:'<p>blocked</p>'});
         return Response.json({output:[{content:[{type:'output_text',text}]}]});
       };
-      const result=await post('/studio/suggest',auto,stranger);
+      const result=await withConsent(auto,stranger);
       if(type==='invalid'){assert.equal(result.statusCode,502);continue;}
       assert.equal(result.statusCode,200);
       assert.deepEqual(result.json(),{type,suggestions:{summary:'整理建议',...type==='agent'?{goal:'目标'}:{}}});
     }
-    assert.equal((await post('/studio/suggest',auto,stranger)).statusCode,429);
+    assert.equal((await withConsent(auto,stranger)).statusCode,429);
     assert.equal(calls,6);
   }finally{globalThis.fetch=orig;if(key===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=key;}
   const base={csrf,title:'原始发布版 | Original',summary:'用途',body:'正文',topic:'knowledge',source:'原创',license:'未声明许可',action:'publish'};
