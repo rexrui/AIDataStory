@@ -653,12 +653,18 @@ test('assistant goals: natural scoped search, comparison, explicit copies and se
  const guest=(text,context)=>app.inject({method:'POST',url:'/workspace/chats/guest',headers:{origin},payload:{text,context}});
  const g=(await guest(start)).json();
  assert.equal(g.results.length,2);
- assert.equal((await guest(compare,g.context)).json().results.length,2);
+ const compared=(await guest(compare,g.context)).json();
+ assert.equal(compared.results.length,2);
+ assert.match(compared.reply,/摘要单独提到/);
+ assert.match(last(await me.send(c,compare)).reply,/比较结果/);
+ assert.doesNotMatch(JSON.stringify((await db.query("SELECT content FROM document_drafts WHERE kind='capture_chat'")).rows),/摘要单独提到/);
  assert.equal((await guest(copy,g.context)).json().loginRequired,true);
  assert.equal((await guest('找我的视频复刻')).json().loginRequired,true);
  assert.equal((await guest('第一个',g.context+'x')).statusCode,400);
  await db.query('UPDATE assets SET hidden_at=now() WHERE owner_id=$1',[actor]);
- assert.ok((await guest(compare,g.context)).json().results.every(r=>r.unavailable));
+ const hidden=(await guest(compare,g.context)).json();
+ assert.ok(hidden.results.every(r=>r.unavailable));
+ assert.doesNotMatch(hidden.reply,/标记/);
  assert.equal(calls.length,1);
 });
 
@@ -691,15 +697,23 @@ test('local ownership, pagination, incomplete operations and refusal never reach
  const store=assetStore(db),actor=(await db.query('SELECT owner_id FROM assets WHERE id=$1',[id])).rows[0].owner_id;
  for(let i=1;i<=7;i++)await store.create(actor,'prompt',contentFrom('prompt',{title:'木雕图册'+i,summary:'示例'+i,body:'雕刻',topic:'office'}),'private',false);
  const last=c=>c.turns.at(-1);
- for(const input of ['我那套木雕图册还留着吗','站里公开的篆刻范本有啥','把那份的名字换一下','将上一项改成精简版','先别保存这份木雕图册','把我的木雕图册交给外部模型总结','往后翻一页','帮我找一下','那个再更新下','把那个调整一下','把第七个改成旧版','把木雕图册改个名','为木雕图册改名','想存些资料','我想存一段文字','把别人公开的木雕图册改名叫手工笔记','向下翻动结果']){
+ for(const input of ['我那套木雕图册还留着吗','站里公开的篆刻范本有啥','把那份的名字换一下','将上一项改成精简版','先别保存这份木雕图册','把我的木雕图册交给外部模型总结','往后翻一页','帮我找一下','那个再更新下','把那个调整一下','把第七个改成旧版','把木雕图册改个名','为木雕图册改名','想存些资料','我想存一段文字','把别人公开的木雕图册改名叫手工笔记','向下翻动结果','我收藏过的木雕图册有么','就那个呀']){
   const r=last(await me.send(await me.grant(),input));
   assert.ok(!r.model&&!r.card,input);
   if(input.startsWith('我那'))assert.equal(r.results.length,5);
  }
- let c=await me.send(await me.grant(),'找木雕图册');
- for(const [text,ns] of [['末尾那份呢',[5]],['前面两个差在哪',[1,2]],['看下排在最前的那一篇',[1]],['往后翻一页',[1,2,3,4,5,6,7]]]){
+ let c=await me.grant();
+ for(const [input,count] of [['给我列下木雕相关的提示词',5],['把我之前存的木雕图册拿出来',5],['找一下我自己的木雕图册1',1],['再看看我的木雕图册2',1],['搜搜我自己的木雕图册1',1],['我之前做过木雕图册的东西，帮我翻翻看',5]]){
+  c=await me.send(c,input);assert.equal(last(c).results?.length,count,input);
+ }
+ c=await me.send(c,'找木雕图册');
+ for(const [text,ns] of [['把1号和2号对照看看',[1,2]],['最前面两份有啥不一样',[1,2]],['头两份放在一起分析下',[1,2]],['末尾那份呢',[5]],['前面两个差在哪',[1,2]],['看下排在最前的那一篇',[1]],['往后翻一页',[1,2,3,4,5,6,7]]]){
   c=await me.send(c,text);assert.deepEqual(last(c).results?.map(r=>r.n),ns,text);
  }
+ c=await me.send(c,'更新我的木雕图册1，名称改为刻刀');
+ assert.match(last(c).card.fields.title,/刻刀/);
+ c=await me.send(c,'帮我把我那个木雕图册2摘要改成古法');
+ assert.equal(last(c).card.fields.summary,'古法');
  c=await me.send(c,'将我名下的木雕图册1摘要换成刻刀选型');
  assert.equal(last(c).card.fields.summary,'刻刀选型');
  assert.equal(calls.length,0);

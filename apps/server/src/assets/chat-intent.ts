@@ -38,7 +38,9 @@ export async function decide(db:Db,owner:string,input:string,prior?:Prior,answer
  const english=text.match(/^(?:change|update|set|replace)\s+(?:the )?(title|summary|body)\s+(?:of|for|on)\s+(?:my )?(.+?)\s+(?:to|with)\s+(.+)$/i);
  const label=english?.[1].toLowerCase();
  const normalized=english?'把'+english[2]+(label==='title'?'标题':label==='summary'?'摘要':'正文')+'改为'+english[3]:text;
- const command=normalized.replace(/名字|题目/,'标题').replace(/^(?:再|就|只|直接|麻烦|请)*(?:帮忙)?(?:把|将)?(?:这张卡片|这个预览|预览中|预览里)?的?(?=标题|摘要|正文|名称)/,'')
+ const command=normalized.replace(/^(?:更新|修改|编辑|调整)(?=.+(?:标题|名字|摘要|名称|正文|用途))/, '')
+  .replace(/(?:改(?:个)?名|更名|重命名)(?:为|叫|成|叫做|到)/,'标题改为')
+  .replace(/(?:名字|题目)(?=\s*(?:改|换|设|更新|调整))/,'标题').replace(/^(?:再|就|只|直接|麻烦|请)*(?:帮忙)?(?:把|将)?(?:这张卡片|这个预览|预览中|预览里)?的?(?=标题|摘要|正文|名称)/,'')
   .replace(/(?:改一下为|改一下成|改成了|改到|换为|调整成|修改成|更新成|设成|写成|变成|替换为|替换成)/,'改为')
   .replace(/[。！!]$/,'').replace(/((?:改成|改为|换成|调整为|修改为|更新为|设为)\s*)[“「"]([^“”「」"]+)[”」"]$/,'$1$2');
  const standalone=/^(?:另(?:外|起)|换个话题|不依赖|不参考|重新开始|独立|全新|新建|创建|create|new)/i.test(text);
@@ -66,7 +68,7 @@ export async function decide(db:Db,owner:string,input:string,prior?:Prior,answer
  const change=command.match(/^(?:把|将|修改)?(.*?)(?:的)?(标题|名称|摘要|用途|正文)\s*(?:改为|改成|换成|修改为|调整为|更新为|设为)\s*(.+)$/s);
  if(change){
    const [,raw,label,value]=change,key=keys[label as keyof typeof keys];
-   const name=raw.trim().replace(/^(?:把|将)?(?:我的资产|我名下的?|我自己的?|我的|本人(?:名下)?的?|资产|草稿|预览|当前选中)?/,'').replace(/^[《“「"](.+)[》”」"]$/,'$1').trim()
+   const name=raw.trim().replace(/[，,、：: ]+$/,'').replace(/^(?:把|将|给|为)?(?:我(?:那|这)(?:个|条|份|篇)|我(?:之前|上次)(?:写|保存|建|存|做)(?:过)?的|我的资产|我名下的?|我自己的?|我的|本人(?:名下)?的?|资产|草稿|预览|当前选中)?/,'').replace(/^[《“「"](.+)[》”」"]$/,'$1').trim()
     .replace(/^(?:the )?(first|second|third)(?: one| item| result)?$/i,(_,v)=>'第'+(['first','second','third'].indexOf(v.toLowerCase())+1)+'条');
    const next=key==='title'?bilingualTitle(value)||value.trim():value.trim();
    if(!next||/^(?:什么|啥|合适|更合适|好一点|一些|待定|空|一下|.*(?:怎么样|好不好))$/.test(next)||/^(?:一下|更好|.+一点|[.。…]+)$/.test(next)||/(?:标题|名称|摘要|正文)(?:改为|改成)/.test(next))return clarify;
@@ -99,7 +101,7 @@ export async function decide(db:Db,owner:string,input:string,prior?:Prior,answer
  }
  if(site&&refers&&!standalone)return {search:prior?.search,reply:'请指定资产编号和具体操作。站内内容不会发送给模型。'};
  if(/^(?:把|将)?.*(?:标题|摘要|正文)(?:改|换|调整|修改|更新)|^(?:改改|修改|更新|编辑)(?:它|一下|这条|这个|那个|资产)?$/.test(text))return clarify;
- const partial=text.match(/^(?:修改|改一下|更新)(?:我的)?(.+?)$/);
+ const partial=text.match(/^(?:修改|改一下|更新|编辑)(?:我的)?(.+?)$/);
  if(partial&&!/^(?:上|这|刚才|那|前|第|一段|下文|下面)/.test(partial[1])){
    const search=await findMine(db,owner,partial[1].replace(/^《(.+)》$/,'$1'));
    return {search,reply:'请指定本人资产和具体改动，例如「把第一个摘要改为闭店前复核」。'};

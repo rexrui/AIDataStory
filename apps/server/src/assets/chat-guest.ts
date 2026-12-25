@@ -2,7 +2,7 @@ import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import type {Db} from '../db.js';
 import {localIntent} from './chat-local.js';
-import {hydrate,visible,type Search} from './chat-search.js';
+import {hydrate,visible,comparisonReply,type Search} from './chat-search.js';
 
 // Deliberately ephemeral. A restart expires guest selections, never private sessions.
 export function guestChat(app:FastifyInstance,db:Db){
@@ -33,8 +33,8 @@ export function guestChat(app:FastifyInstance,db:Db){
   if(!decision||decision.loginRequired||decision.source)return {loginRequired:true,reply:'请登录后继续对话或管理本人资产。'};
   const {search,reply}=decision;
   if(!search?.public)return {reply};
-  const results=visible(await hydrate(db,guest,[decision]),search);
+  const get=await hydrate(db,guest,[decision]),results=visible(get,search);
   const data=Buffer.from(JSON.stringify({expires:now+600000,search})).toString('base64url');
-  return {reply,results,more:!search.focus&&search.shown<search.items.length,context:data+'.'+sign(data)};
+  return {reply:comparisonReply(get,search,reply),results,more:!search.focus&&search.shown<search.items.length,context:data+'.'+sign(data)};
  });
 }
