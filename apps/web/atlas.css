@@ -502,3 +502,42 @@ html[data-theme=light] #discovery select.catalog-filter{color-scheme:light}
  background:color-mix(in srgb,var(--ui-accent) 10%,transparent);color:var(--ui-accent);font-size:13px;font-weight:600
 }
 @media(max-width:420px){.capture-meta #capture-help{font-size:11px;line-height:1.3}}
+
+/* Keep the selected asset and navigation in place while browsing its links. */
+#discovery #results.focused #inspector{
+ display:grid;grid-template-rows:auto auto minmax(0,1fr);min-height:0;overflow:hidden;align-content:start
+}
+#inspector [data-center]{min-width:0;max-height:34dvh;overflow:auto}
+#inspector [data-center] p{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+#inspector [data-center] h2{font-size:17px;line-height:1.45}
+#inspector [data-connections]{min-height:0;overflow:auto;overscroll-behavior:contain;padding:4px 5px 16px;scrollbar-width:thin}
+#inspector [data-peer]{padding:0 6px 8px;border-radius:9px}
+#inspector [data-peer].is-path{background:var(--ui-soft);box-shadow:inset 3px 0 var(--ui-accent)}
+#inspector .focus-edge{display:block;padding:2px 0}
+#inspector .focus-edge b{color:var(--ui-accent);font-weight:650}
+#inspector [data-connections] button{white-space:normal;overflow-wrap:anywhere;line-height:1.55}
+#inspector .focus-edge button{display:block;width:100%;border-radius:7px;font-size:13px}
+#inspector .focus-edge small{display:block;margin:4px 8px;font-size:12px}
+#inspector .focus-edge .is-edge{outline:2px solid var(--ui-accent);outline-offset:-2px}
+#inspector .focus-similar small{max-width:40%;flex-shrink:1}
+#discovery .focus-stars .is-path::before{outline:2px solid var(--ui-accent);outline-offset:6px}
+#discovery .focus-stars .dense.is-path span{display:block}
+#discovery .focus-stars .is-path{z-index:4}
+#inspector .focus-fold{display:none}
+@media(max-width:767px){
+ #discovery #results.focused{grid-template-rows:minmax(120px,42%) minmax(0,1fr)}
+ #discovery #results.focused #inspector{padding:8px 12px}
+ #discovery #inspector [data-center]{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:6px}
+ #inspector [data-center] :is(p,.asset-badges){display:none}
+ #inspector [data-center] h2{grid-column:1/3;grid-row:1;width:auto;min-width:0;max-height:3em;overflow:auto;font-size:15px}
+ #inspector [data-center] .close{position:static;grid-area:1/4;margin:0}
+ #inspector [data-center] [data-back-center]{grid-area:1/1}
+ #inspector [data-center]:has([data-back-center]) h2{grid-column:2}
+ #inspector [data-center] .primary{grid-area:2/1/3/3;min-width:0}
+ #inspector [data-center] .secondary{grid-area:2/3/3/5;min-width:108px}
+ #inspector [data-center] .focus-fold{display:block;grid-area:1/3}
+ #inspector [data-center] button{padding:4px 7px;min-height:36px}
+ #inspector [data-connections] button{min-height:44px}
+ #discovery #results.focused.folded{grid-template-rows:minmax(0,1fr) auto}
+ #discovery .folded #inspector :is(header,[data-connections],.primary,.secondary){display:none}
+}

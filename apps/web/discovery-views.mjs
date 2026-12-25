@@ -12,3 +12,24 @@ export function inspectorHTML(a){
  <p>${escapeHTML(a.description)}</p><button class="primary" data-detail="${escapeHTML(a.id)}">查看资产</button>
  <button class="secondary" data-show-list="${escapeHTML(a.id)}">在列表中查看</button>`;
 }
+
+// The focus endpoint groups by asset. Multiple documents can attest to
+// the same directed relationship; keep all distinct provenance links.
+export function relationshipRows(center,peer,labels){
+ const rows=new Map();
+ for(const edge of peer.edges){
+  const {direction,kind,source,href,target,targetHref}=edge;
+  if(direction!=='in'&&direction!=='out')continue;
+  const key=direction+':'+kind;
+  const [from,to]=direction==='out'?[center,peer]:[peer,center];
+  const row=rows.get(key)??{direction,kind,from:from.title,to:to.title,label:labels[kind]??kind,sources:new Set()};
+  const link=(text,url)=>url?.startsWith('/')&&!url.startsWith('//')?
+   `<a href="${escapeHTML(url)}">${escapeHTML(text)}</a>`:escapeHTML(text);
+  if(href||targetHref)row.sources.add(link(source,href)+(targetHref?' → '+link(target,targetHref):''));
+  rows.set(key,row);
+ }
+ return [...rows.values()].map(({direction,kind,from,to,label,sources})=>
+  `<div class="focus-edge"><button type="button" data-direction="${direction}" data-kind="${escapeHTML(kind)}"
+    aria-label="${escapeHTML(from)}，${escapeHTML(label)}，${escapeHTML(to)}">${escapeHTML(from)} → <b>${escapeHTML(label)}</b> → ${escapeHTML(to)}</button>
+    ${[...sources].map(s=>'<small>出处 · '+s+'</small>').join('')}</div>`).join('');
+}
