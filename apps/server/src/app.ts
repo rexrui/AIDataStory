@@ -159,7 +159,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   registerProductAssets(app);
   async function discoveryQuery(req:FastifyRequest,actor:Awaited<ReturnType<typeof store.actor>>,focused=false){
     const raw=req.query as Record<string,string>, all=await readTopics(db);
-    const mine=raw.scope==='mine',following=raw.feed==='following',mixed=!!actor&&!following;
+    const mine=raw.scope==='mine',following=raw.feed==='following',mixed=!!actor&&!following&&raw.scope!=='public';
     if(mixed)all.push({id:'__unassigned',name:'未分类',slot:20});
     const [label,sub='']=(typeof raw.type==='string'?raw.type:'').split(':');
     const type=({'Prompt':'prompt','Skill':'skill','Tool':'tool','Agent':'agent','AI App':'ai_app'} as Record<string,string>)[label]??'';
