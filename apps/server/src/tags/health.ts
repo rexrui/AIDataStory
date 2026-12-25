@@ -126,15 +126,20 @@ export async function verifyTagSchema(db: Db): Promise<TagHealth> {
        FROM asset_revision_tags b CROSS JOIN LATERAL jsonb_to_recordset(b.merged_slots)
          AS x(position integer,original text,selected_id uuid)
      ), bound AS (
-       SELECT b.*, COALESCE(al.tag_id,b.selected_id) AS expected_tag_id
+       SELECT b.*, count(*) OVER (PARTITION BY b.revision_id,b.position) AS multiplicity, COALESCE(al.tag_id,b.selected_id) AS expected_tag_id
        FROM slots b JOIN current_revisions r ON r.id=b.revision_id
        LEFT JOIN tag_id_aliases al ON al.old_id=b.selected_id
      )
      SELECT
-       (SELECT count(*)::int FROM tokens t FULL JOIN bound b ON b.revision_id=t.id AND b.position=t.pos
+       ((SELECT count(*)::int FROM asset_revision_tags b
+          WHERE (b.merged_ids IS NOT NULL OR b.merged_slots <> '[]'::jsonb)
+            AND b.merged_ids IS DISTINCT FROM array_prepend(b.selected_id,
+              ARRAY(SELECT x.selected_id FROM jsonb_to_recordset(b.merged_slots)
+                AS x(position integer,selected_id uuid) ORDER BY x.position)))
+        + (SELECT count(*)::int FROM tokens t FULL JOIN bound b ON b.revision_id=t.id AND b.position=t.pos
         WHERE (b.revision_id IS NOT NULL OR t.occurrence=1)
           AND (b.asset_id IS DISTINCT FROM t.asset_id OR b.owner_id IS DISTINCT FROM t.owner_id
-           OR b.original IS DISTINCT FROM t.original OR b.tag_id IS DISTINCT FROM b.expected_tag_id)) AS mismatches,
+           OR b.original IS DISTINCT FROM t.original OR b.multiplicity<>1 OR b.tag_id IS DISTINCT FROM b.expected_tag_id))) AS mismatches,
        (SELECT count(*)::int FROM asset_revision_tags art LEFT JOIN tags t ON t.id = art.tag_id WHERE t.id IS NULL) AS orphan_tags`,
   )).rows[0];
   add('revision_binding_consistency', Number(drift?.mismatches ?? 1) === 0,

@@ -55,8 +55,11 @@ JOIN _tag_merge_map m ON m.old_id = art.tag_id;
 -- Keep the removed positions with the surviving binding so readiness can
 -- distinguish a legitimate merge from a partially lost revision.
 ALTER TABLE asset_revision_tags ADD COLUMN IF NOT EXISTS merged_slots jsonb NOT NULL DEFAULT '[]';
+-- Record the exact ordered old IDs independently of the expanded display slots.
+ALTER TABLE asset_revision_tags ADD COLUMN IF NOT EXISTS merged_ids uuid[];
 WITH retired AS (
   SELECT art.revision_id,m.primary_id,
+    array_agg(art.selected_id ORDER BY art.position) AS ids,
     jsonb_agg(jsonb_build_object('position',art.position,'original',art.original,
        'selected_id',art.selected_id) ORDER BY art.position) AS slots
   FROM asset_revision_tags art
@@ -64,7 +67,7 @@ WITH retired AS (
   JOIN _tag_merge_map m ON art.tag_id=m.old_id
   WHERE d.rn>1 GROUP BY art.revision_id,m.primary_id
 )
-UPDATE asset_revision_tags b SET merged_slots=r.slots
+UPDATE asset_revision_tags b SET merged_slots=r.slots,merged_ids=array_prepend(b.selected_id,r.ids)
 FROM retired r, _tag_merge_map m, _tag_binding_dedup d
 WHERE b.revision_id=r.revision_id AND b.tag_id=m.old_id AND m.primary_id=r.primary_id
   AND d.revision_id=b.revision_id AND d.position=b.position AND d.rn=1;
