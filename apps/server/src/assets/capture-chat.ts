@@ -16,7 +16,7 @@ import {planTags,parseTagSelections,TagPolicyError} from '../tags/store.js';
 import {readTopics} from '../discovery/store.js';
 
 type Card={action?:'create'|'update';target?:Target;type:AssetType;version:number;fields:Record<string,string>;changed:string[]};
-type Turn=Trail&{dialogueText?:boolean;localityChecked?:boolean;askType?:boolean;model?:boolean;epoch?:string;text:string;reply:string;base:number;parent:number;card?:Card;patch?:Card;at:string;
+type Turn=Trail&{dialogueText?:boolean;routingVersion?:number;askType?:boolean;model?:boolean;epoch?:string;text:string;reply:string;base:number;parent:number;card?:Card;patch?:Card;at:string;
  proposalId?:string;expires?:number;cancelled?:boolean;saved?:string};
 type Chat={grant?:string;id:string;seq:string;turns:Turn[];protocol?:number};
 export type ChatContext={compose?:AssetType;dialogue?:boolean;current?:Card;history:{text:string;reply:string}[]};
@@ -131,7 +131,7 @@ async function page(db:Db,owner:string,c:Chat,before?:string){
   for(const asset of result.rows)current.set(asset.id,asset);
  }
  for(const original of view){
-   const {search,source,needsNote,epoch,askType,dialogueText,localityChecked,...t}=original;
+   const {search,source,needsNote,epoch,askType,dialogueText,routingVersion,...t}=original;
    if(t.card?.target){
      const {id,revision,version}=t.card.target;
      const a=current.get(id);
@@ -284,7 +284,7 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
         let budget=8000-text.length;
         for(let i=index;i>=0&&history.length<6;i=c.turns[i].parent){
           const t=c.turns[i];
-          if(!t.localityChecked||!t.dialogueText||t.card||!t.model||!c.grant||t.epoch!==c.grant)continue;
+          if(t.routingVersion!==2||!t.dialogueText||t.card||!t.model||!c.grant||t.epoch!==c.grant)continue;
           if(!safeForModel(t.text)||!safeForModel(t.reply))continue;
           budget-=t.text.length+t.reply.length;
           if(budget<0)break;
@@ -355,7 +355,7 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
           body:row.mine?found?.addition||'':note
         }};
       }
-      const turn:Turn={localityChecked:grant&&!decision?true:undefined,dialogueText:grant&&!decision?true:undefined,askType:decision?.askType,model:grant?true:undefined,epoch:grant,search:found?.search??(resume?origin.search:undefined),source,needsNote:found?.needsNote,text,reply:response.reply||'已整理为资产预览。',at:new Date().toISOString(),parent:index,base:current?.version??0};
+      const turn:Turn={routingVersion:grant&&!decision?2:undefined,dialogueText:grant&&!decision?true:undefined,askType:decision?.askType,model:grant?true:undefined,epoch:grant,search:found?.search??(resume?origin.search:undefined),source,needsNote:found?.needsNote,text,reply:response.reply||'已整理为资产预览。',at:new Date().toISOString(),parent:index,base:current?.version??0};
       if(response.type&&response.suggestions){
         const fields={...(current?.type===response.type?current.fields:{}),...response.suggestions};
         if(dialogue&&!source&&!decision?.preview?.target){

@@ -1,4 +1,4 @@
-import {localIntent,privateRequest,cleanRequest,uncertain} from './chat-local.js';
+import {localIntent,generalAdvice,privateRequest,cleanRequest,uncertain} from './chat-local.js';
 import type {Db} from '../db.js';
 import type {Asset} from './store.js';
 import {lookup,isSearch,type Search,type Trail} from './chat-search.js';
@@ -59,6 +59,7 @@ export async function decide(db:Db,owner:string,input:string,prior?:Prior,answer
    }
  }
  const indirect=uncertain.test(input)&&!/[“「"]/.test(input)||uncertain.test(command)||/[？?]|怎么|如何|是否|能否|可以吗|如果|假如|假设|比如|例如|示例|不要|不想|别再|别帮|不用|无需|不必|不需要|不能|不会|不改|请勿|取消|解释|举例|引用|[“”「」『』"`]|^(?:别|勿|不|假使)|[吗呢么]([。！!]?)$/.test(command);
+ if(!site&&!active&&generalAdvice(text))return;
  if(indirect&&!/^取消(?:来源|选择|引用)$/.test(text)){
    if(site&&refers)return {search:prior?.search,reply:'请说明要查看的编号或具体改动，站内资料不会发给模型。'};
    if(prior?.search&&/^(?:它|这条|这个|那个|第|用第|比较|对比)/.test(text))return lookup(db,owner,'它',prior.search);

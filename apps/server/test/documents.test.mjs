@@ -703,7 +703,7 @@ test('local ownership, pagination, incomplete operations and refusal never reach
   if(input.startsWith('我那'))assert.equal(r.results.length,5);
  }
  let c=await me.grant();
- for(const [input,count] of [['给我列下木雕相关的提示词',5],['把我之前存的木雕图册拿出来',5],['找一下我自己的木雕图册1',1],['再看看我的木雕图册2',1],['搜搜我自己的木雕图册1',1],['我之前做过木雕图册的东西，帮我翻翻看',5]]){
+ for(const [input,count] of [['我早先存的木雕图册翻出来吧',5],['我写过哪些木雕的提示词',5],['帮我找找我的木雕图册资料',5],['给我列下木雕相关的提示词',5],['把我之前存的木雕图册拿出来',5],['找一下我自己的木雕图册1',1],['再看看我的木雕图册2',1],['搜搜我自己的木雕图册1',1],['我之前做过木雕图册的东西，帮我翻翻看',5]]){
   c=await me.send(c,input);assert.equal(last(c).results?.length,count,input);
  }
  c=await me.send(c,'找木雕图册');
@@ -719,4 +719,18 @@ test('local ownership, pagination, incomplete operations and refusal never reach
  assert.equal(calls.length,0);
  c=await me.send(c,'聊聊音乐的发展史');
  assert.equal(calls.length,1);assert.equal(calls[0].length,2);
+});
+
+
+test('terminology, writing advice and draft requests stay distinct from search',async t=>{
+ const {owner}=await session(t),me=assistant(owner),{calls}=modelStub(t);
+ let c=await me.grant();
+ for(const text of ['啥叫提示词优化','什么是提示词设计','要是把标题改成周报，会不会更明白？']){
+  c=await me.send(c,text);
+  const turn=c.turns.at(-1);
+  assert.ok(turn.model&&!turn.card&&!turn.results,text);
+ }
+ const draft=await me.send(c,'给我建个Agent，叫红茶老师，带我泡茶');
+ assert.equal(draft.turns.at(-1).card?.type,'agent');
+ assert.equal(calls.length,4);
 });
