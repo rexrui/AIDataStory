@@ -134,7 +134,13 @@ function mountDiscussion(section){
  }
  if(form){
   const input=form.elements.body,submit=form.querySelector('button');
-  const sync=()=>{submit.disabled=writing||!input.value.trim();};
+  // Keep the submission ID in this page only until the server acknowledges it.
+  let pendingComment;
+  const sync=()=>{
+   const body=input.value.trim();
+   submit.disabled=writing||!body;
+   submit.textContent=pendingComment?.body===body?'重试发表':'发表评论';
+  };
   input.oninput=sync;
   sync();
   async function change(row){
@@ -146,18 +152,21 @@ function mountDiscussion(section){
    const buttons=row?.querySelectorAll('button')??[];
    for(const button of buttons)button.disabled=true;
    try{
-    const data=row?await send('delete-comment',{comment_id:row.dataset.comment}):await send('comment',{body:input.value});
+    const body=input.value.trim();
+    if(!row&&pendingComment?.body!==body)pendingComment={body,request_id:crypto.randomUUID()};
+    const data=row?await send('delete-comment',{comment_id:row.dataset.comment}):await send('comment',pendingComment);
     if(row){
      const target=row.nextElementSibling||row.previousElementSibling||find('h2');
      row.remove();
      target.focus();
     }else{
      list.insertAdjacentHTML('afterbegin',data.html);
+     pendingComment=undefined;
      input.value='';
     }
     updateCount(data.comments);
     feedback.textContent=row?'评论已删除':'评论已发表';
-   }catch{feedback.textContent='提交失败，请重试。';}
+   }catch{feedback.textContent=row?'删除失败，请重试。':'发表结果尚未确认，请重试。重试不会重复发表。';}
    finally{
     writing=false;
     input.readOnly=false;
