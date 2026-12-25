@@ -354,7 +354,13 @@ test('show --relations pages visible direct edges and keeps public and private r
  const removed=(await check(show)).relations;
  assert.equal(removed.total,1);
  assert.ok(!JSON.stringify(removed).includes(b));
- assert.ok(!JSON.stringify(await focus('')).includes(b));
+ const deep=await focus('?depth=2');
+ assert.ok(!JSON.stringify(deep).includes(b));
+ assert.equal(deep.total,2);
+ assert.equal(deep.edge_count,3);
+ assert.deepEqual(deep.second,[]);
+ assert.ok(deep.similar.some(n=>n.id===d));
+ assert.equal((await app.inject({url:'/discovery-focus/'+b,headers:{cookie}})).statusCode,404);
  await store.update(owner,a,2,body('重新发布'),'private',true);
  await check([...show,...more],2);
  assert.equal((await check(['show',d,'--relations'])).relations.total,0);

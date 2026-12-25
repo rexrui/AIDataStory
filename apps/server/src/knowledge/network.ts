@@ -34,7 +34,7 @@ export async function network(db:Db,viewer:string|null,opts:{focus?:string;asset
  const page=typeof opts.relationPage==='string'&&/^[1-9]\d{0,6}$/.test(opts.relationPage)?Number(opts.relationPage):1;
  const manual=manage?`(e.src=$2 OR (e.dst=$2 AND e.src='a:'||e.destination))
   AND e.mine AND e.kind NOT IN ('inline','material')`:'false';
- const {rows}=await db.query<{nodes:Hit[];edges:Edge[];owned:Edge[]}>(`${visible(scope,!!publicRoot)},
+ const {rows}=await db.query<{nodes:Hit[];edges:Edge[];owned:Edge[]}>(`${visible('a.hidden_at IS NULL AND '+scope,!!publicRoot)},
  ${authorizedEdges('$1',"$2::text='' OR e.src=$2 OR e.dst=$2")}, owned AS (
   SELECT src,dst,kind,shared,mine FROM authorized e WHERE ${manual}
   ORDER BY e.dst,e.kind LIMIT 301 OFFSET ${(page-1)*300}
@@ -68,7 +68,7 @@ export async function relations(db:Db,id:string,viewer:string|null,requested?:st
  const page=typeof requested==='string'&&/^[1-9]\d{0,6}$/.test(requested)?Number(requested):1;
  const size=30;
  const {rows}=await db.query<{total:number;neighbors:Star[];edges:Link[]}>(`
-  ${visible('true',publicRoot)},${direct('$1','$2')}, peers AS (
+  ${visible('a.hidden_at IS NULL',publicRoot)},${direct('$1','$2')}, peers AS (
    SELECT neighbor,bool_or(origin=$2) AS outgoing FROM direct GROUP BY neighbor
   ), page AS (
    SELECT ${starFields},outgoing FROM peers JOIN roots ON asset=neighbor
