@@ -1,3 +1,4 @@
+import {lookup,visible,hydrate,resolve,type Trail,type Ref} from './chat-search.js';
 import {createHash,randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
 import type {Db} from '../db.js';
@@ -10,7 +11,7 @@ import {planTags,parseTagSelections,TagPolicyError} from '../tags/store.js';
 import {readTopics} from '../discovery/store.js';
 
 type Card={type:AssetType;version:number;fields:Record<string,string>;changed:string[]};
-type Turn={text:string;reply:string;base:number;parent:number;card?:Card;at:string;
+type Turn=Trail&{text:string;reply:string;base:number;parent:number;card?:Card;at:string;
  proposalId?:string;expires?:number;cancelled?:boolean;saved?:string};
 type Chat={id:string;seq:string;turns:Turn[];protocol?:number};
 export type ChatContext={current?:Card;history:{text:string;reply:string}[]};
@@ -32,7 +33,7 @@ export async function readChat(db:Db,owner:string,id:string){
    FROM document_drafts WHERE `+' '+scope+' AND doc_id=$2',[owner,id])).rows[0];
 }
 export function chatCard(chat:Chat|undefined,version:number){
- return chat?.turns.find(t=>t.card?.version===version)?.card;
+ return chat?.turns.find(t=>!t.source&&t.card?.version===version)?.card;
 }
 function local(text:string,current?:Card):Awaited<ReturnType<Suggest>>{
  const note=text.trim(), prior=current?.fields;
@@ -81,12 +82,28 @@ async function persist(db:Db,owner:string,c:Chat){
  ensure(result.rows.length,409,'STALE_SEQ');
  c.seq=result.rows[0].seq;
 }
+async function checkedSource(db:Db,owner:string,source:Ref,lock=false){
+ const {status,row}=await resolve(db,owner,source,lock);
+ if(!row)throw new Reject(status,status===409?'SOURCE_CHANGED':'SOURCE_UNAVAILABLE');
+ return row;
+}
 async function page(db:Db,owner:string,c:Chat,before?:string){
  const cursor=(i:number)=>hash([owner,c.id,c.seq,i].join(':'));
  const end=before?c.turns.findIndex((_,i)=>cursor(i)===before):c.turns.length;
  ensure(end>0);
  const start=Math.max(end-20,0);
- const turns=c.turns.slice(start,end);
+ const turns:(Turn&{results?:unknown;more?:boolean;derived?:boolean})[]=[];
+ const view=c.turns.slice(start,end);
+ const get=await hydrate(db,owner,view);
+ for(const original of view){
+   const {search,source,needsNote,...t}=original;
+   const results=search?visible(get,search):undefined;
+   if(source&&!get(source)){
+     turns.push({text:t.text,at:t.at,base:0,parent:-1,reply:'来源已变更或不可用，请重新查询。'});
+     continue;
+   }
+   turns.push({...t,results,derived:!!source,more:search&&!search.focus&&search.shown<search.items.length});
+ }
  for(const t of turns)if(t.saved&&!((await db.query('SELECT id FROM assets WHERE id=$1 AND owner_id=$2 AND deleted_at IS NULL AND hidden_at IS NULL',[t.saved,owner])).rows.length)){
    delete t.saved;t.cancelled=true;
  }
@@ -194,6 +211,7 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
       const replayed=await acquire(conn);
       if(replayed)return replayed;
       const c=await check(conn);
+      ensure(!c.turns.at(-1)?.source&&!c.turns.some(t=>t.source&&t.card&&t.card.version===b.base),403,'FORBIDDEN');
       ensure(c.turns.length<100,413,'LIMIT_EXCEEDED');
       ensure(await consume(conn,owner,fresh?'':id,text,b.permit),403,'FORBIDDEN');
     });
@@ -221,12 +239,27 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
       const index=b.base===undefined?c.turns.length-1:c.turns.findIndex(t=>t.card?.version===b.base);
       ensure(b.base===undefined||index>=0);
       const origin=c.turns[index];
-      const current=origin?.card??chatCard(c,origin?.base??0);
-      const response=model??local(text,current);
-      const turn:Turn={text,reply:response.reply||'已整理为资产预览。',at:new Date().toISOString(),parent:index,base:current?.version??0};
+      if(origin?.source&&model)throw new Reject(403,'FORBIDDEN');
+      const found=modern&&!model&&b.base===undefined?await lookup(conn,owner,text,origin?.search):undefined;
+      const resume=!found&&!model&&origin?.source&&(origin.needsNote||!/^(新建|记成|记一下)/.test(text));
+      const source=found?.source??(resume?origin.source:undefined);
+      const row=source?await checkedSource(conn,owner,source):undefined;
+      const current=found||origin?.search&&!resume||origin?.source&&!source?undefined:origin?.card??chatCard(c,origin?.base??0);
+      let response:Awaited<ReturnType<Suggest>>=model??found??local(text,current);
+      if(row&&!found?.needsNote&&!current){
+        ensure(row.mine||!!text.trim()&&!/^(确认|另存|保存|确定|取消)$/.test(text.trim()),422,'NOTE_REQUIRED');
+        const extra=local(text);
+        const note=extra.suggestions?.body||text.trim();
+        const original=row.body||row.summary||row.title;
+        response={type:row.mine?row.type:extra.type||'prompt',reply:'核对后另存为独立草稿，原资产不变。',suggestions:{
+          title:('摘记 · '+row.title).slice(0,120),summary:row.summary||'',
+          body:row.mine?original+(found?.addition?'\n'+found.addition:''):note+'\n\n引用摘要：'+(row.summary||row.title)
+        }};
+      }
+      const turn:Turn={search:found?.search??(resume?origin.search:undefined),source,needsNote:found?.needsNote,text,reply:response.reply||'已整理为资产预览。',at:new Date().toISOString(),parent:index,base:current?.version??0};
       if(response.type&&response.suggestions){
         const fields={...(current?.type===response.type?current.fields:{}),...response.suggestions};
-        if(!fields.source&&origin&&!current&&/^https?:\/\/\S+$/.test(origin.text))fields.source=origin.text;
+        if(!source&&!fields.source&&origin&&!current&&/^https?:\/\/\S+$/.test(origin.text))fields.source=origin.text;
         const type=response.type;
         const topics=(await readTopics(conn)).map(t=>[t.id,t.name] as const);
         ensure(!validate(type,contentFrom(type,fields),false,topics),422,'INVALID_CARD');
@@ -245,6 +278,7 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
       if(op==='cancel')proposal.cancelled=true;
       else{
         ensure(b.confirmed===true&&(!b.confirmation||typeof b.confirmation==='string'));
+        if(proposal.source)await checkedSource(conn,owner,proposal.source,true);
         const {type,fields}=proposal.card;
         const content=contentFrom(type,fields);
         const topics=(await readTopics(conn)).map(t=>[t.id,t.name] as const);

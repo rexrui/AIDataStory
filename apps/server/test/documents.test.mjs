@@ -304,3 +304,66 @@ test('assistant: local five-type capture, no link fetch, expired previews are no
  }
  assert.equal(calls,0);
 });
+test('assistant: scoped title search, compare, explicit excerpt, revoked and versioned sources',async t=>{
+ const {owner,other,db,id}=await session(t);
+ const root='/workspace/chats/';
+ const send=async(who,text,c={})=>{
+   const r=await who.post(root+'turn',{id:c.id,seq:c.seq,text,protocol:2,requestId:randomUUID()});
+   assert.equal(r.statusCode,200,r.body);return r.json();
+ };
+ const last=c=>c.turns.at(-1);
+ const save=(who,c)=>who.post(root+'save-draft',{id:c.id,seq:c.seq,proposalId:last(c).proposalId,confirmed:true,protocol:2,requestId:randomUUID()});
+ let chat=await send(other,'找旧标题');
+ assert.equal(last(chat).results.length,0);
+ chat=await send(other,'看公开库',chat);
+ assert.equal(last(chat).results.length,1);
+ assert.equal(last(chat).results[0].href,'/assets/'+id);
+ assert.doesNotMatch(JSON.stringify(chat),/first body/);
+ chat=await send(other,'用第一个另存',chat);
+ assert.ok(!last(chat).card);
+ chat=await send(other,'整理之后用于产品交流',chat);
+ assert.match(last(chat).card.fields.body,/整理之后/);
+ assert.doesNotMatch(JSON.stringify(chat),/first body/);
+ const own=await send(owner,'找旧标题');
+ const copy=await send(owner,'用第一个另存',own);
+ assert.equal(last(copy).card.fields.body,'first body');
+ await db.query('update assets set published_revision_id=null where id=$1',[id]);
+ assert.equal((await save(other,chat)).statusCode,404);
+ const history=(await other.get(root+chat.id+'?protocol=2')).json();
+ assert.ok(!last(history).card);
+ assert.doesNotMatch(JSON.stringify(history),/Original|用途/);
+ assert.equal((await send(other,'找公开库旧标题')).turns[0].results.length,0);
+ await db.query('update assets set published_revision_id=working_revision_id where id=$1',[id]);
+ const created=await save(other,chat);
+ assert.equal(created.statusCode,201,created.body);
+ const content=(await db.query('select r.content from assets a join asset_revisions r on r.id=a.working_revision_id where a.id=$1',[created.json().asset_id])).rows[0].content;
+ assert.match(content.body,/整理之后/);
+ assert.ok(!content.tags&&!content.attachment);
+ const changed=await owner.post('/workspace/'+id,{type:'prompt',title:'修订后标题 | Updated',summary:'更新',body:'new body',topic:'office',visibility:'public',action:'save',docId:id,version:'1',seq:'0'});
+ assert.ok(changed.headers.location,changed.body.replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').slice(0,500));
+ assert.equal((await save(owner,copy)).statusCode,409);
+
+});
+test('assistant: result numbering, five then ten, no implicit result beyond displayed set',async t=>{
+ const {owner}=await session(t);
+ let c={};
+ async function send(text){
+   const r=await owner.post('/workspace/chats/turn',{protocol:2,requestId:randomUUID(),id:c.id,seq:c.seq,text});
+   assert.equal(r.statusCode,200,r.body);c=r.json();return c.turns.at(-1);
+ }
+ for(let n=0;n<12;n++){
+   const saved=await owner.post('/workspace/new',{type:'skill',title:'巡检 '+n,summary:'用途'+n,body:'工作'+n,visibility:'draft',action:'save'});
+   assert.ok(saved.headers.location,saved.body.slice(0,100));
+ }
+ assert.equal((await send('找找巡检。')).results.length,5);
+ assert.match((await send('它')).reply,/具体编号/);
+ assert.match((await send('只看 Skill，切到公开库。')).reply,/公开库 · Skill · 标题含「巡检」/);
+ assert.equal((await send('看我的资产')).results.length,5);
+ assert.match((await send('第六个')).reply,/已显示/);
+ assert.equal((await send('展开更多')).results.length,10);
+ assert.deepEqual((await send('比较①②')).results.map(x=>x.n),[1,2]);
+ assert.equal((await send('用第二个另存')).card.type,'skill');
+ assert.ok(!(await send('取消来源')).card);
+ assert.match((await send('从我的巡检 11另存，末尾加上交接签字。')).card.fields.body,/交接签字/);
+ assert.equal((await send('找不存在的词')).results.length,0);
+});

@@ -7,7 +7,7 @@ function toggle(open){menu.hidden=!open;trigger.setAttribute('aria-expanded',Str
 for(const opt of select.options){const b=document.createElement('button');b.type='button';b.setAttribute('role','menuitemradio');b.setAttribute('aria-checked',String(opt.selected));if(['public','draft','private'].includes(opt.value)){const i=new Image();i.src='/atlas-media/'+opt.value+'.png';i.alt='';b.append(i)}b.append(opt.text+(opt.selected?'　✓':''));b.onclick=()=>{select.value=opt.value;filter.requestSubmit()};menu.append(b)}
 trigger.onclick=()=>toggle(menu.hidden);wrap.onkeydown=e=>{if(e.key==='Escape'){toggle(false);trigger.focus()}if(['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();toggle(true);const items=[...menu.children],i=items.indexOf(document.activeElement);items[(i<0?(e.key==='ArrowDown'?0:items.length-1):(i+(e.key==='ArrowDown'?1:-1)+items.length)%items.length)].focus()}};document.addEventListener('pointerdown',e=>{if(!wrap.contains(e.target))toggle(false)});wrap.onfocusout=e=>{if(!wrap.contains(e.relatedTarget))toggle(false)};filter.elements.topic_id.onchange=filter.elements.sort.onchange=()=>filter.requestSubmit();
 const form=document.querySelector('.atlas-capture'),note=form.elements.note;
-const send=form.querySelector('button'),status=form.querySelector('[role=status]');
+const send=form.querySelector('button[type=submit]'),status=form.querySelector('[role=status]');
 const preview=form.querySelector('.capture-preview');
 function captureState(busy,message=''){
  preview.textContent=note.value.trim().replace(/\s+/g,' ');
@@ -39,6 +39,13 @@ form.addEventListener('keydown',event=>{
  }
 });
 const chat=mountChat(document.querySelector('#capture-chat'),form.elements.csrf.value);
+for(const b of form.querySelectorAll('[data-intent]'))b.onclick=()=>{
+ const input=note.value.trim().replace(/^(?:记一下|找)\s*/,'');
+ note.value=b.dataset.intent+' '+input;
+ note.focus();
+ captureState(false);
+ if(input)form.requestSubmit();
+};
 form.querySelector('.capture-history').onclick=()=>chat.history();
 form.addEventListener('submit',event=>{
  event.preventDefault();

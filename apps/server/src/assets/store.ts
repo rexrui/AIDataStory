@@ -1,3 +1,4 @@
+import {indexRevision} from './duplicates.js';
 import {publishedTagsSql,recent,sortKey,tagSql,stateSql} from './catalog.js';
 import {legacyHits,normalizeRefs} from '../knowledge/store.js';
 import {assetMatches} from '../knowledge/search.js';
@@ -76,6 +77,7 @@ export function assetStore(db:Db,origins?:ReadonlySet<string>){
         r AS (INSERT INTO asset_revisions(id,asset_id,content) SELECT $4,id,$7::jsonb FROM a RETURNING id,asset_id)
         INSERT INTO asset_events(id,asset_id,revision_id,kind) SELECT $8,asset_id,id,'publish' FROM r WHERE $5`,[id,owner,type,rev,publish,status,JSON.stringify(content),randomUUID()]);
       await insertTagBindings(db,rev,id,bindings);
+      await indexRevision(db,rev,content);
       return id;
     },
     async update(actor:string,id:string,expected:number,content:Content,status:string,publish:boolean,unpublish=false,restore=false,bindings:PlannedTag[]=[]){
@@ -93,7 +95,10 @@ export function assetStore(db:Db,origins?:ReadonlySet<string>){
         r AS (INSERT INTO asset_revisions(id,asset_id,content) SELECT $4,id,$7::jsonb FROM a RETURNING id,asset_id),
         e AS (INSERT INTO asset_events(id,asset_id,revision_id,kind) SELECT $8,asset_id,id,CASE WHEN $5 THEN 'publish' ELSE 'withdraw' END FROM r WHERE $5 OR $9)
         SELECT id FROM r`,[id,actor,expected,rev,publish,status,JSON.stringify(content),randomUUID(),unpublish,restore]);
-      if(result.rows.length>0)await insertTagBindings(db,rev,id,bindings);
+      if(result.rows.length>0){
+        await insertTagBindings(db,rev,id,bindings);
+        await indexRevision(db,rev,content);
+      }
       return result.rows.length>0;
     },
     async removePublic(owner:string,id:string,expected:number,kind:'withdraw'|'delete',target:'draft'|'private'){

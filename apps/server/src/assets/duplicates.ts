@@ -66,19 +66,29 @@ export function compare(c:Content,other:Content,own:boolean){
  if(reasons.length)return {level:reasons.length===1&&same?'name':'possible',reasons} as const;
 }
 
+export async function indexRevision(db:Db,revision:string,content:Content){
+ await db.query(`WITH indexed AS (
+    INSERT INTO duplicate_index(revision,keys) VALUES ($1,$2) ON CONFLICT DO NOTHING
+ ) DELETE FROM duplicate_pending WHERE revision=$1`,[revision,keys(content)]);
+}
+
 // Index only live revisions, in bounded batches. No asset text or URLs in the index.
 // Initial imports and changes from older application versions use the same path.
 export async function indexMissing(db:Db){
+ // The usual path has no backlog. Avoid joining the whole revision history
+ // when statistics still describe the pre-upgrade backfill.
+ if(!(await db.query('SELECT revision FROM duplicate_pending LIMIT 1')).rows.length)return;
  for(;;){
-  const result=await db.query<{id:string;content:Content}>(`SELECT r.id,r.content FROM asset_revisions r
+  const result=await db.query<{id:string;content:Content}>(`SELECT r.id,r.content FROM duplicate_pending p
+    JOIN asset_revisions r ON r.id=p.revision
     JOIN assets a ON a.id=r.asset_id AND r.id IN(a.working_revision_id,a.published_revision_id)
-    LEFT JOIN duplicate_index i ON i.revision=r.id
-    WHERE i.revision IS NULL AND a.deleted_at IS NULL AND a.hidden_at IS NULL ORDER BY r.id LIMIT 64`);
+    WHERE a.deleted_at IS NULL AND a.hidden_at IS NULL ORDER BY p.revision LIMIT 512`);
   if(!result.rows.length)return;
   const rows=result.rows.map(r=>({id:r.id,keys:keys(r.content)}));
-  await db.query(`INSERT INTO duplicate_index(revision,keys)
-    SELECT id,keys FROM jsonb_to_recordset($1::jsonb) x(id uuid,keys text[]) ON CONFLICT DO NOTHING`,[JSON.stringify(rows)]);
-  if(rows.length<64)return;
+  await db.query(`WITH batch AS (SELECT id,keys FROM jsonb_to_recordset($1::jsonb) x(id uuid,keys text[])),
+    indexed AS (INSERT INTO duplicate_index(revision,keys) SELECT id,keys FROM batch ORDER BY id ON CONFLICT DO NOTHING)
+    DELETE FROM duplicate_pending WHERE revision IN (SELECT id FROM batch)`,[JSON.stringify(rows)]);
+  if(rows.length<512)return;
  }
 }
 type Row={id:string;author:string;owner:string;version:number;type:AssetType;topic_name:string|null;content:Content;revision:string;visible:boolean;status:string};
@@ -95,10 +105,12 @@ function info(r:Row,user:string,admin:boolean){
 async function candidates(db:Db,owner:string,id:string,c:Content,version:number,admin=false,viewer=owner,revision?:string){
  const terms=keys(c);
  if(!terms.length)return [];
+ // Probe the GIN index separately. Multi-key estimates can otherwise turn
+ // a rare match into a full revision join. Always recheck access in the join.
+ const hits=await db.query<{revision:string}>('SELECT revision FROM duplicate_index WHERE keys && $1::text[]',[terms]);
+ if(!hits.rows.length)return [];
  const result=await db.query<Row&{decision?:string;target?:string}>(`SELECT ${projection},d.operation AS decision,d.target
-  FROM duplicate_index i JOIN asset_revisions r ON r.id=i.revision
-  JOIN assets a ON a.id=r.asset_id AND (r.id=CASE WHEN a.owner_id=$1 OR $5 THEN a.working_revision_id ELSE a.published_revision_id END
-   OR ($5 AND r.id=a.published_revision_id))
+  FROM asset_revisions r JOIN assets a ON a.id=r.asset_id
   ${join}
   LEFT JOIN LATERAL (
     SELECT operation,target FROM duplicate_decisions
@@ -110,8 +122,9 @@ async function candidates(db:Db,owner:string,id:string,c:Content,version:number,
        COALESCE($6::uuid,(SELECT working_revision_id FROM assets WHERE id=$2))
      AND operation IN ('ignore','primary') ORDER BY created_at DESC LIMIT 1
   ) d ON true
-  WHERE ${live} AND i.keys && $4::text[] AND a.id IS DISTINCT FROM $2::uuid
-   AND d.operation IS DISTINCT FROM 'ignore' ORDER BY a.id,r.id`,[owner,id||null,version,terms,admin,revision??null]);
+  WHERE ${live} AND r.id=ANY($4::uuid[]) AND (r.id=CASE WHEN a.owner_id=$1 OR $5 THEN a.working_revision_id ELSE a.published_revision_id END
+   OR ($5 AND r.id=a.published_revision_id)) AND a.id IS DISTINCT FROM $2::uuid
+   AND d.operation IS DISTINCT FROM 'ignore' ORDER BY a.id,r.id`,[owner,id||null,version,hits.rows.map(row=>row.revision),admin,revision??null]);
  return result.rows.flatMap(row=>{
   const match=compare(c,row.content,admin||row.owner===owner);
   return match?[{...info(row,viewer,admin),...match,primary:row.target??null,revision:row.revision}]:[];

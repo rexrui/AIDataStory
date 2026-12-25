@@ -88,7 +88,7 @@ export function mountChat(dialog,csrf){
    if(!res.ok){
     const info=await res.json().catch(()=>({}));
     const code=info.error?.code;
-    const labels={PREVIEW_EXPIRED:'预览已过期，请重新生成。',PROPOSAL_CONSUMED:'已经保存，请从历史打开草稿。',TAG_DISABLED:'标签已停用，请换个标签。',FORBIDDEN:'请检查登录状态。含链接或敏感内容请使用站内整理。',INVALID_CARD:'字段过长或格式有误，请修改后再试。',REQUEST_IN_FLIGHT:'正在处理，请稍后从历史查看。'};
+    const labels={SOURCE_CHANGED:'来源已更新，请重新查找后选择。',SOURCE_UNAVAILABLE:'来源已不可用，请重新查询。',NOTE_REQUIRED:'请先补充自己的摘记。',PREVIEW_EXPIRED:'预览已过期，请重新生成。',PROPOSAL_CONSUMED:'已经保存，请从历史打开草稿。',TAG_DISABLED:'标签已停用，请换个标签。',FORBIDDEN:'请检查登录状态。含链接或敏感内容请使用站内整理。',INVALID_CARD:'字段过长或格式有误，请修改后再试。',REQUEST_IN_FLIGHT:'正在处理，请稍后从历史查看。'};
     throw Object.assign(Error(labels[code]||problems[res.status]||'暂时无法完成，请稍后再试。'),{info,code});
    }
    return res.json();
@@ -107,7 +107,7 @@ export function mountChat(dialog,csrf){
  function ready(){
    entry.readOnly=waiting;
    send.disabled=waiting||!entry.value.trim();
-   get('.chat-ai').disabled=send.disabled;
+   get('.chat-ai').disabled=send.disabled||!!chat.turns.at(-1)?.derived;
    for(const b of dialog.querySelectorAll('.card-actions button,.chat-new,.chat-list button'))b.disabled=waiting;
  }
  function hint(){
@@ -163,8 +163,8 @@ export function mountChat(dialog,csrf){
    log.replaceChildren();
    if(!chat.turns.length){
      const intro=node('div','chat-empty');
-     intro.append(node('strong','','想留下什么？'),node('p','','用一句话开始，随时补充细节。只有点击确认才会创建草稿。'));
-     for(const example of ['记成 Skill，闭店前检查冷柜并登记温度','记下提示词，把会议纪要整理为行动清单']){
+     intro.append(node('strong','','想记录还是查找？'),node('p','','用一句话开始，随时补充细节。只有点击确认才会创建草稿。'));
+     for(const example of ['记成 Skill，闭店前检查冷柜并登记温度','找巡检','看公开库']){
        intro.append(button(example,()=>{entry.value=example;entry.focus();ready();}));
      }
      log.append(intro);
@@ -181,10 +181,32 @@ export function mountChat(dialog,csrf){
    for(const turn of chat.turns){
      const response=node('section','chat-response');
      response.append(node('div','chat-stamp','✦  AIDataStory　'+date.format(new Date(turn.at))+(turn.base?'　基于 v'+turn.base:'')),node('div','chat-reply',turn.reply));
+     if(turn.results?.length){
+       const list=node('div','chat-results');
+       const ask=text=>{if(waiting||entry.value.trim()&&!confirm('替换尚未发送的输入？'))return;entry.value=text;sendTurn();};
+       for(const item of turn.results){
+         const box=node('section','chat-result');
+         if(item.unavailable)box.append(node('span','',item.n+' · 来源已变更或不可用'));
+         else{
+           const link=node('a','',item.n+' · '+item.title);
+           link.href=item.href;link.target='_blank';link.rel='noopener';
+           box.append(link,node('small','',item.type+' · 版本 '+item.version),node('p','',item.summary||'暂无摘要'));
+           if(!turn.derived&&turn===chat.turns.at(-1))box.append(button('用第 '+item.n+' 条另存',()=>ask('用第'+item.n+'个另存')));
+         }
+         list.append(box);
+       }
+       response.append(list);
+       if(turn===chat.turns.at(-1)){
+         if(turn.derived)response.append(button('取消来源',()=>ask('取消来源')));
+         if(turn.more)response.append(button('展开更多',()=>ask('展开更多')));
+         if(!turn.derived&&turn.results.length>=2)response.append(button('比较前两项',()=>ask('比较第一和第二个')));
+       }
+     }
      if(turn.card){
        const card=renderCard(turn.card,labels,revise,transfer);
        const actions=card.querySelector('.card-actions');
        actions.lastChild.textContent='在编辑器打开';
+       if(turn.derived)actions.lastChild.remove();
        if(turn.saved){
          const a=node('a','draft-link','已保存 · 打开我的草稿 →');
          a.href='/workspace/'+turn.saved;
@@ -256,7 +278,7 @@ export function mountChat(dialog,csrf){
    entry.value='';
    status.replaceChildren();
    get('.chat-empty')?.remove();
-   const bubble=node('div','chat-user',text),pending=node('div','chat-pending','✦  正在整理…');
+   const bubble=node('div','chat-user',text),pending=node('div','chat-pending',/^(找|查|搜|看|比较|展开)/.test(text)?'正在查找…':'正在整理…');
    log.append(bubble,pending);log.scrollTop=log.scrollHeight;
    try{
      const input={id:chat.id,seq:chat.seq,text};

@@ -474,3 +474,9 @@ html[data-theme=light] #discovery select.catalog-filter{color-scheme:light}
  #main .atlas-filter .saved-filters{grid-column:1/-1}
 }
 #main .catalog-entry:is(.selected,:target,.returned){box-shadow:inset 3px 0 var(--ui-accent);background:var(--ui-soft)}
+
+.atlas-space .atlas-capture .capture-meta button[data-intent]{
+ align-self:center;flex:none;width:auto;height:28px;border-radius:8px;padding:0 8px;
+ background:color-mix(in srgb,var(--ui-accent) 10%,transparent);color:var(--ui-accent);font-size:13px;font-weight:600
+}
+@media(max-width:400px){.capture-meta #capture-help{font-size:10px;white-space:nowrap}}
