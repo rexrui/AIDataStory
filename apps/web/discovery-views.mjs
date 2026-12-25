@@ -33,3 +33,12 @@ export function relationshipRows(center,peer,labels){
     aria-label="${escapeHTML(from)}，${escapeHTML(label)}，${escapeHTML(to)}">${escapeHTML(from)} → <b>${escapeHTML(label)}</b> → ${escapeHTML(to)}</button>
     ${[...sources].map(s=>'<small>出处 · '+s+'</small>').join('')}</div>`).join('');
 }
+
+// Split plain text before escaping so a match cannot introduce markup or split an entity.
+export function highlight(text,query){
+ const words=[...new Set((query||'').trim().split(/\s+/u).filter(Boolean))].sort((a,b)=>b.length-a.length);
+ if(!words.length)return escapeHTML(text);
+ const pattern=words.map(word=>word.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|');
+ return text.split(new RegExp('('+pattern+')','giu'))
+  .map((part,i)=>i%2?'<mark>'+escapeHTML(part)+'</mark>':escapeHTML(part)).join('');
+}

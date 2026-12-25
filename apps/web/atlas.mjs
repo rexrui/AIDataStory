@@ -1,5 +1,8 @@
 import {mountChat} from '/capture-chat.mjs';
 import {mountColumns,savedFilters,validSearch} from '/catalog-columns.mjs';
+import {highlight} from '/discovery-views.mjs';
+const query=new URLSearchParams(location.search).get('q');
+if(query)for(const title of document.querySelectorAll('.atlas-title'))title.innerHTML=highlight(title.textContent,query);
 mountColumns(document.querySelector('.atlas-library'),'workspace');
 const filter=document.querySelector('.atlas-filter'),select=filter.elements.status,wrap=document.createElement('div'),trigger=document.createElement('button'),menu=document.createElement('div');
 wrap.className='atlas-picker';menu.className='atlas-menu';menu.setAttribute('role','menu');menu.hidden=true;trigger.type='button';trigger.setAttribute('aria-haspopup','menu');trigger.setAttribute('aria-expanded','false');trigger.textContent=select.selectedOptions[0].text+'　⌄';trigger.setAttribute('aria-label','资产状态筛选：'+select.selectedOptions[0].text);select.after(wrap);wrap.append(trigger,menu);select.hidden=true;
