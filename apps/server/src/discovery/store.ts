@@ -55,7 +55,21 @@ export async function readItem(db:Db,id:string,access:Access={}){
 }
 // Shared by the list and the one-hop graph. Filtering never depends on which
 // pages a client has already loaded.
-export async function discoveryScope(db:Db,f:Filters,access:Access,origins?:ReadonlySet<string>){
+export function planSearch(f:Filters,pinned=false){
+ const semantic=f.mode==='semantic';
+ let groups:string[][]=[];
+ let fallback=semantic&&(pinned||process.env.ADS_SEMANTIC==='off');
+ if(semantic&&!fallback){
+  // Keep the exception boundary around the offline model alone. Permission,
+  // cursor, SQL and rendering failures must retain their original semantics.
+  try{groups=concepts(f.q);}catch{fallback=true;}
+ }
+ const actual=fallback?'fulltext':f.mode;
+ const metadata=f.mode?{requested_mode:f.mode,effective_mode:actual,fallback_reason:fallback?'unavailable':null,
+   pagination_reset:fallback&&!!f.cursor&&!pinned}:{};
+ return {groups,actual,metadata};
+}
+export async function discoveryScope(db:Db,f:Filters,access:Access,origins?:ReadonlySet<string>,groups:string[][]=[]){
  const {rev,scope,projection}=parts(access);
  // A public label can change without creating a new revision. Match the same
  // spelling the reader sees, even when both views share one revision id.
@@ -75,7 +89,6 @@ export async function discoveryScope(db:Db,f:Filters,access:Access,origins?:Read
  const scopeArgs=[access.viewer??access.owner??access.following??null,f.type,f.subtype,f.topic,f.tag];
  const words=f.q.toLowerCase().split(/\s+/).filter(Boolean);
  const ownerCheck=access.viewer||access.owner?'a.owner_id=$1':'false';
- const groups=f.mode==='semantic'&&process.env.ADS_SEMANTIC!=='off'?concepts(f.q):[];
  const terms=[...new Set([...words,...groups.flat()])];
  const hits=await legacyHits(db,where,scopeArgs,terms,origins,ownerCheck);
  const matches=assetMatches('word',ownerCheck,'$7','t.name',access.viewer?'$1':'NULL',labels,!!f.mode);
@@ -96,22 +109,21 @@ export async function discover(db:Db,f:Filters,access:Access={},origins?:Readonl
  const bind=(actual?:string)=>createHash('sha256').update(JSON.stringify([f.q,f.type,f.subtype,f.topic,f.tag,f.sort,f.days,f.status,scope,
    ...(f.mode?[f.mode]:[]),...(semantic?[modelVersion,actual]:[])])).digest('hex');
  let after:string|null=null,id:string|null=null;
- let fallback=semantic&&process.env.ADS_SEMANTIC==='off',reset=false;
+ let pinned=false;
  if(f.cursor){
   try{
    const c=JSON.parse(Buffer.from(f.cursor,'base64url').toString());
    if(!Array.isArray(c)||c.length!==3||typeof c[1]!=='string'||c[1].length>240||typeof c[2]!=='string'||!/^([a-f0-9]{8}-)([a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(c[2]))throw new BadQuery();
    // Validate scope before discarding a cursor on a service transition.
-   if(semantic&&c[0]===bind('fulltext'))fallback=true;
+   if(semantic&&c[0]===bind('fulltext'))pinned=true;
    else if(c[0]!==bind(f.mode))throw new BadQuery();
-   else if(fallback)reset=true;
-   if(!reset)[,after,id]=c;
+   [,after,id]=c;
   }catch{throw new BadQuery();}
  }
- const actual=fallback?'fulltext':f.mode;
+ const {groups,actual,metadata}=planSearch(f,pinned);
+ if(metadata.pagination_reset)after=id=null;
  const binding=bind(actual);
- const metadata=f.mode?{requested_mode:f.mode,effective_mode:actual,fallback_reason:fallback?'unavailable':null,pagination_reset:reset}:{};
- const {source,args:scopeArgs,projection,literal,dimensions,aliases,terms}=await discoveryScope(db,{...f,mode:actual},access,origins);
+ const {source,args:scopeArgs,projection,literal,dimensions,aliases,terms}=await discoveryScope(db,f,access,origins,groups);
  const order=sortKey(f.sort);
  const rank=f.mode&&f.q&&['updated','recommended'].includes(f.sort);
  const recommended=f.sort==='recommended'&&!rank;
