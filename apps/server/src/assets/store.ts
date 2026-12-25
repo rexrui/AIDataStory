@@ -5,6 +5,12 @@ import { randomUUID } from 'node:crypto';
 import type { Db } from '../db.js';
 import type { AssetType, Content } from './model.js';
 
+const featuredExampleIds=[
+  '4ebb77aa-f745-4c54-81a3-692f70c7491e', // 视频同款复刻 | Video Remix
+  'aea25d30-041e-47d3-8060-51dc57cd1ace', // 品牌玩伴 | AI Brand Companion
+  '5e96e7b0-6716-4280-bd08-5db7e9ac2ec6', // 视频精剪与拼接 | FFmpeg
+];
+
 export type Asset={total?:number;id:string;type:AssetType;version:number;working_status:'draft'|'private';working_revision_id:string;published_revision_id:string|null;hidden_at:string|null;deleted_at?:string|null;content:Content;author?:string;owner?:string;updated?:string;topic_name?:string|null};
 const projection='a.id,a.type,a.version,a.working_status,a.working_revision_id,a.published_revision_id,a.hidden_at,r.content';
 export function assetStore(db:Db,origins?:ReadonlySet<string>){
@@ -39,7 +45,7 @@ export function assetStore(db:Db,origins?:ReadonlySet<string>){
         FROM assets a JOIN asset_revisions r ON r.id=a.published_revision_id AND r.asset_id=a.id
         JOIN users u ON u.id=a.owner_id
         WHERE a.deleted_at IS NULL AND a.hidden_at IS NULL AND u.disabled_at IS NULL
-        ORDER BY a.type,r.created_at DESC,a.id`)).rows;
+        ORDER BY a.type,(a.id = ANY($1::uuid[])) DESC,r.created_at DESC,a.id`,[featuredExampleIds])).rows;
     },
     async visible(id?:string){
       return (await db.query<Asset>(`SELECT ${projection},a.owner_id AS owner,u.nickname AS author,t.name AS topic_name,to_char(r.created_at,'YYYY-MM-DD') AS updated FROM assets a JOIN asset_revisions r ON r.id=a.published_revision_id AND r.asset_id=a.id JOIN users u ON u.id=a.owner_id LEFT JOIN topics t ON t.id=a.published_topic_id
