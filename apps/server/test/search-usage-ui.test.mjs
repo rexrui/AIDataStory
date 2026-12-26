@@ -21,22 +21,46 @@ test('discovery preserves the summary and includes only supplied search context'
  assert.ok(!JSON.stringify(full).includes('entire body'));
 });
 
-test('usage summary stays public, personal rating and irreversible confirmation are reader only',()=>{
+test('public usage excludes averages and only an existing rating can be withdrawn',()=>{
  const state={stats:{views:3,downloads:2,reuses:1,rating_count:1,rating_average:4},rating:4,reused:true,version:2};
- for(const role of ['guest','author']){
+ for(const role of ['guest','author','reader']){
   const view=usageView(state,'<form>',role);
-  assert.match(view,/浏览 3 人 · 下载 2 人 · 复用 1 人/);
-  assert.match(view,/平均 4 分 · 1 人评分/);
-  assert.doesNotMatch(view,/我的评分|name="version"|<form>/);
-  assert.equal(view.includes('登录后确认复用'),role==='guest');
+  assert.match(view,/浏览 3 人 · 下载 2 人/);
+  assert.doesNotMatch(view,/复用|平均|name="rating"|data-reuse/);
+  assert.equal(view.includes('value="unrate"'),role==='reader');
  }
- const view=usageView(state,'<form>','reader');
- assert.match(view,/data-reuse hidden/);
- assert.match(view,/value="4" aria-label="4 分" required checked/);
- assert.match(view,/name="version" value="2"/);
- const first=usageView({...state,rating:null,reused:false,stats:{...state.stats,rating_average:null,rating_count:0}},'<form>','reader');
- assert.match(first,/暂无评分/);
- assert.doesNotMatch(first,/平均| checked/);
- assert.match(first,/autofocus data-cancel/);
- assert.match(first,/data-reused hidden/);
+ assert.doesNotMatch(usageView({...state,rating:null},'<form>','reader'),/<form>|评分/);
+});
+
+test('only the owner gets their team revision alongside the visible revision',()=>{
+ const item={id:'a',content:{title:'title'},visibility:'team',revision:'visible',team_revision:'other'};
+ const [team,mine]=discoveryData([item,{...item,mine:true}]);
+ assert.equal(team.revision_id,'visible');
+ assert.equal(team.team_revision,undefined);
+ assert.equal(mine.team_revision,'other');
+});
+
+test('public direct actions target the available content and safe entry',async()=>{
+ const {documentDetail}=await import('../dist/assets/document-view.js');
+ const {contentFrom}=await import('../dist/assets/model.js');
+ const page=(type,extra={})=>documentDetail(type,contentFrom(type,{title:'演示',topic:'office',body:'示例',...extra}),undefined,{id:'demo',published_revision_id:'abc12345'},'/discover','演示');
+ assert.match(page('prompt'),/data-copy-source="\/assets\/demo\/copy"/);
+ assert.match(page('skill'),/href="#document-body">查看步骤/);
+ assert.match(page('tool',{subtype:'api',permissions:'读取'}),/href="#document-section-0">查看配置/);
+ assert.match(page('agent'),/href="#document-body">查看示例/);
+ assert.match(page('ai_app',{url:'https://example.test/'}),/rel="noopener noreferrer">打开应用/);
+ for(const url of ['javascript:alert(1)','https://a:b@example.test/',''])assert.doesNotMatch(page('ai_app',{url}),/打开应用/);
+});
+
+test('community links only redirect to authenticated discovery presets',async t=>{
+ const {default:Fastify}=await import('fastify');
+ const {register}=await import('../dist/assets/community-actions.js');
+ const app=Fastify();
+ t.after(()=>app.close());
+ register(app,{},async req=>({actor:req.headers.cookie?{id:'reader'}:undefined}));
+ assert.equal((await app.inject('/community')).headers.location,'/login');
+ const get=url=>app.inject({url,headers:{cookie:'session=fixture'}});
+ assert.equal((await get('/community')).headers.location,'/discover?view=list&saved=favorite');
+ assert.equal((await get('/community?saved=star')).headers.location,'/discover?view=list&saved=star');
+ assert.equal((await get('/community?saved=other')).statusCode,400);
 });

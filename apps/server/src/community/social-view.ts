@@ -5,7 +5,7 @@ const star=icon('M12 2l3 6.5 7 1-5 5 1.2 7-6.2-3.4-6.2 3.4 1.2-7-5-5 7-1z');
 const bookmark=icon('M6 3h12v18l-6-4-6 4z');
 const bubble=icon('M4 4h16v13H9l-5 4z');
 
-export function socialView(id:string,state:Summary,page:{html:string;next:string},start:string,signed:boolean){
+export function socialView(id:string,state:Summary,page:{html:string;next:string},start:string,signed:boolean,revision:string){
  const {stars,starred,favorite,comments}=state;
  const login=`登录后可 Star、私密收藏或发表评论。<a href="/login?asset=${id}">登录</a>`;
  const count=`<span data-comment-count>${comments}</span>`;
@@ -19,7 +19,10 @@ export function socialView(id:string,state:Summary,page:{html:string;next:string
  </div>
  <section id="discussion" class="wb-paper" data-asset="${id}" aria-labelledby="discussion-title">
   <h2 id="discussion-title" tabindex="-1">讨论（${count}）</h2>
-  ${signed?`${start}<textarea name="body" aria-label="评论" rows="2" maxlength="1000" required placeholder="分享用法或向作者提问…"></textarea>
+  ${signed?`${start}<input type="hidden" name="revision" value="${revision}">
+   <label>公开反馈 <select name="feedback"><option value="">一般评论</option><option value="example">使用示例</option><option value="config">配置问题</option><option value="broken">链接失效</option></select></label>
+   <small>仅针对公开修订 ${revision.slice(0,8)}，请勿粘贴私稿、原件或密钥。</small>
+   <textarea name="body" aria-label="评论" rows="2" maxlength="1000" required placeholder="分享用法或向作者提问…"></textarea>
    <button class="primary" name="action" value="comment">发表评论</button></form>`:`<p>${login}</p>`}
   <div role="status" data-feedback></div>
   <p data-empty ${comments?'hidden':''}>还没有评论</p>
