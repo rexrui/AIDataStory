@@ -36,3 +36,49 @@ SRE 在已配置的受信设备上使用既有专用密钥。客户端禁用交�
 - 隔离测试需要 Git、Python 3 和 Node 24。测试仅在临时目录调用 SSH 替身及模拟重启，不读取实际发布凭证。专用账号授权与主机指纹由 SRE 在获准环境另行验证。
 
 普通 rollback 在发布锁内静态读取两版 dist/db.js 中的 migrationFiles 字面量，并核对登记顺序和 migrations 目录全部 SQL 文件名及字节摘要。清单格式无法识别、缺少登记文件、符号链接、额外文件或摘要不同均拒绝切换。未登记的历史文件也参与目录比对，不会执行。普通 check/deploy 若包含 db.js 也拒绝登记变化。这项保护只比较版本文件，不查询数据库台账。S10 与 S9 之间不得用普通 rollback，须另行审核数据库兼容与恢复方案。
+
+## 独立增表审批
+
+仅限已有完整 ads-加 40 位小写提交号的环境。只接受从当前登记版本连续增加一个独立表及其普通索引。不能用来升级 S9 到 S10、执行客户端 SQL、运行发布包内程序、覆盖历史迁移或授予登录权限。普通发布仍用原流程。此处的签名覆盖本次提交的全部文件及迁移全集，未列出的运行文件从基线继承，必须独立核对差异是否完整。服务器不会访问 GitHub 或替代 Owner 审核。
+
+### 一次性配置与隔离验收
+
+维护方另获授权后才可安装。保持 gate.sh、sudoers、原发布身份及原有全局锁。固定安装 schema.py 到 /usr/local/lib/aidatastory/schema.py，审批公钥清单到 /etc/aidatastory/release-signers，文件和父目录须由 root 持有且不可由组或其他人写入。发布根目录及版本树同样须受保护，服务以非特权身份启动。处理器只加载固定模块，服务代码不在管理进程内执行。另按数据库模块说明配置本地 peer 身份、固定备份工具和隔离恢复集群。未具备条件不启用增表发布。
+
+在独立可信审批设备上用 OpenSSH 生成专用 Ed25519 签名密钥，和 SSH 发布密钥分离。只向服务器提供公钥。授权文件每行格式如下，替换公钥占位符。禁止放入发布公钥、通配主体或 CA。移除该行即可阻断该审批者后续请求，已开始的事务另行核对。
+
+```text
+release-review namespaces="aidatastory-production-add-v1" ssh-ed25519 PUBLIC_KEY_BASE64
+```
+
+在隔离副本先验证版本目录及应用服务身份、密钥分离、时间同步和公钥撤销，运行本目录测试。用合成数据库演练备份失败、恢复失败、迁移失败、健康失败和同账本修复。验收须核对备份可读、演练集群无生产连接、当前链接、台账和审计记录。先安装处理器再启用客户端，不用真实环境试错。
+
+### 准备和签名
+
+由受信 SRE 独立核对 Owner 已审核提交、基线、干净构建和变更清单。示例为版本 021 后的计划。仓库中目标迁移文件必须与预置模板逐字节相同，编译登记只在末尾追加该文件。不得向发布命令传 SQL 文件路径。
+
+```json
+{"version":22,"table":"ads_ext_notes","columns":[{"name":"label","type":"text"}],"indexes":[["label"]]}
+```
+
+在仓库外的私有目录保存计划与审批件。以下 BASE、PLAN、TICKET 均为占位符，文件列表须换为完整变更列表。prepare 只在本机生成待审 JSON，无需连接服务器。核对时间、环境、动作、基线和目标完整提交、计划、全量摘要后，审批者在独立可信设备上用标准工具签原始字节。不要在发布代码中读取私钥，不把私钥交给 CI 或部署账号。
+
+```sh
+umask 077
+node ops/aidatastory/deploy/client.mjs prepare "$PLAN" "$BASE" apps/server/dist/db.js > "$TICKET"
+ssh-keygen -Y sign -f "$APPROVER_KEY" -n aidatastory-production-add-v1 "$TICKET"
+```
+
+仅传回审批文件和同名 .sig。发布设备在相同版本和构建文件上执行下列操作。远端动作仍只有 check 和 deploy。签名有效期最多 900 秒，服务端在锁内独立验签，check 不消费编号。deploy 在停服前再次核验时效并永久占用编号，禁止重复使用。签名通过不代表版本已生效。
+
+```sh
+node ops/aidatastory/deploy/client.mjs check --approval "$TICKET" "$BASE" apps/server/dist/db.js
+node ops/aidatastory/deploy/client.mjs deploy --approval "$TICKET" "$BASE" apps/server/dist/db.js
+node ops/aidatastory/deploy/client.mjs status
+```
+
+### 故障与回退
+
+- 发布前预留停服时间。候选写入后才停服务，备份及隔离恢复成功后才提交变更。失败若证明账本仍为原版，重启原服务。候选目录和编号可能已占用，不覆盖、不盲重试。
+- status 若显示 blocked 为 true，说明存在未完成迁移。此时其他动作全部拒绝。维护方须核对 .migration-pending、对应 .used-编号、审计、备份、数据库账本与两个版本，另经授权恢复一致状态后才能解除阻断。不要直接删除标记。
+- 已提交新账本后只启动新版本。健康失败保留新链接及数据，可用同账本的已审核修复版本前进恢复。普通 rollback 拒绝跨账本操作。如必须恢复数据库，先隔离写入、核对新增数据与损失风险，另经审批由恢复人员在隔离环境演练后恢复匹配的数据库和程序。发布通道不提供删表、任意恢复或解除阻断入口。
