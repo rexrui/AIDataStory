@@ -225,16 +225,27 @@ function movable(node,handle,kind){
  function avoid(x,y,b){
   // Test the center and edges, including controls underneath the launcher.
   const samples=[26,6,46];
-  if(node.matches('.intro,:focus-visible,:hover'))samples.push(...(x===b.left?[68,110]:[-16,-60]));
+  const narrow=innerWidth<=480;
+  if(!narrow&&node.matches('.intro,:focus-visible,:hover'))samples.push(...(x===b.left?[68,110]:[-16,-60]));
   const controls='button,a,input,textarea,select,summary,[role=button],.line-tools,.doc-command,.map-tools,.rich-toolbar';
-  const occupied=top=>samples.some(dx=>[26,8,44].some(dy=>
-   document.elementsFromPoint(x+dx,top+dy).some(el=>!node.contains(el)&&el.closest(controls))));
-  if(!occupied(y))return y;
-  for(let offset=56;offset<=b.h;offset+=56){
-   if(y-offset>=b.top&&!occupied(y-offset))return y-offset;
-   if(y+offset<=b.top+b.h&&!occupied(y+offset))return y+offset;
+  // The setting link only covers the first few words of the explanation.
+  const protectedRows=narrow?[...document.querySelectorAll('.team-space label'),
+   document.getElementById('assistant-settings')?.parentElement].filter(Boolean)
+   .map(el=>el.getBoundingClientRect()).filter(r=>r.right>x&&r.left<x+52&&r.height):[];
+  let fallback;
+  function free(top){
+   if(samples.some(dx=>[26,8,44].some(dy=>
+    document.elementsFromPoint(x+dx,top+dy).some(el=>!node.contains(el)&&el.closest(controls)))))return false;
+   fallback??=top;
+   return !protectedRows.some(r=>r.bottom>top&&r.top<top+52);
   }
-  return y;
+  if(free(y))return y;
+  const step=protectedRows.length?12:56;
+  for(let offset=step;offset<=b.h;offset+=step){
+   if(y-offset>=b.top&&free(y-offset))return y-offset;
+   if(y+offset<=b.top+b.h&&free(y+offset))return y+offset;
+  }
+  return fallback??y;
  }
  function enabled(){return ball?trigger.getAttribute('aria-expanded')!=='true':node.open&&node.classList.contains('floating')&&innerWidth>720;}
  function place(){
