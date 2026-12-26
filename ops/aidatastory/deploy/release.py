@@ -18,7 +18,8 @@ ROOT = Path('/opt/aidatastory')
 LIMIT = 24 * 1024 * 1024
 WEB = re.compile(r'apps/web/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.(?:js|mjs|css|png|jpg|webp|woff2)')
 SERVER = re.compile(r'apps/server/dist/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.js')
-STATIC = {'apps/cli/README.md', 'apps/cli/aidatastory.mjs',
+STATIC = {'apps/server/dist/assets/discovery-client.mjs',
+          'apps/cli/README.md', 'apps/cli/aidatastory.mjs',
           'marketing/index.html', 'marketing/galaxy.js', 'marketing/iceblue-wechat.jpg'}
 
 
@@ -33,6 +34,31 @@ def version(name):
     require(link.is_symlink() and path.parent == ROOT / 'releases' and path.is_dir())
     require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,79}', path.name))
     return path
+
+
+def migration_snapshot(root, replacement=None):
+    # Inspect the compiled literal as data only. Never import a release as root.
+    server = root / 'apps/server'
+    folder = server / 'migrations'
+    registry = server / 'dist/db.js'
+    for path in (folder, registry):
+        require(path.resolve() == path)
+    require(folder.is_dir() and registry.is_file())
+    source = (registry.read_bytes() if replacement is None else replacement).decode('utf8')
+    declarations = re.findall(r"^export const migrationFiles = (.*);$", source, re.M)
+    require(len(declarations) == 1)
+    literal = declarations[0]
+    name = r'[0-9]{3}-[a-z0-9_-]+\.sql'
+    require(re.fullmatch(rf"\['{name}'(?:, '{name}')*\]", literal))
+    ordered = re.findall(name, literal)
+    require(len(ordered) == len(set(ordered)))
+    digests = {}
+    for path in folder.iterdir():
+        require(re.fullmatch(name, path.name) and not path.is_symlink() and path.is_file())
+        require(path.stat().st_size > 0)
+        digests[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    require(set(ordered) <= digests.keys())
+    return ordered, digests
 
 
 def validate(raw, current):
@@ -53,13 +79,18 @@ def validate(raw, current):
         data = base64.b64decode(item['data'], validate=True)
         require(data and hashlib.sha256(data).hexdigest() == item['sha256'])
         changes[path] = data
+    if 'apps/server/dist/db.js' in changes:
+        require(migration_snapshot(current) == migration_snapshot(current, changes['apps/server/dist/db.js']))
     return current.parent / ('ads-' + doc['commit']), changes
 
 
 def healthy():
     result = subprocess.run(['/usr/bin/curl', '-q', '-fs', '--max-time', '3',
                              'http://127.0.0.1:60939/healthz'], capture_output=True)
-    return result.returncode == 0 and b'"ok"' in result.stdout
+    try:
+        return result.returncode == 0 and json.loads(result.stdout) == {'status': 'ok'}
+    except (ValueError, UnicodeError):
+        return False
 
 
 def restart():
@@ -83,6 +114,7 @@ def activate(current, target):
     point('current', target)
     try:
         restart()
+        require(version('current') == target)
         point('previous', current)
     except Exception:
         point('current', current)
@@ -100,12 +132,15 @@ def execute(action, raw):
         restart()
         return current.name
     if action == 'rollback':
-        return activate(current, version('previous'))
+        previous = version('previous')
+        require(migration_snapshot(current) == migration_snapshot(previous))
+        return activate(current, previous)
     require(action in ('check', 'deploy'))
     target, changes = validate(raw, current)
     require(not target.exists() and not target.is_symlink())
     if action == 'check':
-        return {'validated': len(changes), 'base': current.name}
+        return {'validated': len(changes), 'base': current.name, 'target': target.name,
+                'sha256': {name: hashlib.sha256(data).hexdigest() for name, data in changes.items()}}
     require(shutil.disk_usage(current).free > 1024**3)
     with tempfile.TemporaryDirectory(dir=current.parent) as temp:
         candidate = Path(temp) / 'candidate'
@@ -114,6 +149,7 @@ def execute(action, raw):
             path = candidate / name
             path.write_bytes(data)
             path.chmod(0o644)
+            require(path.read_bytes() == data)
         require(version('current') == current)
         candidate.rename(target)
     return activate(current, target)
