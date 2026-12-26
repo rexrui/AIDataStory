@@ -17,12 +17,12 @@
 仅用于已审核 Linux 主机，Python 3.9.19 或兼容更新版本。以下为安装规范，仓库中的更改不会自行安装。路径必须是真实目录，祖先由 root 持有且组和其他人不可写。发布身份与应用身份不得修改程序、配置、审核公钥、审计、密钥或数据库连接规则。
 
 1. 管理员在发布树外安装 root 持有的 `/usr/local/lib/aidatastory/schema.py`，并在同级 backup 目录预置审核过的 backup.mjs、backup-crypto.mjs 独立副本。审核并记录两文件摘要，禁止链接至应用、安装时从待发包提取或在发布中升级。使用系统 /usr/bin 下可信的 node、psql、pg_dump 和 pg_restore，客户端与数据库版本兼容。禁止在这些路径引入第三方模块。Python 处理器以隔离模式运行，子进程清空附加组、工作目录为 /、使用固定环境。
-2. 建立四个全新且未占用的独立的无登录系统账号，只在对应集群配置同名 peer 数据库身份。主库仅允许 /run/postgresql 的 Unix socket，拒绝口令、网络、跨集群和其他身份映射，禁止使用 pgpass。数据库必须使用 public 业务模式，禁止非可信用户建对象，限制数据库 CONNECT 和临时对象权限。
+2. 建立四个全新且未占用的独立的无登录系统账号，只在对应集群配置同名 peer 数据库身份。主库仅允许 /run/postgresql 的 Unix socket，拒绝口令、网络、跨集群和其他身份映射，禁止使用 pgpass。数据库必须使用 public 业务模式，禁止非可信用户建对象，限制数据库 CONNECT 和临时对象权限。认证规则须先仅放行目标库的 ads_gate_ddl 和 ads_gate_dump 本机 peer，随后显式拒绝四个新增身份的其他本机库、本机复制、所有网络数据库和网络复制连接。不得放宽既有规则。
    - 主集群端口 5432。ads_gate_ddl 仅需 CONNECT、public 的 USAGE/CREATE、ads_schema_migrations 的 SELECT/INSERT。禁止超级用户、角色管理、复制、建库、绕过行安全和角色继承。应用账号只获新表 SELECT/INSERT。禁止赋予应用建表、迁移角色或全库写权限。不能通过默认权限向其他身份扩权。
    - ads_gate_dump 仅在目标库读全量备份所需表、序列与对象，不拥有业务对象。新表自动授予 SELECT。禁止写权限。预检不能代替管理员对所有既有对象权限的核查。
    - ads_gate_lab 只负责在专属短期目录中初始化和启停无 TCP 的临时集群，Unix socket 号 55432。ads_gate_restore 仅为该临时库普通所有者，负责验真还原。两身份不得存在于主集群，也不允许主库授权映射。不复用旧库管理员、迁移用户或备份密钥，不修改既有认证。每次只新建 ads_restore_ 加 nonce 的演练库，不在主集群删库或覆盖恢复。进程正常停止后清理临时实例；如中断或无法确认已停，保留现场，由 SRE 在私有目录核验进程、数据路径和归档后清理。预留足够加密磁盘及归档空间。
-3. root 持有 `/etc/aidatastory/schema`，目录 0711。target.json 为 0600，只含 database、app、bindir。前两项为目标数据库名和应用数据库角色名，使用小写字母开头的简单小写标识符。bindir 由管理员核对 pg_config --bindir 后固定为 /usr/bin、/usr/pgsql-15/bin 或 /usr/lib/postgresql/15/bin。检查 initdb、postgres、pg_ctl 以及 /usr/bin 中的 psql、pg_dump、pg_restore 均由管理员持有、不可被其他账号替换，且和 server_version_num 一致为 PG 15。路径不符立即停止。ads_gate_dump.key 和 ads_gate_restore.key 分别由对应专属账号持有，0600，独立文件，内容为同一 256 位备份密钥的 64 位十六进制表示。离线托管恢复材料，密钥轮换须保留历史归档恢复能力。不得将密钥、配置或真实连接信息写入 Git 或日志。
-4. root 持有 `/var/lib/aidatastory/schema`，目录 0711，子目录 archives、audit 均为 0700。分身份临时目录仅对应身份可读。archives 保存 0600 密文，audit 按 nonce 记录文件名、模板摘要、基线摘要、时间、验真归档摘要、提交或中断状态。演练先回读比对 SHA-256，再由可信备份工具完成 AES-GCM 验真，成功后才执行单事务恢复。不得仅凭密文存在判定可恢复。
+3. root 持有 `/etc/aidatastory/schema`，目录 0711。target.json 为 0600，只含 database、app、bindir。前两项为目标数据库名和应用数据库角色名，使用小写字母开头的简单小写标识符。bindir 由管理员核对 pg_config --bindir 后固定为 /usr/bin、/usr/pgsql-15/bin 或 /usr/lib/postgresql/15/bin。检查 initdb、postgres、pg_ctl 以及 /usr/bin 中的 psql、pg_dump、pg_restore 均由管理员持有、不可被其他账号替换，且六个工具与 server_version_num 大版本一致。保留 PG 15 的上述路径，PG 16 仅接受 /usr/bin。禁止混搭。路径不符立即停止。ads_gate_dump.key 和 ads_gate_restore.key 分别由对应专属账号持有，0600，独立文件，内容为同一 256 位备份密钥的 64 位十六进制表示。离线托管恢复材料，密钥轮换须保留历史归档恢复能力。不得将密钥、配置或真实连接信息写入 Git 或日志。
+4. root 单独预建 `/var/lib/aidatastory-release`（建议 0711）及其下的 `/var/lib/aidatastory-release/schema`，目录 0711，子目录 archives、audit 均为 0700。不读取、不复用或改动旧应用状态目录及其权限。分身份临时目录仅对应身份可读。archives 保存 0600 密文，audit 按 nonce 记录文件名、模板摘要、基线摘要、时间、验真归档摘要、提交或中断状态。演练先回读比对 SHA-256，再由可信备份工具完成 AES-GCM 验真，成功后才执行单事务恢复。不得仅凭密文存在判定可恢复。
 5. 首次启用前，在与真实数据隔离的环境验证错误密钥、权限过宽、索引冲突、重放及第二次连续迁移。确认备份恢复账号不能相互替用，目标行数据、旧表和台账未因失败改变。执行 `python3 -B -m unittest discover -s ops/aidatastory/deploy -v` 可复验模板和发布逻辑，不连接生产。
 
 ## 中断与人工恢复

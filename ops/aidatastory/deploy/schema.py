@@ -12,7 +12,7 @@ import tempfile
 import time
 
 CONFIG = Path('/etc/aidatastory/schema')
-STATE = Path('/var/lib/aidatastory/schema')
+STATE = Path('/var/lib/aidatastory-release/schema')
 TOOLS = Path('/usr/local/lib/aidatastory/backup')
 MIGRATE, BACKUP, DRILL, LAB = 'ads_gate_ddl', 'ads_gate_dump', 'ads_gate_restore', 'ads_gate_lab'
 TYPES = {'text', 'uuid', 'boolean', 'integer', 'bigint', 'timestamptz', 'date'}
@@ -78,10 +78,11 @@ def _config():
     config = CONFIG / 'target.json'
     _trusted(config)
     _trusted(STATE, True)
+    require(stat.S_IMODE(STATE.stat().st_mode) == 0o711)
     _trusted(STATE / 'audit', True)
     _trusted(STATE / 'archives', True)
     for folder in ('audit', 'archives'):
-        require(not (STATE / folder).stat().st_mode & 0o077)
+        require(stat.S_IMODE((STATE / folder).stat().st_mode) == 0o700)
     for exe in ('node', 'psql', 'pg_dump', 'pg_restore'):
         _trusted((Path('/usr/bin') / exe).resolve(strict=True))
     for file in ('backup.mjs', 'backup-crypto.mjs'):
@@ -95,6 +96,8 @@ def _config():
     require(set(target) == {'database', 'app', 'bindir'})
     directory = target['bindir']
     require(directory in ('/usr/bin', '/usr/pgsql-15/bin', '/usr/lib/postgresql/15/bin'))
+    _trusted(Path(directory), True)
+    _trusted(Path('/usr/bin'), True)
     for program in ('initdb', 'pg_ctl', 'postgres'):
         _trusted((Path(directory) / program).resolve(strict=True))
     for name in (target['database'], target['app']):
@@ -163,7 +166,7 @@ _LEDGER = 'ARRAY(SELECT filename FROM public.ads_schema_migrations ORDER BY file
 _LIMITED = """NOT rolsuper AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls"""
 
 
-def _before(plan, ledger, app):
+def _before(plan, ledger, app, major):
     table = plan['table']
     return f"""{_LEDGER}={_array(ledger)}
         AND to_regclass('public.{table}') IS NULL
@@ -172,7 +175,7 @@ def _before(plan, ledger, app):
                    AND NOT rolcreatedb AND rolname='{MIGRATE}')
         AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('{DRILL}','{LAB}'))
         AND NOT EXISTS (SELECT FROM pg_database WHERE datname=current_database() AND datdba=current_user::regrole)
-        AND current_setting('server_version_num')::int / 10000 = 15
+        AND current_setting('server_version_num')::int / 10000 = {major}
         AND EXISTS(SELECT FROM pg_roles WHERE rolname='{app}' AND {_LIMITED} AND NOT rolcreatedb)
         AND has_schema_privilege(current_user,'public','CREATE')
         AND has_table_privilege(current_user,'public.ads_schema_migrations','INSERT')
@@ -187,10 +190,11 @@ def probe(plan, ledger, nonce) -> str:
     filename, content = _validate(plan, ledger, nonce)
     db, app, directory = _config()
     table = plan['table']
+    major = _major(db, directory)
     answer = _sql(MIGRATE, db, f"""BEGIN READ ONLY;
 {_LOCK}
-SELECT CASE WHEN {_before(plan, ledger, app)} THEN 'before'
- WHEN {_LEDGER}={_array([*ledger, filename])}
+SELECT CASE WHEN {_before(plan, ledger, app, major)} THEN 'before'
+ WHEN current_setting('server_version_num')::int / 10000 = {major} AND {_LEDGER}={_array([*ledger, filename])}
  AND EXISTS (SELECT FROM pg_class WHERE oid=to_regclass('public.{table}')
    AND relkind='r' AND relowner=current_user::regrole)
  THEN 'after' ELSE 'unknown' END;
@@ -205,15 +209,25 @@ COMMIT;""")
     return answer
 
 
-def _preflight(db, directory):
+def _major(db, directory):
+    major = _sql(MIGRATE, db, "SELECT current_setting('server_version_num')::int / 10000;")
+    require(major == '15' or (major == '16' and directory == '/usr/bin'))
     for exe in ('psql', 'pg_dump', 'pg_restore', 'pg_ctl', 'initdb', 'postgres'):
         base = '/usr/bin' if exe in ('psql', 'pg_dump', 'pg_restore') else directory
         version = _exec(LAB, 'postgres', [base + '/' + exe, '--version'], socket='/nonexistent')
-        require(re.search(r'PostgreSQL\) 15[.]', version))
+        require(re.fullmatch(rf'{exe} \(PostgreSQL\) {major}[.][0-9]+(?: [^\r\n]+)?', version))
+    return int(major)
+
+
+def _preflight(db, directory):
+    major = _major(db, directory)
     require(_sql(BACKUP, db, f"""SELECT {_LIMITED} AND NOT rolcreatedb
         AND rolname='{BACKUP}' AND NOT has_schema_privilege(current_user,'public','CREATE')
         AND NOT has_table_privilege(current_user,'public.ads_schema_migrations','INSERT,UPDATE,DELETE')
         FROM pg_roles WHERE rolname=current_user;""") == 't')
+
+    return major
+
 
 def _quiet(expires):
     return f"""extract(epoch FROM clock_timestamp()) < {expires}
@@ -306,7 +320,7 @@ def run(action: str, plan: dict, ledger: dict[str, str], nonce: str, *, expires=
     db, app, directory = _config()
     audit = STATE / 'audit' / nonce
     require(not audit.exists() and probe(plan, ledger, nonce) == 'before')
-    _preflight(db, directory)
+    major = _preflight(db, directory)
     if action == 'check':
         return
     require(type(expires) is int and time.time() < expires < 2**53)
@@ -325,7 +339,7 @@ def run(action: str, plan: dict, ledger: dict[str, str], nonce: str, *, expires=
         require(time.time() < expires)
         _sql(MIGRATE, db, f"""BEGIN;
 {_LOCK}
-DO $guard$ BEGIN IF NOT ({_before(plan, ledger, app)} AND {_quiet(expires)}) THEN
+DO $guard$ BEGIN IF NOT ({_before(plan, ledger, app, major)} AND {_quiet(expires)}) THEN
  RAISE EXCEPTION 'baseline mismatch'; END IF; END $guard$;
 {chr(10).join(ddl)}
 REVOKE ALL ON "{table}" FROM PUBLIC;
