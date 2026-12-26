@@ -36,6 +36,31 @@ def version(name):
     return path
 
 
+def migration_snapshot(root, replacement=None):
+    # Inspect the compiled literal as data only. Never import a release as root.
+    server = root / 'apps/server'
+    folder = server / 'migrations'
+    registry = server / 'dist/db.js'
+    for path in (folder, registry):
+        require(path.resolve() == path)
+    require(folder.is_dir() and registry.is_file())
+    source = (registry.read_bytes() if replacement is None else replacement).decode('utf8')
+    declarations = re.findall(r"^export const migrationFiles = (.*);$", source, re.M)
+    require(len(declarations) == 1)
+    literal = declarations[0]
+    name = r'[0-9]{3}-[a-z0-9_-]+\.sql'
+    require(re.fullmatch(rf"\['{name}'(?:, '{name}')*\]", literal))
+    ordered = re.findall(name, literal)
+    require(len(ordered) == len(set(ordered)))
+    digests = {}
+    for path in folder.iterdir():
+        require(re.fullmatch(name, path.name) and not path.is_symlink() and path.is_file())
+        require(path.stat().st_size > 0)
+        digests[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    require(set(ordered) <= digests.keys())
+    return ordered, digests
+
+
 def validate(raw, current):
     doc = json.loads(raw)
     require(doc['base'] == current.name and re.fullmatch('[a-f0-9]{40}', doc['commit']))
@@ -54,6 +79,8 @@ def validate(raw, current):
         data = base64.b64decode(item['data'], validate=True)
         require(data and hashlib.sha256(data).hexdigest() == item['sha256'])
         changes[path] = data
+    if 'apps/server/dist/db.js' in changes:
+        require(migration_snapshot(current) == migration_snapshot(current, changes['apps/server/dist/db.js']))
     return current.parent / ('ads-' + doc['commit']), changes
 
 
@@ -105,7 +132,9 @@ def execute(action, raw):
         restart()
         return current.name
     if action == 'rollback':
-        return activate(current, version('previous'))
+        previous = version('previous')
+        require(migration_snapshot(current) == migration_snapshot(previous))
+        return activate(current, previous)
     require(action in ('check', 'deploy'))
     target, changes = validate(raw, current)
     require(not target.exists() and not target.is_symlink())

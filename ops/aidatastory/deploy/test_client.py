@@ -44,6 +44,9 @@ print(json.dumps(result))
             file = directory / BUNDLE
             file.parent.mkdir(parents=True)
             file.write_bytes(data)
+        (old/'apps/server/dist/db.js').write_text("export const migrationFiles = ['019-usage.sql'];")
+        (old/'apps/server/migrations').mkdir()
+        (old/'apps/server/migrations/019-usage.sql').write_bytes(b'fixture')
         self.current = root / 'current'
         self.current.symlink_to(old)
         def git(*args):
