@@ -202,4 +202,5 @@ body:has(#capture-chat:modal){overflow:hidden}
 }
 #capture-chat .chat-count:empty{display:none}
 @media(pointer:coarse){#capture-chat #chat-keys{display:none}}
-@media(max-width:359px){#capture-chat .chat-top strong svg{width:20px;height:20px}}
+html[data-theme=dark] #capture-chat{--prism-a:#e2fff8;--prism-b:#59e7cd;--prism-c:#79ddff}
+@media(max-width:359px){#capture-chat .chat-top strong svg{display:none}}
