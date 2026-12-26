@@ -1,7 +1,7 @@
 import {indexMissing} from './assets/duplicates.js';
 import { resolve } from 'node:path';
 import { createApp } from './app.js';
-import { openDb } from './db.js';
+import { openDb,businessAvailable } from './db.js';
 import { configuredTos } from './assets/tos.js';
 import {relationshipArk} from './knowledge/relationship-model.js';
 
@@ -21,12 +21,12 @@ const attachmentStorage=await configuredTos(process.env);
 const db=await openDb({databaseUrl:process.env.DATABASE_URL,dataDir:local?resolve(process.env.ADS_DATA_DIR??'.data/identity'):undefined,migrate:!production});
 const app=createApp(db,{origin:url.origin,additionalOrigins,marketingDir:process.env.ADS_MARKETING_DIR,trustProxy:process.env.ADS_TRUST_LOCAL_PROXY==='1'?'127.0.0.1':false,attachmentDir:local&&!production?resolve(process.env.ADS_ATTACHMENT_DIR??'.data/attachments'):undefined,attachmentStorage,officePreviewDir:process.env.ADS_PREVIEW_DIR,relationshipAI:relationshipArk(process.env)});
 // Finish migration and bulk-import indexing independently of live saves.
-await indexMissing(db);
+if(await businessAvailable(db))await indexMissing(db);
 let closing=false,indexing=false;
 const interval=setInterval(async()=>{
  if(closing||indexing)return;
  indexing=true;
- try{await indexMissing(db);}catch{console.error('Duplicate index maintenance deferred.');}
+ try{if(await businessAvailable(db))await indexMissing(db);}catch{console.error('Duplicate index maintenance deferred.');}
  finally{indexing=false;}
 },30000);
 interval.unref();
