@@ -9,23 +9,62 @@ if(state.account!==account||window.opener&&performance.getEntriesByType('navigat
  state={account,tab:crypto.randomUUID()};write(state);
 }
 const channel=typeof BroadcastChannel==='function'?new BroadcastChannel('assistant:session'):null;
+// The session covers the entire server-rendered page, even before chat is mounted.
+const logout=document.querySelector('form[action="/logout"]');
+const csrf=logout?.querySelector('[name=csrf]')?.value;
+const changeKey='assistant:session-change';
+const guard=document.createElement('dialog');
+guard.className='session-guard';
+guard.oncancel=e=>e.preventDefault();
+let generation=0,changing=false;
+function shield(){
+ generation++;
+ if(!guard.isConnected)document.body.append(guard);
+ guard.textContent='正在核对登录状态…';
+ document.documentElement.classList.add('session-check');
+ if(!guard.open)guard.showModal();
+}
 function invalidate(){
+ if(expired)return;
  expired=true;
  instance?.clear();
  if(read().account===account)write({});
+ if(account==='guest'&&!guard.open)return;
+ shield();
+ document.title='登录状态已变化 · AIDataStory';
+ const link=document.createElement('a');
+ link.href='/workspace';link.textContent='重新打开我的资产';
+ guard.replaceChildren('登录状态已变化。',link);
+ for(const child of [...document.body.children])if(child!==guard)child.remove();
+ link.focus();
 }
-channel?.addEventListener('message',e=>{if(e.data!==account)invalidate();});
-document.querySelector('form[action="/logout"]')?.addEventListener('submit',()=>{
- invalidate();channel?.postMessage(null);
-});
 async function verify(){
- const response=await fetch('/assistant/bootstrap',{cache:'no-store',redirect:'error'});
+ const response=await fetch('/assistant/bootstrap',{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(12000)});
  if(!response.ok)throw Error();
  const data=await response.json();
- if(expired||data.account!==account||instance&&instance.csrf!==data.csrf){
+ if(typeof data.account!=='string'||typeof data.csrf!=='string')throw Error();
+ if(expired||data.account!==account||csrf&&csrf!==data.csrf||instance&&instance.csrf!==data.csrf){
   invalidate();throw Error();
  }
  return data;
+}
+async function recheck(){
+ if(expired||account==='guest'&&!instance&&!loading)return;
+ shield();
+ const current=generation;
+ try{
+  await verify();
+ }catch{
+  if(expired||current!==generation)return;
+  const retry=document.createElement('button');
+  retry.textContent='重试';retry.onclick=recheck;
+  guard.replaceChildren('暂时无法核对登录状态，内容已隐藏。',retry);
+  retry.focus();return;
+ }
+ if(expired||current!==generation||document.hidden)return;
+ document.documentElement.classList.remove('session-check');
+ guard.close();
+ if(instance?.opened())try{await instance.refresh();}catch{ /* A chat outage does not invalidate the verified editor. */ }
 }
 let styles;
 function loadStyles(){
@@ -88,14 +127,30 @@ if(account){
  trigger.onclick=e=>{e.preventDefault();void toggle();};
  channel?.postMessage(account);
  if(!deepLink()&&(location.hash==='#assistant'||state.open))toggle();
- document.addEventListener('visibilitychange',async()=>{
-  if(document.hidden||!instance||expired)return;
-  try{await verify();await instance.refresh();}catch{invalidate();}
+ channel?.addEventListener('message',e=>{if(e.data!==account)void recheck();});
+ window.addEventListener('storage',e=>{if(e.key===changeKey)void recheck();});
+ document.addEventListener('submit',e=>{
+  changing=e.target.matches('form[action="/logout"],form[action="/login"],form[action="/register"]');
  });
- window.addEventListener('pagehide',()=>{instance?.hide();});
- window.addEventListener('pageshow',async e=>{
-  if(!e.persisted)return;
-  try{await verify();location.reload();}catch{invalidate();}
+ window.addEventListener('pagehide',e=>{
+  if(changing){
+   try{localStorage.setItem(changeKey,crypto.randomUUID());}catch{}
+   if(logout){instance?.clear();write({});}
+   changing=false;
+  }else if(!e.persisted)instance?.hide();
+  if(!expired&&(logout||instance))shield();
+ });
+ document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden)void recheck();
+  else if(!expired&&(logout||instance))shield();
+ });
+ window.addEventListener('pageshow',e=>{if(e.persisted)void recheck();});
+ window.addEventListener('online',()=>{if(guard.open)void recheck();});
+ let blurred=false;
+ window.addEventListener('blur',()=>{blurred=true;});
+ window.addEventListener('focus',()=>{
+  if(blurred&&!document.hidden&&!guard.open)void recheck();
+  blurred=false;
  });
 }
 
