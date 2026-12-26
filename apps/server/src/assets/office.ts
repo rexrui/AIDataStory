@@ -44,7 +44,12 @@ function safeExtras(bytes: Buffer, start: number, length: number): boolean {
 
 // Central-directory sizes and offsets are untrusted. Cross-check each local
 // header and its byte range without inflating data or using any archive paths.
-function validPackage(bytes: Buffer, required: string): boolean {
+type Part = { data: Buffer; method: number; size: number; crc: number };
+export function presentationParts(bytes: Buffer) {
+  const parts = new Map<string, Part>();
+  return validPackage(bytes, mainParts.pptx, parts) ? parts : undefined;
+}
+function validPackage(bytes: Buffer, required: string, parts?: Map<string, Part>): boolean {
   let end = -1;
   for (let offset = bytes.length - 22; offset >= Math.max(0, bytes.length - 22 - 0xffff); offset--) {
     if (bytes.readUInt32LE(offset) === 0x06054b50 && offset + 22 + bytes.readUInt16LE(offset + 20) === bytes.length) {
@@ -101,6 +106,7 @@ function validPackage(bytes: Buffer, required: string): boolean {
       finish += 12;
     } else if (bytes.readUInt32LE(local + 14) !== crc ||
         bytes.readUInt32LE(local + 18) !== packed || bytes.readUInt32LE(local + 22) !== size) return false;
+    parts?.set(name, { data: bytes.subarray(data, data + packed), method, size, crc });
     ranges.push([local, finish]);
     hasTypes ||= name === '[Content_Types].xml' && size > 0;
     hasMain ||= name === required && size > 0;
