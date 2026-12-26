@@ -34,8 +34,12 @@ class Signed(TestCase):
             change = patch.object(release,name,value)
             change.start()
             self.addCleanup(change.stop)
+        self.ready = '022-ads-ext-notes.sql'
         real = subprocess.run
         def safe_run(argv, **kw):
+            if argv[0] == '/usr/bin/curl':
+                self.assertTrue(argv[-1].endswith('/readyz'))
+                return Mock(stdout=json.dumps(dict(ready=True,version=self.ready,issues=[])))
             if argv[0] == '/usr/bin/systemctl':
                 self.assertEqual(argv[1:],['stop','aidatastory.service'])
                 return
@@ -105,6 +109,7 @@ class Signed(TestCase):
 
     def test_failure_reservation(self):
         self.db.run.side_effect = [None,RuntimeError()]
+        self.ready = '021-user-admin.sql'
         self.db.probe.return_value = 'before'
         with self.assertRaises(RuntimeError):
             self.run_action('deploy')
@@ -121,6 +126,13 @@ class Signed(TestCase):
         with self.assertRaises(ValueError):
             release.execute('restart', b'')
         self.restart.assert_not_called()
+
+    def test_wrong_ready_version(self):
+        self.ready = '021-user-admin.sql'
+        with self.assertRaises(ValueError):
+            self.run_action('deploy')
+        self.assertEqual(self.current.resolve().name,'ads-'+'1'*40)
+        self.assertEqual(self.db.run.call_args.kwargs['expires'],self.ticket['expires'])
 
     def test_no_auto_rollback_after_commit(self):
         self.restart.side_effect = RuntimeError()

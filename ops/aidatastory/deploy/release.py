@@ -152,11 +152,12 @@ def migrate(job, current, target, pending):
     subprocess.run(['/usr/bin/systemctl', 'stop', 'aidatastory.service'],
                    check=True, timeout=60, capture_output=True)
     try:
-        module.run('deploy', ticket['plan'], ledger, nonce)
+        module.run('deploy', ticket['plan'], ledger, nonce, expires=ticket['expires'])
         require(module.probe(ticket['plan'], ledger, nonce) == 'after')
     except Exception:
         if module.probe(ticket['plan'], ledger, nonce) == 'before':
             restart()
+            verify_ready(list(ledger)[-1])
             pending.unlink()
         raise
     # The old app cannot boot against an advanced ledger. Never roll it back here.
@@ -164,8 +165,21 @@ def migrate(job, current, target, pending):
     point('current', target)
     require(version('current') == target)
     pending.unlink()
-    restart()
+    try:
+        restart()
+        verify_ready(name)
+    except Exception:
+        subprocess.run(['/usr/bin/systemctl', 'stop', 'aidatastory.service'],
+                       check=True, timeout=60, capture_output=True)
+        raise
     return target.name
+
+
+def verify_ready(name):
+    result = subprocess.run(['/usr/bin/curl', '-q', '-fs', '--max-time', '5',
+                             'http://127.0.0.1:60939/readyz'], check=True, capture_output=True)
+    state = json.loads(result.stdout)
+    require(state['ready'] is True and state['version'] == name and state['issues'] == [])
 
 
 def validate(raw, current):

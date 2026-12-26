@@ -35,7 +35,8 @@ if os.getenv('SIGNED_TEST'):
     release.trusted_file = lambda path: None
     release.APPROVERS = release.ROOT/'signers'
     release.schema_module = lambda: schema
-    schema.run = lambda action, plan, ledger, nonce: schema._validate(plan,ledger,nonce)
+    schema.run = lambda action, plan, ledger, nonce, **kw: schema._validate(plan,ledger,nonce)
+    release.verify_ready = lambda name: None
     schema.probe = lambda *args: 'after'
     original = release.subprocess.run
     def fake_service(argv,**kwargs):
