@@ -8,6 +8,14 @@ let state=read(),instance,loading,expired=false;
 if(state.account!==account||window.opener&&performance.getEntriesByType('navigation')[0]?.type==='navigate'){
  state={account,tab:crypto.randomUUID()};write(state);
 }
+// Match history entries, not URLs: an asset can link to itself. Never store a link or draft here.
+function entryKey(){
+ if(window.navigation?.currentEntry)return window.navigation.currentEntry.key;
+ try{
+  if(!history.state?.assistantEntry)history.replaceState({...history.state,assistantEntry:crypto.randomUUID()},'');
+  return history.state.assistantEntry;
+ }catch{return undefined;}
+}
 const channel=typeof BroadcastChannel==='function'?new BroadcastChannel('assistant:session'):null;
 // The session covers the entire server-rendered page, even before chat is mounted.
 const logout=document.querySelector('form[action="/logout"]');
@@ -89,8 +97,15 @@ async function toggle(settings=false){
   const [data,{mountChat}]=await Promise.all([verify(),import('/capture-chat.mjs'),loadStyles()]);
   if(expired)return;
   const fresh=!instance;
-  instance??=mountChat({trigger,data,state,remember:patch=>{
-   if(!expired)write(Object.assign(state,patch));
+  const sourceKey=entryKey();
+  instance??=mountChat({trigger,data,state,remember:({assetExit,...patch})=>{
+   if(expired)return;
+   if(assetExit){
+    // The destination assigns its own entry key before deciding whether to mount.
+    state.returnKey=window.navigation?.currentEntry?.key??sourceKey;state.assetKey=null;
+   }else if(patch.open===false)delete state.returnKey;
+   else if(patch.open&&state.assetKey&&state.assetKey===entryKey())delete state.assetKey;
+   write(Object.assign(state,patch));
   },invalidate});
   if(fresh)movable(document.getElementById('capture-chat'),document.querySelector('#capture-chat .chat-top'),'panel');
   await instance.open();
@@ -126,6 +141,13 @@ if(account){
  window.addEventListener('hashchange',deepLink);
  trigger.onclick=e=>{e.preventDefault();void toggle();};
  channel?.postMessage(account);
+ if(state.assetKey===null){
+  state.assetKey=entryKey();write(state);
+ }else if((state.assetKey||state.returnKey)&&performance.getEntriesByType('navigation')[0]?.type==='back_forward'){
+  const key=entryKey();
+  if(key&&key===state.assetKey){state.open=false;write(state);}
+  else if(key&&key===state.returnKey)state.open=true;
+ }
  if(!deepLink()&&(location.hash==='#assistant'||state.open))toggle();
  channel?.addEventListener('message',e=>{if(e.data!==account)void recheck();});
  window.addEventListener('storage',e=>{if(e.key===changeKey)void recheck();});
@@ -137,14 +159,22 @@ if(account){
    try{localStorage.setItem(changeKey,crypto.randomUUID());}catch{}
    if(logout){instance?.clear();write({});}
    changing=false;
-  }else if(!e.persisted)instance?.hide();
+  }else instance?.hide(e.persisted);
   if(!expired&&(logout||instance))shield();
  });
  document.addEventListener('visibilitychange',()=>{
   if(!document.hidden)void recheck();
   else if(!expired&&(logout||instance))shield();
  });
- window.addEventListener('pageshow',e=>{if(e.persisted)void recheck();});
+ window.addEventListener('pageshow',e=>{
+  if(!e.persisted)return;
+  const saved=read();
+  if(!expired&&saved.tab===state.tab&&saved.assetKey!==undefined){
+   Object.assign(state,saved,{returnKey:saved.returnKey});
+   state.open=!!instance?.opened();write(state);
+  }
+  void recheck();
+ });
  window.addEventListener('online',()=>{if(guard.open)void recheck();});
  let blurred=false;
  window.addEventListener('blur',()=>{blurred=true;});
