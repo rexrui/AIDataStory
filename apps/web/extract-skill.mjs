@@ -71,7 +71,7 @@ const manual=()=>button('不发送，改用手工模板',async()=>{
  await cancelPreview();location.assign('/workspace/materials');
 });
 function list(){
- aside.replaceChildren(box('panel',el('h2','仅自己可见'),el('p','选段、原页证据和复核记录不会随 Skill 发布。只有通过复核的内容才会进入我的资产。'),manual()));
+ aside.replaceChildren(box('panel',el('h2','仅自己可见'),el('p','选段、原页证据和复核记录不会随 Skill 发布。只有通过复核的内容才会进入我的资产。转到手工模板需要重新选择材料页。'),manual()));
  const drafts=box('panel flow',el('h2','最近校对稿'));
  for(const item of recent)drafts.append(button(item.title||'待补充名称',async()=>{await cancelPreview();show(await api('/draft/'+item.id),true);},'text-button','读取中…'));
  if(!recent.length)drafts.append(el('p','还没有校对稿。'));

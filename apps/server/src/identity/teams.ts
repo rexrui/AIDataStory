@@ -53,17 +53,17 @@ async function adminPage(db:Db,csrf:string){
  const members=(await db.query<Seat>(seats+' ORDER BY t.team_name,u.nickname')).rows;
  const options=(current='')=>teams.filter(t=>t.id!==current).map(t=>`<option value="${t.id}">${esc(t.team_name)}</option>`).join('');
  const check='<label><input type="checkbox" required name="confirm" value="1">确认变更。离队成员立即失权，原团队发布暂停，重新加入不会恢复。</label>';
- const audit=(await db.query<{kind:string;seq:string;name:string;code:string;actor:string}>(`SELECT e.kind,e.seq,t.team_name name,u.user_code code,a.user_code actor
+ const audit=(await db.query<{kind:string;seq:string;name:string;code:string;actor:string;time:string}>(`SELECT e.kind,e.seq,to_char(e.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS') AS time,t.team_name name,u.user_code code,a.user_code actor
  FROM ads_ext_team_events e JOIN users a ON a.id=e.actor_id LEFT JOIN users u ON u.id=e.member_id
  LEFT JOIN ads_ext_team_events t ON t.id=e.team_id WHERE e.kind IN ('create','disable','assign','remove') ORDER BY seq DESC LIMIT 30`)).rows;
  return '<div class="team-space">'+header(csrf,'create')+'<label>团队名称<input required name="name" maxlength="60"></label><button>创建团队</button></form>'+
- (teams.length?header(csrf,'assign')+hidden('expected','none')+'<label>未入队用户 Code<input name="memberCode" required></label><select name="teamId">'+options()+'</select>'+check+'<button>加入团队</button></form>':'')+
+ (teams.length?header(csrf,'assign')+hidden('expected','none')+'<label>未入队用户 Code<input name="memberCode" required></label><select name="teamId" aria-label="目标团队">'+options()+'</select>'+check+'<button>加入团队</button></form>':'')+
  teams.map(t=>`<section class="wb-paper team-space"><h2>${esc(t.team_name)}</h2>`+members.filter(m=>m.team_id===t.id).map(m=>{
   const fields=hidden('memberCode',m.user_code)+hidden('expected',m.id);
-  return '<h3>'+esc(m.nickname)+' · '+esc(m.user_code)+'</h3>'+(teams.length>1?header(csrf,'assign')+fields+'<select name="teamId">'+options(t.id)+'</select>'+check+'<button>调队</button></form>':'')+
+  return '<h3>'+esc(m.nickname)+' · '+esc(m.user_code)+'</h3>'+(teams.length>1?header(csrf,'assign')+fields+'<select name="teamId" aria-label="目标团队">'+options(t.id)+'</select>'+check+'<button>调队</button></form>':'')+
     header(csrf,'remove')+fields+check+'<button>移除成员</button></form>';
  }).join('')+header(csrf,'disable')+hidden('teamId',t.id)+check+'<button>停用团队</button></form></section>').join('')+
- '<h2>最近管理记录</h2>'+audit.map(e=>`<p>#${e.seq} · ${esc(e.actor??'')} · ${({create:'创建',disable:'停用',assign:'加入',remove:'移除'} as Fields)[e.kind]} · ${esc(e.name)} ${esc(e.code??'')}</p>`).join('')+'</div>';
+ '<h2>最近管理记录（北京时间）</h2>'+audit.map(e=>`<p>#${e.seq} · ${esc(e.time)} · ${esc(e.actor??'')} · ${({create:'创建',disable:'停用',assign:'加入',remove:'移除'} as Fields)[e.kind]} · ${esc(e.name)} ${esc(e.code??'')}</p>`).join('')+'</div>';
 }
 
 type Draft={version:number;working_revision_id:string;published_revision_id:string|null;last:string|null;kind:string;content:{title:string;summary:string;body:string}};
