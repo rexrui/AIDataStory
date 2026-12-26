@@ -149,10 +149,37 @@ export function composerKey(event,composing,locked){
  if(!event.shiftKey||event.ctrlKey||event.metaKey)return 'send';
 }
 
+// Only a committed, same-tab asset hand-off changes the next page's launch state.
+export function trackAssetExit(dialog,win){
+ let pending;
+ function asset(link){
+  return link&&dialog.contains(link)&&(!link.target||link.target.toLowerCase()==='_self')&&
+   !link.hasAttribute('download')&&link.origin===win.location.origin&&/^\/(assets|workspace)\/[^/]+$/.test(link.pathname);
+ }
+ if(win.navigation&&win.NavigateEvent&&'sourceElement' in win.NavigateEvent.prototype){
+  win.navigation.addEventListener('navigate',event=>{
+   pending=!event.hashChange&&asset(event.sourceElement?.closest('a[href]'))?event:null;
+  });
+ }else{
+  // Older browsers lack NavigateEvent. Discard a cancelled attempt on the next interaction.
+  const reset=()=>{pending=null;};
+  for(const type of ['click','keydown','submit','pageshow'])win.addEventListener(type,reset,true);
+  dialog.addEventListener('click',event=>{
+   if(event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey&&
+      asset(event.target.closest('a[href]')))pending=event;
+  });
+ }
+ return ()=>{
+  const event=pending;pending=null;
+  return !!event&&!event.defaultPrevented&&!event.signal?.aborted;
+ };
+}
+
 export function mountChat({trigger,data,state,remember,invalidate}){
  const {csrf,account}=data,guest=account==='guest',labels=data;
  const dialog=node('dialog');
  dialog.id='capture-chat';
+ const assetExit=trackAssetExit(dialog,window);
  dialog.setAttribute('aria-label','AI 资产助手');
  dialog.innerHTML=`
   <div class="chat-resize" role="separator" aria-label="调整助手宽度" aria-orientation="vertical" tabindex="0"></div>
@@ -862,12 +889,14 @@ export function mountChat({trigger,data,state,remember,invalidate}){
    const top=log.scrollTop;
    await reloadChat();ready();log.scrollTop=top;
   },
-  hide(){
+  hide(persisted){
    if(closed)return;
-   promptText=undefined;
-   remember({id:chat.id,top:dialog.open?log.scrollTop:state.top});
+   const leaving=assetExit()&&dialog.open;
+   if(persisted&&!leaving)return;
+   if(!persisted)promptText=undefined;
+   remember({id:chat.id,top:dialog.open?log.scrollTop:state.top,...(leaving?{open:false,assetExit:true}:{})});
    port?.postMessage({key:memoryKey,action:'save',value:{context:guest&&sending?undefined:context,id:chat.id,text:entry.value,inserted}});
-   dialog.close();dialog.hidden=true;
+   if(!persisted){dialog.close();dialog.hidden=true;}
   },
   clear(){
    listRequest++;list.replaceChildren();log.replaceChildren();
