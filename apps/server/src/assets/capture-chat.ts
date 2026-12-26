@@ -1,6 +1,6 @@
 import {digest as tokenDigest,sessionToken} from '../identity/security.js';
 import {guestChat} from './chat-guest.js';
-import {decide,working,type Target,type Decision} from './chat-intent.js';
+import {decide,working,type Target} from './chat-intent.js';
 import {draftFor} from './documents.js';
 import {checkSubmission} from './assist.js';
 import {lookup,visible,resultReply,hydrate,resolve,type Row,type Trail,type Ref} from './chat-search.js';
@@ -18,11 +18,8 @@ import {readTopics} from '../discovery/store.js';
 type Card={action?:'create'|'update';target?:Target;type:AssetType;version:number;fields:Record<string,string>;changed:string[]};
 type Turn=Trail&{dialogueText?:boolean;routingVersion?:number;askType?:boolean;model?:boolean;epoch?:string;text:string;reply:string;base:number;parent:number;card?:Card;patch?:Card;at:string;
  proposalId?:string;expires?:number;cancelled?:boolean;saved?:string};
-type Chat={grant?:string;id:string;seq:string;turns:Turn[];protocol?:number};
-export type ChatContext={compose?:AssetType;dialogue?:boolean;current?:Card;history:{text:string;reply:string}[]};
-type Suggest=(actor:string,text:string,context:ChatContext)=>Promise<{
- status?:number;reply?:string;type?:AssetType;suggestions?:Record<string,string>
-}>;
+type Chat={id:string;seq:string;turns:Turn[];protocol?:number};
+type ResponseDraft={reply?:string;type?:AssetType;suggestions?:Record<string,string>};
 type Body=Record<string,unknown>;
 const valid=(v:unknown):v is string=>typeof v==='string'&&uuid.test(v);
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
@@ -34,7 +31,7 @@ class Reject extends Error{
 const ensure=(ok:unknown,status=400,code='INVALID_ARGUMENT')=>{if(!ok)throw new Reject(status,code);};
 export async function readChat(db:Db,owner:string,id:string){
  if(!valid(id))return;
- const chat=(await db.query<Chat>(`SELECT doc_id AS id,seq::text,content->'turns' AS turns,content->'protocol' AS protocol,content->>'grant' AS grant
+ const chat=(await db.query<Chat>(`SELECT doc_id AS id,seq::text,content->'turns' AS turns,content->'protocol' AS protocol
    FROM document_drafts WHERE `+' '+scope+' AND doc_id=$2',[owner,id])).rows[0];
  // Older servers accept only card as a create proposal. Store patches under a
  // separate key so rolling back cannot reinterpret a patch as a new draft.
@@ -47,7 +44,7 @@ export async function readChat(db:Db,owner:string,id:string){
 export function chatCard(chat:Chat|undefined,version:number){
  return chat?.turns.find(t=>!t.source&&!t.card?.target&&t.card?.version===version)?.card;
 }
-function local(text:string,current?:Card):Awaited<ReturnType<Suggest>>{
+function local(text:string,current?:Card):ResponseDraft{
  const note=text.trim(), prior=current?.fields;
  if(/^(确认|保存|好|确定|发布|提交|取消)[。！! ]*$/.test(note))return {reply:'仅文字不会保存。请使用预览下方的确认或取消按钮。'};
  const type:AssetType=/\bskill\b|技能/i.test(note)?'skill':/\bagent\b|智能体/i.test(note)?'agent':
@@ -67,18 +64,9 @@ function local(text:string,current?:Card):Awaited<ReturnType<Suggest>>{
  if(url)fields.source=url;
  return {type,suggestions:fields,reply:prior?'已更新预览，原版本仍可查看。':'已整理为草稿预览。可以继续说“标题改为…”或“标签改为…”。'};
 }
-export function safeForModel(text:string){
- return !/(?:https?:|www\.|github\.com|[\w-]+\.[a-z]{2,}\b|[\w.+-]+@[\w.-]+|私密|机密|私有|密码|密钥|口令|凭据|password|secret|api[_ -]?key|access[_ -]?key|AKIA[0-9A-Z]{16}|github_pat_|gh[pousr]_|token|bearer|sk-|ads_|ghp_|BEGIN .*KEY)/i.test(text);
-}
-const consentHash=(id:string,text:string)=>hash(JSON.stringify(['ark',id,text]));
-export async function consume(db:Db,owner:string,id:string,text:string,permit:unknown){
- if(!valid(permit)||!safeForModel(text))return false;
- return !!(await db.query(`DELETE FROM assistant_requests WHERE owner_id=$1 AND op='consent' AND request_id=$2
- AND digest=$3 AND expires_at>now() RETURNING request_id`,[owner,permit,consentHash(id,text)])).rows.length;
-}
 async function persist(db:Db,owner:string,c:Chat){
  const turns=c.turns.map(t=>t.card?.target?{...t,card:undefined,patch:t.card}:t);
- const content=JSON.stringify({grant:c.grant,title:c.turns[0]?.text.replace(/\s+/g,' ').slice(0,80)||'新对话',turns,protocol:c.protocol});
+ const content=JSON.stringify({title:c.turns[0]?.text.replace(/\s+/g,' ').slice(0,80)||'新对话',turns,protocol:c.protocol});
  ensure(Buffer.byteLength(content)<=2*1024*1024,413,'LIMIT_EXCEEDED');
  const fresh=c.seq==='0';
  if(fresh){
@@ -158,7 +146,7 @@ async function page(db:Db,owner:string,c:Chat,before?:string){
    const ids=new Set(found.rows.map(a=>a.id));
    for(const t of turns)if(t.saved&&!ids.has(t.saved)){delete t.saved;t.cancelled=true;}
  }
- return {id:c.id,seq:c.seq,protocol:c.protocol,modelEnabled:!!c.grant,turns,before:start?cursor(start):undefined};
+ return {id:c.id,seq:c.seq,protocol:c.protocol,modelEnabled:false,turns,before:start?cursor(start):undefined};
 }
 type Receipt={digest:string;chat_id:string;result:{asset_id?:string;retryable?:boolean;deleted?:boolean}|null};
 async function receipt(db:Db,owner:string,op:string,key:unknown){
@@ -175,13 +163,13 @@ async function replay(db:Db,owner:string,r:Receipt){
  return {...await page(db,owner,chat),status:'succeeded',replayed:true,asset_id};
 }
 
-export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Promise<{actor?:Profile|null,csrf:string}>,suggest:Suggest){
+export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Promise<{actor?:Profile|null,csrf:string}>){
  guestChat(app,db);
  const root='/workspace/chats';
  app.get(root,async(r,p)=>{
    const {actor}=await ctx(r);
    if(!actor)return p.code(403).send();
-   return (await db.query(`SELECT doc_id AS id,seq::text,content->>'title' AS title,updated_at AS updated,(content->>'grant' IS NOT NULL) AS "modelEnabled"
+   return (await db.query(`SELECT doc_id AS id,seq::text,content->>'title' AS title,updated_at AS updated,false AS "modelEnabled"
      FROM document_drafts WHERE `+scope+' ORDER BY updated_at DESC LIMIT 100',[actor.id])).rows;
  });
  app.get(root+'/:id',async(r,p)=>{
@@ -211,9 +199,10 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
  for(const op of Object.keys(allowed))app.post(root+'/'+op,{bodyLimit:24576},async(r,p)=>{
   const {actor,csrf}=await ctx(r),b=r.body as Body;
   if(!actor||typeof b?.csrf!=='string'||!equalHex(b.csrf,csrf))return failure(p,403,'FORBIDDEN');
+  if(op==='consent'||op==='permit'||Object.hasOwn(b,'permit'))return failure(p,403,'ASSIST_UNAVAILABLE');
   const owner=actor.id,modern=b.protocol===2;
   const dialogue=op==='turn'&&modern&&b.action==='chat';
-  const fresh=b.id===undefined&&(op==='consent'&&b.enabled===true||op==='turn'||op==='permit');
+  const fresh=b.id===undefined&&op==='turn';
   const id=fresh?randomUUID():String(b.id);
   const text=typeof b.text==='string'?b.text:'';
   const keyed=modern&&(op==='turn'||op==='save-draft');
@@ -222,14 +211,13 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
   const tx=<T>(run:(conn:Db)=>Promise<T>)=>{
     const verified=async(conn:Db)=>{
       // Acquire the account lock before the session, receipts and asset rows,
-      // in the same order as account suspension. No lock spans model I/O.
+      // in the same order as account suspension.
       ensure((await conn.query('SELECT id FROM users WHERE id=$1 AND disabled_at IS NULL FOR UPDATE',[owner])).rows.length,403,'FORBIDDEN');
       ensure((await conn.query('SELECT user_id FROM sessions WHERE user_id=$1 AND token_hash=$2 AND expires_at>now() FOR SHARE',[owner,session])).rows.length,403,'FORBIDDEN');
       return run(conn);
     };
     return db.serialized?db.serialized('capture:'+owner,verified):verified(db);
   };
-  let reserved=false;
   const acquire=async(conn:Db)=>{
     if(!keyed)return;
     const prev=await receipt(conn,owner,op,b.requestId);
@@ -247,7 +235,7 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
     if(!c)throw new Reject(404,'SOURCE_UNAVAILABLE');
     ensure(modern||c.protocol!==2,409,'UPGRADE_REQUIRED');
     if(op==='save-draft'&&c.turns.some(t=>t.proposalId===b.proposalId&&t.saved))throw new Reject(409,'PROPOSAL_CONSUMED');
-    ensure(fresh?b.seq===undefined:op==='consent'&&b.enabled===false||c.seq===b.seq,409,'STALE_SEQ');
+    ensure(fresh?b.seq===undefined:c.seq===b.seq,409,'STALE_SEQ');
     if(modern)c.protocol=2;
     return c;
   };
@@ -256,74 +244,14 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
    ensure(modern||b.protocol===undefined&&['turn','delete'].includes(op));
    ensure(Object.keys(b).every(k=>[...common,...keys].includes(k)));
    if(keyed)ensure(valid(b.requestId));
-   if(op==='turn'||op==='permit')ensure(text.trim()&&text.length<=4000);
+   if(op==='turn')ensure(text.trim()&&text.length<=4000);
    if(op==='turn')ensure(!b.action||b.action==='message'||dialogue&&b.permit===undefined);
-   if(op==='consent')ensure(typeof b.enabled==='boolean');
-   if(op==='permit'||b.permit!==undefined){
-    ensure(safeForModel(text),403,'FORBIDDEN');
-    if(op==='permit'){
-     await check(db);
-     const permit=randomUUID();
-     await db.query(`INSERT INTO assistant_requests(owner_id,op,request_id,chat_id,digest,expires_at)
-     VALUES($1,'consent',$2,$3,$4,now()+interval '2 minutes')`,[owner,permit,id,consentHash(fresh?'':id,text)]);
-     return {permit};
-    }
-   }
-   let model:Awaited<ReturnType<Suggest>>|undefined;
-   let decision:Decision|undefined,grant:string|undefined;
-   const history:ChatContext['history']=[];
-   if(dialogue||b.permit!==undefined){
-    const previous=await tx(async conn=>{
-      const replayed=await acquire(conn);
-      if(replayed)return replayed;
-      const c=await check(conn);
-      if(dialogue){
-        ensure(c.turns.length<100,413,'LIMIT_EXCEEDED');
-        const index=b.base===undefined?c.turns.length-1:c.turns.findIndex(t=>t.card?.version===b.base);
-        ensure(b.base===undefined||index>=0);
-        let budget=8000-text.length;
-        for(let i=index;i>=0&&history.length<6;i=c.turns[i].parent){
-          const t=c.turns[i];
-          if(t.routingVersion!==3||!t.dialogueText||t.card||!t.model||!c.grant||t.epoch!==c.grant)continue;
-          if(!safeForModel(t.text)||!safeForModel(t.reply))continue;
-          budget-=t.text.length+t.reply.length;
-          if(budget<0)break;
-          history.unshift({text:t.text,reply:t.reply});
-        }
-        decision=await decide(conn,owner,text,c.turns[index],history.at(-1)?.reply);
-        if(decision&&!decision.compose)return;
-        ensure(c.grant,403,'CONSENT_REQUIRED');
-        ensure(safeForModel(text),403,'FORBIDDEN');
-        grant=c.grant;
-        return;
-      }
-      ensure(!c.turns.at(-1)?.source&&!c.turns.some(t=>t.source&&t.card&&t.card.version===b.base),403,'FORBIDDEN');
-      ensure(c.turns.length<100,413,'LIMIT_EXCEEDED');
-      ensure(await consume(conn,owner,fresh?'':id,text,b.permit),403,'FORBIDDEN');
-    });
-    if(previous)return previous;
-    reserved=true;
-    if(!decision||decision.compose){
-      model=await suggest(owner,text,{history,dialogue,compose:decision?.compose});
-      if(model.status)throw new Reject(model.status,model.status===429?'RATE_LIMITED':model.status===502?'MODEL_ERROR':'ASSIST_UNAVAILABLE');
-    }
-   }
    const result=await tx(async conn=>{
-    await conn.query('DELETE FROM assistant_requests WHERE expires_at<=now()');
-    if(!reserved){
-      const replayed=await acquire(conn);
-      if(replayed)return replayed;
-    }
+    // Consent rows may belong to a newer account policy. Never interpret or sweep them.
+    await conn.query("DELETE FROM assistant_requests WHERE expires_at<=now() AND op<>'consent'");
+    const replayed=await acquire(conn);
+    if(replayed)return replayed;
     const c=await check(conn);
-    if(op==='consent'){
-      if(!b.enabled)await conn.query("DELETE FROM assistant_requests WHERE owner_id=$1 AND chat_id=$2 AND op='consent'",[owner,id]);
-      c.grant=b.enabled?randomUUID():undefined;
-      await persist(conn,owner,c);
-      return page(conn,owner,c);
-    }
-    if(grant){
-      ensure(c.grant===grant,403,'CONSENT_REQUIRED');
-    }
     if(op==='delete'){
       const removed=await conn.query('DELETE FROM document_drafts WHERE '+scope+' AND doc_id=$2 AND seq=$3 RETURNING doc_id',[owner,id,c.seq]);
       ensure(removed.rows.length,409,'STALE_SEQ');
@@ -336,14 +264,15 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
       const index=b.base===undefined?c.turns.length-1:c.turns.findIndex(t=>t.card?.version===b.base);
       ensure(b.base===undefined||index>=0);
       const origin=c.turns[index];
-      if(!dialogue&&origin?.source&&model)throw new Reject(403,'FORBIDDEN');
-      const found=dialogue?decision:modern&&!model&&b.base===undefined&&(!origin?.needsNote||/^(取消来源|放弃来源|取消选择|找|看公开库)/.test(text.trim()))
+      const decision=dialogue?await decide(conn,owner,text,origin):undefined;
+      if(dialogue&&(!decision||decision.compose))throw new Reject(503,'MODEL_PAUSED');
+      const found=dialogue?decision:modern&&b.base===undefined&&(!origin?.needsNote||/^(取消来源|放弃来源|取消选择|找|看公开库)/.test(text.trim()))
         ?await lookup(conn,owner,text,origin?.search):undefined;
-      const resume=!dialogue&&!found&&!model&&origin?.source&&(origin.needsNote||!/^(新建|记成|记一下)/.test(text));
+      const resume=!dialogue&&!found&&origin?.source&&(origin.needsNote||!/^(新建|记成|记一下)/.test(text));
       const source=found?.source??(resume?origin.source:undefined);
       const row=source?await checkedSource(conn,owner,source):undefined;
       const current=dialogue||origin?.card?.target||found||origin?.search&&!resume||origin?.source&&!source?undefined:origin?.card??chatCard(c,origin?.base??0);
-      let response:Awaited<ReturnType<Suggest>>=decision?.preview?{type:decision.preview.type,suggestions:decision.preview.fields,reply:decision.reply}:model??found??local(text,current);
+      let response:ResponseDraft=decision?.preview?{type:decision.preview.type,suggestions:decision.preview.fields,reply:decision.reply}:found??local(text,current);
       if(row&&found?.source&&!row.mine&&!(dialogue&&origin?.needsNote&&origin.source?.id===row.id&&!/另存/.test(text))){
         found.needsNote=true;
         response={reply:'仅引用公开标题和摘要。请补充你的摘记，再确认另存。'};
@@ -355,7 +284,7 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
           body:row.mine?found?.addition||'':note
         }};
       }
-      const turn:Turn={routingVersion:grant&&!decision?3:undefined,dialogueText:grant&&!decision?true:undefined,askType:decision?.askType,model:grant?true:undefined,epoch:grant,search:found?.search??(resume?origin.search:undefined),source,needsNote:found?.needsNote,text,reply:response.reply||'已整理为资产预览。',at:new Date().toISOString(),parent:index,base:current?.version??0};
+      const turn:Turn={askType:decision?.askType,search:found?.search??(resume?origin.search:undefined),source,needsNote:found?.needsNote,text,reply:response.reply||'已整理为资产预览。',at:new Date().toISOString(),parent:index,base:current?.version??0};
       if(response.type&&response.suggestions){
         const fields={...(current?.type===response.type?current.fields:{}),...response.suggestions};
         if(dialogue&&!source&&!decision?.preview?.target){
@@ -426,7 +355,6 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
    if('asset_id' in result&&result.asset_id&&!result.replayed)p.code(201);
    return result;
   }catch(e){
-   if(reserved)await db.query(`UPDATE assistant_requests SET result='{"retryable":true}' WHERE owner_id=$1 AND request_id=$2 AND op='turn' AND result IS NULL`,[owner,b.requestId]);
    if(e instanceof Reject)return failure(p,e.status,e.code,e.data);
    if(e instanceof TagPolicyError)return failure(p,422,e.code);
    if(e instanceof ReviewUnavailable)return failure(p,503,'ASSIST_UNAVAILABLE');
