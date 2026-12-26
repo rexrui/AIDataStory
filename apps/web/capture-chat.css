@@ -153,6 +153,7 @@ body:has(#capture-chat:modal){overflow:hidden}
 #capture-chat:has(#chat-consent:not([hidden]))>:not(#chat-consent){pointer-events:none}
 #capture-chat #chat-consent{position:absolute;z-index:6;inset:0;margin:auto;width:min(360px,100% - 32px);height:fit-content;max-height:calc(100% - 32px);overflow:auto;padding:22px;background:var(--ui-panel);border-radius:20px;box-shadow:0 0 0 110vmax #031d3180;font-size:14px;line-height:1.65}
 #chat-consent strong{font-size:19px}
+#consent-title{text-wrap:balance}
 #capture-chat .chat-top strong{display:flex;align-items:center;min-width:0}
 #capture-chat .chat-top strong svg{width:26px;height:26px;flex:none}
 html[data-theme=dark] #capture-chat{--prism-a:#e2fff8;--prism-b:#59e7cd;--prism-c:#79ddff}
