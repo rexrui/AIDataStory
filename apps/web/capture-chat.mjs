@@ -125,6 +125,13 @@ export function resultText(turn){
   .replace(/^已取消选择，不会创建草稿。$/,'已取消选择。');
 }
 
+export function followQuestion(text,inserted,n){
+ const body=inserted&&text.startsWith(inserted)?text.slice(inserted.length):text;
+ const prefix='第'+n+'条';
+ if(body.startsWith(prefix))return {text:body,prefix:undefined};
+ return {text:prefix+body,prefix};
+}
+
 export function preference(data,account){
  if(data?.account!==account||!['allowed','denied','unset'].includes(data.state)||typeof data.revision!=='string'||!data.revision)throw Error('无法核对账号授权，请重新打开设置。');
  return {state:data.state,revision:data.revision};
@@ -195,7 +202,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  const mobile=matchMedia('(max-width: 720px)');
  const drafts=new Map();
  const consent=get('#chat-consent'),grant=get('.chat-grant'),decline=get('.chat-local'),revoke=get('.chat-revoke');
- let choice,consentRead=0,promptText;
+ let choice,consentRead=0,promptText,inserted;
  dialog.append(consent);
  const allow=get('.chat-allow'),notice=get('.chat-notice'),reread=get('.chat-reread');
  const changes=!guest&&typeof BroadcastChannel==='function'?new BroadcastChannel('assistant:preference'):null;
@@ -221,13 +228,21 @@ export function mountChat({trigger,data,state,remember,invalidate}){
     }
     const info=await res.json().catch(()=>({}));
     const code=info.error?.code;
-    if(!guest&&(res.status===401||res.status===403&&(!code||code==='FORBIDDEN')))invalidate();
+    if(!guest&&(res.status===401||res.status===403&&!code))invalidate();
+    if(!guest&&code==='FORBIDDEN'){
+      // This code also covers a local content refusal. Verify before dropping the draft.
+      const session=await fetch('/assistant/bootstrap',{cache:'no-store',redirect:'error'})
+        .then(r=>r.ok?r.json():null).catch(()=>null);
+      if(session?.account!==account||session.csrf!==csrf)invalidate();
+    }
     const labels={
       STALE_SEQ:'会话有更新，请核对最新内容。',MODEL_ERROR:'未能回复，请重试。',ASSIST_UNAVAILABLE:'AI 服务尚不可用。',RATE_LIMITED:'请求较多，请稍后重试。',
       SOURCE_CHANGED:'来源已更新，请重新查找后选择。',SOURCE_UNAVAILABLE:'来源已不可用，请重新查询。',NOTE_REQUIRED:'请先补充自己的摘记。',PREVIEW_EXPIRED:'预览已过期，请重新生成。',PROPOSAL_CONSUMED:'已经保存，请从历史打开草稿。',TAG_DISABLED:'标签已停用，请换个标签。',FORBIDDEN:'请检查登录状态，请勿向模型发送链接或敏感内容。',INVALID_CARD:'字段过长或格式有误，请修改后再试。',REQUEST_IN_FLIGHT:'正在处理，请稍后从历史查看。'};
     throw Object.assign(Error(labels[code]||problems[res.status]||'暂时无法完成，请稍后再试。'),{info,code});
    }
-   return res.json();
+   const result=await res.json();
+   if(closed)throw Error('登录状态已变化');
+   return result;
  }
  function message(error){
    return error.name==='TimeoutError'?'请求超时，请先查看历史。':error instanceof TypeError?'网络连接失败。':error.message;
@@ -366,7 +381,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
      if(turn.loginRequired)response.append(Object.assign(node('a','draft-link','登录后继续'),{href:'/login'}));
      if(turn.results?.length){
        const list=node('div','chat-results');
-       const ask=text=>{if(waiting||entry.value.trim()&&!confirm('替换尚未发送的输入？'))return;entry.value=text;sendTurn();};
+       const ask=text=>{if(waiting||entry.value.trim()&&!confirm('替换尚未发送的输入？'))return;inserted=undefined;entry.value=text;sendTurn();};
        for(const item of turn.results){
          const box=node('section','chat-result');
          if(item.unavailable)box.append(node('span','',item.n+' · 来源已变更或不可用'));
@@ -380,9 +395,10 @@ export function mountChat({trigger,data,state,remember,invalidate}){
            if(turn===chat.turns.at(-1)&&!turn.derived){
              const follow=button('继续问',()=>{
                if(waiting)return;
-               const prefix='第'+item.n+'条';
-               if(!entry.value.startsWith(prefix))entry.value=prefix+entry.value;
-               entry.focus();entry.setSelectionRange(prefix.length,prefix.length);ready();
+               const next=followQuestion(entry.value,inserted,item.n);
+               inserted=next.prefix;
+               entry.value=next.text;
+               entry.focus();entry.setSelectionRange(next.text.length,next.text.length);ready();
              },'result-follow');
              follow.setAttribute('aria-label','继续追问第 '+item.n+' 条');
              box.append(follow);
@@ -409,11 +425,11 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  }
  function select(next){
    consent.hidden=true;
-   drafts.set(chat.id,{text:entry.value,base});
+   drafts.set(chat.id,{text:entry.value,base,inserted});
    chat=next;
    const draft=drafts.get(chat.id);
    entry.value=draft?.text||'';
-   base=draft?.base;
+   base=draft?.base;inserted=draft?.inserted;
    hint();
    showHistory(false);
    render();ready();
@@ -483,6 +499,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
      if(closed||id!==consentRead)return false;
      if(data.account!==account){invalidate();return false;}
      choice=preference(data,account);
+     if(choice.state==='denied')blocked=false;
      return true;
    }catch(error){
      if(id===consentRead){notice.textContent=message(error);reread.hidden=false;}
@@ -507,7 +524,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
      blocked=false;
      changes?.postMessage(account);
      notice.textContent=enabled?'已允许。可随时关闭。':'已关闭。已发送内容无法收回。';
-     if(fromPrompt&&dialog.open&&promptText===pending&&entry.value===pending){
+     if(fromPrompt&&dialog.open&&!document.hidden&&promptText===pending&&entry.value===pending){
        promptText=undefined;
        if(enabled){
          waiting=false;
@@ -558,7 +575,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
      }else result=await submit('turn',{id:chat.id,seq:chat.seq,text,action:'chat',account,revision:choice?.revision,base,requestId:crypto.randomUUID()});
      if(token!==generation)return;
      drafts.delete(chat.id);
-     entry.value='';chat=result;base=undefined;
+     entry.value='';inserted=undefined;chat=result;base=undefined;
      const top=log.scrollTop,reading=log.scrollHeight-log.clientHeight-top>60;
      render(true);hint();
      latest.hidden=!reading;if(reading)log.scrollTop=top;
@@ -600,7 +617,13 @@ export function mountChat({trigger,data,state,remember,invalidate}){
      e.preventDefault();sendTurn();
    }
  };
- entry.oninput=()=>{consent.hidden=true;hint();ready();};
+ entry.onbeforeinput=()=>{
+   if(inserted&&entry.selectionStart<inserted.length)inserted=undefined;
+ };
+ entry.oninput=()=>{
+   if(inserted&&!entry.value.startsWith(inserted))inserted=undefined;
+   consent.hidden=true;hint();ready();
+ };
  const resize=get('.chat-resize'),position=get('.chat-position'),zoom=get('.chat-zoom'),more=get('.chat-more');
  const prefsKey='assistant:panel:'+account;
  let width=420,centered=false,large=!!state.large,initialized=false;
@@ -712,7 +735,10 @@ export function mountChat({trigger,data,state,remember,invalidate}){
   if(!guest&&/^[a-f0-9-]{36}$/.test(state.id)){
    chat.id=state.id;await reloadChat();
   }
-  if(previous?.id===chat.id)entry.value=previous?.text||'';
+  if(previous?.id===chat.id){
+    entry.value=previous?.text||'';
+    inserted=previous?.inserted;
+  }
   render();ready();
  }
  return {
@@ -727,15 +753,19 @@ export function mountChat({trigger,data,state,remember,invalidate}){
   },
   async refresh(){
    if(!dialog.open)return;
-   if(!guest&&!waiting)await readChoice();
+   if(!guest&&!waiting){
+     await readChoice();
+     if(choice?.state!=='unset'&&!consent.hidden)showConsent(false);
+   }
    if(waiting||!chat.id)return;
    const top=log.scrollTop;
    await reloadChat();ready();log.scrollTop=top;
   },
   hide(){
    if(closed)return;
+   promptText=undefined;
    remember({id:chat.id,top:dialog.open?log.scrollTop:state.top});
-   port?.postMessage({key:memoryKey,action:'save',value:{context:guest&&sending?undefined:context,id:chat.id,text:entry.value}});
+   port?.postMessage({key:memoryKey,action:'save',value:{context:guest&&sending?undefined:context,id:chat.id,text:entry.value,inserted}});
    dialog.close();dialog.hidden=true;
   },
   clear(){

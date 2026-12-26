@@ -22,3 +22,12 @@ test('old search templates offer reading instead of saving and preserve user con
  }
  assert.equal(resultText({reply:'确认另存',derived:true,results:[]}),'确认另存');
 });
+
+test('switching the selected item only replaces the prefix supplied by the panel',async()=>{
+ const {followQuestion}=await import('../../web/capture-chat.mjs');
+ const first=followQuestion('适合谁？',undefined,1);
+ assert.equal(followQuestion(first.text,first.prefix,2).text,'第2条适合谁？');
+ assert.equal(followQuestion(first.text,first.prefix,1).text,first.text);
+ assert.equal(followQuestion('第1条适合谁？',undefined,1).prefix,undefined);
+ assert.equal(followQuestion('对比第1条',first.prefix,2).text,'第2条对比第1条');
+});
