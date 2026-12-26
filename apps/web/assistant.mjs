@@ -229,7 +229,7 @@ function movable(node,handle,kind){
   if(!narrow&&node.matches('.intro,:focus-visible,:hover'))samples.push(...(x===b.left?[68,110]:[-16,-60]));
   const controls='button,a,input,textarea,select,summary,[role=button],.line-tools,.doc-command,.map-tools,.rich-toolbar';
   // The setting link only covers the first few words of the explanation.
-  const protectedRows=narrow?[...document.querySelectorAll('.team-space label'),
+  const protectedRows=narrow?[...document.querySelectorAll('.team-space label'),document.querySelector('[data-copy-status]'),
    document.getElementById('assistant-settings')?.parentElement].filter(Boolean)
    .map(el=>el.getBoundingClientRect()).filter(r=>r.right>x&&r.left<x+52&&r.height):[];
   let fallback;
@@ -340,6 +340,8 @@ function movable(node,handle,kind){
    clearTimeout(timer);timer=setTimeout(schedule,100);
   },{capture:true,passive:true});
   document.addEventListener('focusin',schedule);
+  const copyStatus=document.querySelector('[data-copy-status]');
+  if(copyStatus)new MutationObserver(schedule).observe(copyStatus,{childList:true,subtree:true,characterData:true});
   place();
  }
  window.addEventListener('resize',schedule);
