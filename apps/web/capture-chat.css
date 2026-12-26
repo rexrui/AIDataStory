@@ -163,7 +163,7 @@ body:has(#capture-chat:modal){overflow:hidden}
 #chat-consent strong{font-size:19px}
 #consent-title{text-wrap:balance}
 #capture-chat .chat-top strong{display:flex;align-items:center;min-width:0}
-#capture-chat .chat-top strong svg{width:26px;height:26px;flex:none}
+#capture-chat .chat-top strong .glass-mark{width:26px;height:26px;flex:none}
 #capture-chat .chat-result a::after{content:"↗";float:right;color:var(--ui-accent)}
 
 #capture-chat .chat-result p{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
@@ -202,5 +202,4 @@ body:has(#capture-chat:modal){overflow:hidden}
 }
 #capture-chat .chat-count:empty{display:none}
 @media(pointer:coarse){#capture-chat #chat-keys{display:none}}
-html[data-theme=dark] #capture-chat{--prism-a:#e2fff8;--prism-b:#59e7cd;--prism-c:#79ddff}
-@media(max-width:359px){#capture-chat .chat-top strong svg{display:none}}
+@media(max-width:359px){#capture-chat .chat-top strong .glass-mark{display:none}}

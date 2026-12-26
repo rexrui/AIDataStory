@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -75,11 +76,13 @@ test('the promotional homepage has no assistant markup, styles or scripts',t=>{
  assert.doesNotMatch(html,/data-assistant-toggle|capture-chat|assistant\.mjs|assistant\/bootstrap|workspace\/chats/);
 });
 
-test('homepage uses the inline prism and a standalone favicon',t=>{
+test('homepage uses the approved glass artwork and micro favicon',t=>{
  const {out}=build(t);
  const html=readFileSync(join(out,'index.html'),'utf8');
- assert.match(html,/<svg class="brand-mark"[^>]*aria-hidden="true"/);
- assert.doesNotMatch(html,/\.brand-mark::/);
- const favicon=html.match(/rel="icon" href="data:image\/svg\+xml,([^"]+)"/)[1];
- assert.match(decodeURIComponent(favicon),/M24 20 28 24 24 28 20 24Z/);
+ const art=html.match(/<img class="brand-mark" alt=""[^>]*src="data:image\/svg\+xml;base64,([^"]+)"/)[1];
+ assert.match(html,/\.brand-mark \{[^}]*color-scheme: dark/);
+ const icon=html.match(/rel="icon" href="data:image\/svg\+xml;base64,([^"]+)"/)[1];
+ const digest=value=>createHash('sha256').update(Buffer.from(value,'base64')).digest('hex');
+ assert.equal(digest(art),'85838c277cd242f77550d17cf4e4f1efcaf5daffbc4490aec5a2fedb9a5f7397');
+ assert.equal(digest(icon),'4a25593ac976f0d2ef8f7b7d5587f8fa8af42300b8664a63bce60935563746c0');
 });
