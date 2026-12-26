@@ -404,7 +404,7 @@ test('fulltext CLI ranks title and body only, binds cursors and uses visible rev
  await check(['search','--mode','other'],2);
 });
 
-test('usage counts complete authenticated CLI transfers, protects reuse and serializes ratings',async t=>{
+test('usage counts complete authenticated CLI transfers, retains historical statistics and allows only withdrawal',async t=>{
  const dir=await mkdtemp(join(tmpdir(),'usage-'));
  t.after(()=>rm(dir,{recursive:true,force:true}));
  const {app,db,check,csrf,cookie,post}=await cliSetup(t,dir);
@@ -435,22 +435,21 @@ test('usage counts complete authenticated CLI transfers, protects reuse and seri
  assert.equal((await stats()).views,2);
  for(const cmd of ['pull','export'])await check([cmd,id,'--out',join(dir,cmd)]);
  assert.equal((await stats()).downloads,1);
- assert.equal(await act(reuse,owner),403);
- assert.equal(await act(rate(5)),409);
+ assert.equal(await act(reuse,owner),410);
+ assert.equal(await act(rate(5)),410);
  assert.equal(await act({...reuse,rating:5}),400);
  assert.equal(await act({...reuse,user_id:owner.id}),400);
- assert.deepEqual(await Promise.all([act(reuse),act(reuse),act(reuse,other)]),[303,303,303]);
- assert.equal(await act(rate(6)),400);
- assert.equal(await act(rate(5)),303);
- assert.equal(await act(rate(5)),303);
- assert.equal(await act(rate(3),other),303);
+ assert.equal(await act(reuse),410);
+ assert.equal((await stats()).reuses,0);
+ // Simulate existing records from the previous release.
+ await db.query('UPDATE asset_usage SET reused_at=now(),rating=CASE WHEN user_id=$2 THEN 3 ELSE 5 END,version=1 WHERE asset_id=$1',[id,other.id]);
  assert.equal((await stats()).rating_average,4);
- assert.equal(await act(rate(4)),409);
- assert.equal(await act(rate(4,1)),303);
- assert.equal((await stats()).rating_average,3.5);
+ assert.equal(await act(rate(4,1)),410);
+ assert.equal(await act({...clear,version:0}),409);
+ assert.equal((await stats()).rating_average,4);
  assert.deepEqual(await Promise.all([act(clear,other),act(clear,other)]),[303,303]);
- assert.equal((await stats()).rating_average,4);
- assert.equal(await act({...clear,version:2}),303);
+ assert.equal((await stats()).rating_average,5);
+ assert.equal(await act(clear),303);
  assert.deepEqual(await stats(),{views:2,downloads:1,reuses:2,rating_count:0,rating_sum:0,rating_average:null});
  await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[id]);
  assert.equal(await act(reuse),404);

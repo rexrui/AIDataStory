@@ -41,7 +41,7 @@ test('IB-32 independent interactions, private state, public pagination and revok
  for(const r of await Promise.all([act(a,'star'),act(a,'star')]))assert.deepEqual(r.json(),{stars:1,starred:true});
  assert.deepEqual((await act(a,'favorite')).json(),{favorite:true});
  assert.deepEqual((await act(b,'star')).json(),{stars:2,starred:true});
- for(const body of ['  ','a'.repeat(1001)])assert.equal((await act(a,'comment',{body})).statusCode,400);
+ for(const body of ['  ','a'.repeat(1001),'\x1e【使用示例】'])assert.equal((await act(a,'comment',{body})).statusCode,400);
  const submission={body:'<script>text</script>',request_id:crypto.randomUUID()};
  assert.equal((await act(a,'comment',{...submission,request_id:'bad'})).statusCode,400);
  const [one,two]=await Promise.all([act(a,'comment',submission),act(a,'comment',submission)]);
@@ -59,8 +59,22 @@ test('IB-32 independent interactions, private state, public pagination and revok
  assert.equal((await act(a,'delete-comment',{comment_id})).json().comments,2);
  assert.match((await get('',a.cookie)).body,/已收藏/);
  assert.deepEqual((await act(a,'unfavorite')).json(),{favorite:false});
- assert.equal((await act(a,'rate',{rating:5,version:0})).statusCode,409);
+ assert.equal((await act(a,'rate',{rating:5,version:0})).statusCode,410);
  assert.equal((await act(b,'unrate',{version:0})).statusCode,200);
+ assert.doesNotMatch((await get('',b.cookie)).body,/撤销历史评分/);
+ const revision=(await db.query('SELECT published_revision_id FROM assets WHERE id=$1',[id])).rows[0].published_revision_id;
+ for(const [feedback,label] of [['example','使用示例'],['config','配置问题'],['broken','链接失效']]){
+  const fields={feedback,revision,body:'检查公开内容',request_id:crypto.randomUUID()};
+  assert.equal((await act(a,'comment',{...fields,revision:crypto.randomUUID()})).statusCode,409);
+  assert.equal((await act(a,'comment',{...fields,feedback:'unknown'})).statusCode,400);
+  assert.equal((await act(a,'comment',{...fields,attachment:'secret'})).statusCode,400);
+  const result=(await act(a,'comment',fields)).json();
+  assert(result.html.includes(label+' · 公开修订 '+revision));
+  assert.deepEqual((await act(a,'comment',fields)).json(),result);
+  assert.equal(result.comments,3);
+  assert.equal((await act(a,'comment',{...fields,feedback:''})).statusCode,409);
+  assert.equal((await act(a,'delete-comment',{comment_id:result.html.match(/data-comment="([^"]+)"/)[1]})).statusCode,200);
+ }
  assert.match(await visible(),/id="star-count">1</);
  assert.match(await visible(),/讨论（<span data-comment-count>2</);
  await db.query(`INSERT INTO comments(id,user_id,asset_id,body)

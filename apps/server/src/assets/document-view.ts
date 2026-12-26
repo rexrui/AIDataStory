@@ -26,7 +26,12 @@ export function documentDetail(type:AssetType,c:Content,fileUrl:string|undefined
  const tags=(c.tags||'').split(/[,，、]/).map(t=>t.trim()).filter(Boolean);
  const properties=tags.length||c.source;
  const navigation=tabs(c,knowledge);
- const link=c.url&&/^https?:\/\//i.test(c.url)&&URL.canParse(c.url);
+ const link=c.url&&/^https?:\/\//i.test(c.url)&&URL.canParse(c.url)&&!new URL(c.url).username&&!new URL(c.url).password;
+ const section=details.findIndex(([label])=>label===(type==='tool'?'工具类型':'工作流程'));
+ const target=type==='tool'&&section>=0?'document-section-'+section:hasBody?'document-body':section>=0?'document-section-'+section:'';
+ const label=type==='skill'?'查看步骤':type==='tool'?'查看配置':type==='agent'?'查看示例':'';
+ const direct=a&&label&&target?`<a class="doc-action" data-use-section href="#${target}">${label}</a>`:'';
+
  return `<article class="document-reader" data-document-reader>
  ${a?`<div class="document-reading-top"><a class="detail-back" href="${esc(back)}">← 返回发现，保留搜索状态</a></div>`:''}
  <div class="document-layout">
@@ -38,14 +43,15 @@ export function documentDetail(type:AssetType,c:Content,fileUrl:string|undefined
   </nav></aside>
   <div class="document-paper">
    <header class="document-title" id="document-top">
-    <div class="document-overline"><span class="document-kind">${types[type]}</span><span>${esc(topic||'未分类')}</span><span>${a?'公开资产':'工作版本'}</span></div>
+    <div class="document-overline"><span class="document-kind">${types[type]}</span><span>${esc(topic||'未分类')}</span><span>${a?'公开资产':'工作版本'}${a?.published_revision_id?' · 修订 '+esc(a.published_revision_id.slice(0,8)):''}</span></div>
     <h1>${esc(c.title||'未命名资产')}</h1>
     ${c.summary?`<p class="document-summary">${esc(c.summary)}</p>`:''}
     <div class="document-byline">
      ${a?`<a href="/authors/${esc(a.owner||'')}">${esc(a.author||'作者')} ↗</a>${a.updated?`<span>更新于 ${esc(String(a.updated).slice(0,10))}</span>`:''}`:''}
      ${hasBody?`<span>${c.body.replace(/\s/g,'').length.toLocaleString('zh-CN')} 字</span>`:''}
 
-     ${link?`<a class="doc-action" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">打开外部入口 ↗</a>`:''}
+     ${direct}
+     ${link?`<a class="doc-action" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${a&&type==='ai_app'?'打开应用':'打开外部入口'} ↗</a>`:''}
      ${copy}
      ${markdown&&!trackedCopy?'<template data-markdown-source>'+esc(markdown)+'</template>':''}
     </div><small ${trackedCopy?'data-copy-status':'data-document-copy-status'} role="status"></small>
