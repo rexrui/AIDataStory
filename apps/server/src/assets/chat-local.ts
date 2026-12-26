@@ -12,7 +12,7 @@ const noun=/资产|资料库|知识库|库里|站内|站里|站上|平台里|平
 const retrieval=/列(?:出|下|一列|一下|给我)|调阅|调取|拿(?:出|来)|取出|展示|找出|翻出|翻下|检索|调出|搜寻|查阅|拉出|列举|罗列|显示|打开|浏览|\b(?:retrieve|locate|pull up|fetch|display|bring up|browse)\b/i;
 const collection=/收藏|书签|星标|点过赞|\b(?:bookmarks?|favourites?|favorites?|starred)\b/i;
 const possession=/我(?:自己|名下|个人|曾经?|以前|之前|最近|上次|早先|此前|早前|前阵子)?(?:存|写|保存|上传|发布|建|创建|做|整理|收录|录入|收藏)(?:过|好|下|了|的)|我名下|我自己的|\b(?:i (?:saved|created|wrote)|my own)\b/i;
-const query=/^有(?:做|能|可以|用来|关|没有)|找|搜|检索|查一?下|查找|查询|翻出|调出|列出|列一下|筛选|有没有|有哪些|哪几|有没|看看|看下|看一看|想看|给我看|我存过|我写过|我做过|我之前|翻翻|调一下|能看到|在哪里|在哪儿|在哪|还有没有|有无|有啥|还有啥|还在吗|还留着|能找到|翻一下|调出来|列给我|帮我看|\b(?:find|search|show|list|look up|do (?:i|we) have|are there|any)\b/i;
+const query=/^有(?:做|能|可以|用来|关|没有)|找|搜|检索|查查|查一?下|查找|查询|翻出|调出|列出|列一下|筛选|有没有|有哪些|哪几|有没|看看|看下|看一看|想看|给我看|我存过|我写过|我做过|我之前|翻翻|调一下|能看到|在哪里|在哪儿|在哪|还有没有|有无|有啥|还有啥|还在吗|还留着|能找到|翻一下|调出来|列给我|帮我看|\b(?:find|search|show|list|look up|do (?:i|we) have|are there|any)\b/i;
 const comparison=/对照|不一样|放在一起|放一块|比比|相似|异同|怎么选|有何区别|各自|分别|哪个适合|哪个比较|谁更|对比|比较|比一比|比一下|区别|差异|差在|差别|有何不同|有何异同|不同|一样吗|哪个更|哪条更|\b(?:compare|difference|differ|versus|vs)\b/i;
 const reference=/[0-9一二三四五六七八九十]号|头两|前俩|两者|前者|后者|这几|那几|刚选|选中|末尾|最前|最后|首条|头一|前面|这份|那份|该项|该条|上一项|下一项|第[一二两三四五六七八九十\d]|[①-⑩]|前两|这两|两条|两份|这俩|它们?|那两|上述|上面|这些|那个|这个|这条|那条|刚才|刚刚|其中|上一个|后一条|前一条|结果|来源|原文|摘要|正文|附件|\b(?:those|these|them|it|first|second|third|last|results?|previous|above|the two)\b/i;
 const saveCopy=/整理(?:为|成)(?:我的|本人)?(?:新)?草稿|复制到我的|保存到我的|另存|另建副本|存一份|存个副本|另存一份|做个副本|保存一份|复制一份|存(?:为|成)(?:我的)?(?:新)?草稿|\bsave (?:a copy|.+ as (?:a )?draft)\b/i;
@@ -38,6 +38,21 @@ export function privateRequest(s:string){
   own.test(s)&&(operation.test(s)||kind.test(s)||query.test(s))||
   /(?:名字|标题|名称|摘要|正文|用途).{0,4}(?:改|换|调整|更新|修改)|(?:把|将).*(?:交给|发给|传给|外发|上传).*(?:模型|AI)|^(?:上一页|下一页|打开第|选第|用第|翻页|另存|保存|改名|重命名|取消|撤销)/i.test(s);
 }
+// Recognize the requested work, not merely a question mark, salutation or
+// polite prefix. Scope and reference checks also apply to recalled turns.
+const adviceQuestion=/(?:为啥|啥意思|是啥|啥区别|哪种更|有什么(?:看法|意见|思路|窍门|技巧|推荐)|有何(?:意见|思路|技巧)|有啥(?:建议|技巧|看法)|好不好用|靠谱吗|行不行|合不合适|该不该|可以吗|怎么样|有必要吗|值不值得)/;
+const adviceRequest=/(?:请教|教教我|指点|支招|出(?:个|点|些|一些)主意|给(?:我)?(?:个|点|些|一些|几个|两点|三条)(?:例子|思路|灵感|意见|建议|方案|理由)|推荐|提提建议|提个建议|出出主意|帮(?:忙|我)(?:排|算|想|分析|规划|设计|写|拟|讲|解释|举例|说明)|(?:做|拟|写|编|想|策划|设计)(?:一?个|一?份|一?段|一?篇|几条|几句|两句|一?封|几种|一?首)|(?:给|为).{1,40}(?:取名|起名|命名|设计|拟定))/;
+const topicRequest=/^.{1,60}(?:建议|看法|意见|思路|窍门|技巧|优缺点|区别|差别|利弊|攻略|注意事项)[ ？?呢吗][呀吧啊 ?？!！。]*$/;
+const englishAdvice=/^(?:any (?:tips|ideas|suggestions|advice) (?:for|on|about)|tips for|advice (?:on|for)|best way to|what about|what(?:'s| is| are| does| makes| should)|why|when should|how|recommend|suggest|plan|help (?:me )?(?:plan|write|choose|understand)|give me|tell me|teach me|explain|describe|write|translate|brainstorm|compare the pros and cons of)\b/i;
+export function conversationalRequest(input:string){
+ const raw=input.normalize('NFKC').trim();
+ const s=cleanRequest(raw);
+ if(!s||siteMaterial(raw)||privateRequest(s)||own.test(s)||kind.test(s)||shared.test(s.replace(/\bpublic speaking\b/i,''))||reference.test(s)||
+    writing.test(s)||/查|调阅|翻阅|资料|清单|笔记|回忆|记得|过往|帮我看|那时|当时|之前|当初|曾经|上次|这次|先前|前几天|放哪|在哪|放在|存在|哪儿|库中|库内|来源|条目|哪条|哪个|哪篇|结果|最近用|最近写|用过|做过|保存|建稿|上传|下载|发布|删除|撤销|取消|\b(?:our|saved|stored|previously|recent|old|prior|past|last|earlier|access|open|list|read|show|where|which|records?|notes?|history|collection|results?|workspace|internal)\b/i.test(raw))return false;
+ if(/^(?:请教|帮忙|帮我|麻烦|请问|推荐)(?:一下|下|个问题)?[吗呢呀啊 ?!。]*$/.test(raw))return false;
+ return adviceQuestion.test(s)||adviceRequest.test(raw)||topicRequest.test(s)||englishAdvice.test(s);
+}
+
 // Independent terminology and writing questions have no asset target. Never
 // use this exception for quoted records, ownership, or requests to retrieve.
 export function generalAdvice(s:string){
@@ -50,7 +65,9 @@ const login={loginRequired:true,reply:'请先登录，再继续对话或管理�
 export async function localIntent(db:Db,owner:string,text:string,prior?:Search,guest=false):Promise<Result|undefined>{
  const s=cleanRequest(text);
  if(guest&&(possession.test(s)||collection.test(s)||own.test(s)||writing.test(s)||saveCopy.test(s)))return login;
+ if(ambiguousLookup(s))return guest?login:{search:prior,reply:'想在我的资产里查找哪一项？请提供标题或关键词。'};
  if(collection.test(s))return {reply:'请在「我的收藏」中查看，助手目前可查本人资产和公开库。'};
+ if(!prior&&!guest&&conversationalRequest(text))return;
  if(generalAdvice(s)&&(!prior||!reference.test(s)))return;
  const indirect=uncertain.test(text)||/[“”「」『』"`]/.test(s);
  const editing=writing.test(s)&&!isSearch(s)&&!/^站内/.test(s)&&!/^(?:find|search|show|list|look up)\b/i.test(s);
@@ -72,7 +89,8 @@ export async function localIntent(db:Db,owner:string,text:string,prior?:Search,g
  if(!prior&&(copy&&!/^从我的/.test(s)||compare&&pointing&&!editing||/^(?:打开|选中|查看|展开)?第[一二三四五六七八九十0-9]+(?:条|项|份|个|篇)?[呢。？? ]*$/.test(s)))return {reply:'请先查找资产，再指定已显示的编号。'};
  if(prior&&(compare||copy||pointing)&&(!editing||copy)&&!/^从我的/.test(s)&&
     !(query.test(s)&&!pointing&&!compare)){
-  if(copy&&indirect)return {search:prior,reply:'没有另存。请明确指定要另存的一项。'};
+  if(copy&&(indirect||/什么意思|是什么|不合适|行不行|好不好|怎么样|值不值|不可以|不行|不对|不太|想了解|功能|含义|原理|教程/.test(s)))
+   return {search:prior,reply:'仅查看结果，未执行操作。'};
   let selected=refs;
   if(compare&&/前(?:面)?[两二2俩]|头两|first (?:two|2)/i.test(s))selected=[1,2];
   else if(!compare&&prior.focus?.length===2&&/前者|后者/.test(s))selected=[prior.focus[s.includes('前者')?0:1]];
@@ -95,6 +113,8 @@ export async function localIntent(db:Db,owner:string,text:string,prior?:Search,g
    kind.test(s)&&!uncertain.test(s)&&!/(?:写|设计|生成|创建|新建|保存|整理|帮忙|做|给|提供|解释|介绍|\b(?:write|create|draft|make|generate|explain)\b)/i.test(s)&&!/^([a-z_ ]+|技能|提示词|工具|智能体)$/i.test(s);
  if(editing||/^取消/.test(s))return;
  if(prior&&!explicit&&/^(?:再|继续|接着)?(?:总结|润色|改写|换个说法|展开说|说详细|介绍一下|讲讲|说说|详细点|缩短|精简|summarize|rewrite)(?:一下|点|些|吧|呢|吗|它们?)?[。？?！! ]*$/i.test(s))return {search:prior,reply:'请指定要查看的编号。站内内容不会发给模型。'};
+ if(prior&&!explicit&&!scoped&&/^(?:再|继续|接着)?(?:详细|展开说|多说|用途|适用|适合|说清楚|说具体|有何|有什么|怎么用|如何用|优缺点|讲清楚|讲讲看|多讲|推荐哪个)/.test(s))
+  return {search:prior,reply:'请指定想了解的结果编号。'};
  if(!explicit&&!scoped&&privateRequest(s))return {search:prior,reply:'请说明要查找的资产或具体操作。'};
  if(!explicit&&!scoped&&!kind.test(s)&&/^(?:[\p{Script=Han}]{2,16}|[a-z]+(?: [a-z]+){0,3})$/iu.test(s)&&!/(?:你好|谢谢|早安|晚安|请|如何|为何|为什么|什么|怎么|帮|写|确认|保存|取消|修改|发布|创建|新建|生成|改|更多|继续|介绍|说说|聊|\b(?:hello|hi|thanks|explain|tell|what|how|why|yes|no|save|create)\b)/i.test(s)){
   // A short bare title may be an asset. Return only authorized matches.
@@ -114,7 +134,7 @@ export async function localIntent(db:Db,owner:string,text:string,prior?:Search,g
   .replace(/我(?:自己|个人|名下|曾经?|以前|之前|最近|上次|早先|此前|早前|前阵子)?(?:存|写|做|保存|整理|上传|发布|建|创建|收录|录入)(?:过|好|下|了)?的?|我自己的?|我个人的?|本人(?:的)?|自己(?:的)?|(?:有没|有没得|有)么|(?:的)?(?:那|这)(?:些|一?[份个条篇套])|的东西|帮我|给我|替我|翻出来|拿出来|拿出|取出来|调出来|列出来|列一下|哪些|哪几份|哪几个|哪几条|什么样的|看一下|看一眼|关于|相关的?|有关的?/g,' ')
   .replace(new RegExp(retrieval,'gi'),' ').replace(/\b(?:i saved|i created|i wrote|own|a|an|that|on|containing|named|called|please)\b/gi,' ');
  const term=quoted?.[1]||phrase.replace(/(?:我名下的?|我那(?:套|条|份|个|篇)|我这(?:套|条|份|个|篇)|站里|站上|站点|平台上|平台里|库中|库内|还留着|还在吗|有啥|有没有讲|有没有做|有没有关于|能找到|翻一下|调出来|列给我|有没有能|可用的|能用的|有没有适合|讲的是|叫做|名为|叫作|叫|名下的?)/g,' ').replace(/^(?:有(?:没有)?(?:做|能做|用于|可以做|能|可以|用来|关于)?|有哪些|我之前(?:写|存|建|做)(?:过)?的)/,'').replace(kind,' ').replace(/\b(?:find|search|show|list|look up|do i have|do we have|are there|me|my|our|public|private|assets?|library|for|about|related to|in|the|any|drafts?)\b/gi,' ')
-  .replace(/(?:切换到|切到|换成|只看|想看|给我看|我存过|我写过|我做过|我之前|翻翻|调一下|能看到|在哪里|在哪儿|在哪|还有没有|有无|看一看|看看|看下|看|找一找|找找|检索|翻翻|查询|查找|搜索|搜搜|查一下|找一下|搜一下|搜|找|(?<!检|巡|核|复|调)查|列出|列一下|翻出|调出|筛选|在我的|我的资产|我(?:以前|之前|上次|最近)?(?:写|存|建|做|保存|创建)(?:过|了)?的?|我的|我有|公开库|公开资产|公开的?|公共库|站内|资产库|资料库|知识库|库里|里边|里面|还有没有|有没有|有无|有没|有哪些|哪几条|在哪里|在哪儿|在哪|关于|有关|相关|标题包含|标题含|包含|关键词|一下|草稿|资产|记录|[《》“”「」"：:，,？?。！!])/g,' ')
+  .replace(/(?:切换到|切到|换成|只看|想看|给我看|我存过|我写过|我做过|我之前|翻翻|调一下|能看到|在哪里|在哪儿|在哪|还有没有|有无|看一看|看看|看下|看|找一找|找找|检索|翻翻|查询下|查询|查找|搜索|搜搜|查一查|查查|查一下|找一下|搜一下|搜|找|(?<!检|巡|核|复|调)查|列出|列一下|翻出|调出|筛选|在我的|我的资产|我(?:以前|之前|上次|最近)?(?:写|存|建|做|保存|创建)(?:过|了)?的?|我的|我有|公开库|公开资产|公开的?|公共库|站内|资产库|资料库|知识库|库里|里边|里面|还有没有|有没有|有无|有没|有哪些|哪几条|在哪里|在哪儿|在哪|关于|有关|相关|标题包含|标题含|包含|关键词|一下|草稿|资产|记录|[《》“”「」"：:，,？?。！!])/g,' ')
   .trim().replace(/^(?:在|从|里|中|我|和|与|跟|有|的|做|讲|能做|有关|适合|用于|那份|那些|所有|都|哪条|一条|一个|之前|之前的|给我|一份|一些|所有|全部|\s)+|(?:的|资料|东西|吗|呢|吧|呀|啊|嘛|么|呗|有|都|相关的|\s)+$/g,'').replace(/\s+/g,' ');
  if(!term&&!match&&!shared.test(s)&&!own.test(s)&&!noun.test(s))return {search:prior,reply:'想查找什么？请告诉我标题、类型或关键词。'};
  const q=term||prior?.q||'';
@@ -126,4 +146,19 @@ export async function localIntent(db:Db,owner:string,text:string,prior?:Search,g
  const search={q,type,public:pub,items,shown};
  const label=(pub?'公开库':'我的资产（含草稿）')+(type?' · '+types[type]:'');
  return {search,reply:label+(result.fallback_reason?'，已回退全文查找':'')+(shown?'。找到 '+result.total+' 条，已显示 '+shown+' 条。':'。没有找到匹配结果，请换个关键词。')};
+}
+
+// Unresolved recollections are not fresh search terms or general conversation.
+export function ambiguousLookup(s:string){
+ return /(?:好像|似乎|印象中|记得|仿佛|是不是|应该|可能|大概|貌似|不记得|忘了|记不清).{0,32}(?:存过|留过|放过|放在|收过|记过|写过|建过|做过|传过|保存|收录|收藏|有一|有个|那份|那张|那条)|(?:我|自己|本人).{0,24}(?:放过|留过|收过|存了没|放哪|搁哪|丢哪|藏哪|存没存|存在哪|存哪了)|\b(?:did i|have i|i think i|i remember|where did i)\b.{0,48}\b(?:save|keep|put|store|upload|write|create|stash|file|have|saved|stored|had|wrote|uploaded|kept)\b/i.test(s);
+}
+
+// Positive chat evidence is required even when command parsing found nothing.
+// Apply the same site boundary to recalled messages before building model input.
+export function siteMaterial(input:string){
+ const s=input.normalize('NFKC').replace(/[\p{Cf}\s]/gu,'');
+ const personal=/(?:我|自己|本人|咱们)(?:在|于|的|曾经?|好像|可能|似乎|有|前|上|下|今|昨|去|这|那|刚|周|月|年|天|次|几|个|星期|一|二|三|两|[0-9]){0,14}(?:放|留|收|藏|存|记|传|录|写|编|做|整理|保存|创建|新建|备份|归档|发布|上传)(?:好|下|过|了|着|的|那|这|在|没)/;
+ return personal.test(s)||ambiguousLookup(input)||ambiguousLookup(s)||noun.test(input)||collection.test(input)||possession.test(input)||
+  /我的|我自己|我个人|我名下|我(?:早先|曾经?|以前|之前|最近|上次|上周|上月|上个月|此前|前几天|昨天|刚才|那|这)|本人|私有|私密|个人库|那(?:张|份|条|篇|个|套|本|款)|这(?:份|条|篇|套)资料|保存过|放过|存过|留过|建过|写过|收录过|工作区|资料夹|文档|文件|《|附件|摘记|另存|搜索结果|查询结果|站内|资产|草稿|库里|找|搜|查查|查一查|查找|查询|查阅|检索|筛选|调取|我有|我还|我曾|我放|我存|我留|我上传|我保存|我收藏|我创建|我写的|我做的|我记得|我是否|我是不是|我之前|我好像|我可能|我似乎|我印象|我看过|我用过|我建的|我传的|我整理的|拿出来|列一下|调出来|那版|哪份|哪篇|哪个版本|别人的|那本|那张|那篇|那款|那条|调出|翻出|翻翻|列出|有没有|有没|有无|在哪|还在|还留|有过|打开|看下|看看|第.{1,3}(?:条|份|项|篇)/.test(s)||
+  /\b(?:my|mine|private|saved|files?|documents?|look up|lookup|search|find|retrieve|locate|show me|pull up|have i|did i|i had|do i have|previous results?)\b/i.test(input);
 }

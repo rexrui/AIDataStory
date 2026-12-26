@@ -39,3 +39,20 @@ test('assistant is lazy, public files revalidate and session responses stay priv
   assert.equal(cached.body,'');
  }
 });
+
+test('product uses one movable launcher and links account settings to the same assistant',async()=>{
+ const {page,settingsForm}=await import('../dist/identity/views.js');
+ const actor={id:'demo-user',nickname:'Demo',user_code:'DemoUser',interests:[],bio:''};
+ const form=settingsForm(actor,'csrf',false);
+ const html=page('个人设置',form,actor,'csrf');
+ assert.equal(html.match(/data-assistant-toggle/g)?.length,1);
+ assert.doesNotMatch(html.match(/<header[\s\S]*?<\/header>/)[0],/data-assistant-toggle|brand-star/);
+ assert.match(html,/<button type="button" data-assistant-toggle data-account="demo-user" aria-label="打开 AI 资产助手" aria-expanded="false" aria-controls="capture-chat"/);
+ assert.match(form,/id="assistant-settings" href="#assistant-settings">AI 助手授权/);
+ assert.match(form,/action="\/settings"/);
+ const marks=html.match(/<svg [^>]+viewBox="0 0 48 48"[\s\S]*?<\/svg>/g);
+ assert.equal(marks.length,2);
+ assert.equal(marks[0],marks[1]);
+ const favicon=html.match(/rel="icon" href="data:image\/svg\+xml,([^"]+)"/)[1];
+ assert.match(decodeURIComponent(favicon),/M24 20 28 24 24 28 20 24Z/);
+});

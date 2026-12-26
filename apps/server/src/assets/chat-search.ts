@@ -70,7 +70,7 @@ export function visible(get:Awaited<ReturnType<typeof hydrate>>,s:Search){
 const ordinals='一二三四五六七八九十';
 const parseNumbers=(v:string)=>[...v.matchAll(/(\d+|[一二三四五六七八九十①②③④⑤⑥⑦⑧⑨⑩])/g)]
  .map(([k])=>Number(k)||ordinals.indexOf(k)+1||'①②③④⑤⑥⑦⑧⑨⑩'.indexOf(k)+1);
-const find=/^(?:请|帮我|请帮我)?(?:在)?(?:我的资产|我的|公开库|公开)?(?:找一找|查找|查询|搜索|搜一下|搜|找找|找一下|找|查一下|查|只看|看|切换到|切到|换成|筛选)/;
+const find=/^(?:请|帮我|请帮我)?(?:在)?(?:我的资产|我的|公开库|公开)?(?:找一找|查找|查询|查查|搜索|搜一下|搜|找找|找一下|找|查一下|查|只看|看|切换到|切到|换成|筛选)/;
 export const isSearch=(text:string)=>find.test(text)||/^(公开库|我的资产)$/.test(text);
 const kind=/skill|技能|prompt|提示词|agent|智能体|工具|tool|ai[ _]?app|AI应用/i;
 const typeFor=(v:string):AssetType=>/技能|skill/i.test(v)?'skill':/提示词|prompt/i.test(v)?'prompt':/智能体|agent/i.test(v)?'agent':/工具|tool/i.test(v)?'tool':'ai_app';
@@ -81,23 +81,23 @@ export async function lookup(db:Db,owner:string,input:string,prior?:Search):Prom
  if(prior&&/^(?:它|这个|那个|哪一个|哪条|这条)/.test(text)){
    const n=prior.focus?.length===1?prior.focus[0]:prior.shown===1?1:0;
    if(n)return lookup(db,owner,(/另存/.test(text)?'用第'+n+'个另存':'打开第'+n+'个'),prior);
-   return {search:prior,reply:'请说具体编号，例如「打开第一个」或「用第二个另存」。'};
+   return {search:prior,reply:'请说具体编号，例如「打开第一个」。'};
  }
  if(prior&&/^(?:取消来源|取消选择|取消引用|放弃来源)$/.test(text))
-   return {search:{...prior,focus:undefined},reply:'已取消选择，不会创建草稿。'};
+   return {search:{...prior,focus:undefined},reply:'已取消选择。'};
  if(/^(?:展开|更多|下一页|再看\s*[5五]\s*条|继续显示|加载更多|显示更多|继续看)/.test(text)){
    if(!prior)return {reply:'请先说想找的标题，例如「找巡检」。'};
    const shown=Math.min(prior.shown+5,prior.items.length);
    return {search:{...prior,shown,focus:undefined},reply:shown===prior.shown?'没有更多结果，请换个关键词。':'已展开到第 '+shown+' 条。'};
  }
- const save=/另存|存为|摘记|作为来源|做.+版/.test(text);
+ const save=/另存|存为|摘记/.test(text)&&!/[?？]|不要|不想|取消|别|如何|怎么|如果|是否|能否|[吗呢]$/.test(text);
  const focus=[...new Set(parseNumbers(text.split(/另存|摘记|作为来源|补充|做|[，。]/)[0]))];
  const compare=/^(?:比较|对比)/.test(text)||focus.length===2&&/^(第|①)/.test(text);
  if(!/^(记|新建)/.test(text)&&(compare||/^(?:用|选|打开|查看|看看|第|把第|[①-⑩])/.test(text)&&focus.length||prior&&/^(?:另存|摘记|存为)/.test(text))){
    if(!prior||focus.some(n=>n<1||n>prior.shown)||focus.length!==(compare?2:1)||save&&compare)
-    return {search:prior,reply:'请用已显示的编号指定来源。比较需要两个不同编号，另存只能选择一个。'};
+    return {search:prior,reply:'请用已显示的编号指定来源。比较需要两个不同编号。'};
    const search={...prior,focus};
-   if(!save)return {search,reply:compare?'以下并列两条原始摘要，可打开原文核对。':'已选中该条，输入「用第'+focus[0]+'个另存」可整理摘记。'};
+   if(!save)return {search,reply:compare?'以下并列两条原始摘要，可打开原文核对。':'已选中第'+focus[0]+'条。'};
    const source=prior.items[focus[0]-1];
    return {search,source,reply:'请核对选中的来源。'};
  }
@@ -107,7 +107,7 @@ export async function lookup(db:Db,owner:string,input:string,prior?:Search):Prom
    /(?:公开库|公开资产|^公开(?:查|找|搜)|^(?:找|搜|看)公开)/.test(text)?true:prior?.public??false;
  const match=text.match(kind)?.[0];
  const q=text.replace(find,'').trim().replace(/[，, ]*(?:切到|切换到|改为)(?:公开库|我的资产)[。！]?$/,'').replace(/^(?:看|找|我的资产|我的|公开库|公开|一下|标题包含|标题含|有关|关于|的|[:：\s])+/g,'')
-   .replace(kind,'').trim().replace(/(?:的)?(?:相关)?(?:资产|记录|草稿)?[。？? ]*$/,'').replace(/^的|的$/g,'').trim();
+   .replace(kind,'').trim().replace(/(?:相关)?(?:的)?(?:资产|记录|草稿)?[。？? ]*$/,'').replace(/^的|的$/g,'').trim();
  const term=q||prior?.q||'';
  if(term.length>100)return {reply:'请用不超过 100 字的标题关键词查找。'};
  const type=match?typeFor(match):q?undefined:prior?.type;
@@ -122,5 +122,5 @@ export async function lookup(db:Db,owner:string,input:string,prior?:Search):Prom
  if(named&&items.length===1)return {source:items[0],addition:named[2],search:{q:term,type,public:pub,items,shown,focus:[1]},reply:'请核对来源和补充内容。'};
  if(named&&items.length>1)return {search:{q:term,type,public:pub,items,shown},reply:'找到多个同名或相近资产，请按编号选择一项另存。'};
  const label=(pub?'公开库':'我的资产（含草稿）')+(type?' · '+types[type]:'')+(term?' · 标题含「'+term+'」':'');
- return {search:{q:term,type,public:pub,items,shown},reply:label+(shown?'。显示前 '+shown+' 条，可按编号查看、比较或另存。':'。没有找到，试试其他标题关键词。')};
+ return {search:{q:term,type,public:pub,items,shown},reply:label+(shown?'。显示前 '+shown+' 条，可按编号查看或比较。':'。没有找到，试试其他标题关键词。')};
 }

@@ -1,4 +1,4 @@
-// The header loads independently of chat history and the conversation renderer.
+// The launcher loads independently of chat history and the conversation renderer.
 const trigger=document.querySelector('[data-assistant-toggle]');
 const account=trigger.dataset.account;
 const key='assistant:tab';
@@ -9,23 +9,62 @@ if(state.account!==account||window.opener&&performance.getEntriesByType('navigat
  state={account,tab:crypto.randomUUID()};write(state);
 }
 const channel=typeof BroadcastChannel==='function'?new BroadcastChannel('assistant:session'):null;
+// The session covers the entire server-rendered page, even before chat is mounted.
+const logout=document.querySelector('form[action="/logout"]');
+const csrf=logout?.querySelector('[name=csrf]')?.value;
+const changeKey='assistant:session-change';
+const guard=document.createElement('dialog');
+guard.className='session-guard';
+guard.oncancel=e=>e.preventDefault();
+let generation=0,changing=false;
+function shield(){
+ generation++;
+ if(!guard.isConnected)document.body.append(guard);
+ guard.textContent='正在核对登录状态…';
+ document.documentElement.classList.add('session-check');
+ if(!guard.open)guard.showModal();
+}
 function invalidate(){
+ if(expired)return;
  expired=true;
  instance?.clear();
  if(read().account===account)write({});
+ if(account==='guest'&&!guard.open)return;
+ shield();
+ document.title='登录状态已变化 · AIDataStory';
+ const link=document.createElement('a');
+ link.href='/workspace';link.textContent='重新打开我的资产';
+ guard.replaceChildren('登录状态已变化。',link);
+ for(const child of [...document.body.children])if(child!==guard)child.remove();
+ link.focus();
 }
-channel?.addEventListener('message',e=>{if(e.data!==account)invalidate();});
-document.querySelector('form[action="/logout"]')?.addEventListener('submit',()=>{
- invalidate();channel?.postMessage(null);
-});
 async function verify(){
- const response=await fetch('/assistant/bootstrap',{cache:'no-store',redirect:'error'});
+ const response=await fetch('/assistant/bootstrap',{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(12000)});
  if(!response.ok)throw Error();
  const data=await response.json();
- if(expired||data.account!==account||instance&&instance.csrf!==data.csrf){
+ if(typeof data.account!=='string'||typeof data.csrf!=='string')throw Error();
+ if(expired||data.account!==account||csrf&&csrf!==data.csrf||instance&&instance.csrf!==data.csrf){
   invalidate();throw Error();
  }
  return data;
+}
+async function recheck(){
+ if(expired||account==='guest'&&!instance&&!loading)return;
+ shield();
+ const current=generation;
+ try{
+  await verify();
+ }catch{
+  if(expired||current!==generation)return;
+  const retry=document.createElement('button');
+  retry.textContent='重试';retry.onclick=recheck;
+  guard.replaceChildren('暂时无法核对登录状态，内容已隐藏。',retry);
+  retry.focus();return;
+ }
+ if(expired||current!==generation||document.hidden)return;
+ document.documentElement.classList.remove('session-check');
+ guard.close();
+ if(instance?.opened())try{await instance.refresh();}catch{ /* A chat outage does not invalidate the verified editor. */ }
 }
 let styles;
 function loadStyles(){
@@ -36,35 +75,229 @@ function loadStyles(){
   document.head.append(link);
  });
 }
-async function toggle(){
+const settingsLink=document.getElementById('assistant-settings');
+let wantsSettings=false;
+async function toggle(settings=false){
+ if(settings)wantsSettings=true;
  if(loading)return;
- if(instance?.opened()){instance.close();return;}
+ if(instance?.opened()&&!settings){instance.close();return;}
  if(expired){location.reload();return;}
  loading=true;
  trigger.setAttribute('aria-busy','true');
  try{
+  if(instance?.opened()){wantsSettings=false;await instance.settings();return;}
   const [data,{mountChat}]=await Promise.all([verify(),import('/capture-chat.mjs'),loadStyles()]);
   if(expired)return;
+  const fresh=!instance;
   instance??=mountChat({trigger,data,state,remember:patch=>{
    if(!expired)write(Object.assign(state,patch));
   },invalidate});
+  if(fresh)movable(document.getElementById('capture-chat'),document.querySelector('#capture-chat .chat-top'),'panel');
   await instance.open();
+  if(expired)return;
+  trigger.classList.remove('intro');
+  trigger.title=hint;
+  trigger.querySelector('span').textContent='AI 助手';
+  try{localStorage.setItem(seenKey,'1');}catch{}
+  if(wantsSettings){wantsSettings=false;await instance.settings();}
  }catch{
   trigger.title=expired?'登录状态已变化，点击刷新':'助手暂不可用，点击重试';
-  trigger.setAttribute('aria-label',trigger.title);
+  trigger.querySelector('span').textContent='点击重试';trigger.classList.add('intro');
  }finally{loading=false;trigger.removeAttribute('aria-busy');}
 }
+const hint=trigger.title,seenKey='assistant:seen:'+account;
 if(account){
- trigger.onclick=e=>{e.preventDefault();toggle();};
+
+ let seen=false;
+ try{seen=localStorage.getItem(seenKey)==='1';}catch{}
+ if(!seen){
+  trigger.classList.add('intro');
+  if(!matchMedia('(pointer:coarse)').matches)setTimeout(()=>trigger.classList.remove('intro'),4000);
+ }
+ movable(trigger,trigger,'ball');
+ settingsLink?.addEventListener('click',e=>{
+  if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
+  e.preventDefault();void toggle(true);
+ });
+ function deepLink(){
+  if(!settingsLink||location.hash!=='#assistant-settings')return false;
+  void toggle(true);return true;
+ }
+ window.addEventListener('hashchange',deepLink);
+ trigger.onclick=e=>{e.preventDefault();void toggle();};
  channel?.postMessage(account);
- if(location.hash==='#assistant'||state.open)toggle();
- document.addEventListener('visibilitychange',async()=>{
-  if(document.hidden||!instance||expired)return;
-  try{await verify();await instance.refresh();}catch{invalidate();}
+ if(!deepLink()&&(location.hash==='#assistant'||state.open))toggle();
+ channel?.addEventListener('message',e=>{if(e.data!==account)void recheck();});
+ window.addEventListener('storage',e=>{if(e.key===changeKey)void recheck();});
+ document.addEventListener('submit',e=>{
+  changing=e.target.matches('form[action="/logout"],form[action="/login"],form[action="/register"]');
  });
- window.addEventListener('pagehide',()=>{instance?.hide();});
- window.addEventListener('pageshow',async e=>{
-  if(!e.persisted)return;
-  try{await verify();location.reload();}catch{invalidate();}
+ window.addEventListener('pagehide',e=>{
+  if(changing){
+   try{localStorage.setItem(changeKey,crypto.randomUUID());}catch{}
+   if(logout){instance?.clear();write({});}
+   changing=false;
+  }else if(!e.persisted)instance?.hide();
+  if(!expired&&(logout||instance))shield();
  });
+ document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden)void recheck();
+  else if(!expired&&(logout||instance))shield();
+ });
+ window.addEventListener('pageshow',e=>{if(e.persisted)void recheck();});
+ window.addEventListener('online',()=>{if(guard.open)void recheck();});
+ let blurred=false;
+ window.addEventListener('blur',()=>{blurred=true;});
+ window.addEventListener('focus',()=>{
+  if(blurred&&!document.hidden&&!guard.open)void recheck();
+  blurred=false;
+ });
+}
+
+// Store normalized geometry only. The draft and authorization never enter localStorage.
+function movable(node,handle,kind){
+ const ball=node===trigger;
+ const pref='assistant:position:'+kind+':'+account;
+ const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
+ let saved,drag,keyboard,pending,blocked=false;
+ try{
+  const value=JSON.parse(localStorage.getItem(pref));
+  if([value?.x,value?.y].every(v=>Number.isFinite(v)&&v>=0&&v<=1))saved=value;
+ }catch{}
+ function bounds(){
+  const view=window.visualViewport,style=getComputedStyle(trigger);
+  const safe=edge=>parseFloat(style.getPropertyValue('--safe-'+edge))||0;
+  const pad=ball?20:16;
+  const left=(view?.offsetLeft||0)+safe('l')+pad;
+  const top=(view?.offsetTop||0)+safe('t')+pad;
+  const right=(view?.offsetLeft||0)+(view?.width||innerWidth)-safe('r')-pad-node.offsetWidth;
+  const bottom=(view?.offsetTop||0)+(view?.height||innerHeight)-safe('b')-pad-node.offsetHeight;
+  return {left,top,w:Math.max(0,right-left),h:Math.max(0,bottom-top)};
+ }
+ function put(x,y){
+  Object.assign(node.style,{left:Math.round(x)+'px',top:Math.round(y)+'px',right:'auto',bottom:'auto',margin:'0'});
+ }
+ function save(x,y,b){
+  saved={x:ball?Number(x>=b.left+b.w/2):b.w?clamp((x-b.left)/b.w,0,1):1,
+   y:b.h?clamp((y-b.top)/b.h,0,1):0};
+  try{localStorage.setItem(pref,JSON.stringify(saved));}catch{}
+  place();
+ }
+ function reset(){
+  saved=null;
+  try{localStorage.removeItem(pref);}catch{}
+  place();
+ }
+ function avoid(x,y,b){
+  // Test the center and edges, including controls underneath the launcher.
+  const samples=[26,6,46];
+  if(node.matches('.intro,:focus-visible,:hover'))samples.push(...(x===b.left?[68,110]:[-16,-60]));
+  const controls='button,a,input,textarea,select,summary,[role=button],.line-tools,.doc-command,.map-tools,.rich-toolbar';
+  const occupied=top=>samples.some(dx=>[26,8,44].some(dy=>
+   document.elementsFromPoint(x+dx,top+dy).some(el=>!node.contains(el)&&el.closest(controls))));
+  if(!occupied(y))return y;
+  for(let offset=56;offset<=b.h;offset+=56){
+   if(y-offset>=b.top&&!occupied(y-offset))return y-offset;
+   if(y+offset<=b.top+b.h&&!occupied(y+offset))return y+offset;
+  }
+  return y;
+ }
+ function enabled(){return ball?trigger.getAttribute('aria-expanded')!=='true':node.open&&node.classList.contains('floating')&&innerWidth>720;}
+ function place(){
+  if(!node.isConnected||drag||keyboard)return;
+  if(!enabled()||(!ball&&!saved)){
+   if(!ball)for(const key of ['left','top','right','bottom','margin'])node.style.removeProperty(key);
+   return;
+  }
+  const b=bounds(),x=b.left+b.w*(saved?.x??1);
+  const y=b.top+(saved?b.h*saved.y:Math.min(b.h,(b.h+node.offsetHeight)*.64));
+  if(ball)node.classList.toggle('at-left',saved?.x===0);
+  put(x,ball?avoid(x,y,b):y);
+ }
+ function schedule(){
+  if(!pending)pending=requestAnimationFrame(()=>{pending=0;place();});
+ }
+ handle.addEventListener('pointerdown',e=>{
+  if(!enabled()||!e.isPrimary||e.button!==0||keyboard||(!ball&&e.target.closest('button,a,input')))return;
+  if(!ball)for(const animation of node.getAnimations())animation.finish();
+  const r=node.getBoundingClientRect();
+  drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:r.left,top:r.top,b:bounds()};
+  blocked=false;
+  handle.setPointerCapture(e.pointerId);
+ });
+ handle.addEventListener('pointermove',e=>{
+  if(e.pointerId!==drag?.id)return;
+  const {x,y,left,top,b}=drag,dx=e.clientX-x,dy=e.clientY-y;
+  if(!blocked&&Math.hypot(dx,dy)<6)return;
+  blocked=true;node.classList.add('moving');
+  put(clamp(left+dx,b.left,b.left+b.w),clamp(top+dy,b.top,b.top+b.h));
+ });
+ function finish(e){
+  if(e.pointerId!==drag?.id)return;
+  const b=drag.b;drag=null;
+  node.classList.remove('moving');
+  if(blocked&&e.type==='pointerup')save(node.offsetLeft,node.offsetTop,b);
+  else place();
+ }
+ for(const type of ['pointerup','pointercancel','lostpointercapture'])handle.addEventListener(type,finish);
+ handle.addEventListener('click',e=>{
+  if(blocked&&e.detail){e.preventDefault();e.stopImmediatePropagation();}
+  blocked=false;
+ },true);
+ const keyTarget=ball?trigger:handle.querySelector('strong');
+ function endKeys(commit){
+  if(!keyboard)return;
+  keyboard=false;node.classList.remove('moving');
+  if(commit)save(node.offsetLeft,node.offsetTop,bounds());else place();
+ }
+ keyTarget.addEventListener('keydown',e=>{
+  if(!enabled()||drag)return;
+  const step={ArrowLeft:[-16,0],ArrowRight:[16,0],ArrowUp:[0,-16],ArrowDown:[0,16]}[e.key];
+  if(!step&&e.key!=='Home'&&!(keyboard&&['Enter','Escape'].includes(e.key)))return;
+  e.stopPropagation();e.preventDefault();
+  if(e.key==='Home'){endKeys(false);reset();return;}
+  if(!step){endKeys(e.key==='Enter');return;}
+  const b=bounds(),[dx,dy]=step;
+  if(ball){
+   save(dx?b.left+(dx>0?b.w:0):node.offsetLeft,node.offsetTop+dy,b);
+  }else{
+   keyboard=true;node.classList.add('moving');
+   put(clamp(node.offsetLeft+dx,b.left,b.left+b.w),clamp(node.offsetTop+dy,b.top,b.top+b.h));
+  }
+ });
+ if(!ball){
+  const menu=node.querySelector('.chat-menu'),more=node.querySelector('.chat-more');
+  const action=(text,run)=>{
+   const button=document.createElement('button');button.type='button';button.textContent=text;
+   button.onclick=()=>{more.click();run();};menu.append(button);return button;
+  };
+  keyTarget.tabIndex=-1;
+  keyTarget.title='拖动窗口 · 方向键移动，Enter 确认，Esc 取消';
+  keyTarget.setAttribute('role','group');
+  keyTarget.setAttribute('aria-label',keyTarget.title);
+  keyTarget.onblur=()=>endKeys(false);
+  const move=action('移动窗口',()=>{keyboard=true;keyTarget.focus({preventScroll:true});});
+  const home=action('复位位置',()=>{reset();more.focus({preventScroll:true});});
+  const sync=()=>{
+   if(!enabled()){drag=null;endKeys(false);if(node.classList.contains('moving'))node.classList.remove('moving');}
+   move.hidden=home.hidden=!enabled();
+   place();
+  };
+  new MutationObserver(sync).observe(node,{attributes:true,attributeFilter:['class','open']});
+  new ResizeObserver(schedule).observe(node);
+  sync();
+ }else{
+  new MutationObserver(schedule).observe(trigger,{attributes:true,attributeFilter:['aria-expanded']});
+  // Wait for scrolling to settle instead of hit-testing a moving document every frame.
+  let timer;
+  document.addEventListener('scroll',()=>{
+   if(!enabled())return;
+   clearTimeout(timer);timer=setTimeout(schedule,100);
+  },{capture:true,passive:true});
+  document.addEventListener('focusin',schedule);
+  place();
+ }
+ window.addEventListener('resize',schedule);
+ window.visualViewport?.addEventListener('resize',schedule);
+ window.visualViewport?.addEventListener('scroll',schedule);
 }

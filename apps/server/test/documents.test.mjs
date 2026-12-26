@@ -21,29 +21,30 @@ test('capture chat: private history, clarification, immutable versions, branchin
   calls++;input=JSON.parse(JSON.parse(opts.body).input[1].content);
   return Response.json({output:[{content:[{type:'output_text',text:JSON.stringify(answer)}]}]});
  };
+ const {account,revision}=await choose(owner,true);
  const sendAI=async(chat,text,base)=>{
-   const data={id:chat.id,seq:chat.seq,text,protocol:2};
+   const data={id:chat.id,seq:chat.seq,text,protocol:2,account,revision};
    const permit=await owner.post(root+'/permit',data);
    if(permit.statusCode!==200)return permit;
    return owner.post(turn,{...data,base,permit:permit.json().permit,requestId:randomUUID()});
  };
- const start=await sendAI({},'巡检需求原文');
+ const start=await sendAI({},'写一段门店巡检需求');
  assert.equal(start.statusCode,200);
  const a=start.json(),path=root+'/'+a.id+'?protocol=2';
  assert.equal(a.turns[0].reply,'服务谁？');
  assert.ok(!a.turns[0].card);
  const send=sendAI;
  answer={type:'agent',reply:'已创建',title:'巡检 | Check',goal:'巡店',bounds:'仅查看',url:'https://invented.test',visibility:'public'};
- const b=(await send(a,'给店长')).json();
- assert.deepEqual(input,{note:'给店长'});
+ const b=(await send(a,'写一段给店长')).json();
+ assert.deepEqual(input,{note:'写一段给店长'});
  assert.deepEqual(b.turns[1].card.fields,{title:answer.title,goal:'巡店',bounds:'仅查看'});
- assert.equal((await send(a,'过期')).statusCode,409);
+ assert.equal((await send(a,'写一段祝福')).statusCode,409);
  answer={type:'agent',reply:'改了目标',goal:'补货'};
- const c=(await send(b,'改成补货')).json();
+ const c=(await send(b,'写一段补货目标')).json();
  assert.equal(c.turns[2].card.fields.bounds,'仅查看');
  assert.equal(c.turns[1].card.fields.goal,'巡店');
  answer={type:'agent',reply:'修改人群',audience:'主管'};
- const d=(await send(c,'改为主管',1)).json();
+ const d=(await send(c,'写一段主管介绍',1)).json();
  assert.equal(d.turns[3].card.fields.goal,'巡店');
  assert.equal(d.turns[3].card.version,3);
  assert.doesNotMatch(JSON.stringify(input),/补货/);
@@ -82,7 +83,7 @@ async function session(t){
   const get=url=>app.inject({url,headers:{cookie}});
   const csrf=(await get('/workspace/new')).body.match(/name="csrf" value="([^"]+)"/)[1];
   const post=(url,payload)=>app.inject({url,method:'POST',headers:{origin,cookie},payload:{csrf,...payload}});
-  return {cookie,get,post,csrf};
+  return {cookie,get,post,csrf,db};
  }
  const owner=await register('writer'),other=await register('reader');
  const data={type:'prompt',title:'旧标题 | Original',summary:'用途',body:'first body',topic:'office',visibility:'public',action:'save'};
@@ -379,15 +380,32 @@ test('assistant: result numbering, five then ten, no implicit result beyond disp
  assert.equal((await send('找不存在的词')).results.length,0);
 });
 
+const consentPath='/workspace/chats/consent';
+async function choose(client,enabled){
+ const {account,revision}=(await client.get(consentPath)).json();
+ const res=await client.post(consentPath,{protocol:2,scope:'account',account,revision,enabled});
+ assert.equal(res.statusCode,200,res.body);
+ return res.json();
+}
 function assistant(client){
- const post=(op,c,data)=>client.post('/workspace/chats/'+op,{protocol:2,id:c.id,seq:c.seq,...data});
+ let binding={};
+ async function grant(c={},enabled=true){
+   const {account,revision}=await choose(client,enabled);
+   binding={account,revision};
+   // Consent no longer creates a chat. Seed an empty fixture for sequence and race tests.
+   const id=c.id??randomUUID();
+   if(!c.id)await client.db.query(`INSERT INTO document_drafts(owner_id,doc_id,base_version,kind,content,visibility)
+     VALUES($1,$2,-1,'capture_chat','{"turns":[],"protocol":2}','private')`,[account,id]);
+   return (await client.get('/workspace/chats/'+id+'?protocol=2')).json();
+ }
+ const post=(op,c,data)=>client.post('/workspace/chats/'+op,{protocol:2,id:c.id,seq:c.seq,...(['turn','permit'].includes(op)?binding:{}),...data});
  const turn=(c,text,data={})=>post('turn',c,{action:'chat',text,requestId:randomUUID(),...data});
  const ok=async response=>{
    const r=await response;
    assert.equal(r.statusCode,200,r.body);
    return r.json();
  };
- return {turn,post,send:(c,text)=>ok(turn(c,text)),grant:(c={},enabled=true)=>ok(post('consent',c,{enabled})),
+ return {turn,post,send:(c,text)=>ok(turn(c,text)),grant,
    save:(c,requestId=randomUUID())=>post('save-draft',c,{requestId,confirmed:true,proposalId:c.turns.at(-1).proposalId})};
 }
 function modelStub(t){
@@ -444,8 +462,8 @@ test('dialogue: explicit grant, bounded text only, local search, structured crea
  assert.equal(a.content.body,draft.body);
  const off=await grant(c,false);
  assert.equal(off.modelEnabled,false);
- assert.equal((await turn(c,'旧窗口重试')).statusCode,409);
- assert.equal((await turn(off,'继续聊')).statusCode,403);
+ assert.equal((await turn(c,'旧窗口重试')).json().error.code,'STALE_SEQ');
+ assert.equal((await turn(off,'继续聊')).json().error.code,'CONSENT_DENIED');
  const query=await send(off,'找巡检');
  assert.equal(calls.length,5);
  c=await send(await grant(query),'现在店名是什么');
@@ -617,17 +635,31 @@ test('assistant goals: natural scoped search, comparison, explicit copies and se
  const {calls}=modelStub(t),store=assetStore(db);
  const actor=(await db.query('SELECT owner_id FROM assets WHERE id=$1',[id])).rows[0].owner_id;
  const add=(title,body)=>store.create(actor,'skill',contentFrom('skill',{title,body,summary:'摘要'+body,topic:'office'}),'private',true);
- await add('视频复刻甲','分镜标记');
- await add('视频复刻乙','转场标记');
+ const a=await add('视频复刻甲','分镜标记');
+ const b=await add('视频复刻乙','转场标记');
+ const bodies=new Map([[a,'分镜标记'],[b,'转场标记']]);
  const start='有做视频复刻的 Skill 吗？',compare='比较前两个',copy='把第二个整理成我的草稿';
  const last=c=>c.turns.at(-1);
  const me=assistant(owner);
- let c=await me.send({},start);
- assert.equal(last(c).results.length,2);
- c=await me.send(c,compare);assert.deepEqual(last(c).results.map(r=>r.n),[1,2]);
- c=await me.send(c,'它更适合什么场景？');assert.match(last(c).reply,/编号/);
- c=await me.send(c,copy);assert.equal(last(c).card.action,'create');
- assert.equal(last(c).card.fields.body,'分镜标记');
+ // Equal timestamps are possible. The proposal must follow the displayed
+ // ordinal through comparison and clarification, regardless of insertion order.
+ let c;
+ for(const offset of [-1,1,0]){
+   await db.query(`UPDATE asset_revisions SET created_at=timestamptz '2026-01-01 UTC'
+     + CASE WHEN asset_id=$1 THEN $3::integer ELSE 0 END * interval '1 second'
+     WHERE asset_id IN ($1,$2)`,[a,b,offset]);
+   c=await me.send({},start);
+   const shown=last(c).results;
+   assert.deepEqual(shown.map(r=>r.n),[1,2]);
+   const ids=shown.map(r=>r.href.split('/').pop());
+   assert.deepEqual(ids,offset<0?[b,a]:offset>0?[a,b]:[a,b].sort().reverse());
+   c=await me.send(c,compare);
+   assert.deepEqual(last(c).results.map(r=>[r.n,r.href]),shown.map(r=>[r.n,r.href]));
+   c=await me.send(c,'它更适合什么场景？');assert.match(last(c).reply,/编号/);
+   c=await me.send(c,copy);assert.equal(last(c).card.action,'create');
+   assert.equal(last(c).card.fields.body,bodies.get(ids[1]));
+   t.diagnostic(`offset=${offset} second=${shown[1].title} proposal=${last(c).card.fields.body}`);
+ }
  const reader=assistant(other);
  let q=await reader.send({},'公开库里有做视频复刻的 Skill 吗？');
  assert.equal(last(q).results.length,2);
@@ -792,4 +824,59 @@ test('text confirmation retains only the latest preview and cannot revive supers
  assert.ok(other.turns[0].cancelled);
  assert.equal((await save(other,cancelled)).statusCode,410);
  assert.equal(await count(),before+1);
+});
+
+test('account consent isolates legacy grants, permits, concurrent settings, logins and conversation epochs',async t=>{
+ const {db,owner,other,app,origin}=await session(t),{calls}=modelStub(t);
+ const read=async client=>(await client.get(consentPath)).json();
+ const {account,revision}=await read(owner);
+ const old=randomUUID(),permit=randomUUID(),text='给小书店写一段问候语';
+ const legacy={grant:randomUUID(),protocol:2,turns:[]};
+ await db.query(`INSERT INTO document_drafts(owner_id,doc_id,base_version,kind,content,visibility)
+   VALUES($1,$2,-1,'capture_chat',$3,'private')`,[account,old,JSON.stringify(legacy)]);
+ await db.query(`INSERT INTO assistant_requests(owner_id,op,request_id,chat_id,digest,expires_at)
+   VALUES($1,'consent',$2,$3,'legacy',now()+interval '1 hour')`,[account,permit,old]);
+ const me=assistant(owner),c=(await owner.get('/workspace/chats/'+old+'?protocol=2')).json();
+ assert.equal(c.modelEnabled,false);
+ assert.equal((await me.turn(c,text)).json().error.code,'CONSENT_REQUIRED');
+ assert.equal((await me.post('consent',c,{enabled:true})).statusCode,400);
+ assert.equal((await me.post('turn',c,{text,permit,requestId:randomUUID()})).statusCode,403);
+ assert.equal((await me.send({},'找公开库旧标题')).turns.length,1);
+ assert.equal((await read(owner)).state,'unset');
+ const input={account,revision,protocol:2,scope:'account',enabled:false};
+ assert.equal((await other.post(consentPath,input)).statusCode,403);
+ assert.equal((await owner.post(consentPath,{...input,csrf:'wrong'})).statusCode,403);
+ const pair=await Promise.all([owner.post(consentPath,input),owner.post(consentPath,input)]);
+ assert.deepEqual(pair.map(r=>r.statusCode).sort(),[200,409]);
+ assert.equal((await read(other)).state,'unset');
+ assert.equal((await read(owner)).state,'denied');
+ assert.equal((await db.query("SELECT content ? 'grant' AS old FROM document_drafts WHERE doc_id=$1",[old])).rows[0].old,false);
+ assert.equal((await db.query("SELECT 1 FROM assistant_requests WHERE request_id=$1",[permit])).rows.length,0);
+ assert.equal((await me.turn({},text)).json().error.code,'CONSENT_DENIED');
+ assert.equal(calls.length,0);
+ async function login(client){
+   assert.equal((await client.post('/logout',{})).statusCode,303);
+   const res=await app.inject({url:'/login',method:'POST',headers:{origin,'content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams({email:'writer@example.test',password:'a'}).toString()});
+   const cookie=res.headers['set-cookie'].split(';')[0];
+   const get=url=>app.inject({url,headers:{cookie}});
+   const csrf=(await get('/workspace/new')).body.match(/name="csrf" value="([^"]+)"/)[1];
+   return {get,post:(url,payload)=>app.inject({url,method:'POST',headers:{origin,cookie},payload:{csrf,...payload}})};
+ }
+ const second=await login(owner);
+ assert.equal((await read(second)).state,'denied');
+ const allowed=await choose(second,true),third=await login(second);
+ assert.deepEqual(await read(third),allowed);
+ const api=assistant(third),binding={account,revision:allowed.revision};
+ const first=(await api.turn({},text,binding)).json();
+ assert.ok(first.turns[0].model);
+ assert.equal((await api.turn({},'你好',binding)).statusCode,200);
+ assert.equal(calls[1].length,2);
+ assert.equal((await api.turn({},'你好')).statusCode,409);
+ await choose(third,false);
+ const next=await choose(third,true);
+ assert.equal((await api.turn(first,text,binding)).statusCode,409);
+ assert.equal((await api.turn(first,'继续聊',{account,revision:next.revision})).statusCode,200);
+ assert.equal(calls.length,3);
+ assert.equal(calls.at(-1).length,2);
+ assert.equal((await db.query("SELECT 1 FROM document_drafts WHERE owner_id=$1 AND content ? 'grant'",[account])).rows.length,0);
 });
