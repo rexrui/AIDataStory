@@ -635,17 +635,31 @@ test('assistant goals: natural scoped search, comparison, explicit copies and se
  const {calls}=modelStub(t),store=assetStore(db);
  const actor=(await db.query('SELECT owner_id FROM assets WHERE id=$1',[id])).rows[0].owner_id;
  const add=(title,body)=>store.create(actor,'skill',contentFrom('skill',{title,body,summary:'摘要'+body,topic:'office'}),'private',true);
- await add('视频复刻甲','分镜标记');
- await add('视频复刻乙','转场标记');
+ const a=await add('视频复刻甲','分镜标记');
+ const b=await add('视频复刻乙','转场标记');
+ const bodies=new Map([[a,'分镜标记'],[b,'转场标记']]);
  const start='有做视频复刻的 Skill 吗？',compare='比较前两个',copy='把第二个整理成我的草稿';
  const last=c=>c.turns.at(-1);
  const me=assistant(owner);
- let c=await me.send({},start);
- assert.equal(last(c).results.length,2);
- c=await me.send(c,compare);assert.deepEqual(last(c).results.map(r=>r.n),[1,2]);
- c=await me.send(c,'它更适合什么场景？');assert.match(last(c).reply,/编号/);
- c=await me.send(c,copy);assert.equal(last(c).card.action,'create');
- assert.equal(last(c).card.fields.body,'分镜标记');
+ // Equal timestamps are possible. The proposal must follow the displayed
+ // ordinal through comparison and clarification, regardless of insertion order.
+ let c;
+ for(const offset of [-1,1,0]){
+   await db.query(`UPDATE asset_revisions SET created_at=timestamptz '2026-01-01 UTC'
+     + CASE WHEN asset_id=$1 THEN $3::integer ELSE 0 END * interval '1 second'
+     WHERE asset_id IN ($1,$2)`,[a,b,offset]);
+   c=await me.send({},start);
+   const shown=last(c).results;
+   assert.deepEqual(shown.map(r=>r.n),[1,2]);
+   const ids=shown.map(r=>r.href.split('/').pop());
+   assert.deepEqual(ids,offset<0?[b,a]:offset>0?[a,b]:[a,b].sort().reverse());
+   c=await me.send(c,compare);
+   assert.deepEqual(last(c).results.map(r=>[r.n,r.href]),shown.map(r=>[r.n,r.href]));
+   c=await me.send(c,'它更适合什么场景？');assert.match(last(c).reply,/编号/);
+   c=await me.send(c,copy);assert.equal(last(c).card.action,'create');
+   assert.equal(last(c).card.fields.body,bodies.get(ids[1]));
+   t.diagnostic(`offset=${offset} second=${shown[1].title} proposal=${last(c).card.fields.body}`);
+ }
  const reader=assistant(other);
  let q=await reader.send({},'公开库里有做视频复刻的 Skill 吗？');
  assert.equal(last(q).results.length,2);
