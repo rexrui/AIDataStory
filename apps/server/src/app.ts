@@ -1,3 +1,4 @@
+import {businessAvailable} from './db.js';
 import {discoveryScript,registerShellResources} from './identity/shell-resources.js';
 import {createHash} from 'node:crypto';
 import {periods,sorts,tooLong,queryHint} from './assets/catalog.js';
@@ -67,6 +68,14 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   app.register(multipart,{limits:{fileSize:maxFileBytes,files:1}});
   app.addHook('onRequest',async (req,reply)=>{
     reply.headers({'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'same-origin','content-security-policy':"default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"});
+    const route=req.routeOptions.url;
+    if(route!=='/healthz'&&route!=='/readyz'&&route!=='/galaxy.js'&&route!=='/iceblue-wechat.jpg'&&!await businessAvailable(db)){
+      if(route==='/'&&marketingDir){
+        reply.header('content-security-policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+        return send(reply,await readFile(join(marketingDir,'index.html'),'utf8'));
+      }
+      return reply.code(503).send({status:'maintenance'});
+    }
     if(req.url.startsWith('/workspace')||req.url.startsWith('/assets/')&&req.url.includes('/docs/'))reply.header('content-security-policy',"default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
     if(req.method==='POST'&&managementWrites.has(req.routeOptions.url??'')){
       if(req.headers.origin!==undefined&&!postOrigins.has(req.headers.origin))return machineError(req,reply,'INVALID_ORIGIN');
@@ -119,8 +128,21 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
         .send(await readFile(new URL('../../cli/'+name,import.meta.url),'utf8'));
     });
   }
-  const cleanup=setInterval(()=>{if(files)void cleanUploads(db,files).catch(()=>process.stderr.write('Upload cleanup deferred.\\n'));void store.cleanup().catch(()=>process.stderr.write('Session cleanup failed.\n'));},3600_000);
-  cleanup.unref(); app.addHook('onClose',async()=>clearInterval(cleanup));
+  let cleaning:Promise<void>|undefined,stopping=false;
+  async function clean(){
+    if(!await businessAvailable(db)||stopping)return;
+    await Promise.allSettled([
+      Promise.resolve().then(()=>files&&cleanUploads(db,files)),
+      Promise.resolve().then(()=>store.cleanup())
+    ]).then(results=>{
+      if(results.some(r=>r.status==='rejected'))process.stderr.write('Cleanup deferred.\n');
+    });
+  }
+  const cleanup=setInterval(()=>{
+    if(!stopping&&!cleaning)cleaning=clean().finally(()=>{cleaning=undefined;});
+  },3600_000);
+  cleanup.unref();
+  app.addHook('onClose',async()=>{stopping=true;clearInterval(cleanup);await cleaning;});
   function allowAuth(ip:string) {
     const now=Date.now();
     if(hashes>=2) return false;
@@ -132,6 +154,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   }
   userAdminRoutes(db,app,context);
   accountRoutes(db,app,context,secure,ip=>{if(!allowAuth(ip))return null;hashes++;return ()=>{hashes--;};});
+  app.get('/businessz',async()=>({status:'available'}));
   app.get('/healthz',async()=>({status:'ok'}));
   // IB-05 compatibility result for operators/QA; liveness stays on /healthz.
   app.get('/readyz',async(_req,reply)=>{

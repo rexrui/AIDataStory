@@ -10,7 +10,7 @@ export interface Db {
 
 // 009-knowledge.sql is the retired pre-asset knowledge tree and stays intentionally
 // unregistered; never auto-scan the migrations directory (IB-02 / QA05 audit Q1).
-export const migrationFiles=['001-identity.sql','002-assets.sql','003-discovery.sql','004-community.sql','005-machine.sql','006-account-safety.sql','007-editor-tags.sql','008-documents.sql','010-asset-knowledge.sql','011-relationship-ai.sql','012-cli.sql','013-duplicates.sql','014-user-code.sql','015-owner-tags.sql','016-platform-tags.sql','017-assistant.sql','018-assistant-search.sql','019-usage.sql','020-asset-stars.sql','021-user-admin.sql'] as const;
+export const migrationFiles=['001-identity.sql','002-assets.sql','003-discovery.sql','004-community.sql','005-machine.sql','006-account-safety.sql','007-editor-tags.sql','008-documents.sql','010-asset-knowledge.sql','011-relationship-ai.sql','012-cli.sql','013-duplicates.sql','014-user-code.sql','015-owner-tags.sql','016-platform-tags.sql','017-assistant.sql','018-assistant-search.sql','019-usage.sql','020-asset-stars.sql','021-user-admin.sql','022-ads-ext-team-events.sql'] as const;
 // The 8d32168 baseline already applied 001-008 and 010-014 (idempotent replay on
 // every old boot). When that full baseline is detected we stamp these as applied
 // once instead of replaying them — in particular 007's global backfill/trigger.
@@ -25,6 +25,11 @@ async function assertReady(db:Db):Promise<TagHealth>{
   await db.query('SELECT asset_id,user_id,viewed_at,downloaded_at,reused_at,rating,version FROM asset_usage LIMIT 0');
   await db.query('SELECT id,actor_id,target_id,action,reason,created_at FROM user_admin_events LIMIT 0');
   await db.query('SELECT user_id,event_id,disabled_at FROM user_admin_suspensions LIMIT 0');
+  await db.query('SELECT id,seq,kind,actor_id,team_id,member_id,asset_id,revision_id,membership_id,team_name,created_at FROM ads_ext_team_events LIMIT 0');
+  const events=await db.query<{ok:boolean}>(`SELECT has_table_privilege(current_user,'ads_ext_team_events','INSERT')
+    AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='ads_ext_team_events'::regclass AND contype='p'
+      AND pg_get_constraintdef(oid)='PRIMARY KEY (id)') AS ok`);
+  if(!events.rows[0]?.ok)throw Error('Team ledger or permissions incomplete; refusing to start.');
   const admin=await db.query<{ok:boolean}>(`SELECT
     NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='user_admin_events'::regclass AND attnum>0 AND NOT attisdropped AND attname IN ('previous_role','resulting_role')) AND
     has_column_privilege(current_user,'users','disabled_at','UPDATE') AND
@@ -83,7 +88,7 @@ async function assertReady(db:Db):Promise<TagHealth>{
   const health=await verifyTagSchema(db);
   if(!health.ok){
     process.stderr.write(formatTagHealth(health)+'\n');
-    throw new Error('Tag schema self-check failed; refusing to start. Apply migrations 015 through 021 and reconcile bindings.');
+    throw new Error('Tag schema self-check failed; refusing to start. Apply migrations 015 through 022 and reconcile bindings.');
   }
   return health;
 }
@@ -186,4 +191,17 @@ export async function openDb({databaseUrl, dataDir, migrate=true}: {databaseUrl?
     await assertReady(db);
     return db;
   } catch (error) { await engine.close(); throw error; }
+}
+
+// Compatibility release only. Once newer data exists, this process must never serve it.
+const maintenance=new WeakSet<Db>();
+export async function businessAvailable(db:Db){
+  if(maintenance.has(db))return false;
+  try{
+    const check=await db.query<{empty:boolean}>('SELECT NOT EXISTS (SELECT 1 FROM ads_ext_team_events) AS empty');
+    if(check.rows[0]?.empty===true&&!maintenance.has(db))return true;
+  }catch{ /* Unknown state is not an empty ledger. */ }
+  maintenance.add(db);
+  process.stderr.write('Maintenance: business traffic and workers suspended. Forward recovery required.\n');
+  return false;
 }

@@ -1,3 +1,4 @@
+import {businessAvailable} from '../db.js';
 import {randomUUID} from 'node:crypto';
 import type {Db} from '../db.js';
 import type {Content} from '../assets/model.js';
@@ -114,7 +115,7 @@ export function startWorker(db:Db,options:RelationshipAI,origins:ReadonlySet<str
  let active:Promise<unknown>|undefined;
  const timer=setInterval(()=>{
   if(active)return;
-  active=processRelationshipJob(db,options,origins,shutdown.signal)
+  active=businessAvailable(db).then(ok=>ok&&!shutdown.signal.aborted?processRelationshipJob(db,options,origins,shutdown.signal):undefined)
    .catch(()=>process.stderr.write('Relationship worker failed.\n')).finally(()=>{active=undefined;});
  },options.intervalMs??3000);
  timer.unref();
