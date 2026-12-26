@@ -74,3 +74,12 @@ test('the promotional homepage has no assistant markup, styles or scripts',t=>{
  const html=readFileSync(join(out,'index.html'),'utf8');
  assert.doesNotMatch(html,/data-assistant-toggle|capture-chat|assistant\.mjs|assistant\/bootstrap|workspace\/chats/);
 });
+
+test('homepage uses the inline prism and a standalone favicon',t=>{
+ const {out}=build(t);
+ const html=readFileSync(join(out,'index.html'),'utf8');
+ assert.match(html,/<svg class="brand-mark"[^>]*aria-hidden="true"/);
+ assert.doesNotMatch(html,/\.brand-mark::/);
+ const favicon=html.match(/rel="icon" href="data:image\/svg\+xml,([^"]+)"/)[1];
+ assert.match(decodeURIComponent(favicon),/M24 20 28 24 24 28 20 24Z/);
+});

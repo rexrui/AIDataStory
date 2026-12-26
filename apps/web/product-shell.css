@@ -29,7 +29,8 @@
 /* Shared product chrome: quiet ink on paper, with one clear active marker. */
 .header{--shell-header:72px;height:var(--shell-header);gap:clamp(16px,3vw,48px);border-bottom-color:#d9e2ef}
 .header .brand{min-height:44px;font-weight:720;color:#182e4e}
-.header .brand-star{color:#345777}
+.header .brand svg{width:28px;height:28px;flex:none}
+html[data-theme=dark] .header .brand,[data-assistant-toggle]{--prism-a:#E2FFF8;--prism-b:#59E7CD;--prism-c:#79DDFF}
 .header nav{min-width:0;gap:6px}
 .header nav[aria-label] a{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 13px;border:0;border-radius:7px;color:#52657d;white-space:nowrap}
 .header nav a:hover{color:#203b61;background:#edf2f9}

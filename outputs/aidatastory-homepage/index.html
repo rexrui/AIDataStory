@@ -9,6 +9,7 @@
   <meta property="og:title" content="AIDataStory · 让 AI 资产持续生长">
   <meta property="og:description" content="从 Prompt 到 AI App，记录、分享并复用属于你的 AI 资产。">
   <title>AIDataStory · 让 AI 资产持续生长</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns=%22http%3A//www.w3.org/2000/svg%22%20viewBox=%220%200%2048%2048%22%20width=%2232%22%20height=%2232%22%20aria-hidden=%22true%22%20fill=%22none%22%3E%3Crect%20width=%2248%22%20height=%2248%22%20rx=%2212%22%20fill=%22%23082C35%22/%3E%0A%3Cpath%20fill=%22var%28--prism-a,%23E2FFF8%29%22%20d=%22M24%201C27%2015%2033%2021%2047%2024L31%2025%2024%2017%2017%2024%201%2024C15%2021%2021%2015%2024%201Z%22/%3E%0A%3Cpath%20fill=%22var%28--prism-b,%2359E7CD%29%22%20d=%22M1%2024L17%2023%2024%2031%2031%2024H47C33%2027%2027%2033%2024%2047%2021%2033%2015%2027%201%2024Z%22/%3E%0A%3Cpath%20fill=%22var%28--prism-c,%2379DDFF%29%22%20d=%22M24%2020%2028%2024%2024%2028%2020%2024Z%22/%3E%0A%3Cpath%20stroke=%22var%28--prism-b,%2359E7CD%29%22%20stroke-width=%222%22%20stroke-linecap=%22round%22%20d=%22M7%2018Q9%2010%2017%207M31%2041Q39%2038%2041%2030%22/%3E%0A%3C/svg%3E">
   <style>
     :root {
       color-scheme: dark;
@@ -40,8 +41,6 @@
     .site-header { position: fixed; z-index: 50; top: 0; left: 0; right: 0; height: 100px; display: flex; align-items: center; gap: 52px; padding: 0 var(--page-x); background: linear-gradient(180deg, rgba(3, 8, 12, .82), rgba(3, 8, 12, 0)); }
     .brand { display: inline-flex; align-items: center; gap: 12px; flex-shrink: 0; font-family: var(--display); font-size: 24px; font-weight: 680; letter-spacing: -.055em; }
     .brand-mark { position: relative; width: 25px; height: 25px; filter: drop-shadow(0 0 10px rgba(171, 227, 255, .46)); }
-    .brand-mark::before, .brand-mark::after { content: ""; position: absolute; inset: 0; background: #eaf6ff; clip-path: polygon(50% 0, 59% 40%, 100% 50%, 59% 59%, 50% 100%, 40% 59%, 0 50%, 40% 40%); }
-    .brand-mark::after { transform: rotate(45deg) scale(.68); opacity: .75; }
     .main-nav { display: flex; align-items: center; gap: clamp(20px, 2.8vw, 48px); margin-left: auto; }
     .main-nav a { position: relative; padding: 12px 0; color: #b7c5ce; font-size: 14px; font-weight: 520; letter-spacing: .02em; transition: color .25s; }
     .main-nav a::after { content: ""; position: absolute; bottom: 5px; left: 0; width: 0; height: 1px; background: var(--cyan); transition: width .25s; }
@@ -339,7 +338,12 @@
 </head>
 <body>
   <header class="site-header">
-    <a class="brand" href="#top" data-go="0" aria-label="AIDataStory 首页"><span class="brand-mark" aria-hidden="true"></span>AIDataStory</a>
+    <a class="brand" href="#top" data-go="0" aria-label="AIDataStory 首页"><svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="32" height="32" aria-hidden="true" fill="none">
+<path fill="var(--prism-a,#E2FFF8)" d="M24 1C27 15 33 21 47 24L31 25 24 17 17 24 1 24C15 21 21 15 24 1Z"/>
+<path fill="var(--prism-b,#59E7CD)" d="M1 24L17 23 24 31 31 24H47C33 27 27 33 24 47 21 33 15 27 1 24Z"/>
+<path fill="var(--prism-c,#79DDFF)" d="M24 20 28 24 24 28 20 24Z"/>
+<path stroke="var(--prism-b,#59E7CD)" stroke-width="2" stroke-linecap="round" d="M7 18Q9 10 17 7M31 41Q39 38 41 30"/>
+</svg>AIDataStory</a>
     <nav class="main-nav" aria-label="首页章节">
       <a href="#top" data-go="0" class="is-current">理念</a>
       <a href="#assets" data-go="1">资产是什么</a>
