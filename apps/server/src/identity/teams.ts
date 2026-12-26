@@ -19,7 +19,7 @@ const exact=(f:Fields,keys:string[])=>Object.keys(f).every(k=>['csrf','action',.
 export async function myTeam(db:Db,id:string){
  const {rows}=await db.query<Seat>(`WITH members AS (${seats}) SELECT * FROM members
  WHERE team_id=(SELECT team_id FROM members WHERE member_id=$1) ORDER BY nickname,member_id`,[id]);
- return '<section class="wb-paper"><h2>我的团队</h2>'+(rows.length?
+ return '<section class="wb-paper team-space"><h2>我的团队</h2>'+(rows.length?
   '<h3>'+esc(rows[0].team_name)+'</h3><ul>'+rows.map(r=>'<li>'+esc(r.nickname)+' · '+esc(r.user_code??'')+'</li>').join('')+'</ul>':'<p>未加入</p>')+'</section>';
 }
 
@@ -56,14 +56,14 @@ async function adminPage(db:Db,csrf:string){
  const audit=(await db.query<{kind:string;seq:string;name:string;code:string;actor:string}>(`SELECT e.kind,e.seq,t.team_name name,u.user_code code,a.user_code actor
  FROM ads_ext_team_events e JOIN users a ON a.id=e.actor_id LEFT JOIN users u ON u.id=e.member_id
  LEFT JOIN ads_ext_team_events t ON t.id=e.team_id WHERE e.kind IN ('create','disable','assign','remove') ORDER BY seq DESC LIMIT 30`)).rows;
- return '<h1>团队与成员</h1>'+header(csrf,'create')+'<label>团队名称<input required name="name" maxlength="60"></label><button>创建团队</button></form>'+
+ return '<div class="team-space">'+header(csrf,'create')+'<label>团队名称<input required name="name" maxlength="60"></label><button>创建团队</button></form>'+
  (teams.length?header(csrf,'assign')+hidden('expected','none')+'<label>未入队用户 Code<input name="memberCode" required></label><select name="teamId">'+options()+'</select>'+check+'<button>加入团队</button></form>':'')+
- teams.map(t=>`<section class="wb-paper"><h2>${esc(t.team_name)}</h2>`+members.filter(m=>m.team_id===t.id).map(m=>{
+ teams.map(t=>`<section class="wb-paper team-space"><h2>${esc(t.team_name)}</h2>`+members.filter(m=>m.team_id===t.id).map(m=>{
   const fields=hidden('memberCode',m.user_code)+hidden('expected',m.id);
   return '<h3>'+esc(m.nickname)+' · '+esc(m.user_code)+'</h3>'+(teams.length>1?header(csrf,'assign')+fields+'<select name="teamId">'+options(t.id)+'</select>'+check+'<button>调队</button></form>':'')+
     header(csrf,'remove')+fields+check+'<button>移除成员</button></form>';
  }).join('')+header(csrf,'disable')+hidden('teamId',t.id)+check+'<button>停用团队</button></form></section>').join('')+
- '<h2>最近管理记录</h2>'+audit.map(e=>`<p>#${e.seq} · ${esc(e.actor??'')} · ${({create:'创建',disable:'停用',assign:'加入',remove:'移除'} as Fields)[e.kind]} · ${esc(e.name)} ${esc(e.code??'')}</p>`).join('');
+ '<h2>最近管理记录</h2>'+audit.map(e=>`<p>#${e.seq} · ${esc(e.actor??'')} · ${({create:'创建',disable:'停用',assign:'加入',remove:'移除'} as Fields)[e.kind]} · ${esc(e.name)} ${esc(e.code??'')}</p>`).join('')+'</div>';
 }
 
 type Draft={version:number;working_revision_id:string;published_revision_id:string|null;last:string|null;kind:string;content:{title:string;summary:string;body:string}};
@@ -78,12 +78,21 @@ const proof=(actor:string,id:string,d:Draft,m?:Seat)=>digest(JSON.stringify([rec
 const shareable=(d:Draft)=>!!d.content.title?.trim()&&!!d.content.body?.trim()&&
  !/(?:https?:|\/(?:workspace|assets)\/|\[\[|data:|<!--)/i.test([d.content.title,d.content.summary,d.content.body].join('\n'));
 const display=(c:Draft['content'])=>`<h2>${esc(c.title)}</h2><p>${esc(c.summary||'')}</p><pre>${esc(c.body)}</pre>`;
+export async function publicationBar(db:Db,actor:string,id:string,revision:string){
+ const row=(await db.query<{revision:string|null;kind:string}>(`SELECT ${teamRevision} AS revision,
+  (SELECT kind FROM ads_ext_team_events WHERE asset_id=a.id ORDER BY seq DESC LIMIT 1) kind
+  FROM assets a WHERE a.owner_id=$1 AND a.id=$2`,[actor,id])).rows[0];
+ const status=row?.revision?'团队已发 '+row.revision.slice(0,8):row?.kind==='publish'?'原团队发布已暂停':'';
+ return `<nav class="team-bar"><span>工作稿 ${revision.slice(0,8)}${status?' · '+status:''}</span>
+  <a href="/workspace/${id}/team">团队内公开 · 预览已保存版本</a>
+  <a href="/workspace/import?asset=${id}">来源与关系</a></nav>`;
+}
 export async function shared(db:Db,actor:string,id:string){
  return (await db.query<{revision:string;content:Draft['content']}>(`SELECT r.id revision,r.content FROM assets a
  JOIN asset_revisions r ON r.asset_id=a.id AND r.id=${teamRevision} WHERE a.id=$2`,[actor,id])).rows[0];
 }
 export function teamDetail(id:string,item:NonNullable<Awaited<ReturnType<typeof shared>>>){
- return `<article class="wb-paper"><p>团队内公开 · 已确认修订 ${item.revision.slice(0,8)}</p>${display(item.content)}
+ return `<article class="wb-paper team-space"><p>团队内公开 · 已确认修订 ${item.revision.slice(0,8)}</p>${display(item.content)}
  <button type="button" data-copy-source="/assets/${id}/team-copy?revision=${item.revision}" data-team>复制正文</button>
  <p role="status" data-copy-status></p></article><script type="module" src="/asset-copy.mjs"></script>`;
 }
@@ -113,9 +122,9 @@ export function teamRoutes(app:FastifyInstance,db:Db,context:Context){
   const stop=d.kind==='publish'?header(csrf,'withdraw')+ticket+'<button>撤回团队发布记录</button></form>':'';
   const info=!m?'未加入团队，无法发布。':d.published_revision_id?'请先撤回全站公开版。':!shareable(d)?'请补齐标题与正文，并移除网址、引用及证据链接。':'';
   const content=info?'<p>'+info+'</p><button disabled>团队内公开</button>':
-   '<p>团队内公开 · '+esc(m!.team_name)+' · 成员只会看到以下内容，不含附件、批注及原件。</p>'+display(d.content)+header(csrf,'publish')+ticket+
+   '<p>团队内公开 · 修订 '+d.working_revision_id.slice(0,8)+' · '+esc(m!.team_name)+' · 成员只会看到以下内容，不含附件、批注及原件。</p>'+display(d.content)+header(csrf,'publish')+ticket+
    '<label><input required type="checkbox" name="rights" value="1">我有权分享这些内容</label><label><input required type="checkbox" name="redacted" value="1">已检查脱敏与来源</label><button>确认团队发布</button></form>';
-  return r.type('text/html').send(page('团队发布预览',`<section class="wb-paper"><a href="/workspace/${id}">取消并返回</a>${stop}${content}</section>`,actor,csrf));
+  return r.type('text/html').send(page('团队发布预览',`<section class="wb-paper team-space"><a href="/workspace/${id}">取消并返回</a>${stop}${content}</section>`,actor,csrf));
  });
  app.post<{Params:{id:string};Body:Fields}>('/workspace/:id/team',async(req,r)=>{
   const {actor,csrf,token}=await context(req),{id}=req.params,f=req.body;

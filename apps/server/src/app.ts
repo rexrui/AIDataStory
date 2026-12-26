@@ -1,6 +1,6 @@
 import {withIdentity} from './identity/access.js';
 import {activate,appendEvent,unshared,seat,scopeStamp} from './assets/team-access.js';
-import {teamRoutes,myTeam,shared,teamDetail} from './identity/teams.js';
+import {teamRoutes,myTeam,shared,teamDetail,publicationBar} from './identity/teams.js';
 import {register as sourcePage} from './assets/source-import.js';
 import {register as materialsPage} from './assets/material-skill.js';
 import {register as extractionPage} from './assets/extract-skill.js';
@@ -637,7 +637,7 @@ ${esc(String(form[k]))}</textarea></label>`).join('');
     const message=old?'已载入历史版本，尚未提交。请检查附件权限后再保存。':d&&d.base_version!==current.version?'当前版本已变更，请先核对恢复稿。':notice;
     const review=notice&&!old&&!loaded&&!current.deleted_at
       ?await inspect(db,actor.id,id,current.type,current.content,'read',current.version).catch(()=>undefined):undefined;
-    return send(reply,page('编辑资产',(current.deleted_at?'':`<a class="secondary" href="/workspace/${id}/team">团队内公开 · 预览已保存版本</a> <a href="/workspace/import?asset=${id}">来源与关系</a>`)+editor({type:current.type,review:review?reviewPanel({matches:review.matches}):'',content:await hydrate(db,actor.id,current.deleted_at?{...current.content,materials:undefined}:old??loaded?.content??current.content,true),knowledge:current.deleted_at?undefined:await connections(db,id,actor.id,csrf,{relationPage}),csrf,current,notice:message,seq:d?.seq,sourceRevision:old?revision:undefined,saveStatus:loaded?.visibility,pending:!!d&&!loaded,returning:!!loaded,resumed:!!loaded||!!old,canUpload:!!files,available:choices(await readTopics(db))}),actor,csrf));
+    return send(reply,page('编辑资产',(current.deleted_at?'':await publicationBar(db,actor.id,id,current.working_revision_id))+editor({type:current.type,review:review?reviewPanel({matches:review.matches}):'',content:await hydrate(db,actor.id,current.deleted_at?{...current.content,materials:undefined}:old??loaded?.content??current.content,true),knowledge:current.deleted_at?undefined:await connections(db,id,actor.id,csrf,{relationPage}),csrf,current,notice:message,seq:d?.seq,sourceRevision:old?revision:undefined,saveStatus:loaded?.visibility,pending:!!d&&!loaded,returning:!!loaded,resumed:!!loaded||!!old,canUpload:!!files,available:choices(await readTopics(db))}),actor,csrf));
   });
   app.post<{Params:{id:string}}>('/workspace/:id',{bodyLimit:768*1024},(req,reply)=>writeAsset(req,reply,req.params.id));
   app.get('/workspace/:id/delete',async(req,reply)=>{

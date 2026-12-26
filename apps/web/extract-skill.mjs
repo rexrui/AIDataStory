@@ -109,7 +109,7 @@ function sourceEditor(){
    preview=undefined;
    show(response,false,version.value);
   },'primary','正在提炼…');
-  review.append(consent.wrap,box('actions',back,send),manual());
+  review.append(consent.wrap,box('actions',back,send));
   main.replaceChildren(review);message('检查全部待发选段，五分钟内有效。');
  },'primary','正在脱敏…'));
  main.replaceChildren(start);
