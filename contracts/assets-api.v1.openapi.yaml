@@ -1,5 +1,5 @@
 openapi: 3.1.0
-info: {title: AIDataStory Asset API, version: 1.4.0}
+info: {title: AIDataStory Asset API, version: 1.5.0}
 security: [{}, {Bearer: []}]
 paths:
   /api/v1/assets:
@@ -146,7 +146,125 @@ paths:
         '404': {description: Missing or inaccessible revision or asset}
         '409': {description: Revision conflict or duplicate review required}
         '503': {description: Restore temporarily unavailable}
+  /api/v1/manage/source/preview:
+    post:
+      operationId: previewSkillSource
+      description: Requires manage_assets. Reads one explicit Markdown source, compares visible records and never creates a draft.
+      security: [{Bearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf: [{$ref: '#/components/schemas/SkillSource'}]
+              unevaluatedProperties: false
+      responses:
+        '200':
+          description: Owner-only comparison and five-minute review value bound to the caller, input and current comparison.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [review, source, license, mode, body, title, summary, change, changed, similar]
+                properties:
+                  review: {type: string}
+                  mode: {enum: [note, text]}
+                  source: {type: string}
+                  license: {type: string}
+                  title: {type: string}
+                  body: {type: string}
+                  summary: {type: string}
+                  change: {enum: [new, new_version, existing]}
+                  previous: {type: object, description: Current matching owner working copy}
+                  changed: {type: array, items: {enum: [title, source, license, summary, body]}}
+                  similar: {type: array, items: {type: object}}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/manage/source/save:
+    post:
+      operationId: saveSkillSource
+      description: Requires manage_assets. Confirm the same input and rights to save a new personal draft or retrieve an existing ID without overwriting it.
+      security: [{Bearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              allOf: [{$ref: '#/components/schemas/SkillSource'}]
+              required: [review, confirm, rights]
+              properties:
+                review: {type: string}
+                confirm: {const: true}
+                rights: {const: true}
+              unevaluatedProperties: false
+      responses:
+        '200':
+          description: A new draft or an existing owner asset, never a publication.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [asset_id, status, reused]
+                properties:
+                  asset_id: {type: string, format: uuid}
+                  status: {enum: [draft, existing]}
+                  reused: {type: boolean}
+        '409': {description: Review expired or input or prior working copy changed}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/manage/assets/{id}/relations:
+    get:
+      operationId: reviewOwnerRelations
+      description: Requires manage_assets. Outbound, owner-only suggestions and established links to currently visible personal or public assets. No team access or machine confirmation.
+      security: [{Bearer: []}]
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '200':
+          description: Evidence for unambiguous statements and separately confirmed relations.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [asset, title, suggested, confirmed]
+                properties:
+                  asset: {type: string, format: uuid}
+                  title: {type: string}
+                  suggested: {type: array, items: {$ref: '#/components/schemas/OwnerRelation'}}
+                  confirmed: {type: array, items: {$ref: '#/components/schemas/OwnerRelation'}}
+        default: {$ref: '#/components/responses/Error'}
 components:
+  schemas:
+    SkillSource:
+      type: object
+      required: [kind, filename]
+      properties:
+        filename: {type: string, maxLength: 100, description: One Markdown basename without a path}
+        title: {type: string, maxLength: 120}
+        note: {type: string, maxLength: 800}
+      oneOf:
+        - properties:
+            kind: {const: local}
+            license: {type: string, description: Only own or a supported explicit declaration allows text. Otherwise provide a personal note.}
+            text: {type: string, maxLength: 40000}
+        - required: [repo, commit, directory]
+          properties:
+            kind: {const: github}
+            repo: {type: string, description: Public owner/repository}
+            commit: {type: string, pattern: '^[a-f0-9]{40}$'}
+            directory: {type: string, maxLength: 120, description: One to six levels below the repository root}
+    OwnerRelation:
+      type: object
+      required: [target, title, revision, targetRevision, kind, direction, evidence, status, href]
+      properties:
+        target: {type: string, format: uuid}
+        title: {type: string}
+        revision: {type: string, format: uuid}
+        targetRevision: {type: string, format: uuid}
+        kind: {enum: [depends, calls, alternative]}
+        direction: {const: out}
+        status: {enum: [suggested, confirmed]}
+        evidence: {type: string}
+        shared: {type: boolean}
+        href: {type: string}
   securitySchemes:
     Bearer: {type: http, scheme: bearer}
   parameters:
@@ -164,7 +282,7 @@ components:
         application/json:
           schema: {$ref: './asset-manifest.v1.schema.json'}
     Error:
-      description: 400 invalid query, 401 invalid credential, 403 missing scope, 404 not visible, 429 rate limit, 500 internal error.
+      description: 400 invalid query, 401 invalid credential, 403 missing scope, 404 not visible, 409 stale review, 422 unreadable source, 429 rate limit, 500 internal error, 503 service unavailable.
       content:
         application/json:
           schema:
@@ -176,5 +294,5 @@ components:
                 type: object
                 required: [code, message]
                 properties:
-                  code: {enum: [INVALID_ARGUMENT, INVALID_CREDENTIAL, SCOPE_REQUIRED, ASSET_NOT_FOUND, RATE_LIMITED, INTERNAL_ERROR]}
+                  code: {enum: [INVALID_ARGUMENT, INVALID_CREDENTIAL, SCOPE_REQUIRED, ASSET_NOT_FOUND, RATE_LIMITED, INTERNAL_ERROR, CONFLICT, SERVICE_UNAVAILABLE, INVALID_ORIGIN]}
                   message: {type: string}

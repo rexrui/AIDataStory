@@ -17,7 +17,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, symlinkSync, writeFileSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -323,4 +323,68 @@ test('slow progress renews download deadline; stalled or interrupted exports lea
      assert.deepEqual(readdirSync(dir),['slow']);
    }
  }
+});
+
+test('local segment list is offline, keeps original page numbers and emits no excerpts',async t=>{
+ const dir=tempDir(t),file=join(dir,'extract.txt');
+ const before=requests.length;
+ writeFileSync(file,'第一页隐私\f第二页\f\f第四页');
+ const result=await runCli(['material','segments','--file',file,'--pages','64,62-64,62','--start-page','61','--json'],{token:null});
+ assert.equal(result.status,0,result.stderr);
+ const {pages}=JSON.parse(result.stdout);
+ assert.deepEqual(pages.map(x=>[x.page,x.chars]),[[62,3],[63,0],[64,3]]);
+ assert.ok(pages[1].warnings.length);
+ assert.doesNotMatch(result.stdout+result.stderr,/第一页|第二页|第四页|extract\.txt/);
+ for(const range of ['','0','61,62','1-3,5','1.5','-1','1-a','4-1','1000001','1-61']){
+  const bad=await runCli(['material','segments','--file',file,'--pages',range,'--json']);
+  assert.equal(bad.status,2,range);
+  assert.doesNotMatch(bad.stdout+bad.stderr,/第一页|第二页|第四页/);
+ }
+ assert.equal(requests.length,before);
+});
+
+test('segment errors never print source bytes or contact any service',async t=>{
+ const dir=tempDir(t),before=requests.length;
+ const marker='PRIVATE_FIXTURE';
+ const check=async file=>{
+  const result=await runCli(['material','segments','--file',file,'--json']);
+  assert.ok([2,6].includes(result.status),result.stderr);
+  assert.equal(result.stdout,'');
+  assert.ok(!result.stderr.includes(marker));
+  assert.ok(JSON.parse(result.stderr).error.message);
+ };
+ for(const [name,body] of [
+  ['slides.ppt',marker],['slides.pptx',marker],['file.pdf',marker],['fake.md','%PDF-1.7\n'+marker],
+  ['fake.txt','PK\x03\x04'+marker],['binary.md',marker+'\0'],['binary.txt',Buffer.from([0xff,0xfe])],
+  ['large.md',marker+'x'.repeat(5*1024*1024)],['long.txt',marker+'x'.repeat(60000)],
+  ['many.md',marker+'\f'.repeat(60)],['empty.txt','']
+ ]){
+  const file=join(dir,name);
+  writeFileSync(file,body);
+  await check(file);
+ }
+ assert.equal(requests.length,before);
+});
+
+test('local source preview requires opt-in for network and skips unknown license text',async t=>{
+ const dir=tempDir(t),file=join(dir,'SKILL.md'),before=requests.length;
+ writeFileSync(file,'# 仅本机查看\n~~~\nnode setup.js\n~~~');
+ const run=(...options)=>runCli(['source','preview','--file',file,...options,'--json'],{token:null});
+ const preview=await run('--license','own');
+ assert.equal(preview.status,0,preview.stderr);
+ assert.equal(JSON.parse(preview.stdout).offline,true);
+ assert.ok(preview.stdout.includes('仅本机查看'));
+ assert.ok(!preview.stdout.includes(dir));
+ const unknown=await run('--note','只保留我的话');
+ assert.equal(JSON.parse(unknown.stdout).body,'只保留我的话');
+ assert.doesNotMatch(unknown.stdout,/仅本机查看|setup\.js/);
+ assert.equal((await run('--online','--license','own')).status,3);
+ assert.equal((await runCli(['source','import','--file',file,'--license','own','--confirm'])).status,2);
+ assert.equal((await runCli(['source','preview','--github','demo/repo','--commit','main','--directory','skills'])).status,2);
+ if(process.platform!=='win32'){
+  const link=join(dir,'alias.md');
+  symlinkSync(file,link);
+  assert.equal((await runCli(['source','preview','--file',link,'--license','own'])).status,6);
+ }
+ assert.equal(requests.length,before);
 });

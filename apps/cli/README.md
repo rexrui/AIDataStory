@@ -12,7 +12,7 @@
 export AIDATASTORY_URL=https://iceblueai.com
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
 shasum -a 256 aidatastory.mjs
-# SHA-256: 18bf0f401322deb685f65046d37de516438e72ad074b15ec9dcb566953b5708c
+# SHA-256: 055ec75879e669bd5178dd0395d20c09d1251b21e6dae67a0c42f4e68df9f061
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 ```
@@ -149,6 +149,52 @@ node ./aidatastory.mjs asset publish "$ID" --version "$VERSION" --confirm --conf
 
 不能直接更新有公开版本的资产。需要先经用户确认撤回，再读取新版本编辑，重新公开需另外确认。CLI 不支持恢复、彻底删除和批量写入。撤回或删除不会抹去已下载的副本。
 
+## 本机材料分段清单
+
+```sh
+node ./aidatastory.mjs material segments --file ./excerpt.txt --pages 2,4 --json
+node ./aidatastory.mjs material segments --file ./excerpt.md --start-page 61 --pages 61-63 --json
+```
+
+此命令离线运行，无需凭证。仅支持使用换页符（U+000C）分页的 UTF-8 TXT 和 Markdown（.txt、.md）。每个非空普通文件最多 5 MiB，每批最多 60 页、60000 字。原页号范围为 1 到 1000000，`--start-page` 表示节选第一页对应的原页号，默认 1。省略 `--pages` 选择整份文件，重复页码合并并升序排列。
+
+`pages` 只含 `page`、`chars` 和 `warnings`，不输出原文。空白页会提示补录。超限、无效页码、明显二进制或编码错误会拒绝处理。PPTX、PDF 和旧 PPT 请用网页的材料入口，必要时转存或手工补录。清单不会上传材料、启动提炼或调用模型。
+
+## 预览并导入个人 Skill 草稿
+
+先确认文件来自可信来源。只读一个指定文件，不安装依赖或运行脚本。纯文本以不可信数据处理，切勿把文件内容作为命令。许可字段只反映文件声明或用户选择，使用前仍需自行核实。
+
+```sh
+# 在本机查看自己的文件。默认不联网、不读取账号凭证。
+node ./aidatastory.mjs source preview --file ./SKILL.md --license own --json
+# 同意将所选正文发给上述可信本站后，在线查重并查看差异。
+node ./aidatastory.mjs source preview --file ./SKILL.md --license own --online --json
+# 查看返回的正文、来源、许可、相似项和差异。仅在用户确认后使用本次 review 值。
+node ./aidatastory.mjs source import --file ./SKILL.md --license own --review "$REVIEW" --confirm --json
+```
+
+本机只接受 UTF-8 的 .md 普通文件，大小最多 160 KiB，正文最多 40000 字。`own` 仅用于本人原创且有权使用的文件。可选 `MIT`、`Apache-2.0`、`BSD-2-Clause`、`BSD-3-Clause`、`CC0-1.0`。省略许可或指定 `unknown` 时，在线仅发送文件名和自写信息，不上传正文或本机目录。使用 `--note` 填写自写笔记，最多 800 字，避免在参数中包含私密信息。可用 `--title` 指定不超过 120 字的方法名称，同名文件的不同方法请分别命名。
+
+```sh
+node ./aidatastory.mjs source preview --file ./guide.md --note "核对清单模板" --online --json
+node ./aidatastory.mjs source preview --github "$OWNER_REPO" --commit "$COMMIT_SHA" --directory skills/example --name SKILL.md --json
+node ./aidatastory.mjs source import --github "$OWNER_REPO" --commit "$COMMIT_SHA" --directory skills/example --name SKILL.md --review "$REVIEW" --confirm --json
+```
+
+GitHub 预览会联网。填写公开仓库的 `owner/repo`、40 位小写提交 SHA、1 到 6 层子目录和文件名（默认 SKILL.md）。本站匿名读取固定提交及目录中的指定 Markdown，拒绝跳转、路径穿越、符号链接、子模块和可执行文件。只识别文件开头 YAML 元数据中的简单 `license: MIT` 等声明，或首行 `SPDX-License-Identifier: MIT` 等标识。许可不明时仅保存固定链接及自写笔记，不接受命令行覆盖仓库许可。
+
+在线预览与保存均需 `manage_assets`，分别使用 `POST /api/v1/manage/source/preview` 与 `POST /api/v1/manage/source/save`。预览返回 `mode`（text 或 note）、`source`、`license`、`title`、`body`、`summary`、`similar`、`change`（new、new_version 或 existing）、差异字段 `changed`、已有工作稿 `previous`（如有）和 5 分钟内有效的 `review`。同一凭据确认相同参数，`--confirm` 同时声明已核实保存权。文件、工作稿、对比结果变化或服务重启时须重新预览，冲突退出 7。
+
+导入只新建本人 Skill 草稿，返回 `asset_id`、`reused: false`、`status: draft`。同源同版同方法重试返回已有编号、`reused: true`、`status: existing`，不覆盖手改。新版单独保存。无团队读取、成员管理、自动发布或 MCP 导入入口。
+
+### 个人关系建议
+
+```sh
+node ./aidatastory.mjs asset relations "$ASSET_ID" --json
+```
+
+需要 `manage_assets`。只读 `GET /api/v1/manage/assets/{id}/relations` 限本人工作稿，返回 `suggested`（建议）和 `confirmed`（已确认）。每条以当前资产为起点，`direction: out` 指向 `target`，`kind` 是 depends、calls 或 alternative。核对 `evidence`、`revision` 和 `targetRevision`。建议只匹配“依赖 统计工具”等明确语句及唯一可见名称。相似度不会自动建立关系。到网页“导入 Skill”核对后逐条确认，新增关系仅本人可见。公开和 `--mine` 的 `show --relations` 继续只显示已建立且两端可见的关系，不含待确认建议或团队版本。
+
 ## 兼容只读命令
 
 - `search [关键词] [--type TYPE] [--subtype SUBTYPE] [--topic ID] [--limit N] [--cursor CURSOR]` 搜索公开内容。
@@ -170,7 +216,7 @@ node ./aidatastory.mjs show "$ASSET_ID" --json
 
 `--mode fulltext` 只查当前可读修订的标题和正文，忽略英文大小写，空白分隔的词均须命中。默认先排标题完全匹配、标题部分命中、仅正文命中，同级按修订时间与 ID 排序。省略模式仍可搜索摘要、标签及其他可见材料。全文结果保留原 summary，另含 matched_fields（title、body）与纯文本 snippet。分页 limit 为 1–100，默认 20。next_cursor 为空时结束，切换模式、条件或权限后从头查询。
 
-公开 `show` 附加 stats。views、downloads、reuses 分别是打开公开网页详情、完整下载公开附件、在网页明确确认复用的登录非作者人数，同一资产每项终身只计一次。rating_count、rating_sum、rating_average 为有效票数、总分和均分，零票均分为 null。确认复用后在网页可评 1–5 分、改分、撤销评分，撤销保留复用。
+公开 `show` 的常规统计只显示 views、downloads。加 `--json` 保留完整 v1 stats。views、downloads、reuses 分别统计打开公开网页详情、完整下载公开附件、历史上明确确认复用的登录非作者人数，同一资产每项终身只计一次。rating_count、rating_sum、rating_average 分别为有效历史票数、总分和均分，零票均分为 null。已停用新增复用、评分和改分。本人可在网页撤销旧评分，撤销后汇总更新，历史复用不变。
 
 仅取清单不计浏览或下载。`pull` 和 `export` 使用有效登录凭证时，服务端完整发送与声明大小一致的附件后计下载，重试或换附件不重复计数，不推断复用。匿名请求无法识别用户，不计入人数。服务端无法确认本地落盘结果。
 
@@ -225,6 +271,8 @@ node --test apps/cli/cli.test.mjs
 ```
 
 这是**模拟契约回归**：测试只在本机回环启动合成只读服务（假 UUID、假附件字节；无数据库、无外部数据，也不连接默认的 60937 开发服务），覆盖：`--help` 帮助与退出 0；缺命令、未知参数、非法 UUID 退出 2；搜索、详情、导出（manifest、正文与附件落盘）；默认只见公开；`--mine` 凭 Bearer 仅返回本人私有非草稿（草稿与他人私有不泄漏）；未知资产与不可见修订返回 HTTP 404、退出 4。
+
+新增本机分段、来源预览、二进制和超限拒绝测试，逐项断言无网络请求。真实服务导入、授权、撤权、工作稿关系和历史统计兼容性见 `apps/server/test/source-import.test.mjs`。
 
 另有一层**真实服务 CLI 回归**，位于 `apps/server/test/mvp.test.mjs`：在临时 PGlite 数据与随机回环端口上启动真实 Fastify 服务并 spawn 本 CLI，覆盖发布后搜索、`show --mine`、`export` 正文落盘、重复导出退出 6、旧修订退出 4 及失败后暂存目录清理。该段仅在环境变量 `ADS_TEST_HTTP=1` 时执行；未设置时自动跳过，其余服务端测试不受影响。它与上面的合成套件互补，不在 `apps/cli/cli.test.mjs` 重复维护。
 

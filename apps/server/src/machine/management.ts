@@ -1,3 +1,4 @@
+import {registerSourceMachine,sourcePaths} from '../assets/source-import.js';
 import {own,meta,state,revision,revisions,snapshots,differences,restore,HistoryError,requireValid} from '../assets/revisions.js';
 import type {AttachmentStorage} from '../assets/files.js';
 import {inspect,ReviewUnavailable,duplicateGroups,type Review,type Match} from '../assets/duplicates.js';
@@ -27,7 +28,7 @@ const actions=['create','update','publish','withdraw','delete'] as const;
 type Action=typeof actions[number];
 const endpoint=(action:Action)=>action==='create'?listPath:listPath+'/:id/'+action;
 // The global Origin exception is keyed by the matched Fastify route, not the raw URL.
-export const managementWrites=new Set([...actions.map(endpoint),listPath+'/check',historyPath+'/:revision/restore']);
+export const managementWrites=new Set([...sourcePaths,...actions.map(endpoint),listPath+'/check',historyPath+'/:revision/restore']);
 
 function object(value:unknown):value is Form{
  return !!value&&typeof value==='object'&&!Array.isArray(value);
@@ -129,6 +130,7 @@ async function write(db:Db,origins:ReadonlySet<string>,owner:string,id:string,ac
 }
 
 export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>,authorize:Authorize,reject:Reject,afterPublish:AfterPublish,files?:AttachmentStorage){
+ registerSourceMachine(app,db,authorize);
  for(const mode of ['list','revision','compare','restore'] as const){
    const suffix=mode==='list'?'':'/:revision'+(mode==='revision'?'':'/'+mode);
    app.route({method:mode==='restore'?'POST':'GET',url:historyPath+suffix,bodyLimit:4096,handler:async(req,reply)=>{
