@@ -6,7 +6,7 @@ import {bilingualTitle,type AssetType} from './model.js';
 
 export type Target={id:string;revision:string;version:number};
 export type Preview={type:AssetType;fields:Record<string,string>;target?:Target};
-type Prior=Trail&{askType?:boolean;card?:Preview;cancelled?:boolean;saved?:string};
+type Prior=Trail&{dialogueText?:boolean;reply?:string;askType?:boolean;card?:Preview;cancelled?:boolean;saved?:string};
 export type Decision=Trail&{blocked?:boolean;compose?:AssetType;askType?:boolean;reply:string;preview?:Preview};
 const clarify={reply:'请说明要处理的内容或指定目标和具体操作。'};
 const unavailable={reply:'没有找到可修改的本人工作版，请重新查找并核对目标。'};
@@ -21,29 +21,49 @@ export function allowDialogueReply(reply:string){
  return !!reply.trim()&&!siteMaterial(reply)&&!privateRequest(reply);
 }
 
+const continuation=/^(?:(?:把|将)?(?:上面|之前|刚才|刚刚|上|这|那)(?:那|这)?一?(?:句|段|版|个回答|个回复)(?:话|文字)?[, ]*)?(?:请|再|更|稍微|换个|换一种|改成|改为|写得|说得){0,3}(?:短|长|详细|精简|简洁|简短|具体|生动|正式|轻松|自然|口语化|幽默|通俗|直接|温柔|温暖|语气|说法|风格|扩写|缩写|续写|展开|举个例子|继续|接着说|接着写|来一个|来一版|说一遍)(?:一点点|一?点儿?|一些|些|一下|说说|下去|写|讲|说|版本|风格|语气)?[吧呢吗呀的地,.!?。 ]*$/;
+const greeting=/^(?:你好|您好|嗨|哈喽|早安|晚安|早上好|谢谢|多谢|辛苦了|你是谁|你能做什么|在吗|问题|再问|继续聊|继续说|接着说|继续|再来一个|再说一遍|换个说法|再短一点|详细一点|展开说说)[呀啊吧呢!?.。 ]*$/;
+const creative=/^(?:换个话题[,。 ]*)?(?:请你|请|再|给我|为我|你能|能不能)?(?:(?:陪我)?聊聊|讲一?个|讲一讲|想(?:一|几|个|两|三|点|些)|给出|你觉得|你认为|说说|谈谈|讲讲|解释|介绍|科普|举例|举个例子|分析一下|推荐|构思|设计|策划|规划|写|生成|创作|编一|翻译|润色|改写|修改这段|把(?:上|这)段(?:写|改|缩|扩)|(?:如果|假如|要是).{1,24}(?:会|怎样|如何)|(?:不要|不用|别)(?:创建|新建))/;
+const request=/(?:给|为|用|以|围绕|关于|基于|针对|打算|想要|需要|想请|想让).{0,60}(?:写|想|设计|构思|起名|取名|编|生成|创作|建议|方案|灵感|思路|规划|文案|笑话|故事|例子)|(?:帮忙|帮我|请你|能不能|可否|可以|来|陪我|一起)(?:写|聊聊|分析|做个|想个|想想|讲|推荐|出个|说说|改写|润色|规划)|(?:写|讲|编|来|想|构思|拟)(?:一|两|三|几|个|段|首|篇|份|句|点|些)|^第[一二三四五六七八九十\d]+个改成/;
+const consultation=/(?:为什么|怎么|如何|怎样|为何|有什么建议|有什么区别|有什么不同|有什么好处|有何区别|有啥区别|什么是|啥叫|什么意思|是什么|是否合适|能做些什么|有没有建议|值得吗|比较好|合适吗|可行吗|你觉得|你认为|怎么看待|说来听听|能否解释|好不好|有何看法|有何建议|有何不同|有什么办法|有哪些方法|能不能教我)/;
+const englishDialogue=/^(?:hello|hi|thanks|thank you|let's talk|tell me|explain|what is|what are|why|how|write|generate|brainstorm|translate|describe|suggest|give me|summarize)\b/i;
+
+// Remove only the requested output format. Keep every source qualifier.
+function compositionMaterial(s:string){
+ return s.replace(/收进资产库|收到资产库/g,'')
+  .replace(/((?:存成|存为|保存为|保存成|创建|新建|新增|整理成|整理为|记为|记成)\s*(?:一?[个份条])?\s*(?:新)?(?:提示词|技能|智能体|工具|AI应用|prompt|skill|agent|tool|ai[ _]?app)?\s*)(?:草稿|资产)(?=[，,。！!：:！\s]|$)/ig,'$1')
+  .replace(/((?:提示词|技能|智能体|工具|AI应用|prompt|skill|agent|tool|ai[ _]?app)\s*)草稿[。！! ]*$/i,'$1');
+}
+
 export function allowDialogue(input:string){
  const s=cleanRequest(input.normalize('NFKC'));
  if(!s||siteMaterial(input)||privateRequest(s)&&!generalAdvice(s))return false;
- return generalAdvice(s)||
-  /^(?:你好|您好|嗨|哈喽|早安|晚安|早上好|谢谢|多谢|辛苦了|你是谁|你能做什么|在吗|问题|再问|继续聊|继续说|接着说|继续|再来一个|再说一遍|换个说法|再短一点|详细一点|展开说说)[呀啊吧呢!?.。 ]*$/i.test(s)||
-  /^(?:换个话题[，,。 ]*)?(?:请|请你|再|给我|为我)?(?:聊聊|讲个|想一|给出|你觉得|你认为|说说|谈谈|讲讲|解释|介绍|科普|举例|举个例子|分析一下|推荐|构思|设计|策划|写|生成|创作|编一|翻译|润色|改写|修改这段|把(?:上|这)段(?:写|改|缩|扩)|怎么|如何|为什么|为何|怎样|什么是|啥是|啥叫|能否解释|(?:如果|假如|要是).{1,24}(?:会|怎样|如何)|(?:不要|不用|别)(?:创建|新建))/.test(s)||
-  /^(?:给|为|用|以|围绕|关于).{1,60}(?:写|想|设计|构思|起|编|做|生成|创作)|^第[一二三四五六七八九十\d]+个改成|(?:是什么意思|是什么|为什么|怎么写|怎么做|怎么理解|有什么区别|有何区别|有什么好处|为什么会.+)[?。! ]*$/.test(s)||
-  /^(?:hello|hi|thanks|thank you|let's talk|tell me|explain|what is|what are|why|how|write|generate|brainstorm|translate|describe|suggest|give me|summarize)\b/i.test(s);
+ return generalAdvice(s)||continuation.test(s)||greeting.test(s)||creative.test(s)||
+  request.test(input)||consultation.test(s)||englishDialogue.test(s);
 }
 
 // A model response never enters the command parser. Only an affirmative user
 // instruction can select a write path. Unrecognized requests remain local.
 export async function decide(db:Db,owner:string,input:string,prior?:Prior,answer?:string):Promise<Decision|undefined>{
- const decision=await route(db,owner,input,prior,answer);
+ const text=cleanRequest(input);
+ if(!prior?.search&&!prior?.source&&!prior?.card&&allowDialogue(input)&&
+    /有啥区别|有什么区别|有哪些方法|有没有建议/.test(text)&&!privateRequest(text)&&!typePattern.test(text)&&!/(?:建|存|改|写入|整理|收录|删除|发布)/.test(text))return;
+ const chatCopy=/^(?:把|将)?(?:刚才|刚刚|上面|之前|上|这|那)(?:那|这)?一?(?:句|段|版|个回复|个回答)(?:话|文字|内容)?\s*(?:另存为|另存成|存成|存为|保存成|保存为|整理成|整理为)/.test(text);
+ if(chatCopy){
+   if(!answer||!prior?.dialogueText||prior.reply!==answer||prior.search||prior.source)
+    return {search:prior?.search,reply:'请指定刚才的聊天内容，或直接输入要整理的文字。'};
+ }
+ const normalized=chatCopy?text.replace('另存','保存').replace(/^(?!把|将)/,'把'):input;
+ const decision=await route(db,owner,normalized,prior,answer);
  if(decision&&!decision.compose)return decision;
- const s=cleanRequest(input);
+ const s=cleanRequest(normalized);
  // A request to save the current chat can refer to the conversation, never
  // to other records. Only the independently approved history is available.
- const material=s.replace(/收进资产库|收到资产库|新建一个草稿|创建一个草稿/g,'');
+ const material=compositionMaterial(s);
  if(decision?.compose){
    if(!siteMaterial(material))return decision;
  }else if(allowDialogue(input)&&(!(prior?.search||prior?.source)||
-   !/(?:上段|继续|接着|展开|再来|刚才|这个|那个|上面|前面|这些|那些|它|第[一二三四五六七八九十\d]|\b(?:it|them|these|those|above|previous)\b)/i.test(s)))return;
+   !continuation.test(s.normalize('NFKC'))&&!/(?:上段|继续|接着|展开|再来|刚才|这个|那个|上面|前面|这些|那些|它|第[一二三四五六七八九十\d]|\b(?:it|them|these|those|above|previous)\b)/i.test(s)))return;
  return {blocked:true,search:prior?.search,reply:'想查找哪项资产，还是聊一个新话题？请补充关键词或具体问题。'};
 }
 
