@@ -28,3 +28,31 @@ test('empty bridge serves normally, any event or ambiguous read blocks business 
  assert.equal(ready.version,'022-ads-ext-team-events.sql');
  assert.equal((await app.inject('/')).body,await readFile(marketingDir+'index.html','utf8'));
 });
+
+test('closing waits for session and upload cleanup even when one fails',async t=>{
+ const session=Promise.withResolvers(),uploads=Promise.withResolvers();
+ const db={query:async sql=>{
+  if(sql.includes('ads_ext_team_events'))return {rows:[{empty:true}]};
+  if(sql.includes('document_uploads'))return uploads.promise;
+  if(sql.includes('DELETE FROM sessions'))return session.promise;
+  throw Error('unexpected query');
+ }};
+ let tick;
+ const original=setInterval;
+ t.mock.method(globalThis,'setInterval',(fn,ms)=>{
+  if(ms===3600000)tick=fn;
+  return original(fn,ms);
+ });
+ const app=createApp(db,{origin:'http://localhost',attachmentStorage:{}});
+ await app.ready();
+ tick();
+ await new Promise(resolve=>setImmediate(resolve));
+ let closed=false;
+ const done=app.close().then(()=>{closed=true;});
+ session.reject(Error('session cleanup failed'));
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(closed,false);
+ uploads.resolve({rows:[]});
+ await done;
+ assert.equal(closed,true);
+});

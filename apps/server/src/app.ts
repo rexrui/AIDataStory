@@ -128,8 +128,21 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
         .send(await readFile(new URL('../../cli/'+name,import.meta.url),'utf8'));
     });
   }
-  const cleanup=setInterval(async()=>{if(!await businessAvailable(db))return;if(files)void cleanUploads(db,files).catch(()=>process.stderr.write('Upload cleanup deferred.\\n'));void store.cleanup().catch(()=>process.stderr.write('Session cleanup failed.\n'));},3600_000);
-  cleanup.unref(); app.addHook('onClose',async()=>clearInterval(cleanup));
+  let cleaning:Promise<void>|undefined,stopping=false;
+  async function clean(){
+    if(!await businessAvailable(db)||stopping)return;
+    await Promise.allSettled([
+      Promise.resolve().then(()=>files&&cleanUploads(db,files)),
+      Promise.resolve().then(()=>store.cleanup())
+    ]).then(results=>{
+      if(results.some(r=>r.status==='rejected'))process.stderr.write('Cleanup deferred.\n');
+    });
+  }
+  const cleanup=setInterval(()=>{
+    if(!stopping&&!cleaning)cleaning=clean().finally(()=>{cleaning=undefined;});
+  },3600_000);
+  cleanup.unref();
+  app.addHook('onClose',async()=>{stopping=true;clearInterval(cleanup);await cleaning;});
   function allowAuth(ip:string) {
     const now=Date.now();
     if(hashes>=2) return false;
