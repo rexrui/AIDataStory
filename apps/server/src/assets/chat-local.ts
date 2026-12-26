@@ -38,6 +38,21 @@ export function privateRequest(s:string){
   own.test(s)&&(operation.test(s)||kind.test(s)||query.test(s))||
   /(?:名字|标题|名称|摘要|正文|用途).{0,4}(?:改|换|调整|更新|修改)|(?:把|将).*(?:交给|发给|传给|外发|上传).*(?:模型|AI)|^(?:上一页|下一页|打开第|选第|用第|翻页|另存|保存|改名|重命名|取消|撤销)/i.test(s);
 }
+// Recognize the requested work, not merely a question mark, salutation or
+// polite prefix. Scope and reference checks also apply to recalled turns.
+const adviceQuestion=/(?:为啥|啥意思|是啥|啥区别|哪种更|有什么(?:看法|意见|思路|窍门|技巧|推荐)|有何(?:意见|思路|技巧)|有啥(?:建议|技巧|看法)|好不好用|靠谱吗|行不行|合不合适|该不该|可以吗|怎么样|有必要吗|值不值得)/;
+const adviceRequest=/(?:请教|教教我|指点|支招|出(?:个|点|些|一些)主意|给(?:我)?(?:个|点|些|一些|几个|两点|三条)(?:例子|思路|灵感|意见|建议|方案|理由)|推荐|提提建议|提个建议|出出主意|帮(?:忙|我)(?:排|算|想|分析|规划|设计|写|拟|讲|解释|举例|说明)|(?:做|拟|写|编|想|策划|设计)(?:一?个|一?份|一?段|一?篇|几条|几句|两句|一?封|几种|一?首)|(?:给|为).{1,40}(?:取名|起名|命名|设计|拟定))/;
+const topicRequest=/^.{1,60}(?:建议|看法|意见|思路|窍门|技巧|优缺点|区别|差别|利弊|攻略|注意事项)[ ？?呢吗][呀吧啊 ?？!！。]*$/;
+const englishAdvice=/^(?:any (?:tips|ideas|suggestions|advice) (?:for|on|about)|tips for|advice (?:on|for)|best way to|what about|what(?:'s| is| are| does| makes| should)|why|when should|how|recommend|suggest|plan|help (?:me )?(?:plan|write|choose|understand)|give me|tell me|teach me|explain|describe|write|translate|brainstorm|compare the pros and cons of)\b/i;
+export function conversationalRequest(input:string){
+ const raw=input.normalize('NFKC').trim();
+ const s=cleanRequest(raw);
+ if(!s||siteMaterial(raw)||privateRequest(s)||own.test(s)||kind.test(s)||shared.test(s.replace(/\bpublic speaking\b/i,''))||reference.test(s)||
+    writing.test(s)||/查|调阅|翻阅|资料|清单|笔记|回忆|记得|过往|帮我看|那时|当时|之前|当初|曾经|上次|这次|先前|前几天|放哪|在哪|放在|存在|哪儿|库中|库内|来源|条目|哪条|哪个|哪篇|结果|最近用|最近写|用过|做过|保存|建稿|上传|下载|发布|删除|撤销|取消|\b(?:our|saved|stored|previously|recent|old|prior|past|last|earlier|access|open|list|read|show|where|which|records?|notes?|history|collection|results?|workspace|internal)\b/i.test(raw))return false;
+ if(/^(?:请教|帮忙|帮我|麻烦|请问|推荐)(?:一下|下|个问题)?[吗呢呀啊 ?!。]*$/.test(raw))return false;
+ return adviceQuestion.test(s)||adviceRequest.test(raw)||topicRequest.test(s)||englishAdvice.test(s);
+}
+
 // Independent terminology and writing questions have no asset target. Never
 // use this exception for quoted records, ownership, or requests to retrieve.
 export function generalAdvice(s:string){
@@ -52,6 +67,7 @@ export async function localIntent(db:Db,owner:string,text:string,prior?:Search,g
  if(guest&&(possession.test(s)||collection.test(s)||own.test(s)||writing.test(s)||saveCopy.test(s)))return login;
  if(ambiguousLookup(s))return guest?login:{search:prior,reply:'想在我的资产里查找哪一项？请提供标题或关键词。'};
  if(collection.test(s))return {reply:'请在「我的收藏」中查看，助手目前可查本人资产和公开库。'};
+ if(!prior&&!guest&&conversationalRequest(text))return;
  if(generalAdvice(s)&&(!prior||!reference.test(s)))return;
  const indirect=uncertain.test(text)||/[“”「」『』"`]/.test(s);
  const editing=writing.test(s)&&!isSearch(s)&&!/^站内/.test(s)&&!/^(?:find|search|show|list|look up)\b/i.test(s);

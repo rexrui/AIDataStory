@@ -11,6 +11,36 @@ import {lookup} from '../dist/assets/chat-search.js';
 const empty={query:async()=>({rows:[]})};
 const question='帮我查查PPT相关的资产';
 
+test('standalone spoken requests need an identifiable question or task, including topic-first phrasing',async()=>{
+ for(const text of ['请教一下，海水为啥咸？','帮忙推荐三本书','可以帮忙出点主意吗','周末晚餐，推荐两道素菜','晚餐建议？','关于读书会，你有什么看法','简历优化，给点意见吧','旅行行程，帮我排一下','做个活动方案','请帮我写一封感谢信','Can you help me plan a trip?', 'Any tips for public speaking?', 'Best way to learn French?', 'How about tea?', 'Please recommend a dessert']){
+  assert.ok(allowDialogue(text),text);
+  assert.equal(await decide(empty,'owner',text),undefined,text);
+ }
+ const prior={search:{q:'夏日',items:[],public:false,shown:0}};
+ for(const text of ['请教一下我的读书会方案','你对我上周整理的清单有什么看法','请帮忙推荐我存过的那份','帮我看看之前的夏日计划','我自己的简历，给点意见吧','Any tips on my saved notes?', 'Recommend a previous item','Please recommend one from our collection','读书会？','海岛攻略','能帮忙吗']){
+  assert.ok(!allowDialogue(text),text);
+  const r=await decide(empty,'owner',text);
+  assert.ok(r&&!r.compose&&!r.source&&!r.preview,text);
+ }
+ for(const text of ['晚餐建议？','给点意见吧','Any tips for a trip?']){
+  const r=await decide(empty,'owner',text,prior);
+  assert.ok(r&&!r.compose&&!r.source&&!r.preview,text);
+ }
+});
+
+test('creation target labels do not hide a site source or require a past answer',async()=>{
+ for(const text of ['把以下内容存为我的提示词草稿：周一提醒交稿','创建一个写诗的Prompt，收进我的资产库','新建一个关于红茶的 Skill 资产','create a prompt draft for a garden plan']){
+  for(const answer of [undefined,'不相关的旧聊天']){
+   const r=await decide(empty,'owner',text,undefined,answer);
+   assert.ok(r?.compose&&!r.preview&&!r.source,text);
+  }
+ }
+ for(const text of ['把我的周报存为我的提示词草稿','新建一个来自我上周笔记的 Skill 资产','新建一个源自我的清单的 Prompt，收进我的资产库','create a prompt draft for my saved outline','create a prompt draft for the previous results','新建一个 Prompt 草稿']){
+  const r=await decide(empty,'owner',text);
+  assert.ok(r&&!r.compose&&!r.preview&&!r.source,text);
+ }
+});
+
 test('PPT lookup and follow-ups are read-only, scoped and free of draft prompts',async t=>{
  const db=await openDb({dataDir:'memory://'});
  t.after(()=>db.close());
@@ -54,7 +84,7 @@ test('PPT lookup and follow-ups are read-only, scoped and free of draft prompts'
 });
 
 test('unresolved references stay local across retries and history revalidation',async()=>{
- assert.ok(routingVersion>3);
+ assert.ok(routingVersion>4);
  for(const input of [question,'松果站那张表，我之前好像放过？','是不是存过杉木计划','帮我回忆我上周放的排班表','聊聊我之前写的春色计划','解释一下我的松果方案','请问我名下还有几份海岛清单','Did I ever save a pine plan?', 'Where did I put those notes?', 'What is my saved outline?', '那套图还留着没','松果清单 2026？','查一下我的PPT','解释我\u200b的松果方案']){
   for(let attempt=0;attempt<2;attempt++){
    const r=await decide(empty,'owner',input,undefined,attempt?'普通答复':undefined);
