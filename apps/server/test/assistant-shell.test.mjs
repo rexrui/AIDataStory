@@ -1,3 +1,5 @@
+import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createApp} from '../dist/app.js';
@@ -50,9 +52,14 @@ test('product uses one movable launcher and links account settings to the same a
  assert.match(html,/<button type="button" data-assistant-toggle data-account="demo-user" aria-label="打开 AI 资产助手" aria-expanded="false" aria-controls="capture-chat"/);
  assert.match(form,/id="assistant-settings" href="#assistant-settings">AI 助手授权/);
  assert.match(form,/action="\/settings"/);
- const marks=html.match(/<svg [^>]+viewBox="0 0 48 48"[\s\S]*?<\/svg>/g);
- assert.equal(marks.length,2);
- assert.equal(marks[0],marks[1]);
- const favicon=html.match(/rel="icon" href="data:image\/svg\+xml,([^"]+)"/)[1];
- assert.match(decodeURIComponent(favicon),/M24 20 28 24 24 28 20 24Z/);
+ const mark='<i class="glass-mark" aria-hidden="true"></i>';
+ assert.equal(html.split(mark).length-1,2);
+ const web=name=>readFileSync(new URL('../../web/'+name,import.meta.url),'utf8');
+ assert.ok(web('capture-chat.mjs').includes(mark));
+ const art=web('product-shell.css').match(/\.glass-mark\{[^}]*url\("data:image\/svg\+xml;base64,([^"]+)"/)[1];
+ assert.match(web('assistant-entry.css'),/\[data-assistant-toggle\] \.glass-mark\{color-scheme:dark/);
+ const icon=html.match(/rel="icon" href="data:image\/svg\+xml;base64,([^"]+)"/)[1];
+ const digest=value=>createHash('sha256').update(Buffer.from(value,'base64')).digest('hex');
+ assert.equal(digest(art),'85838c277cd242f77550d17cf4e4f1efcaf5daffbc4490aec5a2fedb9a5f7397');
+ assert.equal(digest(icon),'4a25593ac976f0d2ef8f7b7d5587f8fa8af42300b8664a63bce60935563746c0');
 });

@@ -7,7 +7,7 @@ body [data-assistant-toggle]{
  cursor:pointer;touch-action:none;user-select:none;transition:transform 120ms;
 }
 body [data-assistant-toggle][aria-expanded=true]{display:none}
-[data-assistant-toggle] svg{width:34px;height:34px;pointer-events:none}
+[data-assistant-toggle] .glass-mark{color-scheme:dark;width:34px;height:34px;pointer-events:none}
 [data-assistant-toggle] span{
  position:absolute;right:100%;margin-right:6px;white-space:nowrap;padding:6px 10px;
  color:#e2fff8;background:#082c35;border-radius:10px;font:600 13px/1.6 system-ui;

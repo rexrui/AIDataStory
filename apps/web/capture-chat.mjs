@@ -158,12 +158,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
   <div class="chat-resize" role="separator" aria-label="调整助手宽度" aria-orientation="vertical" tabindex="0"></div>
   <div class="chat-top">
    <button class="chat-history" title="历史" aria-label="对话历史" aria-controls="chat-side" aria-expanded="false">☰</button>
-   <strong><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="32" height="32" aria-hidden="true" fill="none">
-<path fill="var(--prism-a,#006D64)" d="M24 1C27 15 33 21 47 24L31 25 24 17 17 24 1 24C15 21 21 15 24 1Z"/>
-<path fill="var(--prism-b,#119F95)" d="M1 24L17 23 24 31 31 24H47C33 27 27 33 24 47 21 33 15 27 1 24Z"/>
-<path fill="var(--prism-c,#00BCD1)" d="M24 20 28 24 24 28 20 24Z"/>
-<path stroke="var(--prism-b,#119F95)" stroke-width="2" stroke-linecap="round" d="M7 18Q9 10 17 7M31 41Q39 38 41 30"/>
-</svg>AI 资产助手</strong>
+   <strong><i class="glass-mark" aria-hidden="true"></i>AI 资产助手</strong>
    <button class="chat-zoom" title="放大" aria-label="放大">⛶</button>
    <button class="chat-settings" aria-label="助手设置" title="助手设置">设置</button>
    <button class="chat-more" title="更多" aria-label="更多" aria-expanded="false">•••</button>
