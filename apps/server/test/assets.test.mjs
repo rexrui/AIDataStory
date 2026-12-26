@@ -92,9 +92,16 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   assert.match((await get('/assets/'+taggedId)).body,/Slides/);
   const orig=globalThis.fetch,key=process.env.ARK_API_KEY;
   try{process.env.ARK_API_KEY='local-test';globalThis.fetch=async()=>Response.json({output:[{content:[{type:'output_text',text:JSON.stringify({title:'测试标题',topic:'office',source:'https://not-in-input.test',visibility:'public',license:'x'})}]}]});
-    const withConsent=async(b,user)=>post('/studio/suggest',{...b,permit:(await app.inject({url:'/workspace/chats/permit',method:'POST',headers:{origin,cookie:user},payload:{csrf:b.csrf,protocol:2,text:b.text}})).json().permit},user);
-    const suggestions=await withConsent({csrf,type:'skill',text:'测试标题'},owner);assert.deepEqual(suggestions.json(),{suggestions:{title:'测试标题',topic:'office'}});
-    const auto={type:'auto',csrf:token((await get(create,stranger)).body),text:'一段工作说明'};
+    const withConsent=async(b,user)=>{
+      const path='/workspace/chats/consent';
+      const json=(url,payload)=>app.inject({url,method:'POST',headers:{origin,cookie:user},payload:{csrf:b.csrf,protocol:2,...payload}});
+      let {account,revision,state}=(await get(path,user)).json();
+      if(state==='unset')revision=(await json(path,{scope:'account',account,revision,enabled:true})).json().revision;
+      const {permit}=(await json('/workspace/chats/permit',{text:b.text,account,revision})).json();
+      return post('/studio/suggest',{...b,account,revision,permit},user);
+    };
+    const suggestions=await withConsent({csrf,type:'skill',text:'写一段测试标题'},owner);assert.deepEqual(suggestions.json(),{suggestions:{title:'测试标题',topic:'office'}});
+    const auto={type:'auto',csrf:token((await get(create,stranger)).body),text:'写一段工作说明'};
     assert.equal((await post('/studio/suggest',auto,owner)).statusCode,403);
     assert.equal((await post('/studio/suggest',{...auto,text:' '},stranger)).statusCode,400);
     let calls=0;
