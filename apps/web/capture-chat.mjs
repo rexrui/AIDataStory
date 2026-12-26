@@ -132,7 +132,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
   <div class="chat-menu" hidden><button class="chat-position">切换为浮窗</button><button class="chat-settings">设置</button></div>
   <aside id="chat-side" hidden><button class="chat-back">← 返回</button><strong>对话历史</strong><div class="chat-list"></div></aside>
   <section class="chat-options" hidden><button class="chat-back">← 返回</button>
-   <h3>外部模型授权</h3><p>火山方舟 · 仅限本次授权后的当前会话，发送当条普通对话和最近最多 6 轮普通模型对话。不发送站内查询、结果、卡片、资产或附件。</p>
+   <h3>助手可用范围</h3>
    <p class="chat-auth"></p><button class="chat-revoke">撤销授权</button><div class="other-grants"></div>
   </section>
   <div class="chat-room">
@@ -192,7 +192,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
     const code=info.error?.code;
     if(!guest&&res.status===403&&!code)invalidate();
     const labels={
-      STALE_SEQ:'会话有更新，请核对最新内容。',MODEL_ERROR:'未能回复，请重试。',ASSIST_UNAVAILABLE:'AI 服务尚不可用。',RATE_LIMITED:'请求较多，请稍后重试。',
+      STALE_SEQ:'会话有更新，请核对最新内容。',MODEL_ERROR:'未能回复，请重试。',ASSIST_UNAVAILABLE:'AI 服务尚不可用。',MODEL_PAUSED:'外部模型已暂停，请使用站内查找。',RATE_LIMITED:'请求较多，请稍后重试。',
       SOURCE_CHANGED:'来源已更新，请重新查找后选择。',SOURCE_UNAVAILABLE:'来源已不可用，请重新查询。',NOTE_REQUIRED:'请先补充自己的摘记。',PREVIEW_EXPIRED:'预览已过期，请重新生成。',PROPOSAL_CONSUMED:'已经保存，请从历史打开草稿。',TAG_DISABLED:'标签已停用，请换个标签。',FORBIDDEN:'请检查登录状态，请勿向模型发送链接或敏感内容。',INVALID_CARD:'字段过长或格式有误，请修改后再试。',REQUEST_IN_FLIGHT:'正在处理，请稍后从历史查看。'};
     throw Object.assign(Error(labels[code]||problems[res.status]||'暂时无法完成，请稍后再试。'),{info,code});
    }
@@ -212,7 +212,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  function ready(){
    entry.readOnly=waiting;
    send.disabled=waiting||!entry.value.trim();
-   get('.chat-auth').textContent=guest?'访客不使用外部模型':chat.modelEnabled?'本会话已授权':'本会话未授权';
+   get('.chat-auth').textContent=guest?'访客不使用外部模型':'可在站内查找和整理资产，外部模型已暂停。';
    revoke.hidden=!chat.modelEnabled;
    revoke.disabled=waiting&&!sending;
    get('.chat-count').textContent=entry.value.length>entry.maxLength-200?entry.value.length+'/'+entry.maxLength:'';

@@ -10,66 +10,36 @@ import {join} from 'node:path';
 import {openDb} from '../dist/db.js';
 import {createApp} from '../dist/app.js';
 
-test('capture chat: private history, clarification, immutable versions, branching and import',async t=>{
- const {owner,other,app,db}=await session(t);
- const root='/workspace/chats',turn=root+'/turn';
- const key=process.env.ARK_API_KEY,orig=globalThis.fetch;
- t.after(()=>{globalThis.fetch=orig;if(key===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=key;});
- process.env.ARK_API_KEY='local-test';
- let answer={type:null,reply:'服务谁？'},calls=0,input;
- globalThis.fetch=async(_url,opts)=>{
-  calls++;input=JSON.parse(JSON.parse(opts.body).input[1].content);
-  return Response.json({output:[{content:[{type:'output_text',text:JSON.stringify(answer)}]}]});
- };
- const sendAI=async(chat,text,base)=>{
-   const data={id:chat.id,seq:chat.seq,text,protocol:2};
-   const permit=await owner.post(root+'/permit',data);
-   if(permit.statusCode!==200)return permit;
-   return owner.post(turn,{...data,base,permit:permit.json().permit,requestId:randomUUID()});
- };
- const start=await sendAI({},'巡检需求原文');
- assert.equal(start.statusCode,200);
- const a=start.json(),path=root+'/'+a.id+'?protocol=2';
- assert.equal(a.turns[0].reply,'服务谁？');
- assert.ok(!a.turns[0].card);
- const send=sendAI;
- answer={type:'agent',reply:'已创建',title:'巡检 | Check',goal:'巡店',bounds:'仅查看',url:'https://invented.test',visibility:'public'};
- const b=(await send(a,'给店长')).json();
- assert.deepEqual(input,{note:'给店长'});
- assert.deepEqual(b.turns[1].card.fields,{title:answer.title,goal:'巡店',bounds:'仅查看'});
- assert.equal((await send(a,'过期')).statusCode,409);
- answer={type:'agent',reply:'改了目标',goal:'补货'};
- const c=(await send(b,'改成补货')).json();
- assert.equal(c.turns[2].card.fields.bounds,'仅查看');
- assert.equal(c.turns[1].card.fields.goal,'巡店');
- answer={type:'agent',reply:'修改人群',audience:'主管'};
- const d=(await send(c,'改为主管',1)).json();
- assert.equal(d.turns[3].card.fields.goal,'巡店');
- assert.equal(d.turns[3].card.version,3);
- assert.doesNotMatch(JSON.stringify(input),/补货/);
- assert.deepEqual((await owner.get(path)).json().turns,d.turns);
- assert.equal((await owner.get(root)).json()[0].id,a.id);
- assert.deepEqual((await other.get(root)).json(),[]);
- assert.equal((await other.get(path)).statusCode,404);
- assert.equal((await other.post(turn,{id:a.id,seq:d.seq,text:'改'})).statusCode,404);
- assert.equal((await owner.post(turn,{csrf:'bad',text:'改'})).statusCode,403);
- assert.equal((await app.inject(root)).statusCode,403);
- assert.equal((await owner.get('/workspace/new?resume='+a.id)).statusCode,404);
- assert.doesNotMatch((await owner.get('/workspace')).body,/巡检需求原文/);
- const load={sessionId:a.id,version:'1',visibility:'public',goal:'注入'};
- assert.equal((await other.post('/workspace/capture',load)).statusCode,404);
- const result=await owner.post('/workspace/capture',load);
- assert.equal(result.statusCode,200);
- assert.match(result.body,/新建资产 · Agent/);
- assert.match(result.body,/value="巡店"/);
- assert.doesNotMatch(result.body,/注入|巡检需求原文|补货|atlas-transfer|value="public" selected/);
- assert.equal((await db.query('SELECT id FROM assets')).rows.length,1);
- assert.equal(calls,4);
- assert.equal((await other.post(root+'/delete',{protocol:2,id:d.id,seq:d.seq})).statusCode,404);
- assert.equal((await owner.post(root+'/delete',{protocol:2,id:d.id,seq:b.seq})).statusCode,409);
- assert.equal((await owner.post(root+'/delete',{protocol:2,id:d.id,seq:d.seq})).statusCode,200);
- assert.equal((await owner.get(path)).statusCode,404);
- assert.equal((await owner.post('/workspace/capture',load)).statusCode,404);
+test('local recovery refuses legacy grants, permits and account writes even with a configured model',async t=>{
+ const {owner,other,db,id}=await session(t),me=assistant(owner),{calls}=modelStub(t);
+ const root='/workspace/chats',text='给一家叫青禾的书店想两个周末活动';
+ const c=await me.send({},'找我的旧标题');
+ assert.equal(c.turns.at(-1).results.length,1);
+ const actor=(await db.query('SELECT owner_id FROM assets WHERE id=$1',[id])).rows[0].owner_id;
+ await db.query("UPDATE document_drafts SET content=content||jsonb_build_object('grant',$2::text) WHERE doc_id=$1",[c.id,randomUUID()]);
+ const permit=randomUUID();
+ const {createHash}=await import('node:crypto');
+ const digest=createHash('sha256').update(JSON.stringify(['ark','',text])).digest('hex');
+ await db.query(`INSERT INTO assistant_requests(owner_id,op,request_id,chat_id,digest,expires_at)
+ VALUES($1,'consent',$2,$3,$4,now()+interval '2 minutes')`,[actor,permit,c.id,digest]);
+ assert.equal((await owner.get(root)).json()[0].modelEnabled,false);
+ assert.equal((await owner.get(root+'/'+c.id+'?protocol=2')).json().modelEnabled,false);
+ assert.equal((await other.get(root+'/'+c.id+'?protocol=2')).statusCode,404);
+ for(const enabled of [true,false]){
+  assert.equal((await me.post('consent',c,{enabled})).statusCode,403);
+  assert.equal((await me.post('consent',{},{enabled,scope:'account',account:actor,revision:'1'})).statusCode,403);
+ }
+ assert.equal((await me.post('consent',{},{enabled:true})).statusCode,403);
+ assert.equal((await me.post('permit',{},{text})).statusCode,403);
+ assert.equal((await me.post('turn',{},{requestId:randomUUID(),text,permit})).statusCode,403);
+ assert.equal((await owner.post('/studio/suggest',{type:'auto',text,permit})).statusCode,403);
+ assert.equal((await me.turn(c,text)).statusCode,503);
+ assert.equal((await me.turn({},text,{account:actor,revision:'1'})).statusCode,400);
+ assert.equal((await me.send(c,'找我的旧标题')).modelEnabled,false);
+ assert.deepEqual((await db.query("SELECT request_id FROM assistant_requests WHERE op='consent'")).rows,[{request_id:permit}]);
+ await db.query('DELETE FROM sessions WHERE user_id=$1',[actor]);
+ assert.equal((await me.turn({},text)).statusCode,403);
+ assert.equal(calls.length,0);
 });
 
 async function session(t){
@@ -387,7 +357,7 @@ function assistant(client){
    assert.equal(r.statusCode,200,r.body);
    return r.json();
  };
- return {turn,post,send:(c,text)=>ok(turn(c,text)),grant:(c={},enabled=true)=>ok(post('consent',c,{enabled})),
+ return {turn,post,send:(c,text)=>ok(turn(c,text)),
    save:(c,requestId=randomUUID())=>post('save-draft',c,{requestId,confirmed:true,proposalId:c.turns.at(-1).proposalId})};
 }
 function modelStub(t){
@@ -403,93 +373,6 @@ function modelStub(t){
  };
  return {calls,draft};
 }
-test('dialogue: explicit grant, bounded text only, local search, structured creation and revocation',async t=>{
- const {owner,other,db}=await session(t),{turn,send,grant,save}=assistant(owner),{calls,draft}=modelStub(t);
- const question='给一家叫青禾的书店想两个周末活动';
- assert.equal((await turn({},question)).json().error.code,'CONSENT_REQUIRED');
- let c=await grant();
- assert.deepEqual(c.turns,[]);
- assert.equal(c.modelEnabled,true);
- assert.equal((await assistant(other).turn(c,question)).statusCode,404);
- assert.equal((await turn(c,'密钥：不应发送')).statusCode,403);
- assert.equal(calls.length,0);
- for(const text of [question,'第二个改成雨天室内版','用店名写一句邀请']){
-   c=await send(c,text);
-   assert.ok(c.turns.at(-1).model&&!c.turns.at(-1).card);
- }
- assert.deepEqual(calls[2].map(m=>m.role),['system','user','assistant','user','assistant','user']);
- assert.equal(calls[2][1].content,question);
- for(const text of ['找 怎么写 Prompt？','找 “我的摘要改为保密”','站内查找 如果保存会怎样？','在我的记录中筛选“站内标记”']){
-   c=await send(c,text);
-   assert.ok(!c.turns.at(-1).model&&!c.turns.at(-1).card);
- }
- for(const text of ['找旧标题','展开','打开第一个','它讲什么','看公开库','把我的《旧标题》的摘要换成“闭店复核”']){
-   c=await send(c,text);
- }
- assert.equal(calls.length,3);
- assert.deepEqual(c.turns.at(-1).card.fields,{summary:'闭店复核'});
- assert.deepEqual(c.turns.at(-1).card.before,{summary:'用途'});
- c=await send(c,'再帮我构思一句邀请');
- c=await send(c,'帮我把咱们聊的这套流程收进资产库，当作一个 Skill');
- assert.doesNotMatch(JSON.stringify(calls),/旧标题|闭店复核|first body|Original|站内标记|打开第一个|怎么写 Prompt|保密|如果保存/);
- const last=c.turns.at(-1);
- assert.equal(last.card.type,'skill');
- assert.deepEqual(last.card.fields,{title:draft.title,summary:draft.summary,body:draft.body});
- assert.equal((await db.query('SELECT id FROM assets')).rows.length,1);
- const saved=await save(c);
- assert.equal(saved.statusCode,201,saved.body);
- const a=(await db.query('SELECT a.*,r.content FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id WHERE a.id=$1',[saved.json().asset_id])).rows[0];
- assert.equal(a.working_status,'draft');
- assert.equal(a.published_revision_id,null);
- assert.equal(a.content.body,draft.body);
- const off=await grant(c,false);
- assert.equal(off.modelEnabled,false);
- assert.equal((await turn(c,'旧窗口重试')).statusCode,409);
- assert.equal((await turn(off,'继续聊')).statusCode,403);
- const query=await send(off,'找巡检');
- assert.equal(calls.length,5);
- c=await send(await grant(query),'现在店名是什么');
- assert.equal(calls.at(-1).length,2);
- assert.doesNotMatch(JSON.stringify(c),/"epoch"|"grant"/);
-});
-test('dialogue: consultation, negation, quotes and vague edits never authorize a card',async t=>{
- const {owner}=await session(t),{send,grant}=assistant(owner),{calls}=modelStub(t);
- let c=await grant();
- for(const text of ['怎么改这个 Prompt','怎么建一个 Skill？','帮我修改这段话','帮我把上段写短点','如果保存会怎样？','不要新建 Skill','把这个处理一下','“把我的《旧标题》摘要改成坏值”','假设把我的《旧标题》摘要改为示例']){
-   c=await send(c,text);
-   assert.ok(!c.turns.at(-1).card,text);
- }
- assert.equal(calls.length,6);
- const now=Date.now();
- t.mock.method(Date,'now',()=>now+61000);
- c=await send(c,'刚才那套方案不错，帮我存下来');
- assert.ok(!c.turns.at(-1).card);
- c=await send(c,'Skill');
- assert.equal(c.turns.at(-1).card.type,'skill');
- assert.equal(calls.at(-1).length,14);
- c=await send(c,'确认');
- assert.ok(!c.turns.at(-1).card);
-});
-test('dialogue: revocation during fetch rejects late output, provider errors never fall back to a draft',async t=>{
- const {owner}=await session(t),{grant,turn}=assistant(owner);
- modelStub(t);
- const c=await grant();
- const started=Promise.withResolvers(),finish=Promise.withResolvers();
- globalThis.fetch=()=>{started.resolve();return finish.promise;};
- const pending=turn(c,'问题');
- await started.promise;
- const off=await grant(c,false);
- finish.resolve(Response.json({output:[{content:[{type:'output_text',text:'迟到'}]}]}));
- assert.equal((await pending).statusCode,409);
- assert.deepEqual((await owner.get('/workspace/chats/'+c.id+'?protocol=2')).json().turns,[]);
- const again=await grant(off);
- globalThis.fetch=async()=>Response.json({},{status:429});
- assert.equal((await turn(again,'再问')).statusCode,429);
- globalThis.fetch=async()=>{throw Error();};
- assert.equal((await turn(again,'再问')).statusCode,502);
- delete process.env.ARK_API_KEY;
- assert.equal((await turn(again,'再问')).statusCode,503);
-});
 test('dialogue: update requires exact owner, unchanged working revision, no editor draft and explicit confirmation',async t=>{
  const {owner,other,id,data,db}=await session(t),{send,save,post}=assistant(owner);
  const edit='把我的《旧标题》摘要改为闭店前复核';
@@ -547,8 +430,8 @@ test('dialogue: ambiguous titles need a displayed number, unchanged attachments 
 });
 test('dialogue: local search aliases and conditional excerpts never enter current or future Ark input',async t=>{
  const {owner,other,db}=await session(t),{calls}=modelStub(t);
- const {grant,send}=assistant(other);
- let c=await grant();
+ const {turn,send}=assistant(other);
+ let c={};
  for(const text of ['查巡检标记','帮我查另一个标记','搜一下“如果下雨？”','我的查找标记','公开查标记','从我的本地标记另存','找公开库旧标题','用第一个另存']){
    c=await send(c,text);
    assert.equal(calls.length,0,text);
@@ -556,25 +439,12 @@ test('dialogue: local search aliases and conditional excerpts never enter curren
  c=await send(c,'我的摘记：如果下雨则取消活动');
  assert.match(c.turns.at(-1).card.fields.body,/如果下雨则取消活动/);
  assert.equal(calls.length,0);
- c=await send(c,'怎么看雨天的客流');
- assert.equal(calls.length,1);
- assert.equal(calls[0].length,2);
- // Simulate a turn previously misclassified by a server without the text allowlist.
- await db.query(`UPDATE document_drafts SET content=jsonb_set(content #- '{turns,9,dialogueText}',
-   '{turns,9,text}','"查历史误分类标记"') WHERE doc_id=$1`,[c.id]);
- c=await send(c,'怎么写邀请');
- assert.equal(calls[1].length,2);
- c=await grant(c,false);
- c=await grant(c);
- c=await send(c,'怎么选时间');
- assert.equal(calls[2].length,2);
+ assert.equal((await turn(c,'怎么看雨天的客流')).statusCode,503);
  const mine=assistant(owner);
- let own=await mine.grant();
- own=await mine.send(own,'从我的旧标题另存');
+ const own=await mine.send({},'从我的旧标题另存');
  assert.equal(own.turns.at(-1).card.fields.body,'first body');
- await mine.send(own,'怎么写活动公告');
- assert.equal(calls.length,4);
- assert.doesNotMatch(JSON.stringify(calls),/标记|下雨|取消活动|旧标题|first body|另存|摘记/);
+ assert.equal((await mine.turn(own,'怎么写活动公告')).statusCode,503);
+ assert.equal(calls.length,0);
 });
 
 test('history restore: scoped reads, immutable publication, draft conflict and concurrent confirmations',async t=>{
@@ -637,12 +507,10 @@ test('assistant goals: natural scoped search, comparison, explicit copies and se
  q=await reader.send(q,'我的摘记：自行验证原片');
  assert.match(last(q).card.fields.body,/自行验证原片/);
  assert.equal(calls.length,0);
- q=await reader.grant(q);
  q=await reader.send(q,'帮我把刚才的结果发给模型润色');
  assert.equal(calls.length,0);
- q=await reader.send(q,'写两句春天的问候语');
- assert.equal(calls.length,1);
- assert.doesNotMatch(JSON.stringify(calls),/标记|视频复刻|原片|摘要/);
+ assert.equal((await reader.turn(q,'写两句春天的问候语')).statusCode,503);
+ assert.equal(calls.length,0);
  q=await reader.send(q,'show public skills about 视频复刻');
  assert.equal(last(q).results.length,2);
  q=await reader.send(q,'compare the first and second');
@@ -684,29 +552,7 @@ test('assistant goals: natural scoped search, comparison, explicit copies and se
  assert.ok(stale.results[0].unavailable);
  assert.match(stale.reply,/重新查询/);
  assert.doesNotMatch(stale.reply,/另存|标记/);
- assert.equal(calls.length,1);
-});
-
-test('assistant discards responses after session invalidation and revokes pending permits',async t=>{
- const {owner,db,id}=await session(t),{grant,turn,post}=assistant(owner);
- modelStub(t);
- let c=await grant();
- const text='为图书馆活动写一条邀请';
- const permit=(await post('permit',c,{text})).json().permit;
- assert.ok(permit);
- assert.equal((await owner.get('/workspace/chats')).json().find(row=>row.id===c.id).modelEnabled,true);
- c=await grant(c,false);
- assert.equal((await post('turn',c,{requestId:randomUUID(),text,permit})).statusCode,403);
- c=await grant(c);
- const started=Promise.withResolvers(),finish=Promise.withResolvers();
- globalThis.fetch=()=>{started.resolve();return finish.promise;};
- const pending=turn(c,text);
- await started.promise;
- await db.query('DELETE FROM sessions WHERE user_id=(SELECT owner_id FROM assets WHERE id=$1)',[id]);
- finish.resolve(Response.json({output:[{content:[{type:'output_text',text:'迟到回复'}]}]}));
- assert.equal((await pending).statusCode,403);
- const content=(await db.query("SELECT content FROM document_drafts WHERE doc_id=$1",[c.id])).rows[0].content;
- assert.deepEqual(content.turns,[]);
+ assert.equal(calls.length,0);
 });
 
 test('local ownership, pagination, incomplete operations and refusal never reach current or subsequent model input',async t=>{
@@ -717,11 +563,11 @@ test('local ownership, pagination, incomplete operations and refusal never reach
  for(let i=1;i<=7;i++)await store.create(actor,'prompt',contentFrom('prompt',{title:'木雕图册'+i,summary:'示例'+i,body:'雕刻',topic:'office'}),'private',false);
  const last=c=>c.turns.at(-1);
  for(const input of ['我那套木雕图册还留着吗','站里公开的篆刻范本有啥','把那份的名字换一下','将上一项改成精简版','先别保存这份木雕图册','把我的木雕图册交给外部模型总结','往后翻一页','帮我找一下','那个再更新下','把那个调整一下','把第七个改成旧版','把木雕图册改个名','为木雕图册改名','想存些资料','我想存一段文字','把别人公开的木雕图册改名叫手工笔记','向下翻动结果','我收藏过的木雕图册有么','就那个呀']){
-  const r=last(await me.send(await me.grant(),input));
+  const r=last(await me.send({},input));
   assert.ok(!r.model&&!r.card,input);
   if(input.startsWith('我那'))assert.equal(r.results.length,5);
  }
- let c=await me.grant();
+ let c={};
  for(const [input,count] of [['我早先存的木雕图册翻出来吧',5],['我写过哪些木雕的提示词',5],['帮我找找我的木雕图册资料',5],['给我列下木雕相关的提示词',5],['把我之前存的木雕图册拿出来',5],['找一下我自己的木雕图册1',1],['再看看我的木雕图册2',1],['搜搜我自己的木雕图册1',1],['我之前做过木雕图册的东西，帮我翻翻看',5]]){
   c=await me.send(c,input);assert.equal(last(c).results?.length,count,input);
  }
@@ -736,28 +582,23 @@ test('local ownership, pagination, incomplete operations and refusal never reach
  c=await me.send(c,'将我名下的木雕图册1摘要换成刻刀选型');
  assert.equal(last(c).card.fields.summary,'刻刀选型');
  assert.equal(calls.length,0);
- c=await me.send(c,'聊聊音乐的发展史');
- assert.equal(calls.length,1);assert.equal(calls[0].length,2);
+ assert.equal((await me.turn(c,'聊聊音乐的发展史')).statusCode,503);
+ assert.equal(calls.length,0);
 });
-
 
 test('terminology, writing advice and draft requests stay distinct from search',async t=>{
  const {owner}=await session(t),me=assistant(owner),{calls}=modelStub(t);
- let c=await me.grant();
+ let c={};
  for(const text of ['啥叫提示词优化','什么是提示词设计','要是把标题改成周报，会不会更明白？']){
-  c=await me.send(c,text);
-  const turn=c.turns.at(-1);
-  assert.ok(turn.model&&!turn.card&&!turn.results,text);
+  assert.equal((await me.turn(c,text)).statusCode,503);
  }
  for(const text of ['帮我建个新资产吧','新建一个 Skill 草稿','create a new asset']){
   c=await me.send(c,text);
   assert.ok(!c.turns.at(-1).card&&!c.turns.at(-1).model,text);
-  assert.equal(calls.length,3);
+  assert.equal(calls.length,0);
  }
- const draft=await me.send(c,'给我建个Agent，叫红茶老师，带我泡茶');
- assert.equal(draft.turns.at(-1).card?.type,'agent');
- assert.doesNotMatch(JSON.stringify(calls),/建个新资产|新建一个 Skill 草稿|create a new asset/);
- assert.equal(calls.length,4);
+ assert.equal((await me.turn(c,'给我建个Agent，叫红茶老师，带我泡茶')).statusCode,503);
+ assert.equal(calls.length,0);
 });
 
 test('text confirmation retains only the latest preview and cannot revive superseded, consumed or cancelled cards',async t=>{
