@@ -45,6 +45,32 @@ class DeployTest(unittest.TestCase):
             self.run_action('check')
         self.assertEqual(self.current.resolve(), self.old)
 
+    def test_bundle_boundary(self):
+        bundle = 'apps/server/dist/assets/discovery-client.mjs'
+        item = self.payload['files'][0]
+        item['path'] = bundle
+        with self.assertRaises(ValueError):
+            self.run_action('check')
+        (self.old / bundle).parent.mkdir(parents=True)
+        for path in ['apps/server/dist/assets/other.mjs', 'apps/server/dist/discovery-client.mjs',
+                     bundle + '.mjs', bundle + '.map', bundle.upper(), bundle.replace('mjs', 'css')]:
+            item['path'] = path
+            with self.assertRaises(ValueError, msg=path):
+                self.run_action('check')
+        item['path'] = bundle
+        (self.old / bundle).symlink_to(self.old / self.file)
+        with self.assertRaises(ValueError):
+            self.run_action('deploy')
+
+    @patch('release.subprocess.run')
+    def test_health(self, run):
+        run.return_value.returncode = 0
+        for data in [b'not json', b'{"status":"error","message":"ok"}']:
+            run.return_value.stdout = data
+            self.assertFalse(release.healthy())
+        run.return_value.stdout = b'{"status":"ok"}'
+        self.assertTrue(release.healthy())
+
     def test_link(self):
         (self.old / 'apps/web/link').symlink_to(self.old)
         self.payload['files'][0]['path'] = 'apps/web/link/test.js'

@@ -18,7 +18,8 @@ ROOT = Path('/opt/aidatastory')
 LIMIT = 24 * 1024 * 1024
 WEB = re.compile(r'apps/web/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.(?:js|mjs|css|png|jpg|webp|woff2)')
 SERVER = re.compile(r'apps/server/dist/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.js')
-STATIC = {'apps/cli/README.md', 'apps/cli/aidatastory.mjs',
+STATIC = {'apps/server/dist/assets/discovery-client.mjs',
+          'apps/cli/README.md', 'apps/cli/aidatastory.mjs',
           'marketing/index.html', 'marketing/galaxy.js', 'marketing/iceblue-wechat.jpg'}
 
 
@@ -59,7 +60,10 @@ def validate(raw, current):
 def healthy():
     result = subprocess.run(['/usr/bin/curl', '-q', '-fs', '--max-time', '3',
                              'http://127.0.0.1:60939/healthz'], capture_output=True)
-    return result.returncode == 0 and b'"ok"' in result.stdout
+    try:
+        return result.returncode == 0 and json.loads(result.stdout) == {'status': 'ok'}
+    except (ValueError, UnicodeError):
+        return False
 
 
 def restart():
@@ -83,6 +87,7 @@ def activate(current, target):
     point('current', target)
     try:
         restart()
+        require(version('current') == target)
         point('previous', current)
     except Exception:
         point('current', current)
@@ -105,7 +110,8 @@ def execute(action, raw):
     target, changes = validate(raw, current)
     require(not target.exists() and not target.is_symlink())
     if action == 'check':
-        return {'validated': len(changes), 'base': current.name}
+        return {'validated': len(changes), 'base': current.name, 'target': target.name,
+                'sha256': {name: hashlib.sha256(data).hexdigest() for name, data in changes.items()}}
     require(shutil.disk_usage(current).free > 1024**3)
     with tempfile.TemporaryDirectory(dir=current.parent) as temp:
         candidate = Path(temp) / 'candidate'
@@ -114,6 +120,7 @@ def execute(action, raw):
             path = candidate / name
             path.write_bytes(data)
             path.chmod(0o644)
+            require(path.read_bytes() == data)
         require(version('current') == current)
         candidate.rename(target)
     return activate(current, target)
