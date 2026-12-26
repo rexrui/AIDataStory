@@ -105,7 +105,7 @@ function stepEvidence(){
  proofs.replaceChildren();
  const steps=form.elements.steps.value.split('\n').filter(s=>s.trim());
  if(!steps.length)proofs.append(node('small','尚缺步骤。每行写一个动作，再对照已核实原页。'));
- steps.forEach((text,i)=>{
+ steps.slice(0,60).forEach((text,i)=>{
    const label=node('label','步骤 '+(i+1)+' · 本次核对来源（不随稿保存）');
    const select=node('select','');
    select.append(new Option('请选择原页',''));
@@ -117,8 +117,9 @@ function stepEvidence(){
    label.append(select);proofs.append(label,jump);
  });
 }
-form.elements.steps.addEventListener('change',stepEvidence);
-el('pages').addEventListener('change',stepEvidence);
+form.elements.steps.addEventListener('input',stepEvidence);
+el('pages').addEventListener('input',()=>{report.textContent='';});
+el('pages').addEventListener('change',()=>{if(!form.hidden)stepEvidence();});
 function verified(){
  const items=[...rows.values()].sort((a,b)=>a.page-b.page);
  const pages=items.filter(r=>r.check.checked).map(r=>({page:r.page,text:r.area.value.trim()}));

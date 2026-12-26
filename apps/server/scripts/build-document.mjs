@@ -20,6 +20,13 @@ await build({
  bundle:true,format:'esm',platform:'node',target:'node24',minify:true,legalComments:'eof',logLevel:'warning',
 });
 
+// Selected pages have a separate entry to preserve the indexing worker.
+await build({
+ entryPoints:[new URL('client/material-pdf.ts',root).pathname],
+ outfile:new URL('dist/knowledge/material-pdf.js',root).pathname,
+ bundle:true,format:'esm',platform:'node',target:'node24',minify:true,legalComments:'eof',logLevel:'warning',
+});
+
 // The discovery entry imports the graph and filters via root-relative public URLs.
 // Resolve those locally at build time to avoid a second wave of module requests.
 await build({
