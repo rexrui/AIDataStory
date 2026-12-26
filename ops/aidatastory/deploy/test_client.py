@@ -30,6 +30,20 @@ release.healthy = lambda: True
 release.shutil.disk_usage = lambda path: type('Disk', (), {'free': 2**31})
 with (release.ROOT/'calls').open('a') as log:
     print(json.dumps(sys.argv[1:]), file=log)
+if os.getenv('SIGNED_TEST'):
+    import schema
+    release.trusted_file = lambda path: None
+    release.APPROVERS = release.ROOT/'signers'
+    release.schema_module = lambda: schema
+    schema.run = lambda action, plan, ledger, nonce, **kw: schema._validate(plan,ledger,nonce)
+    release.verify_ready = lambda name: None
+    schema.probe = lambda *args: 'after'
+    original = release.subprocess.run
+    def fake_service(argv,**kwargs):
+        if argv[0] == '/usr/bin/ssh-keygen':
+            return original(argv,**kwargs)
+        assert argv == ['/usr/bin/systemctl','stop','aidatastory.service']
+    release.subprocess.run = fake_service
 action = sys.argv[-1]
 if os.getenv('FAIL_AUTH'):
     sys.exit(255)
@@ -63,6 +77,43 @@ print(json.dumps(result))
         self.assertEqual(run.returncode, code, run.stderr)
         if not code:
             return json.loads(run.stdout)
+
+    def test_signed_client(self):
+        import schema
+        root = self.repo.parent
+        base = 'ads-'+'a'*40
+        old = self.current.resolve().rename(root/'releases'/base)
+        (old/'apps/server/migrations/019-usage.sql').unlink()
+        self.current.unlink()
+        self.current.symlink_to(old)
+        key = root/'ephemeral'
+        subprocess.run(['ssh-keygen','-q','-t','ed25519','-N','','-f',key],check=True)
+        (root/'signers').write_text('release-review '+key.with_suffix('.pub').read_text())
+        plan = dict(version=22,table='ads_ext_notes',columns=[dict(name='label',type='text')],indexes=[['label']])
+        spec = root/'plan'
+        spec.write_text(json.dumps(plan))
+        filename, sql = schema.render(plan)
+        registry = 'apps/server/dist/db.js'
+        names = [f'{n:03}-fixture.sql' for n in range(1,22) if n != 9]
+        for directory in [old,self.repo]:
+            folder = directory/'apps/server/migrations'
+            folder.mkdir(exist_ok=True)
+            for name in names:
+                (folder/name).write_text('fixture')
+            ordered = names if directory == old else names+[filename]
+            (directory/registry).write_text(f"export const migrationFiles = {ordered!r};")
+        (self.repo/'apps/server/migrations'/filename).write_bytes(sql)
+        for args in [['add','.'],['-c','user.name=test','-c','user.email=test@example.invalid','commit','-qm','v22']]:
+            subprocess.run(['git',*args],cwd=self.repo,env=self.env,check=True)
+        args = [base,registry,BUNDLE]
+        ticket = self.client('prepare',spec,*args)
+        self.assertFalse(self.log.exists())
+        approval = root/'approval'
+        approval.write_text(json.dumps(ticket))
+        subprocess.run(['ssh-keygen','-Y','sign','-f',key,'-n','aidatastory-production-add-v1',approval],
+                       check=True,capture_output=True)
+        self.assertEqual(self.client('deploy','--approval',approval,*args,SIGNED_TEST='1'),'ads-'+ticket['commit'])
+        self.assertEqual((self.current/'apps/server/migrations'/filename).read_bytes(),sql)
 
     def test_gateway_rejects_arguments(self):
         for command in ['', 'deploy --force', 'rollback now', 'sh', 'check; status']:

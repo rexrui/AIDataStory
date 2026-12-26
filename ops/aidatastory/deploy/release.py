@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -36,7 +37,7 @@ def version(name):
     return path
 
 
-def migration_snapshot(root, replacement=None):
+def migration_snapshot(root, replacement=None, addition=None):
     # Inspect the compiled literal as data only. Never import a release as root.
     server = root / 'apps/server'
     folder = server / 'migrations'
@@ -57,8 +58,140 @@ def migration_snapshot(root, replacement=None):
         require(re.fullmatch(name, path.name) and not path.is_symlink() and path.is_file())
         require(path.stat().st_size > 0)
         digests[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
-    require(set(ordered) <= digests.keys())
+    require(set(ordered) <= set(digests) | {addition})
     return ordered, digests
+
+
+APPROVERS = Path('/etc/aidatastory/release-signers')
+SCHEMA = Path('/usr/local/lib/aidatastory/schema.py')
+NAMESPACE = 'aidatastory-production-add-v1'
+
+
+def trusted_file(path):
+    for parent in path.parents:
+        info = parent.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022)
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022)
+
+
+def schema_module():
+    trusted_file(SCHEMA)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('ads_schema', SCHEMA)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def fresh(ticket):
+    now = int(time.time())
+    require(type(ticket['issued']) is int and type(ticket['expires']) is int)
+    require(ticket['issued'] <= now < ticket['expires'] <= ticket['issued'] + 900)
+
+
+def signed_request(doc, current, changes):
+    trusted_file(APPROVERS)
+    message = doc['approval'].encode('utf8')
+    signature = doc['signature'].encode('ascii')
+    require(len(message) <= 256 * 1024 and len(signature) <= 4096)
+    with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+        path = Path(temp) / 'approval.sig'
+        path.write_bytes(signature)
+        subprocess.run(['/usr/bin/ssh-keygen', '-Y', 'verify', '-f', str(APPROVERS),
+                        '-I', 'release-review', '-n', NAMESPACE, '-s', str(path)],
+                       input=message, capture_output=True, check=True, timeout=10)
+    def unique(pairs):
+        result = dict(pairs)
+        require(len(result) == len(pairs))
+        return result
+    ticket = json.loads(message, object_pairs_hook=unique)
+    require(set(ticket) == {'scope', 'action', 'issued', 'expires', 'nonce', 'base',
+                            'commit', 'files', 'migrations', 'manifest', 'plan'})
+    fresh(ticket)
+    require(ticket['scope'] == NAMESPACE and ticket['action'] == 'deploy')
+    require(re.fullmatch(r'ads-[a-f0-9]{40}', current.name))
+    require(ticket['base'] == current.name and ticket['commit'] == doc['commit'])
+    require(ticket['files'] == {k: hashlib.sha256(v).hexdigest() for k, v in changes.items()})
+    nonce = ticket['nonce']
+    require(re.fullmatch('[a-f0-9]{32}', nonce))
+    marker = ROOT / ('.used-' + nonce)
+    require(not marker.exists() and not marker.is_symlink())
+    module = schema_module()
+    name, sql = module.render(ticket['plan'])
+    require(re.fullmatch(r'[0-9]{3}-[a-z0-9_-]+\.sql', name) and sql)
+    ordered, hashes = migration_snapshot(current)
+    require(name not in hashes and int(name[:3]) == int(ordered[-1][:3]) + 1)
+    ledger = {k: hashes[k] for k in ordered}
+    hashes[name] = hashlib.sha256(sql).hexdigest()
+    require(ticket['migrations'] == hashes)
+    pairs = sorted([*ticket['files'].items(), *hashes.items()])
+    manifest = json.dumps(pairs, separators=(',', ':')).encode('ascii')
+    require(ticket['manifest'] == hashlib.sha256(manifest).hexdigest())
+    ordered.append(name)
+    require(migration_snapshot(current, changes['apps/server/dist/db.js'], name)[0] == ordered)
+    module.run('check', ticket['plan'], ledger, nonce)
+    return module, ticket, ledger, marker, name, sql
+
+
+def sync_root():
+    directory = os.open(ROOT, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def migrate(job, current, target, pending):
+    module, ticket, ledger, marker, name, _ = job
+    nonce = ticket['nonce']
+    fresh(ticket)
+    # Persist the one-use reservation and fail-closed interlock before stopping.
+    for path in (marker, pending):
+        with path.open('x') as stream:
+            stream.write(json.dumps([current.name, target.name, name, nonce]))
+            stream.flush()
+            os.fsync(stream.fileno())
+    sync_root()
+    subprocess.run(['/usr/bin/systemctl', 'stop', 'aidatastory.service'],
+                   check=True, timeout=60, capture_output=True)
+    try:
+        module.run('deploy', ticket['plan'], ledger, nonce, expires=ticket['expires'])
+        require(module.probe(ticket['plan'], ledger, nonce) == 'after')
+    except Exception:
+        if module.probe(ticket['plan'], ledger, nonce) == 'before':
+            restart()
+            verify_ready(list(ledger)[-1])
+        raise
+    # The old app cannot boot against an advanced ledger. Never roll it back here.
+    point('previous', current)
+    point('current', target)
+    require(version('current') == target)
+    sync_root()
+    try:
+        restart()
+        verify_ready(name)
+        require(version('current') == target and version('previous') == current)
+        require(module.probe(ticket['plan'], ledger, nonce) == 'after')
+    except Exception:
+        subprocess.run(['/usr/bin/systemctl', 'stop', 'aidatastory.service'],
+                       check=True, timeout=60, capture_output=True)
+        raise
+    pending.unlink()
+    try:
+        sync_root()
+    except Exception:
+        os.link(marker, pending)
+        sync_root()
+        raise
+    return target.name
+
+
+def verify_ready(name):
+    result = subprocess.run(['/usr/bin/curl', '-q', '-fs', '--max-time', '5',
+                             'http://127.0.0.1:60939/readyz'], check=True, capture_output=True)
+    state = json.loads(result.stdout)
+    require(state['ready'] is True and state['version'] == name and state['issues'] == [])
 
 
 def validate(raw, current):
@@ -79,9 +212,13 @@ def validate(raw, current):
         data = base64.b64decode(item['data'], validate=True)
         require(data and hashlib.sha256(data).hexdigest() == item['sha256'])
         changes[path] = data
-    if 'apps/server/dist/db.js' in changes:
+    require(set(doc) in ({'base', 'commit', 'files'}, {'base', 'commit', 'files', 'approval', 'signature'}))
+    job = None
+    if 'approval' in doc or 'signature' in doc:
+        job = signed_request(doc, current, changes)
+    elif 'apps/server/dist/db.js' in changes:
         require(migration_snapshot(current) == migration_snapshot(current, changes['apps/server/dist/db.js']))
-    return current.parent / ('ads-' + doc['commit']), changes
+    return current.parent / ('ads-' + doc['commit']), changes, job
 
 
 def healthy():
@@ -125,9 +262,12 @@ def activate(current, target):
 
 def execute(action, raw):
     current = version('current')
+    pending = ROOT / '.migration-pending'
+    blocked = pending.exists() or pending.is_symlink()
     if action == 'status':
-        return {'current': current.name, 'healthy': healthy(),
+        return {'current': current.name, 'blocked': blocked, 'healthy': healthy(),
                 'previous': version('previous').name if (ROOT / 'previous').is_symlink() else None}
+    require(not blocked)
     if action == 'restart':
         restart()
         return current.name
@@ -136,7 +276,7 @@ def execute(action, raw):
         require(migration_snapshot(current) == migration_snapshot(previous))
         return activate(current, previous)
     require(action in ('check', 'deploy'))
-    target, changes = validate(raw, current)
+    target, changes, job = validate(raw, current)
     require(not target.exists() and not target.is_symlink())
     if action == 'check':
         return {'validated': len(changes), 'base': current.name, 'target': target.name,
@@ -150,8 +290,15 @@ def execute(action, raw):
             path.write_bytes(data)
             path.chmod(0o644)
             require(path.read_bytes() == data)
+        if job:
+            _, ticket, _, _, name, sql = job
+            with (candidate / 'apps/server/migrations' / name).open('xb') as stream:
+                stream.write(sql)
+            require(migration_snapshot(candidate)[1] == ticket['migrations'])
         require(version('current') == current)
         candidate.rename(target)
+    if job:
+        return migrate(job, current, target, pending)
     return activate(current, target)
 
 
