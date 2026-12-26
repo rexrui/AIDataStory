@@ -1,4 +1,4 @@
-import {localIntent,generalAdvice,privateRequest,cleanRequest,uncertain} from './chat-local.js';
+import {siteMaterial,localIntent,generalAdvice,privateRequest,cleanRequest,uncertain} from './chat-local.js';
 import type {Db} from '../db.js';
 import type {Asset} from './store.js';
 import {lookup,isSearch,type Search,type Trail} from './chat-search.js';
@@ -7,16 +7,47 @@ import {bilingualTitle,type AssetType} from './model.js';
 export type Target={id:string;revision:string;version:number};
 export type Preview={type:AssetType;fields:Record<string,string>;target?:Target};
 type Prior=Trail&{askType?:boolean;card?:Preview;cancelled?:boolean;saved?:string};
-export type Decision=Trail&{compose?:AssetType;askType?:boolean;reply:string;preview?:Preview};
-const clarify={reply:'请说明要新建什么内容，或指定本人的资产、字段和修改后的值。'};
+export type Decision=Trail&{blocked?:boolean;compose?:AssetType;askType?:boolean;reply:string;preview?:Preview};
+const clarify={reply:'请说明要处理的内容或指定目标和具体操作。'};
 const unavailable={reply:'没有找到可修改的本人工作版，请重新查找并核对目标。'};
 const keys={标题:'title',名称:'title',摘要:'summary',用途:'summary',正文:'body'} as const;
 const kinds:Record<string,AssetType>={技能:'skill',skill:'skill',prompt:'prompt',提示词:'prompt',工具:'tool',tool:'tool',智能体:'agent',agent:'agent',ai_app:'ai_app',ai应用:'ai_app'};
 const typePattern=/技能|skill|prompt|提示词|智能体|agent|工具|tool|ai[ _]?app|ai应用/i;
 
+// Earlier epochs did not require positive evidence of dialogue.
+export const routingVersion=4;
+
+export function allowDialogueReply(reply:string){
+ return !!reply.trim()&&!siteMaterial(reply)&&!privateRequest(reply);
+}
+
+export function allowDialogue(input:string){
+ const s=cleanRequest(input.normalize('NFKC'));
+ if(!s||siteMaterial(input)||privateRequest(s)&&!generalAdvice(s))return false;
+ return generalAdvice(s)||
+  /^(?:你好|您好|嗨|哈喽|早安|晚安|早上好|谢谢|多谢|辛苦了|你是谁|你能做什么|在吗|问题|再问|继续聊|继续说|接着说|继续|再来一个|再说一遍|换个说法|再短一点|详细一点|展开说说)[呀啊吧呢!?.。 ]*$/i.test(s)||
+  /^(?:换个话题[，,。 ]*)?(?:请|请你|再|给我|为我)?(?:聊聊|讲个|想一|给出|你觉得|你认为|说说|谈谈|讲讲|解释|介绍|科普|举例|举个例子|分析一下|推荐|构思|设计|策划|写|生成|创作|编一|翻译|润色|改写|修改这段|把(?:上|这)段(?:写|改|缩|扩)|怎么|如何|为什么|为何|怎样|什么是|啥是|啥叫|能否解释|(?:如果|假如|要是).{1,24}(?:会|怎样|如何)|(?:不要|不用|别)(?:创建|新建))/.test(s)||
+  /^(?:给|为|用|以|围绕|关于).{1,60}(?:写|想|设计|构思|起|编|做|生成|创作)|^第[一二三四五六七八九十\d]+个改成|(?:是什么意思|是什么|为什么|怎么写|怎么做|怎么理解|有什么区别|有何区别|有什么好处|为什么会.+)[?。! ]*$/.test(s)||
+  /^(?:hello|hi|thanks|thank you|let's talk|tell me|explain|what is|what are|why|how|write|generate|brainstorm|translate|describe|suggest|give me|summarize)\b/i.test(s);
+}
+
 // A model response never enters the command parser. Only an affirmative user
-// instruction can select a write path. Unmatched prose stays conversational.
+// instruction can select a write path. Unrecognized requests remain local.
 export async function decide(db:Db,owner:string,input:string,prior?:Prior,answer?:string):Promise<Decision|undefined>{
+ const decision=await route(db,owner,input,prior,answer);
+ if(decision&&!decision.compose)return decision;
+ const s=cleanRequest(input);
+ // A request to save the current chat can refer to the conversation, never
+ // to other records. Only the independently approved history is available.
+ const material=s.replace(/收进资产库|收到资产库|新建一个草稿|创建一个草稿/g,'');
+ if(decision?.compose){
+   if(!siteMaterial(material))return decision;
+ }else if(allowDialogue(input)&&(!(prior?.search||prior?.source)||
+   !/(?:上段|继续|接着|展开|再来|刚才|这个|那个|上面|前面|这些|那些|它|第[一二三四五六七八九十\d]|\b(?:it|them|these|those|above|previous)\b)/i.test(s)))return;
+ return {blocked:true,search:prior?.search,reply:'想查找哪项资产，还是聊一个新话题？请补充关键词或具体问题。'};
+}
+
+async function route(db:Db,owner:string,input:string,prior?:Prior,answer?:string):Promise<Decision|undefined>{
  const text=cleanRequest(input);
  const active=prior&&!prior.cancelled&&!prior.saved?prior.card:undefined;
  // Notes are private even if they contain a question, quotation, negation
