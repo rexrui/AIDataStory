@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
-import { createReadStream } from 'node:fs';
+import { constants, createReadStream } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { basename, dirname, resolve, join } from 'node:path';
-import { mkdtemp, mkdir, writeFile, rename, rm, rmdir } from 'node:fs/promises';
+import { open, mkdtemp, mkdir, writeFile, rename, rm, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 
 class Failure extends Error{constructor(code,message){super(message);this.code=code;}}
@@ -42,6 +42,12 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
   topic list | tag list
     tag list 返回全平台共用标签的 id、name 和固定 scope=public（含未绑定、草稿和私有稿用词）。
     写入可用名称字符串或 {"id":"标签ID"}；旧版标签 ID 由服务端别名解析，失效/停用 ID 会被拒绝。
+  material segments --file FILE.md|FILE.txt [--pages 2,4] [--start-page N] (离线)
+  source preview --file FILE.md [--license own|MIT|Apache-2.0|BSD-2-Clause|BSD-3-Clause|CC0-1.0|unknown] [--online]
+  source preview --github OWNER/REPO --commit SHA --directory DIR [--name SKILL.md]
+  source import <相同来源参数> --review VALUE --confirm
+    来源可加 --title 方法名 和 --note 自写笔记。确有使用权才确认，只存本人草稿。
+  asset relations ID (本人工作稿的建议与已确认关系)
   asset list [--status draft|private|public] [--type TYPE] [--topic ID] [--tag TAG] [--days 7|30|90] [--sort updated|old|title] [--query TEXT] [--limit N] [--cursor CURSOR]
   asset get ID [--revision UUID]
   asset history ID [--limit 1-50] [--cursor UUID]
@@ -59,7 +65,10 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
   show ID [--mine] [--relations [--limit 1-50] [--cursor TOKEN]]
   pull|export ID --out DIRECTORY [--revision UUID] [--mine]
 文档: https://iceblueai.com/cli/README.md`;
+const sourceOptions=['file','github','commit','directory','name','license','title','note'];
 const usage={
+ 'source preview':[...sourceOptions,'online'],'source import':[...sourceOptions,'review','confirm'],
+ 'material segments':['file','pages','start-page'],'asset relations':[],
  search:['mode','type','subtype','topic','tag','days','sort','limit','cursor','mine'],show:['mine','relations','limit','cursor'],pull:['revision','out','mine'],export:['revision','out','mine'],
  login:[],logout:[],whoami:[],'tag list':[],'topic list':[],
  'asset list':['status','type','topic','tag','days','sort','query','limit','cursor'],'asset get':['revision'],
@@ -90,17 +99,89 @@ async function inputObject(file){
  if(Object.hasOwn(data,'asset_id'))fail(2,'请通过命令行指定资产 ID，不要写入 JSON。');
  return data;
 }
+// Inspect only a named regular file. Never follow a final symlink or open a
+// pipe in blocking mode. Bound actual reads in case it grows after stat().
+async function localText(file,limit){
+ let stream;
+ try{
+  stream=await open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  const stat=await stream.stat();
+  if(!stat.isFile()||!stat.size||stat.size>limit)fail(6,'请选择非空普通文件，大小不得超过 '+limit+' 字节。');
+  const bytes=Buffer.alloc(stat.size+1);
+  let used=0;
+  while(used<bytes.length){
+   const {bytesRead}=await stream.read(bytes,used,bytes.length-used);
+   if(!bytesRead)break;
+   used+=bytesRead;
+  }
+  if(used!==stat.size)fail(6,'文件读取过程中有变化，请重试。');
+  const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,used));
+  if(/[\x00-\x08\x0b\x0e-\x1f\x7f-\x9f]/u.test(text)||/^\s*(?:%PDF-|GIF8[79]a|%![Pp][Ss]-Adobe-)/.test(text))
+   fail(2,'文件疑似二进制，仅支持 UTF-8 文本，演示文稿和 PDF 请在网页处理。');
+  return text;
+ }catch(e){if(e instanceof Failure)throw e;fail(6,'无法读取 UTF-8 普通文件，请检查路径和权限。');}
+ finally{await stream?.close();}
+}
+
+async function segments(v){
+ const number=/^[1-9]\d{0,5}$|^1000000$/;
+ if(!/\.(?:md|txt)$/i.test(v.file??''))fail(2,'本地清单仅支持 TXT 和 Markdown（.md），PPTX 和 PDF 请在网页选择原页。');
+ if(!number.test(v['start-page']??'1'))fail(2,'起始原页号须为 1 到 1000000 的整数。');
+ const start=Number(v['start-page']??1);
+ const selected=new Set();
+ if(v.pages!==undefined)for(const part of v.pages.split(/[,，、]/)){
+  const match=/^\s*(\d+)\s*(?:-\s*(\d+))?\s*$/.exec(part);
+  const a=Number(match?.[1]),b=Number(match?.[2]??a);
+  if(!match||!number.test(match[1])||!number.test(match[2]??match[1])||a<start||b<a||b-a>=60)
+   fail(2,'请核实原页码范围，每批最多选择 60 页。');
+  for(let i=a;i<=b;i++)selected.add(i);
+  if(selected.size>60)fail(2,'每批最多 60 页，请分批选择。');
+ }
+ const text=await localText(v.file,5*1024*1024);
+ const parts=text.split('\f',1000001);
+ const pages=selected.size?[...selected].sort((a,b)=>a-b):Array.from({length:Math.min(parts.length,61)},(_,i)=>i+start);
+ if(pages.length>60||pages.at(-1)>1000000)fail(2,'每批最多 60 页，请用 --pages 指定原页码。');
+ if(pages.at(-1)-start>=parts.length)fail(2,'原页码超出本次文件范围，请核实起始页和选页。');
+ let remaining=60000;
+ return {pages:pages.map(page=>{
+  const part=parts[page-start];
+  if(part.length>remaining)fail(2,'所选文字超过 60000 字，请分批或改用网页校对。');
+  const value=part.trim();
+  remaining-=value.length;
+  return {page,chars:value.length,warnings:!value?['该页无文字，请补录']:value.includes('�')?['可能有缺字，请校对']:[]};
+ })};
+}
+
+async function sourceInput(v){
+ const common={title:v.title,note:v.note};
+ if((v.title??'').length>120||(v.note??'').length>800)fail(2,'方法名最多 120 字，笔记最多 800 字。');
+ if(v.github!==undefined){
+  if(v.file!==undefined||v.license!==undefined||!v.github||!v.directory||!/^[a-f0-9]{40}$/.test(v.commit??''))
+   fail(2,'请指定 GitHub 仓库、固定提交及子目录，许可从指定文件核对。');
+  return {kind:'github',repo:v.github,commit:v.commit,directory:v.directory,filename:v.name??'SKILL.md',...common};
+ }
+ if(!v.file||[v.directory,v.name,v.commit].some(x=>x!==undefined)||!/^[\p{L}\p{N}_-][\p{L}\p{N}_. -]*\.md$/iu.test(basename(v.file))||basename(v.file).length>100)
+  fail(2,'请选择本机 Markdown 文件或指定 GitHub 来源。');
+ const license=v.license??'unknown';
+ if(!['own','MIT','Apache-2.0','BSD-2-Clause','BSD-3-Clause','CC0-1.0','unknown'].includes(license))fail(2,'许可未识别，请改用 unknown 仅保存自写笔记。');
+ const data=await localText(v.file,160*1024);
+ const text=license==='unknown'?undefined:data.trim();
+ if(text!==undefined&&(!text||text.length>40000))fail(2,'正文须为 1–40000 字。');
+ if(text===undefined&&!v.note?.trim()&&v.online)fail(2,'许可不明，请先用 --note 写下自己的笔记。');
+ return {kind:'local',filename:basename(v.file),license,text,...common};
+}
+
 async function main(){
  let args;
- const options=Object.fromEntries(['url','mode','type','subtype','topic','tag','days','sort','limit','cursor','revision','against','out','query','status','file','version','confirm-duplicate'].map(k=>[k,{type:'string'}]));
- for(const k of ['mine','json','help','confirm','relations'])options[k]={type:'boolean'};
+ const options=Object.fromEntries([...sourceOptions,'review','pages','start-page','url','mode','type','subtype','topic','tag','days','sort','limit','cursor','revision','against','out','query','status','version','confirm-duplicate'].map(k=>[k,{type:'string'}]));
+ for(const k of ['mine','json','help','confirm','relations','online'])options[k]={type:'boolean'};
  try{args=parseArgs({allowPositionals:true,options,tokens:true});}catch{fail(2,commands);}
  const v=args.values;
  const names=args.tokens.filter(t=>t.kind==='option').map(t=>t.name);
  if(names.length!==new Set(names).size)fail(2,'请勿重复传入参数。');
  if(v.help){console.log(v.json?JSON.stringify({usage:commands}):commands);return;}
  const [first,...parts]=args.positionals;
- const group=['asset','topic','tag'].includes(first);
+ const group=['asset','topic','tag','source','material'].includes(first);
  const command=group?first+' '+parts.shift():first;
  const arg=parts[0];
  if(!Object.hasOwn(usage,command)||parts.length>1||Object.keys(v).some(k=>!['url','json',...usage[command]].includes(k)))fail(2,commands);
@@ -112,13 +193,26 @@ async function main(){
  const duplicate=v['confirm-duplicate'];
  if(duplicate!==undefined&&!duplicate.trim())fail(2,'请提供有效的重复确认值。');
  if(preview&&arg===undefined&&v.version!==undefined)fail(2,'编辑预检需要同时传入资产 ID 和 --version。');
- const needsId=(preview&&arg!==undefined)||['show','pull','export','asset history','asset revision','asset compare','asset restore','asset get','asset update','asset publish','asset withdraw','asset delete'].includes(command);
+ const needsId=(preview&&arg!==undefined)||['show','pull','export','asset relations','asset history','asset revision','asset compare','asset restore','asset get','asset update','asset publish','asset withdraw','asset delete'].includes(command);
  if(['asset revision','asset compare','asset restore'].includes(command)||command==='asset get'&&v.revision!==undefined){
   if(!uuid.test(v.revision??'')||v.against!==undefined&&!uuid.test(v.against))fail(2,'需要有效的修订 UUID。');
  }
  if(command==='asset history'&&(v.cursor!==undefined&&!uuid.test(v.cursor)||v.limit!==undefined&&!/^(?:[1-9]|[1-4]\d|50)$/.test(v.limit)))fail(2,'请检查历史游标及每页条数（1–50）。');
  if(needsId&&!uuid.test(arg??''))fail(2,'资产 ID 格式错误。');
  if(!needsId&&command!=='search'&&parts.length)fail(2,'不接受额外参数或命令行凭证。');
+ const print=result=>console.log(JSON.stringify(result,null,v.json?0:2));
+ if(command==='material segments'){print(await segments(v));return;}
+ let source;
+ if(first==='source'){
+  if(command==='source import'&&(!v.confirm||!/^\d{13}\.[a-f0-9]{64}\.[a-f0-9]{64}$/.test(v.review??'')))
+   fail(2,'请先在线预览并核实许可，再传入 --review 和 --confirm。');
+  source=await sourceInput(v);
+  if(command==='source preview'&&source.kind==='local'&&!v.online){
+   const {filename,license,title,note,text}=source;
+   print({offline:true,source:filename,license,title,mode:text===undefined?'note':'text',body:text??note??'',summary:text===undefined?'':note??''});
+   return;
+  }
+ }
  const keyword=(command==='search'?arg:v.query)?.trim()||'';
  if(Array.from(keyword).length>200||keyword.split(/\s+/).length>12)fail(2,'搜索最多 200 个字符、12 个关键词，请缩短后再试。');
  if(v.days!==undefined&&!['7','30','90'].includes(v.days))fail(2,'时间范围须为 7、30 或 90 天。');
@@ -131,7 +225,6 @@ async function main(){
   if(base.origin!==endpoint&&(pinned||!['localhost','127.0.0.1','[::1]'].includes(base.hostname)))
    fail(2,'不能将环境凭证发送到另一个站点，请在可信环境设置 AIDATASTORY_URL。');
  }
- const print=result=>console.log(JSON.stringify(result,null,v.json?0:2));
  if(command==='logout'){const cleared=Boolean(credential('delete',base.origin));print({local_credential_removed:cleared,environment_token:process.env.AIDATASTORY_TOKEN!==undefined});return;}
  const token=command==='login'?(process.env.AIDATASTORY_TOKEN??await fromStdin()):(process.env.AIDATASTORY_TOKEN??(credential('read',base.origin)||undefined));
  if(token!==undefined&&!key.test(token))fail(3,'凭证格式错误。');
@@ -142,7 +235,7 @@ async function main(){
   for(const [k,val] of Object.entries(params))if(val!==undefined)url.searchParams.set(k,val);
   if(v.mine)url.searchParams.set('scope','mine');
   const init=body?{...opts,method:'POST',headers:{...opts.headers,'content-type':'application/json'},body:JSON.stringify(body)}:opts;
-  const writing=body&&!preview;
+  const writing=body&&!preview&&command!=='source preview';
   const idle=Number(process.env.AIDATASTORY_DOWNLOAD_IDLE_MS??60000);
   if(binary&&(!Number.isInteger(idle)||idle<1000||idle>600000))fail(2,'附件空闲超时须为 1000 至 600000 毫秒。');
   const controller=new AbortController();
@@ -200,6 +293,11 @@ async function main(){
   return;
  }
  if(manage){
+  if(source){
+   const save=command==='source import';
+   print(await request(save?'/source/save':'/source/preview',{},false,save?{...source,confirm:true,rights:true,review:v.review}:source));return;
+  }
+  if(command==='asset relations'){print(await request('/assets/'+arg+'/relations'));return;}
   if(command==='whoami'){print(await request('/whoami'));return;}
   if(first==='topic'||first==='tag'){print(await request('/'+first+'s'));return;}
   if(command==='asset list'){
@@ -242,8 +340,12 @@ async function main(){
  if(!uuid.test(arg??'')||v.revision&&!uuid.test(v.revision))fail(2,'资产或修订 ID 格式错误。');
  if(command==='show'){
   const result=await request('/'+arg,v.relations?{include:'relations',limit:v.limit,cursor:v.cursor}:{});
+  if(!v.json&&result.stats){
+   const {views,downloads}=result.stats;
+   result.stats={views,downloads};
+  }
+  if(!v.json&&result.relations)result.relations.status='confirmed';
   print(result);
-  if(!v.json&&result.stats)console.error(result.stats.rating_count?'平均 '+result.stats.rating_average+' 分':'暂无评分');
   return;
  }
  if(!v.out)fail(2,'请用 --out 指定一个尚不存在的目录。');
