@@ -54,6 +54,10 @@ async function verify(){
  if(expired||data.account!==account||csrf&&csrf!==data.csrf||instance&&instance.csrf!==data.csrf){
   invalidate();throw Error();
  }
+ const stamp=document.documentElement.dataset.teamStamp;
+ if(stamp&&stamp!==data.teamStamp){
+  shield();location.reload();throw Error();
+ }
  return data;
 }
 async function recheck(){

@@ -8,6 +8,7 @@ for(const phase of ['normal','initial','periodic','index-error','listen-error'])
    import {registerHooks} from 'node:module';
    const phase=process.argv[1];
    const modules={
+    'team-access.js':'export async function activate(){}',
     'app.js':"export const createApp=()=>({async listen(){console.log('listen');if(process.argv[1]==='listen-error')throw Error()},async close(){console.log('close')}})",
     'db.js':"export const openDb=async()=>({close:async()=>console.log('db-end')}),businessAvailable=async()=>true",
     'tos.js':"export const configuredTos=()=>undefined",

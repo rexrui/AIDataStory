@@ -227,8 +227,8 @@ test('multiple staged attachments, inline images, privacy, revocation and old cl
  assert.equal((await owner.post(url+'/delete',{version:'3'})).statusCode,303);
  assert.equal((await owner.get(image)).statusCode,404);
  await db.query("UPDATE users SET role='admin' WHERE email='reader@example.test'");
- assert.ok((await other.get(url+'?read=1')).body.includes(image));
- assert.equal((await other.get(image)).statusCode,200);
+ assert.equal((await other.get(url+'?read=1')).statusCode,404);
+ assert.equal((await other.get(image)).statusCode,404);
 });
 test('only one concurrent editor wins; unpublished upload cleanup preserves references',async t=>{
  const {db,owner,url,id,data}=await session(t);

@@ -1,3 +1,4 @@
+import {unshared} from '../assets/team-access.js';
 import {registerSourceMachine,sourcePaths} from '../assets/source-import.js';
 import {own,meta,state,revision,revisions,snapshots,differences,restore,HistoryError,requireValid} from '../assets/revisions.js';
 import type {AttachmentStorage} from '../assets/files.js';
@@ -241,6 +242,9 @@ export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>
     if(error===rollback && rollback.result!==null)return rollback.result;
     throw error;
    });
+   if(result==='CONFLICT'&&['delete','withdraw','publish'].includes(action)&&
+      (await db.query(`SELECT FROM assets WHERE owner_id=$1 AND id=$2 AND deleted_at IS NULL AND NOT (${unshared})`,[token.user_id,id])).rows.length)
+    return reject(req,reply,'CONFLICT','请升级客户端并在网页中核对团队发布状态，先撤回团队版再操作。');
    if(typeof result==='string')return reject(req,reply,result);
    if('validation' in result)return reject(req,reply,'INVALID_ARGUMENT',result.validation);
    if('matches' in result&&result.confirmation)return reply.code(409).send({

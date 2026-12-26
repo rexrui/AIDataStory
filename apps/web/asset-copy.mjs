@@ -1,7 +1,7 @@
 document.querySelector('[data-copy-source]')?.addEventListener('click',async e=>{
  const button=e.currentTarget,url=button.dataset.copySource,status=document.querySelector('[data-copy-status]');
  button.disabled=true;
- status.textContent='正在读取公开正文…';
+ status.textContent='正在读取正文…';
  try{
   const response=await fetch(url,{cache:'no-store',redirect:'error'});
   if(!response.ok)throw Error();
@@ -9,15 +9,15 @@ document.querySelector('[data-copy-source]')?.addEventListener('click',async e=>
   try{
    await navigator.clipboard.writeText(text);
    status.textContent='已复制正文。';
-   void fetch(url+'ied',{method:'POST'}).catch(()=>{});
+   if(!button.hasAttribute('data-team'))void fetch(url+'ied',{method:'POST'}).catch(()=>{});
   }catch{
    const manual=document.createElement('textarea');
    manual.readOnly=true;manual.rows=4;manual.value=text;
-   manual.setAttribute('aria-label','手动复制公开正文');
+   manual.setAttribute('aria-label','手动复制正文');
    status.replaceChildren('剪贴板不可用，请手动复制下方正文。',manual);
    manual.select();
   }
- }catch{status.textContent='暂时无法读取公开正文，请刷新后重试。';}
+ }catch{status.textContent='暂时无法读取正文，请刷新后重试。';}
  finally{button.disabled=false;}
 });
 

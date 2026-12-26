@@ -95,7 +95,7 @@ export async function focus(db:Db,id:string,f:ReturnType<typeof filters>,access:
  // Follow feeds use public revisions even for authenticated readers. Deleted
  // results in an admin list are recoverable records, not graph endpoints.
  const roots=`SELECT ${rootFields('$8')},r.id AS revision_id,r.content->>'topic' AS topic,${labels} AS tags
-   ${source} AND a.deleted_at IS NULL AND a.hidden_at IS NULL`;
+   ${source} AND (a.owner_id=$8 OR a.published_revision_id IS NOT NULL) AND a.deleted_at IS NULL AND a.hidden_at IS NULL`;
  const star=starFields+',revision_id';
  type Node=Star&{revision_id:string};
  const entry=(n:Node)=>({...n,href:assetHref(n.id,n.mine)});

@@ -117,7 +117,13 @@ export function documents(app:FastifyInstance,db:Db,storage:AttachmentStorage|un
   return p.code(202).send({percent:job.percent});
  });
  const slices=uploadSlices();
- app.addHook('onClose',async()=>slices.clear());
+ const writes=new Set<Promise<void>>();
+ app.addHook('onClose',async()=>{
+  slices.clear();
+  // HTTP 202 finishes before the object store and failed-upload cleanup.
+  await Promise.allSettled(writes);
+  jobs.clear();
+ });
  let slots=0;
  for(const action of ['upload','snapshot'])app.post('/workspace/'+action,{bodyLimit:768*1024},async(req,p)=>{
   const {actor,csrf}=await context(req);
@@ -155,7 +161,7 @@ export function documents(app:FastifyInstance,db:Db,storage:AttachmentStorage|un
      const ticket=randomUUID(),job:Job={owner:actor.id,percent:0};
      jobs.set(ticket,job);
      background=true;
-     void (async()=>{
+     const pending=(async()=>{
       try{
        await storage.write(file,upload,fraction=>{job.percent=Math.min(99,Math.floor(fraction*100));});
        job.result=meta;
@@ -167,6 +173,8 @@ export function documents(app:FastifyInstance,db:Db,storage:AttachmentStorage|un
        setTimeout(()=>jobs.delete(ticket),30*60000).unref();
       }
      })();
+     writes.add(pending);
+     void pending.then(()=>writes.delete(pending),()=>writes.delete(pending));
      return p.code(202).send({ticket});
     }
     try{await storage.write(file,upload);}catch(err){await db.query('DELETE FROM document_uploads WHERE id=$1',[file.id]);throw err;}

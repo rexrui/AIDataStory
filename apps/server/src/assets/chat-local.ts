@@ -118,10 +118,10 @@ export async function localIntent(db:Db,owner:string,text:string,prior?:Search,g
  if(!explicit&&!scoped&&privateRequest(s))return {search:prior,reply:'请说明要查找的资产或具体操作。'};
  if(!explicit&&!scoped&&!kind.test(s)&&/^(?:[\p{Script=Han}]{2,16}|[a-z]+(?: [a-z]+){0,3})$/iu.test(s)&&!/(?:你好|谢谢|早安|晚安|请|如何|为何|为什么|什么|怎么|帮|写|确认|保存|取消|修改|发布|创建|新建|生成|改|更多|继续|介绍|说说|聊|\b(?:hello|hi|thanks|explain|tell|what|how|why|yes|no|save|create)\b)/i.test(s)){
   // A short bare title may be an asset. Return only authorized matches.
-  const result=await discover(db,filters({q:s,mode:'semantic',limit:'10'}),guest?{}:{owner,managementStatus:''});
+  const result=await discover(db,filters({q:s,mode:'semantic',limit:'10'}),guest?{}:{viewer:owner});
   if(result.items.length){
-   const items=result.items.map(a=>({id:a.id,revision:a.revision,public:guest}));
-   return {search:{q:s,public:guest,items,shown:Math.min(5,items.length)},reply:guest?'以下是公开匹配项。':'以下是本人资产的匹配项。'};
+   const items=result.items.map(a=>({id:a.id,revision:a.revision,public:guest||a.mine===false,team:a.team_grant??undefined}));
+   return {search:{q:s,public:guest,items,shown:Math.min(5,items.length)},reply:guest?'以下是公开匹配项。':'以下是可见资产的匹配项。'};
   }
  }
  if(!explicit&&!scoped&&!(/^(?:跟|与|关于|有关|相关|有没有|有无)/.test(s)&&kind.test(s)))return;
@@ -140,11 +140,11 @@ export async function localIntent(db:Db,owner:string,text:string,prior?:Search,g
  const q=term||prior?.q||'';
  if(tooLong(q))return {reply:'请缩短查询条件，最多 200 字、12 个关键词。'};
  const type=match?typeNames[match.toLowerCase().replace(/[ _]|s$/g,'')]:term?undefined:prior?.type;
- const result=await discover(db,filters({q,type,mode:'semantic',limit:'10'}),pub?{}:{owner,managementStatus:''});
- const items=result.items.map(a=>({id:a.id,revision:a.revision,public:pub}));
+ const result=await discover(db,filters({q,type,mode:'semantic',limit:'10'}),pub?{}:own.test(s)?{owner,managementStatus:''}:{viewer:owner});
+ const items=result.items.map(a=>({id:a.id,revision:a.revision,public:pub||a.mine===false,team:a.team_grant??undefined}));
  const shown=Math.min(5,items.length);
  const search={q,type,public:pub,items,shown};
- const label=(pub?'公开库':'我的资产（含草稿）')+(type?' · '+types[type]:'');
+ const label=(pub?'公开库':own.test(s)?'我的资产（含草稿）':'全部可见资产')+(type?' · '+types[type]:'');
  return {search,reply:label+(result.fallback_reason?'，已回退全文查找':'')+(shown?'。找到 '+result.total+' 条，已显示 '+shown+' 条。':'。没有找到匹配结果，请换个关键词。')};
 }
 

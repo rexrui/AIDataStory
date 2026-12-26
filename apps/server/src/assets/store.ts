@@ -1,3 +1,4 @@
+import {protectedAsset,unshared} from './team-access.js';
 import {indexRevision} from './duplicates.js';
 import {publishedTagsSql,recent,sortKey,tagSql,stateSql} from './catalog.js';
 import {legacyHits,normalizeRefs} from '../knowledge/store.js';
@@ -33,10 +34,10 @@ export type Asset={total?:number;id:string;type:AssetType;version:number;working
 const projection='a.id,a.type,a.version,a.working_status,a.working_revision_id,a.published_revision_id,a.hidden_at,r.content';
 export function assetStore(db:Db,origins?:ReadonlySet<string>){
   return {
-    async deleted(id:string){
+    async deleted(id:string,actor:string){
       return (await db.query<Asset>(`SELECT ${projection},a.owner_id AS owner,u.nickname AS author,t.name AS topic_name,to_char(a.deleted_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS deleted_at
         FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id AND r.asset_id=a.id JOIN users u ON u.id=a.owner_id
-        LEFT JOIN topics t ON t.id=r.content->>'topic' WHERE a.id=$1 AND a.deleted_at IS NOT NULL AND u.disabled_at IS NULL`,[id])).rows[0];
+        LEFT JOIN topics t ON t.id=r.content->>'topic' WHERE a.id=$1 AND a.deleted_at IS NOT NULL AND NOT ${protectedAsset("a","$2")} AND u.disabled_at IS NULL`,[id,actor])).rows[0];
     },
     async owned(owner:string,id?:string,filter:{q:string;status:string;type?:string;topic?:string;sort?:string;tag?:string;days?:string;page?:number;size?:number;includeDeleted?:boolean}={q:'',status:''}){
       const sort=filter.sort==='name'?'title':filter.sort||'updated';
@@ -51,7 +52,7 @@ export function assetStore(db:Db,origins?:ReadonlySet<string>){
       const args=[owner,id??null,Boolean(filter.includeDeleted),filter.status,filter.type||'',filter.topic||'',filter.tag||''];
       const words=filter.q.toLowerCase().split(/\s+/).filter(Boolean);
       const hits=await legacyHits(db,where,args,words,origins);
-      return (await db.query<Asset>(`SELECT ${projection},count(*) OVER()::int AS total,t.name AS topic_name,a.deleted_at,to_char(a.updated_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS updated ${where}
+      return (await db.query<Asset>(`SELECT ${projection},a.owner_id AS owner,count(*) OVER()::int AS total,t.name AS topic_name,a.deleted_at,to_char(a.updated_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS updated ${where}
         AND NOT EXISTS (SELECT 1 FROM unnest($8::text[]) word WHERE NOT ${assetMatches('word','a.owner_id=$1','$9')})
         ORDER BY ${order} LIMIT $10 OFFSET $11`,[...args,words,hits,filter.size??100,((filter.page??1)-1)*(filter.size??100)])).rows;
     },
@@ -89,7 +90,7 @@ export function assetStore(db:Db,origins?:ReadonlySet<string>){
         published_topic_id=CASE WHEN $5 THEN $7::jsonb->>'topic' WHEN $9 THEN NULL ELSE published_topic_id END,
         working_status=$6,updated_at=now(),version=version+1,deleted_at=NULL
         WHERE id=$1 AND version=$3 AND (NOT $5 OR hidden_at IS NULL)
-        AND (CASE WHEN $10::boolean THEN deleted_at IS NOT NULL AND
+        AND (NOT ($5 OR $9 OR $10) OR ${unshared}) AND (CASE WHEN $10::boolean THEN deleted_at IS NOT NULL AND NOT ${protectedAsset("assets","$2")} AND
           EXISTS(SELECT 1 FROM users WHERE id=$2 AND role='admin' AND disabled_at IS NULL)
           AND EXISTS(SELECT 1 FROM users WHERE id=assets.owner_id AND disabled_at IS NULL)
           ELSE owner_id=$2 AND deleted_at IS NULL END) RETURNING id),
@@ -105,7 +106,7 @@ export function assetStore(db:Db,origins?:ReadonlySet<string>){
     async removePublic(owner:string,id:string,expected:number,kind:'withdraw'|'delete',target:'draft'|'private'){
       const result=await db.query(`WITH a AS (UPDATE assets SET published_revision_id=NULL,published_topic_id=NULL,working_status=$4,updated_at=now(),
         deleted_at=CASE WHEN $5::text='delete' THEN now() ELSE deleted_at END,version=version+1
-        WHERE id=$1 AND owner_id=$2 AND version=$3 AND deleted_at IS NULL RETURNING id,working_revision_id)
+        WHERE id=$1 AND owner_id=$2 AND version=$3 AND deleted_at IS NULL AND ${unshared} RETURNING id,working_revision_id)
         INSERT INTO asset_events(id,asset_id,revision_id,kind) SELECT $6,id,working_revision_id,$5 FROM a RETURNING id`,[id,owner,expected,target,kind,randomUUID()]);
       return result.rows.length>0;
     },

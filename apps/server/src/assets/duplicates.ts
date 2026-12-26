@@ -1,3 +1,4 @@
+import {protectedAsset} from '../assets/team-access.js';
 import {createHmac,randomBytes} from 'node:crypto';
 import type {Db} from '../db.js';
 import {digest,equalHex} from '../identity/security.js';
@@ -131,7 +132,7 @@ async function candidates(db:Db,owner:string,id:string,c:Content,version:number,
        COALESCE($6::uuid,(SELECT working_revision_id FROM assets WHERE id=$2))
      AND operation IN ('ignore','primary') ORDER BY created_at DESC LIMIT 1
   ) d ON true
-  WHERE ${live} AND r.id=ANY($4::uuid[]) AND (r.id=CASE WHEN a.owner_id=$1 OR $5 THEN a.working_revision_id ELSE a.published_revision_id END
+  WHERE ${live} AND r.id=ANY($4::uuid[]) AND (r.id=CASE WHEN a.owner_id=$1 OR ($5 AND NOT ${protectedAsset("a")}) THEN a.working_revision_id ELSE a.published_revision_id END
    OR ($5 AND r.id=a.published_revision_id)) AND a.id IS DISTINCT FROM $2::uuid
    AND d.operation IS DISTINCT FROM 'ignore' ORDER BY a.id,r.id`,[owner,id||null,version,hits.rows.map(row=>row.revision),admin,revision??null]);
  return result.rows.flatMap(row=>{
@@ -188,7 +189,7 @@ export async function duplicateGroups(db:Db,user:string,admin:boolean,cursor='',
  // have a continuation when duplicate groups are sparse.
  const page=await db.query<Row>(`WITH scope AS (
   SELECT a.* FROM assets a JOIN users u ON u.id=a.owner_id
-  WHERE ${live} AND (a.owner_id=$1 OR $2) AND ($3::uuid IS NULL OR a.id>$3)
+  WHERE ${live} AND (a.owner_id=$1 OR ($2 AND NOT ${protectedAsset("a")})) AND ($3::uuid IS NULL OR a.id>$3)
   ORDER BY a.id LIMIT $4)
   SELECT ${projection} FROM scope a
   JOIN asset_revisions r ON (r.id=a.working_revision_id OR ($2 AND r.id=a.published_revision_id)) AND r.asset_id=a.id ${join}

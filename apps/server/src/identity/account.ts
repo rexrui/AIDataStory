@@ -1,3 +1,4 @@
+import {removeSeat} from '../assets/team-access.js';
 import { revokeAssistant,withIdentity } from './access.js';
 import { sessionToken } from './security.js';
 import type { FastifyInstance,FastifyReply,FastifyRequest } from 'fastify';
@@ -52,6 +53,7 @@ export function accountRoutes(db:Db,app:FastifyInstance,context:(req:FastifyRequ
   }
   const deleted=await withIdentity(db,sessionToken(req.headers.cookie),id,async(tx,role)=>{
    if(role==='admin')return false;
+   await removeSeat(tx,id,id);
    const result=await tx.query(`WITH disabled AS (UPDATE users SET disabled_at=now(),nickname='已删除账号',bio='',interests='{}' WHERE id=$1 AND role='member' AND disabled_at IS NULL RETURNING id),
    hidden AS (UPDATE assets SET deleted_at=now(),published_revision_id=NULL,published_topic_id=NULL,version=version+1 WHERE owner_id IN (SELECT id FROM disabled) AND deleted_at IS NULL),
    sessions_gone AS (DELETE FROM sessions WHERE user_id IN (SELECT id FROM disabled)),
