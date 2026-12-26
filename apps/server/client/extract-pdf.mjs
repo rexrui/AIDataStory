@@ -22,29 +22,6 @@ async function extract() {
   });
   try {
     const doc = await task.promise;
-    if (process.argv[3]) {
-      let remaining = limit;
-      const result = [];
-      for (const n of JSON.parse(process.argv[3])) {
-        const row = { page: n, text: '', truncated: remaining === 0 };
-        result.push(row);
-        if (!remaining || n > doc.numPages) continue;
-        try {
-          const page = await doc.getPage(n);
-          for await (const { items } of page.streamTextContent().values({ preventCancel: true })) {
-            for (const item of items) {
-              const chunk = (item.str || '') + (item.hasEOL ? '\n' : '');
-              row.text += chunk.slice(0, remaining);
-              row.truncated ||= chunk.length > remaining;
-              remaining = Math.max(0, remaining - chunk.length);
-            }
-            if (row.truncated) break;
-          }
-          page.cleanup();
-        } catch { row.text = ''; }
-      }
-      return result;
-    }
     let text = '';
     let separator = '';
     for (let n = 1; n <= Math.min(doc.numPages, maxPages); n++) {

@@ -11,7 +11,7 @@ type Extraction = { state: 'ready'; text: string; truncated: boolean } |
   { state: 'pending' | 'unsupported' | 'failed' };
 const failed = { state: 'failed' } as const;
 const maxText = 60_000;
-const pdfReader = fileURLToPath(new URL('./extract-pdf.mjs', import.meta.url));
+
 // V8 heap limits alone don't cover ArrayBuffers or native decompression.
 // Never fall back to launching an unrestricted parser if prlimit is missing.
 const MiB = 1024 * 1024;
@@ -31,6 +31,7 @@ function readPdf(bytes: Buffer): Promise<Extraction>;
 function readPdf(bytes: Buffer, selection:number[]): Promise<Selected[]|typeof failed>;
 function readPdf(bytes: Buffer, selection?:number[]): Promise<Extraction|Selected[]> {
   return new Promise(resolve => {
+    const pdfReader=fileURLToPath(new URL(selection?'./material-pdf.js':'./extract-pdf.mjs',import.meta.url));
     const [command, ...args] = pdfCommand;
     const child = execFile(command, [
       ...args, '--jitless', '--disable-wasm-trap-handler', '--v8-pool-size=1',
