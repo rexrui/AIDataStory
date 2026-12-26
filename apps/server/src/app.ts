@@ -34,7 +34,7 @@ import { authForm, copyCodeScript, esc, page, settingsForm } from './identity/vi
 import { assetStore } from './assets/store.js';
 import {workspace} from './assets/workspace.js';
 import {recordView,trackDownload} from './community/usage.js';
-import { types,subtypes,fileList,contentFrom, field as assetField, isType, uuid, validate, type AssetType } from './assets/model.js';
+import { types,subtypes,fileList,contentKeys,contentFrom, field as assetField, isType, uuid, validate, type AssetType } from './assets/model.js';
 import { attachmentFor, locateAttachment, diskAttachments, parseAssetForm, type AttachmentStorage } from './assets/files.js';
 import { assetDetail, assetList, assetPreview, editor } from './assets/views.js';
 import { discoveryView, discoveryData, registerProductAssets } from './assets/discovery.js';
@@ -409,7 +409,15 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       if(action==='restore'&&!recovery)return notFound(reply);
       if(!(recovery?['restore','preview','resume']:['save','save-draft','preview','resume','publish','withdraw','delete']).includes(action)||(!current&&['withdraw','delete'].includes(action))) return send(reply,page('操作无效',''),400);
       const expected=Number(assetField(form,'version'));
-      const conflict=()=>send(reply,page('版本冲突','<p>资产已被修改，请回到编辑器重新载入。</p><p><a href="/workspace">返回我的资产</a></p>',actor,csrf),409);
+      const conflict=()=>{
+        // Keep only the submitter's editable text. Never echo CSRF, file handles or server state.
+        const copy=contentKeys(type).filter(k=>typeof form[k]==='string'&&form[k]).map(k=>
+          `<label>${esc(k)}<textarea readonly rows="${k==='body'?12:2}">
+${esc(String(form[k]))}</textarea></label>`).join('');
+        return send(reply,page('版本冲突',`<section class="wb-paper"><h1>版本冲突，未覆盖现有内容</h1>
+          <p>请复制下方未保存的文字，再核对最新工作稿和团队发布状态。附件需重新选择。</p>
+          <div class="fields">${copy}</div><a href="${current?'/workspace/'+current.id:'/workspace'}">重新载入</a></section>`,actor,csrf),409);
+      };
       if(current&&expected!==current.version) return conflict();
       if(action==='delete'&&current)return reply.redirect('/workspace/'+current.id+'/delete',303);
       if(current&&action==='withdraw') {

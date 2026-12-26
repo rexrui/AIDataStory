@@ -43,6 +43,11 @@ test('membership, revision and deletion gate mixed results and old recovery rout
  const submit=()=>author.post(share,{action:'publish',rights:1,redacted:1,proof});
  assert.equal((await submit()).statusCode,303);
  assert.equal((await submit()).statusCode,409);
+ const stale=await author.post(path,{version:1,action:'save-draft',title:'New edit',body:'Draft </textarea><script>bad</script>'});
+ assert.equal(stale.statusCode,409);
+ assert.match(stale.body,/New edit/);
+ assert.match(stale.body,/Draft &lt;\/textarea&gt;/);
+ assert.doesNotMatch(stale.body,/<script>bad/);
  const query='/discovery-data?q=Orchid';
  for(const mode of ['','&mode=semantic','&mode=fulltext']){
   const results=(await reader.get(query+mode)).json().items;

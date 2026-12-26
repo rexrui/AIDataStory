@@ -59,11 +59,21 @@ async function api(path,data){
  if(!r.ok)throw Error(typeof json.error==='string'?json.error:'操作未完成，请重新核对。');
  return json;
 }
-const manual=()=>link('不发送，改用手工模板','/workspace/materials');
+const flow=crypto.randomUUID();
+let preview;
+async function cancelPreview(){
+ if(!preview)return;
+ try{await api('/cancel',{ticket:preview});}
+ catch{throw Error('未能确认旧预览失效，请联网重试。已发出的请求无法撤回。');}
+ preview=undefined;
+}
+const manual=()=>button('不发送，改用手工模板',async()=>{
+ await cancelPreview();location.assign('/workspace/materials');
+});
 function list(){
  aside.replaceChildren(box('panel',el('h2','仅自己可见'),el('p','选段、原页证据和复核记录不会随 Skill 发布。只有通过复核的内容才会进入我的资产。'),manual()));
  const drafts=box('panel flow',el('h2','最近校对稿'));
- for(const item of recent)drafts.append(button(item.title||'待补充名称',async()=>show(await api('/draft/'+item.id),true),'text-button','读取中…'));
+ for(const item of recent)drafts.append(button(item.title||'待补充名称',async()=>{await cancelPreview();show(await api('/draft/'+item.id),true);},'text-button','读取中…'));
  if(!recent.length)drafts.append(el('p','还没有校对稿。'));
  aside.append(drafts);
 }
@@ -85,15 +95,18 @@ function sourceEditor(){
  start.oninput=e=>{if(e.target!==checked.input)checked.input.checked=false;};
  start.append(button('预览脱敏后的选段',async()=>{
   const pages=rows.filter(x=>x.row.isConnected).map(x=>({page:Number(x.page.value),text:x.text.value}));
-  const p=await api('/preview',{source:source.value,version:version.value,pages,checked:checked.input.checked});
+  const p=await api('/preview',{flow,source:source.value,version:version.value,pages,checked:checked.input.checked});
+  preview=p.ticket;
   const consent=check('我已确认分享权和脱敏结果，仅同意本次发送以上文字与页号');
   const review=box('flow',el('h2','2　核对本次外发'),el('p',p.recipient+' · '+p.model+'。可能产生模型费用。自动遮蔽可能遗漏，请逐段确认。','callout'));
   for(const item of p.pages)review.append(box('panel',el('h3','第 '+item.page+' 页'),el('pre',item.text)));
-  const back=button('返回修改',()=>{checked.input.checked=false;main.replaceChildren(start);message('本次未再发送，修改后请重新核对。');});
+  const back=button('返回修改',async()=>{await cancelPreview();checked.input.checked=false;main.replaceChildren(start);message('旧预览已失效。已发出的请求无法撤回，修改后请重新核对。');});
   const send=button('同意并提炼一次',async()=>{
    if(!consent.input.checked)throw Error('请先勾选本次同意。');
    consent.input.checked=false;
    const response=await api('/generate',{ticket:p.ticket,consent:true});
+   if(preview!==p.ticket||!review.isConnected)return;
+   preview=undefined;
    show(response,false,version.value);
   },'primary','正在提炼…');
   review.append(consent.wrap,box('actions',back,send),manual());

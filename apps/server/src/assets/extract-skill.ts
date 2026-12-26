@@ -93,7 +93,7 @@ async function save(conn:Db,b:Batch,c:Candidate,data:Record<string,unknown>){
 }
 
 export function register(app:FastifyInstance,db:Db,context:Context){
- const tickets=new Map<string,Scope&Origin&{model:string}>();
+ const tickets=new Map<string,Scope&Origin&{model:string;flow:string;claimed?:boolean}>();
  const batches=new Map<string,Batch>();
  const rates=new Map<string,number[]>();
  let pending=0;
@@ -129,19 +129,29 @@ export function register(app:FastifyInstance,db:Db,context:Context){
    return page('提炼 Skill',body,actor,csrf,'<link rel="stylesheet" href="/extract-skill.css"><script type="module" src="/extract-skill.mjs"></script>');
   }
   if(path===root+'/preview'){
+   const flow=data.flow===undefined?'legacy':field(data.flow);
+   if(data.flow!==undefined&&!uuid.test(flow))throw new Invalid('请重新打开提炼页面。');
+   // A new review replaces only the current tab's ticket, including queued sends.
+   for(const [key,prior] of tickets)if(belongs(prior)&&prior.flow===flow)tickets.delete(key);
    if(data.checked!==true)throw new Invalid('请先核实所选页的文字。');
    const source=label(owner,'材料',field(data.source,240)),version=label(owner,'版本',field(data.version,240));
    if(!source||!version)throw new Invalid('请填写来源和版本。');
    const pages=segments(data.pages),ticket=randomUUID();
    if(tickets.size>=150)throw new Failure(429,'当前预览较多，请稍后再试。');
    const selected=model();
-   tickets.set(ticket,{owner,session,source:digest(source),version:digest(version),versionLabel:version,pages,model:selected,expires:Date.now()+300000});
+   tickets.set(ticket,{owner,session,flow,source:digest(source),version:digest(version),versionLabel:version,pages,model:selected,expires:Date.now()+300000});
    return {ticket,pages,recipient,model:selected};
+  }
+  if(path===root+'/cancel'){
+   const id=field(data.ticket),t=tickets.get(id);
+   if(t&&!belongs(t))throw stale();
+   tickets.delete(id);
+   return {ok:true};
   }
   if(path===root+'/generate'){
    const id=field(data.ticket),t=tickets.get(id);
-   if(!t||!belongs(t))throw stale();
-   tickets.delete(id);
+   if(!t||t.claimed||!belongs(t))throw stale();
+   t.claimed=true;
    if(data.consent!==true)throw new Failure(403,'本次未同意，未发送。');
    const key=process.env.ARK_API_KEY;
    if(!key)throw new Failure(503,'尚未配置提炼服务，可继续手填。');
@@ -151,7 +161,8 @@ export function register(app:FastifyInstance,db:Db,context:Context){
    try{
     const body=JSON.stringify({model:t.model,stream:false,thinking:{type:'disabled'},input:[{role:'system',content:instruction},{role:'user',content:JSON.stringify({pages:t.pages})}]});
     const {request}=await tx(async()=>{
-     if(!belongs(t)||t.model!==model())throw stale();
+     if(tickets.get(id)!==t||!belongs(t)||t.model!==model())throw stale();
+     tickets.delete(id);
      const request=fetch(arkEndpoint,{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body,redirect:'error',signal:AbortSignal.timeout(30000)});
      void request.catch(()=>{});
      return {request};
@@ -179,7 +190,7 @@ export function register(app:FastifyInstance,db:Db,context:Context){
   if(data.confirmed!==true||typeof index!=='number'||!Number.isInteger(index)||!b.methods[index])throw new Invalid('请勾选并确认要保存的方法。');
   return tx(conn=>save(conn,b,b.methods[index],data));
  }
- for(const [method,path] of [['GET',''],['POST',''],['POST','/preview'],['POST','/generate'],['GET','/draft/:id'],['POST','/save']] as const){
+ for(const [method,path] of [['GET',''],['POST',''],['POST','/preview'],['POST','/generate'],['POST','/cancel'],['GET','/draft/:id'],['POST','/save']] as const){
   app.route({method,url:root+path,bodyLimit:1024*1024,handler:async(req,res)=>{
    res.header('cache-control','private, no-store');
    try{
