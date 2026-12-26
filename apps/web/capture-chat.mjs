@@ -114,6 +114,29 @@ export function guestReply({context,invalidated,...turn}){
  return {reset:invalidated===true,context,turn};
 }
 
+// Only translate the old server templates, never user text, titles or summaries.
+export function resultText(turn){
+ if(!turn.results||turn.derived||turn.card)return turn.reply;
+ return turn.reply
+  .replace(/，可按编号查看、比较或另存。$/,'，可按编号查看或比较。')
+  .replace(/^已选中该条，输入「用第(\d+)个另存」可整理摘记。$/,'已选中第 $1 条，可继续追问。')
+  .replace(/^请说具体编号，例如「打开第一个」或「用第二个另存」。$/,'请说具体编号，例如「打开第一个」。')
+  .replace(/^请用已显示的编号指定来源。比较需要两个不同编号，另存只能选择一个。$/,'请用已显示的编号指定来源。比较需要两个不同编号。')
+  .replace(/^已取消选择，不会创建草稿。$/,'已取消选择。');
+}
+
+export function followQuestion(text,inserted,n){
+ const body=inserted&&text.startsWith(inserted)?text.slice(inserted.length):text;
+ const prefix='第'+n+'条';
+ if(body.startsWith(prefix))return {text:body,prefix:undefined};
+ return {text:prefix+body,prefix};
+}
+
+export function preference(data,account){
+ if(data?.account!==account||!['allowed','denied','unset'].includes(data.state)||typeof data.revision!=='string'||!data.revision)throw Error('无法核对账号授权，请重新打开设置。');
+ return {state:data.state,revision:data.revision};
+}
+
 export function mountChat({trigger,data,state,remember,invalidate}){
  const {csrf,account}=data,guest=account==='guest',labels=data;
  const dialog=node('dialog');
@@ -123,31 +146,42 @@ export function mountChat({trigger,data,state,remember,invalidate}){
   <div class="chat-resize" role="separator" aria-label="调整助手宽度" aria-orientation="vertical" tabindex="0"></div>
   <div class="chat-top">
    <button class="chat-history" title="历史" aria-label="历史" aria-expanded="false">☰</button>
-   <strong>AI 资产助手</strong>
+   <strong><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="32" height="32" aria-hidden="true" fill="none">
+<path fill="var(--prism-a,#006D64)" d="M24 1C27 15 33 21 47 24L31 25 24 17 17 24 1 24C15 21 21 15 24 1Z"/>
+<path fill="var(--prism-b,#119F95)" d="M1 24L17 23 24 31 31 24H47C33 27 27 33 24 47 21 33 15 27 1 24Z"/>
+<path fill="var(--prism-c,#00BCD1)" d="M24 20 28 24 24 28 20 24Z"/>
+<path stroke="var(--prism-b,#119F95)" stroke-width="2" stroke-linecap="round" d="M7 18Q9 10 17 7M31 41Q39 38 41 30"/>
+</svg>AI 资产助手</strong>
    <button class="chat-new" title="新对话" aria-label="新对话">＋</button>
    <button class="chat-zoom" title="放大" aria-label="放大">⛶</button>
+   <button class="chat-settings" aria-label="助手设置" title="助手设置">设置</button>
    <button class="chat-more" title="更多" aria-label="更多" aria-expanded="false">•••</button>
    <button class="chat-close" aria-label="收起" title="收起">×</button>
   </div>
-  <div class="chat-menu" hidden><button class="chat-position">切换为浮窗</button><button class="chat-settings">设置</button></div>
+  <div class="chat-menu" hidden><button class="chat-position">切换为浮窗</button></div>
   <aside id="chat-side" hidden><button class="chat-back">← 返回</button><strong>对话历史</strong><div class="chat-list"></div></aside>
   <section class="chat-options" hidden><button class="chat-back">← 返回</button>
-   <h3>外部模型授权</h3><p>火山方舟 · 仅限本次授权后的当前会话，发送当条普通对话和最近最多 6 轮普通模型对话。不发送站内查询、结果、卡片、资产或附件。</p>
-   <p class="chat-auth"></p><button class="chat-revoke">撤销授权</button><div class="other-grants"></div>
+   <h3>隐私 · 外部聊天</h3>
+   <p class="chat-auth" role="status"></p>
+   <p>允许后，本账号在各设备和新旧会话中都可使用火山方舟。仅发送当前普通聊天和本次授权后同一会话最近最多 6 轮普通模型对话。</p>
+   <p>站内查询、结果、卡片、资产和附件不会发送。请勿输入敏感信息。关闭后停止后续发送，已发送内容无法收回。</p>
+   <button class="chat-allow chat-primary">允许外部聊天</button><button class="chat-revoke">关闭外部聊天</button>
+   <button class="chat-reread" hidden>重新读取</button>
+   <p class="chat-notice" role="status"></p>
   </section>
   <div class="chat-room">
    <div class="chat-log" role="log" aria-label="对话消息" tabindex="0"></div>
    <div class="chat-bottom">
     <button hidden class="chat-latest">查看新消息 ↓</button>
     <div class="chat-status" role="status"></div>
-    <section id="chat-consent" aria-labelledby="consent-title" hidden>
-     <strong id="consent-title">允许将这条消息发送给火山方舟吗？</strong>
-     <blockquote></blockquote>
-     <p>用于生成回复。仅发送本条普通对话和本次授权后本会话最近最多 6 轮普通模型对话。站内查询、结果、卡片、资产内容和附件不会发送。请勿输入敏感信息。可在助手设置撤销，已发送内容无法收回。</p>
-     <button class="chat-grant chat-primary">同意并发送</button><button class="chat-local">暂不发送</button>
+    <section role="dialog" id="chat-consent" aria-labelledby="consent-title" hidden>
+     <strong id="consent-title">允许将普通聊天发送至火山方舟？</strong>
+     <button class="consent-close" aria-label="暂不选择">×</button>
+     <p>发送本次问题和本次授权后本会话最近最多 6 轮普通聊天。站内查询与资产内容留在站内。此选择对当前账号持续有效，可在设置中更改。</p>
+     <button class="chat-local">不允许</button><button class="chat-grant chat-primary">允许并继续</button>
     </section>
     <form class="chat-compose" autocomplete="off">
-     <textarea rows="1" aria-label="对话内容" placeholder="问点什么，或描述你想做的事…" maxlength="4000" required></textarea>
+     <textarea rows="1" aria-label="对话内容" placeholder="输入问题，或继续追问…" maxlength="4000" required></textarea>
      <button class="chat-primary" type="submit" aria-label="发送消息" title="发送消息（⌘ / Ctrl + Enter）">↑</button>
     </form><small class="chat-count"></small>
    </div>
@@ -165,9 +199,13 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  }):null;
  const side=get('#chat-side'),toggle=get('.chat-history'),log=get('.chat-log'),list=get('.chat-list');
  const composer=get('.chat-compose'),entry=get('textarea'),send=composer.querySelector('button'),status=get('.chat-status');
- const mobile=matchMedia('(max-width: 767px)');
+ const mobile=matchMedia('(max-width: 720px)');
  const drafts=new Map();
  const consent=get('#chat-consent'),grant=get('.chat-grant'),decline=get('.chat-local'),revoke=get('.chat-revoke');
+ let choice,consentRead=0,promptText,inserted;
+ dialog.append(consent);
+ const allow=get('.chat-allow'),notice=get('.chat-notice'),reread=get('.chat-reread');
+ const changes=!guest&&typeof BroadcastChannel==='function'?new BroadcastChannel('assistant:preference'):null;
  let generation=0,sending=false;
  let chat={turns:[]},base,waiting=false,listRequest=0;
  function forgetGuestResults(){
@@ -190,13 +228,21 @@ export function mountChat({trigger,data,state,remember,invalidate}){
     }
     const info=await res.json().catch(()=>({}));
     const code=info.error?.code;
-    if(!guest&&res.status===403&&!code)invalidate();
+    if(!guest&&(res.status===401||res.status===403&&!code))invalidate();
+    if(!guest&&code==='FORBIDDEN'){
+      // This code also covers a local content refusal. Verify before dropping the draft.
+      const session=await fetch('/assistant/bootstrap',{cache:'no-store',redirect:'error'})
+        .then(r=>r.ok?r.json():null).catch(()=>null);
+      if(session?.account!==account||session.csrf!==csrf)invalidate();
+    }
     const labels={
       STALE_SEQ:'会话有更新，请核对最新内容。',MODEL_ERROR:'未能回复，请重试。',ASSIST_UNAVAILABLE:'AI 服务尚不可用。',RATE_LIMITED:'请求较多，请稍后重试。',
       SOURCE_CHANGED:'来源已更新，请重新查找后选择。',SOURCE_UNAVAILABLE:'来源已不可用，请重新查询。',NOTE_REQUIRED:'请先补充自己的摘记。',PREVIEW_EXPIRED:'预览已过期，请重新生成。',PROPOSAL_CONSUMED:'已经保存，请从历史打开草稿。',TAG_DISABLED:'标签已停用，请换个标签。',FORBIDDEN:'请检查登录状态，请勿向模型发送链接或敏感内容。',INVALID_CARD:'字段过长或格式有误，请修改后再试。',REQUEST_IN_FLIGHT:'正在处理，请稍后从历史查看。'};
     throw Object.assign(Error(labels[code]||problems[res.status]||'暂时无法完成，请稍后再试。'),{info,code});
    }
-   return res.json();
+   const result=await res.json();
+   if(closed)throw Error('登录状态已变化');
+   return result;
  }
  function message(error){
    return error.name==='TimeoutError'?'请求超时，请先查看历史。':error instanceof TypeError?'网络连接失败。':error.message;
@@ -212,11 +258,16 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  function ready(){
    entry.readOnly=waiting;
    send.disabled=waiting||!entry.value.trim();
-   get('.chat-auth').textContent=guest?'访客不使用外部模型':chat.modelEnabled?'本会话已授权':'本会话未授权';
-   revoke.hidden=!chat.modelEnabled;
+   get('.chat-auth').textContent=guest?'访客仅可在站内查找公开资产。':!choice?(reread.hidden?'正在核对账号授权…':'未能核对账号授权'):
+    choice.state==='allowed'?'已允许 · 本账号所有会话':choice.state==='denied'?'已关闭 · 仅站内功能':'未选择 · 旧授权不再生效';
+   allow.hidden=!choice||choice.state==='allowed';
+   revoke.hidden=!choice||choice.state==='denied';
+   revoke.textContent='关闭外部聊天';
+   allow.disabled=waiting;
    revoke.disabled=waiting&&!sending;
+   decline.disabled=waiting;
    get('.chat-count').textContent=entry.value.length>entry.maxLength-200?entry.value.length+'/'+entry.maxLength:'';
-   grant.disabled=send.disabled;
+   grant.disabled=send.disabled||!choice;
    for(const b of dialog.querySelectorAll('.chat-empty button,.chat-status button,.card-actions button,.chat-new,.chat-list button'))b.disabled=waiting;
  }
  function hint(){
@@ -301,16 +352,16 @@ export function mountChat({trigger,data,state,remember,invalidate}){
    expiryTimer=setTimeout(()=>card.replaceWith(expired()),turn.expires-Date.now());
    return card;
  }
- function render(){
+ function render(received=false){
    clearTimeout(expiryTimer);
    const latestCard=chat.turns.findLast(turn=>turn.card);
    remember({id:chat.id});
    log.replaceChildren();
    if(!chat.turns.length){
      const intro=node('div','chat-empty');
-     intro.append(node('strong','','想找什么，或聊聊你的想法？'));
+     intro.append(node('strong','','想找什么资产？'));
      if(guest)intro.append(node('p','','可查公开资产，登录后可查看自己的资产并保存草稿。仅本页签保留。'));
-     for(const example of ['找几个做访谈纪要的 Skill','帮我梳理一个想法']){
+     for(const example of ['帮我查查PPT相关的资产','找几个做访谈纪要的 Skill']){
        intro.append(button(example,()=>{entry.value=example;entry.focus();ready();}));
      }
      log.append(intro);
@@ -326,20 +377,32 @@ export function mountChat({trigger,data,state,remember,invalidate}){
    }));
    for(const turn of chat.turns){
      const response=node('section','chat-response');
-     response.append(node('div','chat-reply',turn.reply));
+     response.append(node('div','chat-reply',resultText(turn)));
      if(turn.loginRequired)response.append(Object.assign(node('a','draft-link','登录后继续'),{href:'/login'}));
      if(turn.results?.length){
        const list=node('div','chat-results');
-       const ask=text=>{if(waiting||entry.value.trim()&&!confirm('替换尚未发送的输入？'))return;entry.value=text;sendTurn();};
+       const ask=text=>{if(waiting||entry.value.trim()&&!confirm('替换尚未发送的输入？'))return;inserted=undefined;entry.value=text;sendTurn();};
        for(const item of turn.results){
          const box=node('section','chat-result');
          if(item.unavailable)box.append(node('span','',item.n+' · 来源已变更或不可用'));
          else{
-           const link=node('a','',item.n+' · '+item.title);
+           const link=node('a','',item.title);
            link.title=item.version?'打开来源 · 修订 '+item.version:'打开来源';
-           link.href=item.href;link.target='_blank';link.rel='noopener';
-           box.append(link,node('small','',(item.href.startsWith('/workspace/')?'我的资产':'公开资产')+' · '+item.type),node('p','',item.summary||'暂无摘要'));
-           if(!guest&&!turn.derived&&turn===chat.turns.at(-1))box.append(button('用第 '+item.n+' 条另存',()=>ask('用第'+item.n+'个另存')));
+           link.href=item.href;
+           const meta=node('div','result-meta');
+           meta.append(node('span','',String(item.n).padStart(2,'0')),node('small','',item.type+' · '+(item.href.startsWith('/workspace/')?'我的资产':'公开')));
+           box.append(meta,link,node('p','',item.summary||'暂无摘要'));
+           if(turn===chat.turns.at(-1)&&!turn.derived){
+             const follow=button('继续问',()=>{
+               if(waiting)return;
+               const next=followQuestion(entry.value,inserted,item.n);
+               inserted=next.prefix;
+               entry.value=next.text;
+               entry.focus();entry.setSelectionRange(next.text.length,next.text.length);ready();
+             },'result-follow');
+             follow.setAttribute('aria-label','继续追问第 '+item.n+' 条');
+             box.append(follow);
+           }
          }
          list.append(box);
        }
@@ -347,24 +410,26 @@ export function mountChat({trigger,data,state,remember,invalidate}){
        if(turn===chat.turns.at(-1)){
          if(turn.derived)response.append(button('取消来源',()=>ask('取消来源')));
          if(turn.more)response.append(button('查看更多',()=>ask('展开更多')));
-         if(!turn.derived&&turn.results.length>=2&&!/并列|对比|比较结果/.test(turn.reply)&&!/比较|对比|比一比|差异|区别|哪个更|compare|versus/i.test(turn.text)){
-           const [a,b]=turn.results;
-           response.append(button('比较第 '+a.n+'、'+b.n+' 项',()=>ask('比较第'+a.n+'和第'+b.n+'个')));
+         if(!turn.derived&&turn.results.filter(item=>!item.unavailable).length>=2&&!/并列|对比|比较结果/.test(turn.reply)&&!/比较|对比|比一比|差异|区别|哪个更|compare|versus/i.test(turn.text)){
+           const [a,b]=turn.results.filter(item=>!item.unavailable);
+           response.append(button('比较前两项',()=>ask('比较第'+a.n+'和第'+b.n+'个')));
          }
        }
      }
      if(turn.card)response.append(proposal(turn,latestCard));
      log.append(node('div','chat-user',turn.text),response);
    }
-   log.scrollTop=log.scrollHeight;
+   const last=log.lastElementChild;
+   if(received&&last?.querySelector('.chat-results'))log.scrollTop+=last.getBoundingClientRect().top-log.getBoundingClientRect().top-16;
+   else log.scrollTop=log.scrollHeight;
  }
  function select(next){
    consent.hidden=true;
-   drafts.set(chat.id,{text:entry.value,base});
+   drafts.set(chat.id,{text:entry.value,base,inserted});
    chat=next;
    const draft=drafts.get(chat.id);
    entry.value=draft?.text||'';
-   base=draft?.base;
+   base=draft?.base;inserted=draft?.inserted;
    hint();
    showHistory(false);
    render();ready();
@@ -419,48 +484,85 @@ export function mountChat({trigger,data,state,remember,invalidate}){
    }
  }
  function showConsent(open){
+   promptText=open?entry.value:undefined;
    consent.hidden=!open;
-   get('blockquote').textContent=open?entry.value:'';
+
    ready();
    if(dialog.open)(open?decline:entry).focus({preventScroll:true});
  }
- async function permission(enabled){
-   if(enabled&&(waiting||consent.hidden||!entry.value.trim()))return;
-   if(!enabled&&(!chat.modelEnabled||waiting&&!sending))return;
-   // A revoked in-flight turn must never replace the post-revocation conversation.
-   const token=++generation;
-   const previous=chat.id;
-   sending=false;waiting=true;consent.hidden=true;
-   hint();ready();
+ async function readChoice(){
+   if(guest||closed)return false;
+   const id=++consentRead;
+   choice=undefined;notice.textContent='';reread.hidden=true;ready();
    try{
-     chat=await request('/consent',{enabled,id:chat.id,seq:chat.seq});
-     if(previous!==chat.id)drafts.delete(previous);
-     render();
-     if(!side.hidden)refresh();
-     if(enabled&&chat.modelEnabled){
-       waiting=false;
-       return sendTurn();
+     const data=await request('/consent');
+     if(closed||id!==consentRead)return false;
+     if(data.account!==account){invalidate();return false;}
+     choice=preference(data,account);
+     if(choice.state==='denied')blocked=false;
+     return true;
+   }catch(error){
+     if(id===consentRead){notice.textContent=message(error);reread.hidden=false;}
+     return false;
+   }finally{ready();}
+ }
+ async function permission(enabled,fromPrompt=false){
+   if(guest||!choice||closed||waiting&&(!sending||enabled))return;
+   const pending=fromPrompt&&!consent.hidden&&promptText===entry.value?promptText:null;
+   if(fromPrompt&&!pending)return;
+   const token=++generation;
+   ++consentRead;
+   const revision=choice.revision;
+   sending=false;waiting=true;consent.hidden=true;
+   hint();ready();notice.textContent='正在保存…';
+   try{
+     const data=await request('/consent',{scope:'account',account,revision,enabled});
+     if(token!==generation||closed)return;
+     if(data.account!==account){invalidate();return;}
+     choice=preference(data,account);
+     if(choice.state!==(enabled?'allowed':'denied'))throw Error('授权状态已变化。');
+     blocked=false;
+     changes?.postMessage(account);
+     notice.textContent=enabled?'已允许。可随时关闭。':'已关闭。已发送内容无法收回。';
+     if(fromPrompt&&dialog.open&&!document.hidden&&promptText===pending&&entry.value===pending){
+       promptText=undefined;
+       if(enabled){
+         waiting=false;
+         return sendTurn();
+       }
+       status.textContent='未发送，已记住拒绝。仍可查找站内资产。';
+       entry.focus();
      }
-     blocked=false;settings.hidden=true;room.hidden=false;
-     status.textContent='授权已撤销。已发送内容无法收回。';
    }catch(err){
-     if(err.code==='STALE_SEQ')await reloadChat();
-     if(!enabled){blocked=true;settings.hidden=true;room.hidden=false;}
-     status.textContent=(enabled?'授权未完成。':'未确认撤销成功，请重新撤销。')+message(err);
-     render();
+     if(token!==generation||closed)return;
+     if(!enabled)blocked=true;
+     await readChoice();
+     if(choice?.state==='denied')blocked=false;
+     const info=err.code==='STALE_CONSENT'?'授权状态已变化，请核对设置。':'未确认保存，请在设置中核对后重试。';
+     notice.textContent=info;status.replaceChildren(node('span','',info),button('前往设置',openSettings));
    }finally{
-     if(generation===token){waiting=false;ready();}
+     if(token===generation){
+       waiting=false;ready();
+       if(!settings.hidden)(choice?.state==='allowed'?revoke:allow).focus();
+     }
    }
  }
+ if(changes)changes.onmessage=async e=>{
+   if(closed||e.data!==account)return;
+   promptText=undefined;consent.hidden=true;
+   if(sending){generation++;sending=waiting=false;render();}
+   await readChoice();
+   status.textContent='账号授权已变更，未自动发送。';
+ };
  async function sendTurn(){
    const text=entry.value;
-   if(blocked){status.textContent="请先在设置中重新撤销授权。";return;}
+   if(blocked){status.replaceChildren(button('请先在设置中核对授权',openSettings));return;}
    if(waiting||!text.trim())return;
    const token=++generation;
    waiting=sending=true;consent.hidden=true;ready();
    status.replaceChildren();
    get('.chat-empty')?.remove();
-   const bubble=node('div','chat-user',text),pending=node('div','chat-pending',/^(找|查|搜|看公开库|比较|展开|打开第)/.test(text.trim())?'正在查找…':'正在回复…');
+   const bubble=node('div','chat-user',text),pending=node('div','chat-pending',/(找|查|搜|看公开库|比较|展开|打开第)/.test(text.trim())?'正在查找…':'正在回复…');
    log.append(bubble,pending);log.scrollTop=log.scrollHeight;
    try{
      let result;
@@ -470,12 +572,12 @@ export function mountChat({trigger,data,state,remember,invalidate}){
        if(reset)forgetGuestResults();
        context=next;
        result={turns:[...chat.turns.slice(-29),{...turn,text}]};
-     }else result=await submit('turn',{id:chat.id,seq:chat.seq,text,action:'chat',base,requestId:crypto.randomUUID()});
+     }else result=await submit('turn',{id:chat.id,seq:chat.seq,text,action:'chat',account,revision:choice?.revision,base,requestId:crypto.randomUUID()});
      if(token!==generation)return;
      drafts.delete(chat.id);
-     entry.value='';chat=result;base=undefined;
+     entry.value='';inserted=undefined;chat=result;base=undefined;
      const top=log.scrollTop,reading=log.scrollHeight-log.clientHeight-top>60;
-     render();hint();
+     render(true);hint();
      latest.hidden=!reading;if(reading)log.scrollTop=top;
      if(!side.hidden)refresh();
    }catch(err){
@@ -483,8 +585,12 @@ export function mountChat({trigger,data,state,remember,invalidate}){
      sending=false;ready();
      render();hint();
      if(err.code==='CONSENT_REQUIRED'){
-       chat.modelEnabled=false;
-       showConsent(dialog.open);
+       if(!await readChoice()||choice?.state!=='unset'){
+         status.replaceChildren(node('span','','请核对外部聊天授权。'),button('前往设置',openSettings));
+       }else if(token===generation&&entry.value===text&&dialog.open&&settings.hidden)showConsent(true);
+     }else if(err.code==='CONSENT_DENIED'||err.code==='STALE_CONSENT'){
+       await readChoice();
+       status.replaceChildren(node('span','',err.code==='CONSENT_DENIED'?'外部聊天已关闭，未发送。':'授权已变化，请重新核对。'),button('前往设置',openSettings));
      }else if(err.code==='STALE_SEQ'){
        await reloadChat();
        status.textContent=message(err);
@@ -498,9 +604,12 @@ export function mountChat({trigger,data,state,remember,invalidate}){
      }
    }
  }
+ get('.consent-close').onclick=()=>showConsent(false);
+ allow.onclick=()=>permission(true);
+ reread.onclick=readChoice;
  revoke.onclick=()=>permission(false);
- grant.onclick=()=>permission(true);
- decline.onclick=()=>{showConsent(false);status.textContent='未发送，仍可查找站内资产。';};
+ grant.onclick=()=>permission(true,true);
+ decline.onclick=()=>permission(false,true);
  latest.onclick=()=>{log.scrollTop=log.scrollHeight;latest.hidden=true;};
  composer.onsubmit=e=>{e.preventDefault();sendTurn();};
  entry.onkeydown=e=>{
@@ -508,19 +617,24 @@ export function mountChat({trigger,data,state,remember,invalidate}){
      e.preventDefault();sendTurn();
    }
  };
- entry.oninput=()=>{consent.hidden=true;hint();ready();};
+ entry.onbeforeinput=()=>{
+   if(inserted&&entry.selectionStart<inserted.length)inserted=undefined;
+ };
+ entry.oninput=()=>{
+   if(inserted&&!entry.value.startsWith(inserted))inserted=undefined;
+   consent.hidden=true;hint();ready();
+ };
  const resize=get('.chat-resize'),position=get('.chat-position'),zoom=get('.chat-zoom'),more=get('.chat-more');
- const wide=matchMedia('(min-width:1024px)'),prefsKey='assistant:layout:'+account;
- let width=420,floating=false,large=!!state.large,initialized=false;
+ const prefsKey='assistant:panel:'+account;
+ let width=420,centered=false,large=!!state.large,initialized=false;
  try{
   const prefs=JSON.parse(localStorage.getItem(prefsKey));
   if(Number.isFinite(prefs?.width))width=prefs.width;
-  floating=!!prefs?.floating;
+  centered=!!prefs?.centered;
  }catch{}
  function size(){
-  const max=Math.min(680,innerWidth-640),px=Math.max(360,Math.min(max,width));
+  const max=Math.min(680,innerWidth-32),px=Math.max(360,Math.min(max,width));
   document.documentElement.style.setProperty('--assistant-width',px+'px');
-  document.documentElement.style.setProperty('--assistant-header',Math.max(0,trigger.closest('header').getBoundingClientRect().bottom)+'px');
   for(const [key,value] of Object.entries({min:360,max,now:px}))resize.setAttribute('aria-value'+key,value);
   resize.dataset.width=px+'px';
   const viewport=window.visualViewport;
@@ -530,8 +644,8 @@ export function mountChat({trigger,data,state,remember,invalidate}){
   }
  }
  function adjust(value){
-  width=Math.max(360,Math.min(680,innerWidth-640,value));size();
-  try{localStorage.setItem(prefsKey,JSON.stringify({width,floating}));}catch{}
+  width=Math.max(360,Math.min(680,innerWidth-32,value));size();
+  try{localStorage.setItem(prefsKey,JSON.stringify({width,centered}));}catch{}
  }
  resize.onkeydown=e=>{
   const px=Number(resize.getAttribute('aria-valuenow'));
@@ -539,20 +653,22 @@ export function mountChat({trigger,data,state,remember,invalidate}){
   if(value){e.preventDefault();adjust(value);}
  };
  resize.ondblclick=()=>adjust(420);
- resize.onpointerdown=e=>{resize.setPointerCapture(e.pointerId);resize.classList.add('dragging');};
- resize.onpointermove=e=>{if(resize.hasPointerCapture(e.pointerId))adjust(innerWidth-e.clientX);};
+ let resizeStart;
+ resize.onpointerdown=e=>{resizeStart=dialog.offsetWidth+e.clientX;resize.setPointerCapture(e.pointerId);resize.classList.add('dragging');};
+ resize.onpointermove=e=>{if(resize.hasPointerCapture(e.pointerId))adjust(resizeStart-e.clientX);};
  resize.onlostpointercapture=()=>resize.classList.remove('dragging');
  function layout(){
   const top=log.scrollTop,focus=document.activeElement;
-  const dock=wide.matches&&!floating&&!large;
-  if(dialog.open&&dialog.matches(':modal')===dock)dialog.close();
-  dialog.classList.toggle('docked',dock);
+  const modal=mobile.matches||centered||large;
+  if(dialog.open&&dialog.matches(':modal')!==modal)dialog.close();
+  dialog.classList.toggle('floating',!modal);
   dialog.classList.toggle('large',large&&!mobile.matches);
   size();
-  if(!dialog.open)dock?dialog.show():dialog.showModal();
-  position.hidden=!wide.matches||large;
-  position.textContent=floating?'停靠右侧':'切换为浮窗';
-  zoom.hidden=mobile.matches;
+  if(!dialog.open)modal?dialog.showModal():dialog.show();
+  position.hidden=mobile.matches||large;
+  position.textContent=centered?'移到右侧':'居中显示';
+  zoom.hidden=more.hidden=mobile.matches;
+  if(mobile.matches)showMenu(false);
   zoom.title=large?'还原':'放大';zoom.setAttribute('aria-label',zoom.title);
   zoom.textContent=large?'⧉':'⛶';
   trigger.setAttribute('aria-expanded','true');
@@ -569,29 +685,20 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  }
  more.onclick=()=>showMenu(menu.hidden);
  position.onclick=()=>{
-  floating=!floating;showMenu(false);
-  try{localStorage.setItem(prefsKey,JSON.stringify({width,floating}));}catch{}
+  centered=!centered;showMenu(false);
+  try{localStorage.setItem(prefsKey,JSON.stringify({width,centered}));}catch{}
   layout();
  };
  zoom.onclick=()=>{large=!large;showMenu(false);layout();};
- get('.chat-settings').onclick=async()=>{
+ async function openSettings(){
   showMenu(false);showHistory(false);room.hidden=true;settings.hidden=false;
-  const grants=get('.other-grants');grants.replaceChildren();
-  if(guest)return;
-  try{
-   const rows=await request('');
-   for(const row of rows.filter(item=>item.modelEnabled&&item.id!==chat.id)){
-    const action=button('撤销授权',async()=>{
-     action.disabled=true;
-     try{await request('/consent',{enabled:false,id:row.id,seq:row.seq});action.textContent='已撤销';}
-     catch{action.disabled=false;action.textContent='撤销失败，请重试';}
-    });
-    const line=node('p','',row.title+' ');line.append(action);grants.append(line);
-   }
-  }catch(err){grants.textContent=message(err);}
- };
+  showConsent(false);settings.querySelector('.chat-back').focus();
+  await readChoice();
+ }
+ get('.chat-settings').onclick=openSettings;
  for(const b of dialog.querySelectorAll('.chat-back'))b.onclick=()=>{showHistory(false);entry.focus();};
  function close(){
+  promptText=undefined;
   remember({open:false,top:log.scrollTop});
   showMenu(false);consent.hidden=true;dialog.close();trigger.setAttribute('aria-expanded','false');trigger.focus({preventScroll:true});
  }
@@ -599,6 +706,11 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  dialog.oncancel=e=>e.preventDefault();
  dialog.onkeydown=e=>{
   e.stopPropagation();
+  if(!consent.hidden&&e.key==='Tab'){
+   const controls=[get('.consent-close'),decline,grant];
+   const index=controls.indexOf(document.activeElement);
+   e.preventDefault();controls[(index+(e.shiftKey?2:1))%3].focus();return;
+  }
   if(e.key!=='Escape'||e.isComposing||e.keyCode===229)return;
   e.preventDefault();
   if(!menu.hidden){showMenu(false);more.focus();}
@@ -610,7 +722,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
   if(!chat.id&&entry.value.trim()&&!confirm('新建对话将清空未发送的内容，继续吗？'))return;
   if(!chat.id)entry.value='';
   if(guest)forgetGuestResults();
-  blocked=false;showMenu(false);select({turns:[]});
+  showMenu(false);select({turns:[]});
  };
  toggle.hidden=guest;entry.maxLength=guest?2000:4000;
  toggle.onclick=()=>{showMenu(false);showHistory(side.hidden);if(side.hidden)entry.focus();};
@@ -623,32 +735,41 @@ export function mountChat({trigger,data,state,remember,invalidate}){
   if(!guest&&/^[a-f0-9-]{36}$/.test(state.id)){
    chat.id=state.id;await reloadChat();
   }
-  if(previous?.id===chat.id)entry.value=previous?.text||'';
+  if(previous?.id===chat.id){
+    entry.value=previous?.text||'';
+    inserted=previous?.inserted;
+  }
   render();ready();
  }
  return {
-  csrf,close,opened:()=>dialog.open,
+  csrf,close,settings:openSettings,opened:()=>dialog.open,
   async open(){
    const fresh=!initialized;
-   await restore();
+   await Promise.all([restore(),!guest&&!waiting&&readChoice()]);
    if(closed)return;
    if(!fresh&&!waiting&&chat.id)await reloadChat();
    if(closed)return;
    layout();log.scrollTop=state.top??log.scrollHeight;
   },
   async refresh(){
-   if(waiting||!dialog.open||!chat.id)return;
+   if(!dialog.open)return;
+   if(!guest&&!waiting){
+     await readChoice();
+     if(choice?.state!=='unset'&&!consent.hidden)showConsent(false);
+   }
+   if(waiting||!chat.id)return;
    const top=log.scrollTop;
    await reloadChat();ready();log.scrollTop=top;
   },
   hide(){
    if(closed)return;
+   promptText=undefined;
    remember({id:chat.id,top:dialog.open?log.scrollTop:state.top});
-   port?.postMessage({key:memoryKey,action:'save',value:{context:guest&&sending?undefined:context,id:chat.id,text:entry.value}});
+   port?.postMessage({key:memoryKey,action:'save',value:{context:guest&&sending?undefined:context,id:chat.id,text:entry.value,inserted}});
    dialog.close();dialog.hidden=true;
   },
   clear(){
-   closed=true;generation++;drafts.clear();context=undefined;entry.value='';chat={turns:[]};
+   changes?.close();closed=true;generation++;drafts.clear();context=undefined;entry.value='';chat={turns:[]};
    port?.postMessage({key:memoryKey,action:'clear'});
    dialog.close();dialog.remove();trigger.setAttribute('aria-expanded','false');
   }
