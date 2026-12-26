@@ -696,8 +696,8 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  decline.onclick=()=>permission(false,true);
  latest.onclick=()=>{log.scrollTop=log.scrollHeight;latest.hidden=true;};
  let composing=false,compositionEnd=-Infinity;
- entry.oncompositionstart=()=>{composing=true;};
- entry.oncompositionend=()=>{composing=false;compositionEnd=performance.now();};
+ entry.addEventListener('compositionstart',()=>{composing=true;});
+ entry.addEventListener('compositionend',()=>{composing=false;compositionEnd=performance.now();});
  composer.onsubmit=e=>{e.preventDefault();if(!composing)sendTurn();};
  entry.onkeydown=e=>{
    const action=composerKey(e,composing,waiting||performance.now()-compositionEnd<80);
