@@ -56,3 +56,41 @@ COMMIT;
             schema.run('check', PLAN, LEDGER, NONCE)
             backup.assert_not_called()
             record.assert_not_called()
+
+class EnvironmentTest(unittest.TestCase):
+    def test_independent_state(self):
+        self.assertEqual(str(schema.STATE), '/var/lib/aidatastory-release/schema')
+
+    def test_server_and_all_tools_must_match(self):
+        tools = ['psql', 'pg_dump', 'pg_restore', 'pg_ctl', 'initdb', 'postgres']
+
+        def check(server, versions, directory='/usr/bin'):
+            output = [f'{name} (PostgreSQL) {version}.15' for name, version in zip(tools, versions)]
+            with patch.object(schema, '_sql', return_value=server), \
+                    patch.object(schema, '_exec', side_effect=output):
+                return schema._major('lab', directory)
+
+        for major in ('15', '16'):
+            self.assertEqual(check(major, [major] * 6), int(major))
+            for i in range(6):
+                versions = [major] * 6
+                versions[i] = '15' if major == '16' else '16'
+                with self.subTest(server=major, mismatch=tools[i]), self.assertRaises(ValueError):
+                    check(major, versions)
+        for unsupported in ('14', '17', '16.15', ''):
+            with self.assertRaises(ValueError):
+                check(unsupported, [unsupported] * 6)
+        with self.assertRaises(ValueError):
+            check('16', ['16'] * 6, '/usr/pgsql-15/bin')
+
+    def test_reject_state_with_untrusted_ancestor(self):
+        from types import SimpleNamespace
+        import stat
+
+        def info(path):
+            if path == schema.STATE.parent:
+                return SimpleNamespace(st_uid=42, st_mode=stat.S_IFDIR | 0o700)
+            return SimpleNamespace(st_uid=0, st_mode=stat.S_IFDIR | 0o755)
+
+        with patch.object(schema.Path, 'lstat', info), self.assertRaises(ValueError):
+            schema._trusted(schema.STATE, True)
