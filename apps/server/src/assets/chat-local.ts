@@ -73,7 +73,8 @@ export async function localIntent(db:Db,owner:string,text:string,prior?:Search,g
  if(!prior&&(copy&&!/^从我的/.test(s)||compare&&pointing&&!editing||/^(?:打开|选中|查看|展开)?第[一二三四五六七八九十0-9]+(?:条|项|份|个|篇)?[呢。？? ]*$/.test(s)))return {reply:'请先查找资产，再指定已显示的编号。'};
  if(prior&&(compare||copy||pointing)&&(!editing||copy)&&!/^从我的/.test(s)&&
     !(query.test(s)&&!pointing&&!compare)){
-  if(copy&&indirect)return {search:prior,reply:'没有另存。请明确指定要另存的一项。'};
+  if(copy&&(indirect||/什么意思|是什么|不合适|行不行|好不好|怎么样|值不值|不可以|不行|不对|不太|想了解|功能|含义|原理|教程/.test(s)))
+   return {search:prior,reply:'仅查看结果，未执行操作。'};
   let selected=refs;
   if(compare&&/前(?:面)?[两二2俩]|头两|first (?:two|2)/i.test(s))selected=[1,2];
   else if(!compare&&prior.focus?.length===2&&/前者|后者/.test(s))selected=[prior.focus[s.includes('前者')?0:1]];
@@ -117,7 +118,7 @@ export async function localIntent(db:Db,owner:string,text:string,prior?:Search,g
   .replace(/我(?:自己|个人|名下|曾经?|以前|之前|最近|上次|早先|此前|早前|前阵子)?(?:存|写|做|保存|整理|上传|发布|建|创建|收录|录入)(?:过|好|下|了)?的?|我自己的?|我个人的?|本人(?:的)?|自己(?:的)?|(?:有没|有没得|有)么|(?:的)?(?:那|这)(?:些|一?[份个条篇套])|的东西|帮我|给我|替我|翻出来|拿出来|拿出|取出来|调出来|列出来|列一下|哪些|哪几份|哪几个|哪几条|什么样的|看一下|看一眼|关于|相关的?|有关的?/g,' ')
   .replace(new RegExp(retrieval,'gi'),' ').replace(/\b(?:i saved|i created|i wrote|own|a|an|that|on|containing|named|called|please)\b/gi,' ');
  const term=quoted?.[1]||phrase.replace(/(?:我名下的?|我那(?:套|条|份|个|篇)|我这(?:套|条|份|个|篇)|站里|站上|站点|平台上|平台里|库中|库内|还留着|还在吗|有啥|有没有讲|有没有做|有没有关于|能找到|翻一下|调出来|列给我|有没有能|可用的|能用的|有没有适合|讲的是|叫做|名为|叫作|叫|名下的?)/g,' ').replace(/^(?:有(?:没有)?(?:做|能做|用于|可以做|能|可以|用来|关于)?|有哪些|我之前(?:写|存|建|做)(?:过)?的)/,'').replace(kind,' ').replace(/\b(?:find|search|show|list|look up|do i have|do we have|are there|me|my|our|public|private|assets?|library|for|about|related to|in|the|any|drafts?)\b/gi,' ')
-  .replace(/(?:切换到|切到|换成|只看|想看|给我看|我存过|我写过|我做过|我之前|翻翻|调一下|能看到|在哪里|在哪儿|在哪|还有没有|有无|看一看|看看|看下|看|找一找|找找|检索|翻翻|查询|查找|搜索|搜搜|查一查|查查|查一下|找一下|搜一下|搜|找|(?<!检|巡|核|复|调)查|列出|列一下|翻出|调出|筛选|在我的|我的资产|我(?:以前|之前|上次|最近)?(?:写|存|建|做|保存|创建)(?:过|了)?的?|我的|我有|公开库|公开资产|公开的?|公共库|站内|资产库|资料库|知识库|库里|里边|里面|还有没有|有没有|有无|有没|有哪些|哪几条|在哪里|在哪儿|在哪|关于|有关|相关|标题包含|标题含|包含|关键词|一下|草稿|资产|记录|[《》“”「」"：:，,？?。！!])/g,' ')
+  .replace(/(?:切换到|切到|换成|只看|想看|给我看|我存过|我写过|我做过|我之前|翻翻|调一下|能看到|在哪里|在哪儿|在哪|还有没有|有无|看一看|看看|看下|看|找一找|找找|检索|翻翻|查询下|查询|查找|搜索|搜搜|查一查|查查|查一下|找一下|搜一下|搜|找|(?<!检|巡|核|复|调)查|列出|列一下|翻出|调出|筛选|在我的|我的资产|我(?:以前|之前|上次|最近)?(?:写|存|建|做|保存|创建)(?:过|了)?的?|我的|我有|公开库|公开资产|公开的?|公共库|站内|资产库|资料库|知识库|库里|里边|里面|还有没有|有没有|有无|有没|有哪些|哪几条|在哪里|在哪儿|在哪|关于|有关|相关|标题包含|标题含|包含|关键词|一下|草稿|资产|记录|[《》“”「」"：:，,？?。！!])/g,' ')
   .trim().replace(/^(?:在|从|里|中|我|和|与|跟|有|的|做|讲|能做|有关|适合|用于|那份|那些|所有|都|哪条|一条|一个|之前|之前的|给我|一份|一些|所有|全部|\s)+|(?:的|资料|东西|吗|呢|吧|呀|啊|嘛|么|呗|有|都|相关的|\s)+$/g,'').replace(/\s+/g,' ');
  if(!term&&!match&&!shared.test(s)&&!own.test(s)&&!noun.test(s))return {search:prior,reply:'想查找什么？请告诉我标题、类型或关键词。'};
  const q=term||prior?.q||'';
@@ -140,7 +141,8 @@ export function ambiguousLookup(s:string){
 // Apply the same site boundary to recalled messages before building model input.
 export function siteMaterial(input:string){
  const s=input.normalize('NFKC').replace(/[\p{Cf}\s]/gu,'');
- return ambiguousLookup(input)||ambiguousLookup(s)||noun.test(input)||collection.test(input)||possession.test(input)||
-  /我的|我自己|我个人|我名下|我(?:早先|曾经?|以前|之前|最近|上次|此前|前几天|昨天|刚才|那|这)|本人|私有|私密|个人库|那(?:张|份|条|篇|个|套|本|款)|这(?:份|条|篇|套)资料|保存过|放过|存过|留过|建过|写过|收录过|工作区|资料夹|文档|文件|《|附件|摘记|另存|搜索结果|查询结果|站内|资产|草稿|库里|找|搜|查查|查一查|查找|查询|查阅|检索|调出|翻出|翻翻|列出|有没有|有没|有无|在哪|还在|还留|有过|打开|看下|看看|第.{1,3}(?:条|份|项|篇)/.test(s)||
+ const personal=/(?:我|自己|本人|咱们)(?:在|于|的|曾经?|好像|可能|似乎|有|前|上|下|今|昨|去|这|那|刚|周|月|年|天|次|几|个|星期|一|二|三|两|[0-9]){0,14}(?:放|留|收|藏|存|记|传|录|写|编|做|整理|保存|创建|新建|备份|归档|发布|上传)(?:好|下|过|了|着|的|那|这|在|没)/;
+ return personal.test(s)||ambiguousLookup(input)||ambiguousLookup(s)||noun.test(input)||collection.test(input)||possession.test(input)||
+  /我的|我自己|我个人|我名下|我(?:早先|曾经?|以前|之前|最近|上次|上周|上月|上个月|此前|前几天|昨天|刚才|那|这)|本人|私有|私密|个人库|那(?:张|份|条|篇|个|套|本|款)|这(?:份|条|篇|套)资料|保存过|放过|存过|留过|建过|写过|收录过|工作区|资料夹|文档|文件|《|附件|摘记|另存|搜索结果|查询结果|站内|资产|草稿|库里|找|搜|查查|查一查|查找|查询|查阅|检索|筛选|调取|我有|我还|我曾|我放|我存|我留|我上传|我保存|我收藏|我创建|我写的|我做的|我记得|我是否|我是不是|我之前|我好像|我可能|我似乎|我印象|我看过|我用过|我建的|我传的|我整理的|拿出来|列一下|调出来|那版|哪份|哪篇|哪个版本|别人的|那本|那张|那篇|那款|那条|调出|翻出|翻翻|列出|有没有|有没|有无|在哪|还在|还留|有过|打开|看下|看看|第.{1,3}(?:条|份|项|篇)/.test(s)||
   /\b(?:my|mine|private|saved|files?|documents?|look up|lookup|search|find|retrieve|locate|show me|pull up|have i|did i|i had|do i have|previous results?)\b/i.test(input);
 }
