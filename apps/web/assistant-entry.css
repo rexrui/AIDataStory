@@ -41,3 +41,10 @@ body [data-assistant-toggle].moving span{visibility:hidden}
  html[data-theme] body .header nav:has(.admin-compact){gap:1px}
  html[data-theme] body .header nav:has(.admin-compact)>a{padding-inline:3px}
 }
+
+/* Cover the previous account, including top-layer dialogs, until revalidated. */
+.session-check body > :not(.session-guard),
+.session-check body > :not(.session-guard) *{visibility:hidden!important}
+dialog.session-guard{max-width:calc(100vw - 32px);padding:20px;border:0;border-radius:12px;background:Canvas;color:CanvasText}
+dialog.session-guard::backdrop{background:Canvas}
+dialog.session-guard :is(button,a){margin-inline-start:8px}
