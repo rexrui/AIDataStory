@@ -63,3 +63,20 @@ test('product uses one movable launcher and links account settings to the same a
  assert.equal(digest(art),'85838c277cd242f77550d17cf4e4f1efcaf5daffbc4490aec5a2fedb9a5f7397');
  assert.equal(digest(icon),'4a25593ac976f0d2ef8f7b7d5587f8fa8af42300b8664a63bce60935563746c0');
 });
+
+test('narrow launcher clears full consent rows without overwriting the preferred position',()=>{
+ const source=readFileSync(new URL('../../web/assistant.mjs',import.meta.url),'utf8');
+ const row={getBoundingClientRect:()=>({left:16,right:304,top:490,bottom:534,height:44})};
+ const doc={elementsFromPoint:()=>[],querySelector:()=>null,querySelectorAll:()=>[],getElementById:()=>({parentElement:row})};
+ const avoid=Function('document','innerWidth','node',source.slice(source.indexOf(' function avoid('),source.indexOf(' function enabled()'))+';return avoid')(doc,320,{});
+ const bounds={top:16,h:630};
+ assert.ok(avoid(248,455,bounds)+52<=490);
+ doc.getElementById=()=>null;
+ doc.querySelectorAll=selector=>selector==='.team-space label'?[row]:[];
+ assert.ok(avoid(248,455,bounds)+52<=490);
+ doc.querySelectorAll=()=>[];
+ doc.querySelector=selector=>selector==='[data-copy-status]'?row:null;
+ assert.ok(avoid(248,455,bounds)+52<=490);
+ doc.querySelector=()=>null;
+ assert.equal(avoid(248,455,bounds),455);
+});

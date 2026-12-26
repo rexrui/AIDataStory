@@ -48,3 +48,6 @@ body [data-assistant-toggle].moving span{visibility:hidden}
 dialog.session-guard{max-width:calc(100vw - 32px);padding:20px;border:0;border-radius:12px;background:Canvas;color:CanvasText}
 dialog.session-guard::backdrop{background:Canvas}
 dialog.session-guard :is(button,a){margin-inline-start:8px}
+@media(max-width:480px){
+ body [data-assistant-toggle] span{display:none}
+}

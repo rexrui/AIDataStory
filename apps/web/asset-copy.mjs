@@ -1,66 +1,28 @@
 document.querySelector('[data-copy-source]')?.addEventListener('click',async e=>{
-
- e.preventDefault();
- const url=e.currentTarget.dataset.copySource,status=document.querySelector('[data-copy-status]');
- if(!navigator.clipboard){status.textContent='浏览器未授权复制，可以选中文字后复制。';return;}
- try{const r=await fetch(url);if(!r.ok)throw Error();await navigator.clipboard.writeText(await r.text());status.textContent='已复制正文。';void fetch(url+'ied',{method:'POST'}).catch(()=>{});}
- catch{status.textContent='未能复制：资产可能已下架，或浏览器没有授予剪贴板权限。';}
+ const button=e.currentTarget,url=button.dataset.copySource,status=document.querySelector('[data-copy-status]');
+ button.disabled=true;
+ status.textContent='正在读取正文…';
+ try{
+  const response=await fetch(url,{cache:'no-store',redirect:'error'});
+  if(!response.ok)throw Error();
+  const text=await response.text();
+  try{
+   await navigator.clipboard.writeText(text);
+   status.textContent='已复制正文。';
+   if(!button.hasAttribute('data-team'))void fetch(url+'ied',{method:'POST'}).catch(()=>{});
+  }catch{
+   const manual=document.createElement('textarea');
+   manual.readOnly=true;manual.rows=4;manual.value=text;
+   manual.setAttribute('aria-label','手动复制正文');
+   status.replaceChildren('剪贴板不可用，请手动复制下方正文。',manual);
+   manual.select();
+  }
+ }catch{status.textContent='暂时无法读取正文，请刷新后重试。';}
+ finally{button.disabled=false;}
 });
 
-const controls=document.querySelector('.usage-controls');
-if(controls){
- const find=selector=>controls.querySelector(selector);
- const form=find('form'),dialog=find('dialog'),status=find(':scope > [role=status]');
- const editor=find('fieldset'),current=find('[data-current]');
- const open=find('[data-reuse]'),cancel=find('[data-cancel]');
- let pending=false;
- open.onclick=()=>{dialog.showModal();cancel.focus();};
- cancel.onclick=()=>dialog.close();
- dialog.oncancel=e=>{if(pending)e.preventDefault();};
- dialog.onclose=()=>{find('dialog span').textContent='';};
- find('[data-edit]').onclick=()=>{
-  current.hidden=true;editor.hidden=false;
-  find('[type=submit]').textContent='保存修改';
-  find('[name=rating]:checked').focus();
- };
- find('[data-confirm]').onclick=()=>submit('reuse');
- find('[data-remove]').onclick=()=>submit('unrate');
- form.onsubmit=e=>{e.preventDefault();submit('rate');};
- async function submit(action){
-  if(pending)return;
-  const body=new URLSearchParams({csrf:form.elements.csrf.value,action});
-  if(action==='reuse')body.set('confirm','1');
-  else body.set('version',form.elements.version.value);
-  if(action==='rate')body.set('rating',form.elements.rating.value);
-  const feedback=dialog.open?find('dialog span'):status;
-  feedback.textContent='正在提交…';
-  const busy=value=>{
-   pending=value;
-   for(const el of controls.querySelectorAll('button,input'))el.disabled=value;
-  };
-  busy(true);
-  try{
-   const response=await fetch(form.action,{method:'POST',headers:{Accept:'application/json'},body});
-   if([401,403,404].includes(response.status)||response.redirected){
-    document.querySelector('#main').replaceChildren('内容不可见或登录已过期，请刷新页面。');return;
-   }
-   if(response.status===409){feedback.textContent='评分已更新，请刷新后重试';return;}
-   if(!response.ok)throw Error();
-   const {stats,reused,rating,version}=await response.json();
-   document.querySelector('[data-counts]').textContent=`浏览 ${stats.views} 人 · 下载 ${stats.downloads} 人 · 复用 ${stats.reuses} 人`;
-   document.querySelector('[data-average]').textContent=stats.rating_average===null?'暂无评分':`平均 ${Number(stats.rating_average.toFixed(2))} 分 · ${stats.rating_count} 人评分`;
-   if(dialog.open)dialog.close();
-   open.hidden=reused;find('[data-reused]').hidden=!reused;
-   form.elements.version.value=version;
-   for(const input of form.querySelectorAll('[name=rating]'))input.checked=Number(input.value)===rating;
-   current.hidden=!rating;editor.hidden=!!rating;
-   find('[data-current] b').textContent=rating?rating+' 分':'';
-   find('[type=submit]').textContent='提交评分';
-   status.textContent=action==='reuse'?'已确认复用，可以评分':action==='unrate'?'评分已撤销，复用记录已保留':'评分已保存';
-   status.focus();
-  }catch{feedback.textContent='提交失败，请重试。';}
-  finally{busy(false);}
- }
+for(const action of document.querySelectorAll('[data-use-section]')){
+ action.onclick=()=>document.getElementById('tab-body')?.click();
 }
 
 document.querySelector('#copy-mcp')?.addEventListener('click',async()=>{
@@ -98,7 +60,7 @@ function mountDiscussion(section){
    observer?.disconnect();
    document.querySelector('#main').replaceChildren('内容不可见或登录状态已变化，请刷新页面。');
   }
-  if(expired||!response.ok)throw Error();
+  if(expired||!response.ok)throw Object.assign(Error(),{status:response.status});
   if(options.method!=='HEAD')return response.json();
  }
  const verify=()=>request(endpoint,{method:'HEAD'}).catch(()=>{});
@@ -136,24 +98,26 @@ function mountDiscussion(section){
   const input=form.elements.body,submit=form.querySelector('button');
   // Keep the submission ID in this page only until the server acknowledges it.
   let pendingComment;
+  const category=form.elements.feedback;
+  const sameSubmission=body=>pendingComment?.body===body&&pendingComment.feedback===category.value;
   const sync=()=>{
    const body=input.value.trim();
    submit.disabled=writing||!body;
-   submit.textContent=pendingComment?.body===body?'重试发表':'发表评论';
+   submit.textContent=sameSubmission(body)?'重试发表':'发表评论';
   };
-  input.oninput=sync;
+  input.oninput=category.onchange=sync;
   sync();
   async function change(row){
    if(writing)return;
    writing=true;
    sync();
-   input.readOnly=!row;
+   input.readOnly=category.disabled=!row;
    feedback.textContent='正在提交…';
    const buttons=row?.querySelectorAll('button')??[];
    for(const button of buttons)button.disabled=true;
    try{
     const body=input.value.trim();
-    if(!row&&pendingComment?.body!==body)pendingComment={body,request_id:crypto.randomUUID()};
+    if(!row&&!sameSubmission(body))pendingComment={body,feedback:category.value,revision:form.elements.revision.value,request_id:crypto.randomUUID()};
     const data=row?await send('delete-comment',{comment_id:row.dataset.comment}):await send('comment',pendingComment);
     if(row){
      const target=row.nextElementSibling||row.previousElementSibling||find('h2');
@@ -166,10 +130,12 @@ function mountDiscussion(section){
     }
     updateCount(data.comments);
     feedback.textContent=row?'评论已删除':'评论已发表';
-   }catch{feedback.textContent=row?'删除失败，请重试。':'发表结果尚未确认，请重试。重试不会重复发表。';}
+   }catch(error){
+    feedback.textContent=row?'删除失败，请重试。':error.status===409?'公开修订已变化，请保留输入并刷新后核对。':'发表结果尚未确认，请重试。重试不会重复发表。';
+   }
    finally{
     writing=false;
-    input.readOnly=false;
+    input.readOnly=category.disabled=false;
     sync();
     for(const button of buttons)button.disabled=false;
    }

@@ -9,7 +9,7 @@ const favicon='data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmc
 export function page(title:string, body:string, actor?:Profile, csrf='', extraHead='', layout='workbench') {
   const active=title==='用户管理'?title:layout==='reports'?'举报审核':layout==='library'?'我的资产':layout!=='workbench'?'发现':title==='新建资产'?'创建':['我的资产','编辑资产'].includes(title)?'我的资产':'';
   const nav=(href:string,label:string,name=label)=>`<a href="${href}"${active===name?' class="nav-active" aria-current="page"':''}>${label}</a>`;
-  const admin=actor?.role==='admin'?nav('/admin/topics','主题管理')+nav('/admin/tags','标签管理')+nav('/admin/reports','举报审核')+nav('/admin/users','用户管理'):'';
+  const admin=actor?.role==='admin'?nav('/admin/topics','主题管理')+nav('/admin/tags','标签管理')+nav('/admin/reports','举报审核')+nav('/admin/users','用户管理')+nav('/admin/teams','团队与成员'):'';
   const auth=['注册','登录'].includes(title);
   const assetEditor=['编辑资产','新建资产'].includes(title)&&body.includes('class="asset-studio studio-editor"');
   const reading=title==='资产预览'||body.includes('data-document-reader');

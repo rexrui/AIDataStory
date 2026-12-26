@@ -6,7 +6,7 @@ const eligible=`FROM assets a JOIN users author ON author.id=a.owner_id JOIN use
  WHERE a.id=$1 AND a.owner_id<>reader.id AND a.published_revision_id IS NOT NULL
  AND a.hidden_at IS NULL AND a.deleted_at IS NULL AND author.disabled_at IS NULL AND reader.disabled_at IS NULL`;
 
-async function mark(db:Db,id:string,user:string,column:'viewed_at'|'downloaded_at'|'reused_at'){
+async function mark(db:Db,id:string,user:string,column:'viewed_at'|'downloaded_at'){
  const result=await db.query(`INSERT INTO asset_usage(asset_id,user_id,${column})
    SELECT a.id,reader.id,now() ${eligible}
    ON CONFLICT(asset_id,user_id) DO UPDATE SET ${column}=coalesce(asset_usage.${column},excluded.${column})
@@ -32,14 +32,12 @@ export async function changeUsage(db:Db,id:string,user:string,f:Record<string,un
  if(f.action!=='reuse'&&f.action!=='rate'&&f.action!=='unrate')return 400;
  const keys=['action','csrf',...(f.action==='reuse'?['confirm']:f.action==='rate'?['rating','version']:['version'])];
  if(Object.keys(f).some(k=>!keys.includes(k)))return 400;
- if(f.action==='reuse')return f.confirm!=='1'?400:await mark(db,id,user,'reused_at')?200:403;
+ if(f.action!=='unrate')return 410;
  if(typeof f.version!=='string'||!/^\d{1,9}$/.test(f.version))return 400;
- if(f.action==='rate'&&(typeof f.rating!=='string'||!/^[1-5]$/.test(f.rating)))return 400;
- const next=f.action==='rate'?Number(f.rating):null;
- const result=await db.query(`UPDATE asset_usage SET rating=$3,
-  version=version+CASE WHEN rating IS DISTINCT FROM $3::smallint THEN 1 ELSE 0 END
+ const result=await db.query(`UPDATE asset_usage SET rating=NULL,
+  version=version+CASE WHEN rating IS NULL THEN 0 ELSE 1 END
   WHERE asset_id=$1 AND user_id=$2 AND reused_at IS NOT NULL AND EXISTS(SELECT 1 ${eligible})
-  AND (version=$4 OR rating IS NOT DISTINCT FROM $3::smallint) RETURNING version`,[id,user,next,Number(f.version)]);
+  AND (version=$3 OR rating IS NULL) RETURNING version`,[id,user,Number(f.version)]);
  return result.rows.length?200:409;
 }
 const intentional=(req:FastifyRequest)=>req.method==='GET'&&!/prefetch|prerender/i.test([req.headers.purpose,req.headers['sec-purpose'],req.headers['x-moz']].join(' '));

@@ -14,11 +14,11 @@ function catalogRow(a){
  const hit=!related&&a.matched_fields?.includes('body')&&a.snippet;
  const description=hit?'正文 · '+hit:a.description||'暂无说明';
  const type=a.type==='AI App'?'App':a.type;
- const status=({public:'公开',private:'私有',draft:'草稿',hidden:'已隐藏',deleted:'已删除'})[a.visibility];
+ const status=({public:'公开',team:'团队',private:'私有',draft:'草稿',hidden:'已隐藏',deleted:'已删除'})[a.visibility];
  const tags=a.tags.slice(1).filter(t=>t!==a.topic);
  return `<article class="asset-row catalog-grid catalog-entry ${a.visibility==='deleted'?'is-deleted':''} ${a.id===state.selectedId?'selected':''}" id="row-${id}">
   <div class="catalog-name asset-row-content"><div class="asset-symbol"><img src="/atlas-media/${esc(type)}.png" alt=""></div>
-   <div><h2><a href="${esc(detail(a.id))}" data-detail="${id}" title="${title}">${related?title:highlight(a.title,state.query.text)}</a></h2><div class="catalog-author">${esc(a.author)}</div></div></div>
+   <div><h2><a href="${esc(detail(a.id))}" data-detail="${id}" title="${title}">${related?title:highlight(a.title,state.query.text)}</a></h2><div class="catalog-author">${esc(a.author)}${a.revision?' · 修订 '+esc(a.revision.slice(0,8)):''}${a.teamRevision?' · 团队 '+esc(a.teamRevision.slice(0,8)):''}</div></div></div>
   <div class="catalog-description" title="${esc(description)}">${hit?'正文 · '+highlight(hit,state.query.text):(related?'<strong class="related-label">语义相关</strong> ':'')+esc(description)}</div>
   <div class="catalog-topic row-meta"><span class="asset-topic">${esc(a.topic)}</span></div>
   <div class="catalog-tags" title="${esc(tags.join('、'))}"><div class="tag-lines">${tags.map(t=>`<span>${esc(t)}</span>`).join('')||'—'}</div></div>
@@ -56,7 +56,7 @@ function points(raw){
  const theme=themes.find(t=>t.id===a.topic)??themes.find(t=>t.id==='__unassigned'), i=count.get(theme.id)??0;
  count.set(theme.id,i+1);
  const angle=i*2.399963,r=Math.sqrt((i+1)/(i+38)),x=theme.x+Math.cos(angle)*r*(theme.rx??150),y=theme.y+Math.sin(angle)*r*(theme.ry??67);
- return {x,y,color:theme.color,visibility:a.visibility??'public',mine:a.mine,modified:a.modified,id:a.id,type:types[a.type],subtype:subtypes[a.subtype]??'',title:a.title||'未命名资产',description:a.summary,matched_fields:a.matched_fields,snippet:a.snippet,author:a.author??'',displayTime:Number.isFinite(Date.parse(a.updated))?catalogClock.format(new Date(a.updated)):'—',updated:a.updated?.slice(0,10)??'',tags:[theme.name,...a.tags.split(/[,，、]/).map(t=>t.trim()).filter(Boolean)],topic:theme.name,featured:i===0};
+ return {x,y,color:theme.color,revision:a.revision_id,teamRevision:a.team_revision,visibility:a.visibility??'public',mine:a.mine,modified:a.modified,id:a.id,type:types[a.type],subtype:subtypes[a.subtype]??'',title:a.title||'未命名资产',description:a.summary,matched_fields:a.matched_fields,snippet:a.snippet,author:a.author??'',displayTime:Number.isFinite(Date.parse(a.updated))?catalogClock.format(new Date(a.updated)):'—',updated:a.updated?.slice(0,10)??'',tags:[theme.name,...a.tags.split(/[,，、]/).map(t=>t.trim()).filter(Boolean)],topic:theme.name,featured:i===0};
  });
 }
 let assets=points(raw), total=initial.total,next=initial.next, request;
@@ -121,6 +121,9 @@ function filterSelect(key,label,values){
 }
 const statusFilter=filterSelect('status','资产状态',[['','全部状态'],['public','公开'],...(mixed?[['private','私有'],['draft','草稿'],['hidden','已隐藏']]:[])]);
 statusFilter.disabled=onlyDeleted;
+const saved=filterSelect('saved','收藏与 Star',[['','全部'],['favorite','我的收藏'],['star','我的 Star']]);
+saved.hidden=bar.dataset.account==='guest';
+saved.title='全部 / 我的收藏 / 我的 Star';
 const days=filterSelect('days','更新时间',[['','全部时间'],['7','近 7 天'],['30','近 30 天'],['90','近 90 天']]);
 savedFilters(bar,search);
 const cluster=document.createElement('button');
@@ -136,11 +139,11 @@ const typeControl=enhanceSelect(typeSelect),sortControl=enhanceSelect(sort),topi
 function save(){
  const q=state.query,url=new URL(location.href);
  url.searchParams.delete('cursor');
- for(const [key,value] of Object.entries({mode,q:q.text,tag:q.tag,status:statusFilter.value,days:days.value,type:q.type+(q.subtype?':'+q.subtype:''),topic:q.topic,view:state.view,sort:sort.value==='relevance'?'':sort.value})){if(value)url.searchParams.set(key,value);else url.searchParams.delete(key);}
+ for(const [key,value] of Object.entries({mode,q:q.text,tag:q.tag,status:statusFilter.value,saved:saved.value,days:days.value,type:q.type+(q.subtype?':'+q.subtype:''),topic:q.topic,view:state.view,sort:sort.value==='relevance'?'':sort.value})){if(value)url.searchParams.set(key,value);else url.searchParams.delete(key);}
  history.replaceState(null,'',url);
  for(const a of document.querySelectorAll('.feed-tabs a')){
   const tab=new URL(a.href);
-  for(const field of ['mode','limit','q','type','topic','tag','sort','view','days','status']){
+  for(const field of ['mode','limit','q','type','topic','tag','sort','view','days','status','saved']){
    if(field==='status'&&tab.searchParams.has('feed')){tab.searchParams.delete(field);continue;}
    if(url.searchParams.has(field))tab.searchParams.set(field,url.searchParams.get(field));else tab.searchParams.delete(field);
   }
@@ -174,7 +177,7 @@ function showStatus(){
 }
 function showFilters(){
  const {type,subtype,topic,text,tag}=state.query;
- const all=document.createElement('span');all.className='chip';all.textContent=onlyDeleted?'已删除 · 仅管理员':incoming.get('scope')==='mine'?'我的资产':mixed?'公开 + 我的资产':'全部公开资产';
+ const all=document.createElement('span');all.className='chip';all.textContent=onlyDeleted?'已删除 · 仅管理员':incoming.get('scope')==='mine'?'我的资产':mixed?'全部可见资产':'全部公开资产';
  const controls=[['类型',subtype||type,{type:'',subtype:''}],['主题',topic,{topic:''}],['关键词',text,{text:''}],['标签',tag,{tag:''}]];
  context.replaceChildren(all,...controls.filter(([,value])=>value).map(([label,value,patch])=>{
   const button=document.createElement('button');
@@ -320,7 +323,7 @@ const reset=()=>{
   const u=new URL(location.href);u.searchParams.delete('deleted');history.replaceState(null,'',u);
   $('deleted-filter')?.setAttribute('aria-pressed','false');
  }
- statusFilter.disabled=false;statusFilter.value='';days.value='';
+ statusFilter.disabled=false;statusFilter.value='';days.value='';saved.value='';
  mode='';syncMode();sort.value='relevance';change({text:'',tag:'',type:'',subtype:'',topic:''});
 };
 const deletedFilter=$('deleted-filter');

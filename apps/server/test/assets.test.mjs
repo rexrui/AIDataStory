@@ -302,7 +302,7 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   assert.equal((await get(internalDownload,stranger)).statusCode,404);
   assert.doesNotMatch((await get('/assets/'+internalId)).body,/internal\.pdf/);
   assert.equal((await get(internalDownload,owner)).statusCode,200);
-  assert.equal((await get(internalDownload,admin)).statusCode,200);
+  assert.equal((await get(internalDownload,admin)).statusCode,404);
   const internalWorking=internalDownload.replace('/assets/','/workspace/');
   assert.equal((await get(internalWorking+'/view')).statusCode,404);
   const previewPage=await get(internalWorking+'/view',owner);assert.equal(previewPage.statusCode,200);assert.match(previewPage.body,/data-file-api/);

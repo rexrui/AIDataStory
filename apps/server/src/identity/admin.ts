@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import type { FastifyInstance,FastifyRequest,FastifyReply } from 'fastify';
 import type { Db } from '../db.js';
 import { field,uuid } from '../assets/model.js';
+import {removeSeat} from '../assets/team-access.js';
 import { revokeAssistant,withIdentity } from './access.js';
 import { digest,equalHex,sessionToken } from './security.js';
 import { page,esc } from './views.js';
@@ -31,6 +32,7 @@ async function change(db:Db,token:string,actor:string,id:string,action:string,ve
     const before=await target(tx,id);
     if(!before||!equalHex(version,present(before).version))return false;
     if(before.disabled ? action!=='restore'||!before.restorable : action!=='disable')return false;
+    if(action==='disable')await removeSeat(tx,id,actor);
     const event=randomUUID();
     await tx.query(`INSERT INTO user_admin_events(id,actor_id,target_id,action,reason)
       VALUES($1,$2,$3,$4,$5)`,[event,actor,id,action,reason]);

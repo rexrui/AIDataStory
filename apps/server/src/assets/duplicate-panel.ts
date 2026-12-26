@@ -1,3 +1,4 @@
+import {protectedAsset} from '../assets/team-access.js';
 import {randomUUID} from 'node:crypto';
 import type {Db} from '../db.js';
 import {esc} from '../identity/views.js';
@@ -63,7 +64,7 @@ export async function decide(db:Db,actor:string,form:Form){
    JOIN asset_revisions r ON r.id IN (a.working_revision_id,a.published_revision_id) AND r.asset_id=a.id
     AND r.id=COALESCE(CASE WHEN a.id=$1 THEN $3::uuid ELSE $4::uuid END,a.working_revision_id)
    JOIN users u ON u.id=a.owner_id WHERE a.id IN ($1,$2)
-   AND a.deleted_at IS NULL AND a.hidden_at IS NULL AND u.disabled_at IS NULL ORDER BY a.id FOR UPDATE OF a`,[left,right,form.lr??null,form.rr??null]);
+   AND NOT ${protectedAsset("a")} AND a.deleted_at IS NULL AND a.hidden_at IS NULL AND u.disabled_at IS NULL ORDER BY a.id FOR UPDATE OF a`,[left,right,form.lr??null,form.rr??null]);
   if(rows.length!==2||rows[0].version!==Number(form.lv)||rows[1].version!==Number(form.rv)||
      !compare(rows[0].content,rows[1].content,true))return 409;
   const doc=rows[target===left?0:1];

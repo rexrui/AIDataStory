@@ -45,11 +45,13 @@ test('PPT lookup and follow-ups are read-only, scoped and free of draft prompts'
  const db=await openDb({dataDir:'memory://'});
  t.after(()=>db.close());
  const owner=randomUUID(),other=randomUUID();
- const store=assetStore(db);
+ const store=assetStore(db),allowed=[],published=[];
  for(const id of [owner,other]){
   await db.query("INSERT INTO users(id,email,password_hash,nickname) VALUES($1,$2,'fixture','测试作者')",[id,id+'@example.test']);
   for(const publish of [true,false]){
-   await store.create(id,'prompt',contentFrom('prompt',{title:publish?'PPT 图例':'ppt 讲义',summary:'练习',body:'合成练习',topic:'office'}),'private',publish);
+   const asset=await store.create(id,'prompt',contentFrom('prompt',{title:publish?'PPT 图例':'ppt 讲义',summary:'练习',body:'合成练习',topic:'office'}),'private',publish);
+   if(publish)published.push(asset);
+   if(publish||id===owner)allowed.push(asset);
   }
  }
  const count=async()=>Number((await db.query('SELECT count(*) FROM assets')).rows[0].count);
@@ -57,13 +59,14 @@ test('PPT lookup and follow-ups are read-only, scoped and free of draft prompts'
  const first=await decide(db,owner,question);
  assert.equal(first.search.q,'PPT');
  assert.equal(first.search.public,false);
- assert.equal(first.search.shown,2);
+ assert.equal(first.search.shown,3);
+ assert.deepEqual(first.search.items.map(i=>i.id).sort(),allowed.sort());
  assert.equal((await lookup(db,owner,question)).search.q,'PPT');
  const guest=await localIntent(db,other,question,undefined,true);
  assert.equal(guest.search.public,true);
  assert.equal(guest.search.q,'PPT');
  assert.equal(guest.search.shown,2);
- assert.equal(guest.search.items.filter(item=>first.search.items.some(i=>i.id===item.id)).length,1);
+ assert.deepEqual(guest.search.items.map(i=>i.id).sort(),published.sort());
  for(const text of ['我的PPT','把第二个另存','我好像放过一份松果表']){
   assert.ok((await localIntent(db,other,text,guest.search,true)).loginRequired,text);
  }

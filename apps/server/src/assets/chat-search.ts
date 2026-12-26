@@ -1,8 +1,9 @@
+import {teamRevision,teamGrant} from './team-access.js';
 import type {Db} from '../db.js';
 import {publishedTagsSql} from './catalog.js';
 import {types,type AssetType} from './model.js';
 
-export type Ref={id:string;revision:string;public:boolean};
+export type Ref={team?:string;id:string;revision:string;public:boolean};
 export type Row=Ref&{title:string;summary:string;type:AssetType;mine:boolean;body:string;topic?:string;tags?:string};
 export type Search={q:string;public:boolean;type?:AssetType;items:Ref[];shown:number;focus?:number[]};
 export type Trail={search?:Search;source?:Ref;needsNote?:boolean;addition?:string};
@@ -10,6 +11,7 @@ const from=(pub:boolean)=>' FROM assets a JOIN asset_revisions r ON r.id=a.'+(pu
  JOIN users u ON a.owner_id=u.id WHERE a.hidden_at IS NULL AND a.deleted_at IS NULL
  AND u.disabled_at IS NULL AND (`+(pub?'$1::uuid IS NOT NULL':'a.owner_id=$1')+')';
 export async function resolve(db:Db,actor:string,ref:Ref,lock=false){
+ if(ref.team)return {status:404 as const};
  const row=(await db.query<Row>(`SELECT a.id,r.id AS revision,a.type,a.owner_id=$1 AS mine,
    r.content->>'title' AS title,r.content->>'summary' AS summary,
    CASE WHEN a.owner_id=$1 THEN left(r.content->>'body',30000) ELSE '' END AS body`+
@@ -22,9 +24,9 @@ export async function resolve(db:Db,actor:string,ref:Ref,lock=false){
 export async function hydrate(db:Db,actor:string,turns:Trail[]){
  const refs=turns.flatMap(t=>[...(t.search?.items.slice(0,t.search.shown)??[]),...(t.source?[t.source]:[])]);
  const rows=new Map<string,Row>();
- const key=(r:Ref)=>String(r.public)+':'+r.id+':'+r.revision;
+ const key=(r:Ref)=>(r.team??String(r.public))+':'+r.id+':'+r.revision;
  for(const pub of [false,true]){
-   const ids=[...new Set(refs.filter(r=>r.public===pub).map(r=>r.id))];
+   const ids=[...new Set(refs.filter(r=>!r.team&&r.public===pub).map(r=>r.id))];
    if(!ids.length)continue;
    const result=await db.query<Row>(`SELECT a.id,r.id AS revision,a.type,r.content->>'title' AS title,
       r.content->>'summary' AS summary,a.owner_id=$1 AS mine,
@@ -32,6 +34,13 @@ export async function hydrate(db:Db,actor:string,turns:Trail[]){
       ${publishedTagsSql} AS tags,
       CASE WHEN a.owner_id=$1 AND a.id=ANY($3::uuid[]) THEN left(r.content->>'body',30000) ELSE '' END AS body`+from(pub)+' AND a.id=ANY($2::uuid[])',[actor,ids,turns.flatMap(t=>t.source?[t.source.id]:[])]);
    for(const row of result.rows)rows.set(key({...row,public:pub}),row);
+ }
+ const teamIds=refs.filter(r=>r.team).map(r=>r.id);
+ if(teamIds.length){
+  const result=await db.query<Row>(`SELECT a.id,r.id AS revision,a.type,r.content->>'title' AS title,
+   r.content->>'summary' AS summary,false AS mine,true AS public,'' AS body,${teamGrant} AS team
+   FROM assets a JOIN asset_revisions r ON r.id=${teamRevision} AND r.asset_id=a.id WHERE a.id=ANY($2::uuid[])`,[actor,teamIds]);
+  for(const row of result.rows)rows.set(key(row),row);
  }
  return (ref:Ref)=>rows.get(key(ref));
 }
@@ -64,7 +73,7 @@ export function visible(get:Awaited<ReturnType<typeof hydrate>>,s:Search){
    const row=get(s.items[n-1]);
    if(!row)return {n,unavailable:true};
    const {id,title,summary,type,revision}=row;
-   return {n,title,summary,type:types[type],version:revision.slice(0,8),href:(s.public?'/assets/':'/workspace/')+id};
+   return {n,title,summary,type:types[type],version:revision.slice(0,8),href:(s.items[n-1].public?'/assets/':'/workspace/')+id};
  });
 }
 const ordinals='一二三四五六七八九十';
@@ -99,6 +108,7 @@ export async function lookup(db:Db,owner:string,input:string,prior?:Search):Prom
    const search={...prior,focus};
    if(!save)return {search,reply:compare?'以下并列两条原始摘要，可打开原文核对。':'已选中第'+focus[0]+'条。'};
    const source=prior.items[focus[0]-1];
+   if(source.team)return {search,reply:'请在团队详情页核对并复制正文。'};
    return {search,source,reply:'请核对选中的来源。'};
  }
  if(!isSearch(text))return;

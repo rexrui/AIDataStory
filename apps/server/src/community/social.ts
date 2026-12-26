@@ -33,10 +33,14 @@ type Item={id:string;nickname:string;mine:boolean;body:string;stamp:string;time:
 const fields=`c.id,u.nickname,c.user_id=$2 mine,c.body,
  to_char(c.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') stamp,
  to_char(c.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') time`;
+// A reserved record separator distinguishes server metadata from ordinary comment text.
 function render(c:Item){
+ const meta=/^\x1e【(一般评论|使用示例|配置问题|链接失效) · 公开修订 ([0-9a-f-]{36})】\n/.exec(c.body);
+ const tag=meta?`<small title="${meta[1]} · 公开修订 ${meta[2]}">${meta[1]} · 公开修订 ${meta[2].slice(0,8)}</small>`:'';
+
  return `<article data-comment="${c.id}" tabindex="-1"><header><strong>${esc(c.nickname)}</strong>
   <time datetime="${c.stamp}">${c.time}</time>${c.mine?'<button type="button" data-delete>删除</button>':''}</header>
-  <p>${esc(c.body)}</p>${c.mine?`<div hidden data-confirm-delete>删除这条评论？删除后无法恢复。
+  ${tag}<p>${esc(meta?c.body.slice(meta[0].length):c.body)}</p>${c.mine?`<div hidden data-confirm-delete>删除这条评论？删除后无法恢复。
   <button type="button" data-cancel-delete>取消</button><button type="button" data-remove-comment>确认删除</button></div>`:''}</article>`;
 }
 export async function commentPage(db:Db,id:string,user?:string,cursor:unknown=''){
@@ -72,7 +76,7 @@ export async function detailSnapshot(db:Db,id:string,user?:string){
 
 export async function interact(tx:Db,id:string,user:string,f:Record<string,unknown>){
  const action=field(f,'action');
- const keys=['csrf','action',...(action==='comment'?['body','request_id']:action==='delete-comment'?['comment_id']:[])];
+ const keys=['csrf','action',...(action==='comment'?['body','request_id','feedback','revision']:action==='delete-comment'?['comment_id']:[])];
  if(Object.keys(f).some(k=>!keys.includes(k)))return 400;
  const args=[id,user];
  if(action==='star'||action==='unstar'){
@@ -87,14 +91,21 @@ export async function interact(tx:Db,id:string,user:string,f:Record<string,unkno
  }
  let html='';
  if(action==='comment'){
-  const body=field(f,'body');
-  if(!body||body.length>1000||body.includes('\0'))return 400;
+  let body=field(f,'body');
+  if(!body||body.length>1000||/[\0\x1e]/.test(body))return 400;
   // One submission per account and asset. Legacy forms still get a fresh ID.
   const request=field(f,'request_id');
   if(Object.hasOwn(f,'request_id')&&!uuid.test(request))return 400;
   const cid=request?digest('comment:'+id+':'+user+':'+request).slice(0,32):randomUUID();
-  await tx.query(`INSERT INTO comments(asset_id,user_id,id,body) VALUES($1,$2,$3,$4)
-   ON CONFLICT(id) DO NOTHING`,[id,user,cid,body]);
+  const feedback=field(f,'feedback'),revision=field(f,'revision');
+  if(Object.hasOwn(f,'feedback')||Object.hasOwn(f,'revision')){
+   const labels={example:'使用示例',config:'配置问题',broken:'链接失效','':'一般评论'};
+   if(!uuid.test(revision)||typeof f.feedback!=='string'||!Object.hasOwn(labels,feedback))return 400;
+   // Bind feedback to the public revision under lockPublic; never load its files or working copy.
+   body=`\x1e【${labels[feedback as keyof typeof labels]} · 公开修订 ${revision}】\n${body}`;
+  }
+  await tx.query(`INSERT INTO comments(asset_id,user_id,id,body) SELECT $1,$2,$3,$4 FROM assets WHERE id=$1 AND ($5::uuid IS NULL OR published_revision_id=$5)
+   ON CONFLICT(id) DO NOTHING`,[id,user,cid,body,revision||null]);
   const item=(await tx.query<Item>(`SELECT ${fields} ${visibleComments} AND c.id=$3 AND c.user_id=$2`,[id,user,cid])).rows[0];
   if(!item||item.body!==body)return 409;
   html=render(item);

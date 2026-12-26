@@ -11,7 +11,7 @@ type Extraction = { state: 'ready'; text: string; truncated: boolean } |
   { state: 'pending' | 'unsupported' | 'failed' };
 const failed = { state: 'failed' } as const;
 const maxText = 60_000;
-const pdfReader = fileURLToPath(new URL('./extract-pdf.mjs', import.meta.url));
+
 // V8 heap limits alone don't cover ArrayBuffers or native decompression.
 // Never fall back to launching an unrestricted parser if prlimit is missing.
 const MiB = 1024 * 1024;
@@ -26,22 +26,28 @@ function bounded(text: string, truncated = false): Extraction {
   return text.trim() ? { state: 'ready', text, truncated } : failed;
 }
 
-function readPdf(bytes: Buffer): Promise<Extraction> {
+type Selected = {page:number;text:string;truncated:boolean};
+function readPdf(bytes: Buffer): Promise<Extraction>;
+function readPdf(bytes: Buffer, selection:number[]): Promise<Selected[]|typeof failed>;
+function readPdf(bytes: Buffer, selection?:number[]): Promise<Extraction|Selected[]> {
   return new Promise(resolve => {
+    const pdfReader=fileURLToPath(new URL(selection?'./material-pdf.js':'./extract-pdf.mjs',import.meta.url));
     const [command, ...args] = pdfCommand;
     const child = execFile(command, [
       ...args, '--jitless', '--disable-wasm-trap-handler', '--v8-pool-size=1',
       '--permission', '--allow-fs-read=' + pdfReader, '--disable-sigusr1',
       '--disallow-code-generation-from-strings', '--max-old-space-size=96',
-      pdfReader, String(maxText),
+      pdfReader, String(maxText), ...(selection ? [JSON.stringify(selection)] : []),
     ], {
       // Keep thread stacks and libc arena reservations small within RLIMIT_AS.
       env: { MALLOC_ARENA_MAX: '1', UV_THREADPOOL_SIZE: '1' },
-      timeout: 8_000, killSignal: 'SIGKILL', maxBuffer: 6 * maxText + 1024,
+      timeout: 8_000, killSignal: 'SIGKILL', maxBuffer: 6 * maxText + (selection ? 8192 : 1024),
     }, (error, stdout) => {
       if (error) return resolve(failed);
       try {
         const result = JSON.parse(stdout);
+        if(selection)return resolve(Array.isArray(result)&&result.length===selection.length&&
+          result.every((row,i)=>row.page===selection[i]&&typeof row.text==='string'&&typeof row.truncated==='boolean')?result:failed);
         resolve(typeof result.text === 'string' && typeof result.truncated === 'boolean'
           ? bounded(result.text, result.truncated) : failed);
       } catch {
@@ -86,4 +92,8 @@ export async function extractText(file: Attachment, bytes: Buffer, officeDir?: s
   } catch {
     return failed;
   }
+}
+
+export function selectedPdf(bytes:Buffer, pages:number[]){
+  return readPdf(bytes,pages);
 }

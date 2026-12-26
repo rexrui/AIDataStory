@@ -193,15 +193,7 @@ export async function openDb({databaseUrl, dataDir, migrate=true}: {databaseUrl?
   } catch (error) { await engine.close(); throw error; }
 }
 
-// Compatibility release only. Once newer data exists, this process must never serve it.
-const maintenance=new WeakSet<Db>();
 export async function businessAvailable(db:Db){
-  if(maintenance.has(db))return false;
-  try{
-    const check=await db.query<{empty:boolean}>('SELECT NOT EXISTS (SELECT 1 FROM ads_ext_team_events) AS empty');
-    if(check.rows[0]?.empty===true&&!maintenance.has(db))return true;
-  }catch{ /* Unknown state is not an empty ledger. */ }
-  maintenance.add(db);
-  process.stderr.write('Maintenance: business traffic and workers suspended. Forward recovery required.\n');
-  return false;
+ try{return (await db.query("SELECT 1 FROM ads_ext_team_events WHERE kind='activation' AND seq>0 LIMIT 1")).rows.length===1;}
+ catch{return false;}
 }

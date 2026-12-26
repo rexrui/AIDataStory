@@ -148,13 +148,13 @@ export function community(db:Db,app:FastifyInstance,context:(req:FastifyRequest)
   });
   return status===303?reply.redirect('/admin/reports',303):reply.code(status).send();
  });
- return {async details(a:{id:string;owner?:string;type:string;content:{body:string}},s:Omit<Session,'token'>,reported:boolean){
+ return {async details(a:{id:string;published_revision_id:string|null;owner?:string;type:string;content:{body:string}},s:Omit<Session,'token'>,reported:boolean){
    const data=await detailSnapshot(db,a.id,s.actor?.id);
-   if(!data)return '';
+   if(!data||!a.published_revision_id)return '';
    const start=`<form method="post" action="/assets/${a.id}/social">${token(s.csrf)}`;
    const panel=usageView(data.usage,start,!s.actor?'guest':!a.owner||a.owner===s.actor.id?'author':'reader');
    const report=s.actor?`<details class="report-disclosure"><summary>举报此资产</summary>${start}<label>原因 <select name="reason">${Object.entries(reasons).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></label><label>补充说明 <textarea name="note" maxlength="500"></textarea></label>${button('action','report','提交举报')}</form></details>`:'';
-   return socialView(a.id,data.state,data.comments,start,!!s.actor)+`<section id="community" class="wb-paper wb-editor" tabindex="-1">
-    <h2>复用与评分</h2>${panel}${report}${reported?'<p role="status">举报已提交。</p>':''}</section>`;
+   return socialView(a.id,data.state,data.comments,start,!!s.actor,a.published_revision_id)+`<section id="community" class="wb-paper wb-editor" tabindex="-1">
+    <h2>使用统计</h2>${panel}${report}${reported?'<p role="status">举报已提交。</p>':''}</section>`;
  }};
 }
