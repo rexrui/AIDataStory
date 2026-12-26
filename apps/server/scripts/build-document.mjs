@@ -1,6 +1,6 @@
 import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
-import {mkdir,copyFile} from 'node:fs/promises';
+import {mkdir,copyFile,readdir,readFile} from 'node:fs/promises';
 const root=new URL('../',import.meta.url),web=new URL('../../web/',import.meta.url);
 await mkdir(new URL('vendor/',web),{recursive:true});
 for(const [input,output]of [['client/document-editor.mjs','document-editor.mjs'],['client/markdown-desk.mjs','markdown-desk.mjs'],['client/attachment-viewer.mjs','attachment-viewer.mjs']]){
@@ -21,7 +21,16 @@ await build({
 });
 
 // Selected pages have a separate entry to preserve the indexing worker.
+// Only mapped names from the pinned PDF.js package are available in the sandbox.
+const cmapDir=new URL('node_modules/pdfjs-dist/cmaps/',root);
+const maps={};
+for(const name of (await readdir(cmapDir)).sort()){
+ if(name.endsWith('.bcmap'))maps[name]=await readFile(new URL(name,cmapDir),'base64');
+}
+const cmapLicense=await readFile(new URL('LICENSE',cmapDir),'utf8');
 await build({
+ define:{MATERIAL_CMAPS:JSON.stringify(maps)},
+ footer:{js:'/*\n'+cmapLicense+'\n*/'},
  entryPoints:[new URL('client/material-pdf.ts',root).pathname],
  outfile:new URL('dist/knowledge/material-pdf.js',root).pathname,
  bundle:true,format:'esm',platform:'node',target:'node24',minify:true,legalComments:'eof',logLevel:'warning',

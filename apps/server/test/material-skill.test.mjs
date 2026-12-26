@@ -11,17 +11,21 @@ import {sessionToken,csrfFor} from '../dist/identity/security.js';
 import {assetStore} from '../dist/assets/store.js';
 import {contentFrom} from '../dist/assets/model.js';
 
-function pdf(lines) {
+function pdf(lines, cid = false) {
   const kids = lines.map((_, i) => (4 + 2 * i) + ' 0 R');
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Count ' + lines.length + ' /Kids [' + kids.join(' ') + '] >>',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    cid ? '<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UCS2-H ' +
+      '/DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light ' +
+      '/CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> >>] >>' :
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
   ];
   for (const line of lines) {
     // PDF.js clips off-page glyphs; fit even the boundary case on the page.
     const fontSize = Math.min(12, 500 / line.length).toFixed(4);
-    const stream = 'BT /F1 ' + fontSize + ' Tf 40 700 Td (' + line + ') Tj ET\n';
+    const operand = cid ? '<' + Buffer.from(line,'utf16le').swap16().toString('hex') + '>' : '(' + line + ')';
+    const stream = 'BT /F1 ' + fontSize + ' Tf 40 700 Td ' + operand + ' Tj ET\n';
     objects.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] ' +
       '/Resources << /Font << /F1 3 0 R >> >> /Contents ' + (objects.length + 2) + ' 0 R >>');
     objects.push('<< /Length ' + stream.length + ' >>\nstream\n' + stream + 'endstream');
@@ -35,6 +39,13 @@ function pdf(lines) {
   return Buffer.from(data + table + 'trailer\n<< /Size ' + (objects.length + 1) +
     ' /Root 1 0 R >>\nstartxref\n' + data.length + '\n%%EOF\n');
 }
+test('offline Type0 Chinese text without ToUnicode keeps page numbers and blank-page warnings',async()=>{
+  const lines=['跳过','晴天，气温上升。','','测量记录：十二点'];
+  const rows=await extractPages(pdf(lines,true),'document.pdf',[4,2,3]);
+  assert.deepEqual(rows.map(r=>[r.page,r.text]),[[2,lines[1]],[3,''],[4,lines[3]]]);
+  assert.match(rows[1].warnings.join(''),/补录/);
+});
+
 function zip(entries) {
   const locals = [], records = [];
   let offset = 0;

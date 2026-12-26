@@ -5,6 +5,7 @@ import { arrayBuffer } from 'node:stream/consumers';
 console.log = console.warn = console.error = () => {};
 Reflect.deleteProperty(globalThis, 'fetch');
 const limit = Number(process.argv[2]);
+declare const MATERIAL_CMAPS: Readonly<Record<string,string>>;
 
 
 async function extract() {
@@ -17,7 +18,12 @@ async function extract() {
     useWorkerFetch: false, useSystemFonts: false, useWasm: false, disableFontFace: true,
     disableAutoFetch: true, maxImageSize: 0,
     BinaryDataFactory: class {
-      async fetch() { throw new Error('External resources disabled'); }
+      async fetch({kind, filename}: {kind:string; filename:string}) {
+        if (kind !== 'cMapUrl' || !Object.hasOwn(MATERIAL_CMAPS, filename)) {
+          throw new Error('External resources disabled');
+        }
+        return new Uint8Array(Buffer.from(MATERIAL_CMAPS[filename], 'base64'));
+      }
     },
   });
   try {
