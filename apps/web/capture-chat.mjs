@@ -137,6 +137,18 @@ export function preference(data,account){
  return {state:data.state,revision:data.revision};
 }
 
+export function historyBounds(width,preferred){
+ const max=Math.min(360,Math.floor(width*.4),width-412);
+ return {min:200,max,now:Math.max(200,Math.min(max,preferred))};
+}
+
+export function composerKey(event,composing,locked){
+ if(event.key!=='Enter'||composing||event.isComposing||event.keyCode===229)return;
+ if(event.repeat||locked)return 'ignore';
+ if(event.altKey)return 'newline';
+ if(!event.shiftKey||event.ctrlKey||event.metaKey)return 'send';
+}
+
 export function mountChat({trigger,data,state,remember,invalidate}){
  const {csrf,account}=data,guest=account==='guest',labels=data;
  const dialog=node('dialog');
@@ -145,21 +157,25 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  dialog.innerHTML=`
   <div class="chat-resize" role="separator" aria-label="调整助手宽度" aria-orientation="vertical" tabindex="0"></div>
   <div class="chat-top">
-   <button class="chat-history" title="历史" aria-label="历史" aria-expanded="false">☰</button>
+   <button class="chat-history" title="历史" aria-label="对话历史" aria-controls="chat-side" aria-expanded="false">☰</button>
    <strong><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="32" height="32" aria-hidden="true" fill="none">
 <path fill="var(--prism-a,#006D64)" d="M24 1C27 15 33 21 47 24L31 25 24 17 17 24 1 24C15 21 21 15 24 1Z"/>
 <path fill="var(--prism-b,#119F95)" d="M1 24L17 23 24 31 31 24H47C33 27 27 33 24 47 21 33 15 27 1 24Z"/>
 <path fill="var(--prism-c,#00BCD1)" d="M24 20 28 24 24 28 20 24Z"/>
 <path stroke="var(--prism-b,#119F95)" stroke-width="2" stroke-linecap="round" d="M7 18Q9 10 17 7M31 41Q39 38 41 30"/>
 </svg>AI 资产助手</strong>
-   <button class="chat-new" title="新对话" aria-label="新对话">＋</button>
    <button class="chat-zoom" title="放大" aria-label="放大">⛶</button>
    <button class="chat-settings" aria-label="助手设置" title="助手设置">设置</button>
    <button class="chat-more" title="更多" aria-label="更多" aria-expanded="false">•••</button>
    <button class="chat-close" aria-label="收起" title="收起">×</button>
   </div>
   <div class="chat-menu" hidden><button class="chat-position">切换为浮窗</button></div>
-  <aside id="chat-side" hidden><button class="chat-back">← 返回</button><strong>对话历史</strong><div class="chat-list"></div></aside>
+  <div class="history-shade" hidden></div>
+  <aside id="chat-side" aria-label="对话历史" hidden>
+   <div class="history-heading"><strong>对话历史</strong><button type="button" class="history-collapse" title="收起历史" aria-label="收起历史">‹</button></div>
+   <div class="chat-list"></div>
+  </aside>
+  <div class="history-divider" role="separator" aria-orientation="vertical" aria-controls="chat-side" aria-label="调整历史栏宽度" tabindex="0" hidden></div>
   <section class="chat-options" hidden><button class="chat-back">← 返回</button>
    <h3>隐私 · 外部聊天</h3>
    <p class="chat-auth" role="status"></p>
@@ -181,9 +197,10 @@ export function mountChat({trigger,data,state,remember,invalidate}){
      <button class="chat-local">不允许</button><button class="chat-grant chat-primary">允许并继续</button>
     </section>
     <form class="chat-compose" autocomplete="off">
-     <textarea rows="1" aria-label="对话内容" placeholder="输入问题，或继续追问…" maxlength="4000" required></textarea>
-     <button class="chat-primary" type="submit" aria-label="发送消息" title="发送消息（⌘ / Ctrl + Enter）">↑</button>
-    </form><small class="chat-count"></small>
+     <button class="chat-new" type="button" title="新对话" aria-label="新对话">＋</button>
+     <textarea rows="1" aria-label="对话内容" aria-describedby="chat-keys" placeholder="输入问题，或继续追问…" maxlength="4000" required></textarea>
+     <button class="chat-primary" type="submit" aria-label="发送消息" title="发送消息（Enter）">↑</button>
+    </form><small id="chat-keys">Enter 发送 · Alt + Enter 换行</small><small class="chat-count"></small>
    </div>
   </div>`;
  document.body.append(dialog);
@@ -198,7 +215,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
   setTimeout(resolve,500);
  }):null;
  const side=get('#chat-side'),toggle=get('.chat-history'),log=get('.chat-log'),list=get('.chat-list');
- const composer=get('.chat-compose'),entry=get('textarea'),send=composer.querySelector('button'),status=get('.chat-status');
+ const composer=get('.chat-compose'),entry=get('textarea'),send=composer.querySelector('[type=submit]'),status=get('.chat-status');
  const mobile=matchMedia('(max-width: 720px)');
  const drafts=new Map();
  const consent=get('#chat-consent'),grant=get('.chat-grant'),decline=get('.chat-local'),revoke=get('.chat-revoke');
@@ -238,7 +255,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
     const labels={
       STALE_SEQ:'会话有更新，请核对最新内容。',MODEL_ERROR:'未能回复，请重试。',ASSIST_UNAVAILABLE:'AI 服务尚不可用。',RATE_LIMITED:'请求较多，请稍后重试。',
       SOURCE_CHANGED:'来源已更新，请重新查找后选择。',SOURCE_UNAVAILABLE:'来源已不可用，请重新查询。',NOTE_REQUIRED:'请先补充自己的摘记。',PREVIEW_EXPIRED:'预览已过期，请重新生成。',PROPOSAL_CONSUMED:'已经保存，请从历史打开草稿。',TAG_DISABLED:'标签已停用，请换个标签。',FORBIDDEN:'请检查登录状态，请勿向模型发送链接或敏感内容。',INVALID_CARD:'字段过长或格式有误，请修改后再试。',REQUEST_IN_FLIGHT:'正在处理，请稍后从历史查看。'};
-    throw Object.assign(Error(labels[code]||problems[res.status]||'暂时无法完成，请稍后再试。'),{info,code});
+    throw Object.assign(Error(labels[code]||problems[res.status]||'暂时无法完成，请稍后再试。'),{info,code,httpStatus:res.status});
    }
    const result=await res.json();
    if(closed)throw Error('登录状态已变化');
@@ -247,12 +264,64 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  function message(error){
    return error.name==='TimeoutError'?'请求超时，请先查看历史。':error instanceof TypeError?'网络连接失败。':error.message;
  }
- function showHistory(open){
+ const separator=get('.history-divider'),shade=get('.history-shade'),collapse=get('.history-collapse');
+ const historyKey='assistant:history-width:'+account;
+ let split=false,expanded=true,drawer=false,preferred=260;
+ try{
+   const saved=Number(localStorage.getItem(historyKey));
+   if(saved>=200&&saved<=360)preferred=saved;
+ }catch{}
+ function setHistoryWidth(value){
+   const bounds=historyBounds(dialog.clientWidth,value);
+   dialog.style.setProperty('--history-width',bounds.now+'px');
+   for(const [key,n] of Object.entries(bounds))separator.setAttribute('aria-value'+key,n);
+   return bounds.now;
+ }
+ function persistWidth(){
+   try{localStorage.setItem(historyKey,String(preferred));}catch{}
+ }
+ let origin;
+ separator.onpointerdown=e=>{
+   if(!e.isPrimary||e.button!==0)return;
+   origin=side.offsetWidth-e.clientX;
+   separator.setPointerCapture(e.pointerId);
+   separator.classList.add('dragging');
+ };
+ separator.onpointermove=e=>{
+   if(separator.hasPointerCapture(e.pointerId))preferred=setHistoryWidth(origin+e.clientX);
+ };
+ separator.onlostpointercapture=()=>{separator.classList.remove('dragging');persistWidth();};
+ separator.ondblclick=()=>{preferred=260;setHistoryWidth(preferred);persistWidth();};
+ separator.onkeydown=e=>{
+   const {min,max,now}=historyBounds(dialog.clientWidth,preferred);
+   const next={ArrowLeft:now-16,ArrowRight:now+16,Home:min,End:max}[e.key];
+   if(next===undefined)return;
+   e.preventDefault();preferred=setHistoryWidth(next);persistWidth();
+ };
+ function syncHistory(){
+   const open=!guest&&settings.hidden&&(split?expanded:drawer);
+   const opening=open&&side.hidden;
    side.hidden=!open;
+   separator.hidden=!open||!split;
+   shade.hidden=!open||split;
+   room.inert=!shade.hidden;
+   dialog.classList.toggle('history-split',!separator.hidden);
    toggle.setAttribute('aria-expanded',String(open));
-   dialog.classList.toggle('history-open',open);
-   settings.hidden=true;room.hidden=open;
-   if(open)refresh();
+   if(split)setHistoryWidth(preferred);
+   if(opening)void refresh();
+ }
+ function showHistory(open){
+   settings.hidden=true;room.hidden=false;
+   if(split)expanded=open;else drawer=open;
+   syncHistory();
+   if(open&&!split)collapse.focus();
+   else if(!open)entry.focus({preventScroll:true});
+ }
+ collapse.onclick=shade.onclick=()=>showHistory(false);
+ function returnToChat(){
+   settings.hidden=true;room.hidden=false;drawer=false;
+   syncHistory();
+   entry.focus({preventScroll:true});
  }
 
  function ready(){
@@ -431,7 +500,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
    entry.value=draft?.text||'';
    base=draft?.base;inserted=draft?.inserted;
    hint();
-   showHistory(false);
+   returnToChat();
    render();ready();
    entry.focus({preventScroll:true});
  }
@@ -444,20 +513,28 @@ export function mountChat({trigger,data,state,remember,invalidate}){
        await request('/delete',{id:row.id,seq:row.seq});
        if(row.id===chat.id)select({turns:[]});
        drafts.delete(row.id);
-     }else select(await request('/'+row.id));
+     }else{
+       select(await request('/'+row.id));
+     }
      if(!side.hidden)refresh();
    }catch(err){
-     list.replaceChildren(node('p','',message(err)),button('刷新历史',refresh));
+     if(closed)return;
+     if(err.httpStatus===404&&row.id===chat.id){select({turns:[]});drafts.delete(row.id);}
+     list.replaceChildren(node('p','',err.httpStatus===404?'这段对话已失效，请刷新历史。':message(err)),button('刷新历史',refresh));
    }finally{waiting=false;ready();}
  }
  async function refresh(){
    const current=++listRequest;
-   list.replaceChildren(node('p','','正在读取…'));
+   if(!list.childElementCount)list.append(node('p','','正在读取…'));
+   list.setAttribute('aria-busy','true');
    try{
      const rows=await request('');
-     if(current!==listRequest)return;
+     if(closed||current!==listRequest)return;
+     const top=list.scrollTop;
+     const focused=list.contains(document.activeElement)?document.activeElement:null;
+     const index=[...list.children].indexOf(focused?.closest('.chat-row'));
      list.replaceChildren();
-     if(!rows.length)list.append(node('p','','还没有对话'));
+     if(!rows.length)list.append(node('p','history-empty','还没有对话。发送第一条消息后，就能在这里找到它。'));
      for(const row of rows){
        const line=node('div','chat-row');
        const open=button('',()=>openRow(row,false),'chat-pick');
@@ -466,12 +543,19 @@ export function mountChat({trigger,data,state,remember,invalidate}){
        if(row.id===chat.id)open.setAttribute('aria-current','true');
        const del=button('删除',()=>openRow(row,true),'chat-delete');
        del.title='删除对话';del.setAttribute('aria-label','删除对话：'+row.title);
+       line.dataset.id=row.id;
        line.append(open,del);list.append(line);
      }
+     list.scrollTop=top;
      ready();
+     if(index>=0){
+       const id=focused.closest('.chat-row').dataset.id;
+       const row=[...list.children].find(line=>line.dataset.id===id);
+       (row?.querySelector('.'+focused.className)||collapse).focus({preventScroll:true});
+     }
    }catch(err){
-     if(current===listRequest)list.replaceChildren(node('p','',message(err)),button('重试加载',refresh));
-   }
+     if(!closed&&current===listRequest)list.replaceChildren(node('p','',message(err)),button('重试加载',refresh));
+   }finally{if(current===listRequest)list.removeAttribute('aria-busy');}
  }
  async function reloadChat(){
    if(!chat.id)return;
@@ -611,10 +695,19 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  grant.onclick=()=>permission(true,true);
  decline.onclick=()=>permission(false,true);
  latest.onclick=()=>{log.scrollTop=log.scrollHeight;latest.hidden=true;};
- composer.onsubmit=e=>{e.preventDefault();sendTurn();};
+ let composing=false,compositionEnd=-Infinity;
+ entry.oncompositionstart=()=>{composing=true;};
+ entry.oncompositionend=()=>{composing=false;compositionEnd=performance.now();};
+ composer.onsubmit=e=>{e.preventDefault();if(!composing)sendTurn();};
  entry.onkeydown=e=>{
-   if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!e.isComposing&&e.keyCode!==229){
-     e.preventDefault();sendTurn();
+   const action=composerKey(e,composing,waiting||performance.now()-compositionEnd<80);
+   if(!action)return;
+   e.preventDefault();
+   if(action==='send'&&entry.value.trim())sendTurn();
+   if(action==='newline'&&entry.value.length-entry.selectionEnd+entry.selectionStart<entry.maxLength){
+     if(inserted&&entry.selectionStart<inserted.length)inserted=undefined;
+     entry.setRangeText('\n',entry.selectionStart,entry.selectionEnd,'end');
+     entry.dispatchEvent(new Event('input',{bubbles:true}));
    }
  };
  entry.onbeforeinput=()=>{
@@ -665,6 +758,11 @@ export function mountChat({trigger,data,state,remember,invalidate}){
   dialog.classList.toggle('large',large&&!mobile.matches);
   size();
   if(!dialog.open)modal?dialog.showModal():dialog.show();
+  const nextSplit=!guest&&large&&!mobile.matches&&dialog.clientWidth>=680;
+  if(nextSplit!==split){
+    split=nextSplit;expanded=true;drawer=false;
+  }
+  syncHistory();
   position.hidden=mobile.matches||large;
   position.textContent=centered?'移到右侧':'居中显示';
   zoom.hidden=more.hidden=mobile.matches;
@@ -691,12 +789,12 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  };
  zoom.onclick=()=>{large=!large;showMenu(false);layout();};
  async function openSettings(){
-  showMenu(false);showHistory(false);room.hidden=true;settings.hidden=false;
+  showMenu(false);drawer=false;room.hidden=true;settings.hidden=false;syncHistory();
   showConsent(false);settings.querySelector('.chat-back').focus();
   await readChoice();
  }
  get('.chat-settings').onclick=openSettings;
- for(const b of dialog.querySelectorAll('.chat-back'))b.onclick=()=>{showHistory(false);entry.focus();};
+ get('.chat-back').onclick=returnToChat;
  function close(){
   promptText=undefined;
   remember({open:false,top:log.scrollTop});
@@ -714,15 +812,19 @@ export function mountChat({trigger,data,state,remember,invalidate}){
   if(e.key!=='Escape'||e.isComposing||e.keyCode===229)return;
   e.preventDefault();
   if(!menu.hidden){showMenu(false);more.focus();}
-  else if(!side.hidden||!settings.hidden){showHistory(false);entry.focus();}
   else if(!consent.hidden)showConsent(false);
+  else if(!settings.hidden||drawer)returnToChat();
   else close();
  };
  get('.chat-new').onclick=()=>{
-  if(!chat.id&&entry.value.trim()&&!confirm('新建对话将清空未发送的内容，继续吗？'))return;
-  if(!chat.id)entry.value='';
+  if(waiting)return;
+  if(!chat.id&&entry.value.trim()&&!confirm('新建对话将清空未发送的内容，继续吗？')){
+    entry.focus();return;
+  }
+  if(!chat.id){entry.value='';inserted=base=undefined;}
   if(guest)forgetGuestResults();
   showMenu(false);select({turns:[]});
+  if(!side.hidden)refresh();
  };
  toggle.hidden=guest;entry.maxLength=guest?2000:4000;
  toggle.onclick=()=>{showMenu(false);showHistory(side.hidden);if(side.hidden)entry.focus();};
@@ -749,7 +851,10 @@ export function mountChat({trigger,data,state,remember,invalidate}){
    if(closed)return;
    if(!fresh&&!waiting&&chat.id)await reloadChat();
    if(closed)return;
+   const visible=!side.hidden;
+   if(!dialog.open){expanded=true;drawer=false;room.hidden=false;settings.hidden=true;}
    layout();log.scrollTop=state.top??log.scrollHeight;
+   if(visible&&!side.hidden)refresh();
   },
   async refresh(){
    if(!dialog.open)return;
@@ -757,6 +862,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
      await readChoice();
      if(choice?.state!=='unset'&&!consent.hidden)showConsent(false);
    }
+   if(!side.hidden&&!waiting)refresh();
    if(waiting||!chat.id)return;
    const top=log.scrollTop;
    await reloadChat();ready();log.scrollTop=top;
@@ -769,6 +875,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
    dialog.close();dialog.hidden=true;
   },
   clear(){
+   listRequest++;list.replaceChildren();log.replaceChildren();
    changes?.close();closed=true;generation++;drafts.clear();context=undefined;entry.value='';chat={turns:[]};
    port?.postMessage({key:memoryKey,action:'clear'});
    dialog.close();dialog.remove();trigger.setAttribute('aria-expanded','false');
