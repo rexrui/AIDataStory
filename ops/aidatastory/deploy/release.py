@@ -134,6 +134,14 @@ def signed_request(doc, current, changes):
     return module, ticket, ledger, marker, name, sql
 
 
+def sync_root():
+    directory = os.open(ROOT, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def migrate(job, current, target, pending):
     module, ticket, ledger, marker, name, _ = job
     nonce = ticket['nonce']
@@ -144,11 +152,7 @@ def migrate(job, current, target, pending):
             stream.write(json.dumps([current.name, target.name, name, nonce]))
             stream.flush()
             os.fsync(stream.fileno())
-    directory = os.open(ROOT, os.O_RDONLY)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
+    sync_root()
     subprocess.run(['/usr/bin/systemctl', 'stop', 'aidatastory.service'],
                    check=True, timeout=60, capture_output=True)
     try:
@@ -158,19 +162,27 @@ def migrate(job, current, target, pending):
         if module.probe(ticket['plan'], ledger, nonce) == 'before':
             restart()
             verify_ready(list(ledger)[-1])
-            pending.unlink()
         raise
     # The old app cannot boot against an advanced ledger. Never roll it back here.
     point('previous', current)
     point('current', target)
     require(version('current') == target)
-    pending.unlink()
+    sync_root()
     try:
         restart()
         verify_ready(name)
+        require(version('current') == target and version('previous') == current)
+        require(module.probe(ticket['plan'], ledger, nonce) == 'after')
     except Exception:
         subprocess.run(['/usr/bin/systemctl', 'stop', 'aidatastory.service'],
                        check=True, timeout=60, capture_output=True)
+        raise
+    pending.unlink()
+    try:
+        sync_root()
+    except Exception:
+        os.link(marker, pending)
+        sync_root()
         raise
     return target.name
 

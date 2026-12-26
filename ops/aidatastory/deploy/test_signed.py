@@ -73,6 +73,20 @@ class Signed(TestCase):
         self.payload['signature'] = subprocess.run(['ssh-keygen','-Y','sign','-f',str(self.key),
             '-n',release.NAMESPACE],input=message,text=True,capture_output=True,check=True).stdout
 
+    def assert_blocked(self):
+        with patch.object(release,'healthy',return_value=False):
+            self.assertTrue(release.execute('status',b'')['blocked'])
+        self.assertTrue((release.ROOT/('.used-'+self.ticket['nonce'])).is_file())
+        for action in ('restart','rollback','check','deploy'):
+            with self.assertRaises(ValueError):
+                self.run_action(action)
+
+    def test_interrupted_start(self):
+        self.restart.side_effect = KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_action('deploy')
+        self.assert_blocked()
+
     def test_binding(self):
         self.payload['approval'] += ' '
         with self.assertRaises(subprocess.CalledProcessError):
@@ -101,6 +115,7 @@ class Signed(TestCase):
         self.run_action('check')
         self.assertFalse(list(release.ROOT.glob('.used-*')))
         self.run_action('deploy')
+        self.assertFalse((release.ROOT/'.migration-pending').exists())
         self.assertEqual((self.current/'apps/server/migrations'/self.name).read_bytes(),self.sql)
         self.assertEqual([c.args[0] for c in self.db.run.call_args_list],['check','check','deploy'])
         with self.assertRaises(ValueError):
@@ -113,6 +128,7 @@ class Signed(TestCase):
         self.db.probe.return_value = 'before'
         with self.assertRaises(RuntimeError):
             self.run_action('deploy')
+        self.assert_blocked()
         self.assertEqual(self.current.resolve(),self.old)
         self.restart.assert_called_once()
         with self.assertRaises(ValueError):
@@ -131,6 +147,7 @@ class Signed(TestCase):
         self.ready = '021-user-admin.sql'
         with self.assertRaises(ValueError):
             self.run_action('deploy')
+        self.assert_blocked()
         self.assertEqual(self.current.resolve().name,'ads-'+'1'*40)
         self.assertEqual(self.db.run.call_args.kwargs['expires'],self.ticket['expires'])
 
@@ -138,5 +155,6 @@ class Signed(TestCase):
         self.restart.side_effect = RuntimeError()
         with self.assertRaises(RuntimeError):
             self.run_action('deploy')
+        self.assert_blocked()
         self.assertEqual(self.current.resolve().name,'ads-'+'1'*40)
         self.restart.assert_called_once()
