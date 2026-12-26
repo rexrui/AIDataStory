@@ -1,4 +1,4 @@
-import {siteMaterial,localIntent,generalAdvice,privateRequest,cleanRequest,uncertain} from './chat-local.js';
+import {conversationalRequest,siteMaterial,localIntent,generalAdvice,privateRequest,cleanRequest,uncertain} from './chat-local.js';
 import type {Db} from '../db.js';
 import type {Asset} from './store.js';
 import {lookup,isSearch,type Search,type Trail} from './chat-search.js';
@@ -14,8 +14,8 @@ const keys={标题:'title',名称:'title',摘要:'summary',用途:'summary',正�
 const kinds:Record<string,AssetType>={技能:'skill',skill:'skill',prompt:'prompt',提示词:'prompt',工具:'tool',tool:'tool',智能体:'agent',agent:'agent',ai_app:'ai_app',ai应用:'ai_app'};
 const typePattern=/技能|skill|prompt|提示词|智能体|agent|工具|tool|ai[ _]?app|ai应用/i;
 
-// Earlier epochs did not require positive evidence of dialogue.
-export const routingVersion=4;
+// Reclassifying new requests must never widen replay eligibility for older turns.
+export const routingVersion=5;
 
 export function allowDialogueReply(reply:string){
  return !!reply.trim()&&!siteMaterial(reply)&&!privateRequest(reply);
@@ -28,17 +28,23 @@ const request=/(?:给|为|用|以|围绕|关于|基于|针对|打算|想要|需�
 const consultation=/(?:为什么|怎么|如何|怎样|为何|有什么建议|有什么区别|有什么不同|有什么好处|有何区别|有啥区别|什么是|啥叫|什么意思|是什么|是否合适|能做些什么|有没有建议|值得吗|比较好|合适吗|可行吗|你觉得|你认为|怎么看待|说来听听|能否解释|好不好|有何看法|有何建议|有何不同|有什么办法|有哪些方法|能不能教我)/;
 const englishDialogue=/^(?:hello|hi|thanks|thank you|let's talk|tell me|explain|what is|what are|why|how|write|generate|brainstorm|translate|describe|suggest|give me|summarize)\b/i;
 
-// Remove only the requested output format. Keep every source qualifier.
+// Parse output labels only after an explicit create command. Never discard a
+// source qualifier in the supplied subject or instructions.
 function compositionMaterial(s:string){
- return s.replace(/收进资产库|收到资产库/g,'')
-  .replace(/((?:存成|存为|保存为|保存成|创建|新建|新增|整理成|整理为|记为|记成)\s*(?:一?[个份条])?\s*(?:新)?(?:提示词|技能|智能体|工具|AI应用|prompt|skill|agent|tool|ai[ _]?app)?\s*)(?:草稿|资产)(?=[，,。！!：:！\s]|$)/ig,'$1')
-  .replace(/((?:提示词|技能|智能体|工具|AI应用|prompt|skill|agent|tool|ai[ _]?app)\s*)草稿[。！! ]*$/i,'$1');
+ return s.replace(/(?:收进|收到|存入|保存到)(?:我的)?资产库(?=[，,。！!\s]|$)/,'')
+  .replace(/((?:存成|存为|保存为|保存成|创建|新建|新增|整理成|整理为|记为|记成)\s*(?:一?[个份条])?\s*)(?:我的)?(?:新)?(?:提示词|技能|智能体|工具|AI应用|prompt|skill|agent|tool|ai[ _]?app)?\s*(?:草稿|资产)(?=[，,。！!：:\s]|$)/i,'$1')
+  .replace(/((?:提示词|技能|智能体|工具|AI应用|prompt|skill|agent|tool|ai[ _]?app)\s*)(?:草稿|资产)[。！! ]*$/i,'$1')
+  .replace(/^(create|save|make a new)\s+(?:an? |new )?(?:prompt|skill|agent|tool|ai app)\s+(?:draft|asset)\s+(?=for |to |about |with |:)/i,'$1 ');
 }
 
 export function allowDialogue(input:string){
+ return eligibleDialogue(input,true);
+}
+
+function eligibleDialogue(input:string,independent:boolean){
  const s=cleanRequest(input.normalize('NFKC'));
  if(!s||siteMaterial(input)||privateRequest(s)&&!generalAdvice(s))return false;
- return generalAdvice(s)||continuation.test(s)||greeting.test(s)||creative.test(s)||
+ return (independent&&conversationalRequest(input))||generalAdvice(s)||continuation.test(s)||greeting.test(s)||creative.test(s)||
   request.test(input)||consultation.test(s)||englishDialogue.test(s);
 }
 
@@ -61,8 +67,8 @@ export async function decide(db:Db,owner:string,input:string,prior?:Prior,answer
  // to other records. Only the independently approved history is available.
  const material=compositionMaterial(s);
  if(decision?.compose){
-   if(!siteMaterial(material))return decision;
- }else if(allowDialogue(input)&&(!(prior?.search||prior?.source)||
+   if(!siteMaterial(material)&&!/(?:我|本人).{0,12}(?:笔记|清单|文稿|库中|库里)|\b(?:our|previous|earlier|existing|recent|stored|internal|workspace|collection|history|notes?)\b/i.test(material))return decision;
+ }else if(eligibleDialogue(input,!prior?.search&&!prior?.source)&&(!(prior?.search||prior?.source)||
    !continuation.test(s.normalize('NFKC'))&&!/(?:上段|继续|接着|展开|再来|刚才|这个|那个|上面|前面|这些|那些|它|第[一二三四五六七八九十\d]|\b(?:it|them|these|those|above|previous)\b)/i.test(s)))return;
  return {blocked:true,search:prior?.search,reply:'想查找哪项资产，还是聊一个新话题？请补充关键词或具体问题。'};
 }
