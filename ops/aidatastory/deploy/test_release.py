@@ -35,6 +35,35 @@ class DeployTest(unittest.TestCase):
     def run_action(self, action):
         return release.execute(action, json.dumps(self.payload).encode())
 
+    @patch.object(release, 'schema_module')
+    @patch.object(release.subprocess, 'run')
+    @patch.object(release, 'trusted_file')
+    def test_observe(self, trusted, run, module):
+        schema = module.return_value
+        schema.STATE = schema.CONFIG = self.old
+        (self.old / 'archives').mkdir()
+        (self.old / 'pg_wal').mkdir()
+        (self.old / 'monitor-pgdata').write_text(str(self.old))
+        schema._config.return_value = ('db', 'app', 'bin')
+        schema._sql.return_value = '123|2|0|0'
+        run.return_value.stdout = ('ActiveState=active\nKillMode=control-group\n'
+                                   'TimeoutStopUSec=45s\nRestart=no\nSendSIGKILL=yes\n')
+        out = release.execute('observe', b'')
+        self.assertEqual(out['otherClients'], 2)
+        self.assertEqual(out['volumes']['wal']['group'], out['volumes']['backup']['group'])
+        self.assertNotIn(str(self.old), json.dumps(out))
+        self.assertIsNone(out['transfersInFlight'])
+        self.assertIsNone(out['writesFenced'])
+        self.assertIsNone(out['objectsProtected'])
+        role, db, sql = schema._sql.call_args.args
+        self.assertEqual((role, db), (schema.BACKUP, 'db'))
+        self.assertIn('BEGIN READ ONLY', sql)
+        self.assertRaises(ValueError, release.execute, 'observe', b'arg')
+        schema._sql.return_value = 'bad'
+        self.assertRaises(ValueError, release.execute, 'observe', b'')
+        run.return_value.stdout = ''
+        self.assertRaises(ValueError, release.execute, 'observe', b'')
+
     def test_restricted(self):
         for path in ['../data', '/etc/hosts', 'apps/web/../config.js', 'apps/server/src/index.js',
                      'apps/server/node_modules/a.js', 'apps/web/.env', 'apps/web/a.sh',
