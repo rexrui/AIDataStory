@@ -103,6 +103,7 @@ async function request(remote:Remote,stage:Stage,prompt:string,data:object,emit?
  check(remote);
  if(!remote.send)throw new Unavailable();
  const body={model:process.env.ARK_EXTRACT_MODEL?.trim()||arkModel,store:false,stream:stage==='answer',
+  max_output_tokens:stage==='plan'?512:stage==='answer'?2048:4096,
   thinking:{type:'disabled'},input:[{role:'system',content:instruction+prompt},
    {role:'user',content:JSON.stringify({stage,...data})}]};
  try{
@@ -175,7 +176,7 @@ function prepare(input:Planning){
  }
  const data={text:clean(input.text),type:input.type,action:input.action,anonymous,
   previous:context(input.previous),target:context(input.target),
-  history:input.history.slice(-10).map(t=>({user:clean(t.user).slice(0,600),assistant:clean(t.assistant).slice(0,600)}))};
+  history:input.history.slice(-6).map(t=>({user:clean(t.user).slice(0,600),assistant:clean(t.assistant).slice(0,600)}))};
  return {clean,pages,data,sources};
 }
 type Ready=ReturnType<typeof prepare>;

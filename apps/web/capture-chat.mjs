@@ -260,6 +260,8 @@ export function mountChat({trigger,data,state,remember,invalidate}){
    if(change)change.click();else document.documentElement.dataset.theme=next;
  };
  get('.chat-menu').append(get('.chat-settings'));
+ const themeAction=button('切换主题',()=>{get('.studio-theme').click();showMenu(false);},'studio-mobile-theme');
+ get('.chat-menu').append(themeAction);
  if(material){
    composer.classList.add('with-material');
    get('.material-attach').hidden=false;

@@ -1,4 +1,4 @@
-export const aiNotice='使用 AI 功能时，系统会按需将当前问题、同一会话最近 6 轮普通聊天、你选择的材料内容或资产节选与公开候选摘要发送至火山方舟，可能产生模型费用。请确保有权分享，避免提交敏感信息。授权在本账号各设备持续生效，可随时在个人设置中关闭。';
+export const aiNotice='使用 AI 功能时，系统会按需将当前问题、同一会话最近 6 轮普通聊天、你选择的材料内容或资产节选与公开候选摘要发送至火山方舟，可能产生模型费用。助手的 @ 引用仅在站内处理。识别图片需勾选本次上传的图片，可见文字不会自动遮挡，请先裁剪或遮挡敏感信息。请确保有权分享，避免提交敏感信息。授权在本账号各设备持续生效，可随时在个人设置中关闭。';
 const accountId=()=>document.querySelector('[data-assistant-toggle]')?.dataset.account;
 const settings=globalThis.document?.getElementById('assistant-settings');
 async function consent(account,change){

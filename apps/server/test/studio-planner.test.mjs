@@ -339,3 +339,16 @@ test('inline filenames, source IDs and local paths stay out of every model stage
  assert.equal(payload(seen[1]).pages[0].source,'S1');
  assert.ok(r.draft.evidence.some(e=>e.source===named.id&&e.quote==='安排会议时间'));
 });
+
+test('model stages bound generation before dispatch with no hidden retries',async()=>{
+ const calls=[];
+ const send=async body=>{
+  const {stage}=payload(body);
+  assert.equal(body.store,false);
+  assert.equal(body.thinking.type,'disabled');
+  calls.push([stage,body.max_output_tokens]);
+  return response(stage==='plan'?{action:'create',type:'ai_app'}:{values:{}});
+ };
+ await planTurn(input(appTurn),remote(send));
+ assert.deepEqual(calls,[['plan',512],['draft',4096]]);
+});

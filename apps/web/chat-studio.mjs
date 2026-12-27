@@ -95,6 +95,14 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    const name=el('span',item.name);
    name.title=item.name;
    row.append(name);
+   const position=batch.indexOf(item);
+   if(position){
+    const earlier=btn('↑',()=>{
+     if(entry.readOnly)return;
+     batch.splice(position,1);batch.splice(position-1,0,item);draw();
+    });
+    earlier.setAttribute('aria-label','前移 '+item.name);row.append(earlier);
+   }
    if(item.file)row.append(el('small',Math.ceil(item.file.size/1024)+' KB'));
    const remove=btn('×',()=>{if(entry.readOnly)return;batch=batch.filter(x=>x!==item);release(item);draw();});
    remove.setAttribute('aria-label','移除 '+item.name);row.append(remove);queue.append(row);
@@ -109,7 +117,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
  function release(item){if(item.url)URL.revokeObjectURL(item.url);selected=false;}
  function add(files){
   if(entry.readOnly)return;
-  const items=[...files];
+  const items=[...new Set(files)];
   if(items.some(f=>!f.size||!(/\.(?:pdf|txt|md|pptx)$/i.test(f.name)||picture(f))))return notice('请选择非空 PDF、PPTX、TXT、Markdown、PNG、JPEG 或 WebP。');
   if(items.length+batch.length+(state?.sources.length||0)>5||[...items,...batch.map(i=>i.file)].reduce((sum,f)=>sum+(f?.size||0),0)>20*1024*1024)return notice('一组最多 5 份、合计 20 MiB。请移除部分材料。');
   for(const file of items)batch.push({name:file.name,file,url:picture(file)?URL.createObjectURL(file):undefined});
@@ -163,7 +171,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   if(refusesRemote(text)||batch.length&&route?.kind==='hold'&&!/^不对/.test(text.trim()))return {kind:'studio',hold:true,bind:!batch.length&&route.restrictActive};
   if(batch.length===1&&route?.kind==='markdown'&&!/(?:维护|创建|沉淀|整理成).*(?:app|应用|智能体|工具|提示词|skill)/i.test(text))return {kind:'studio',markdown:true};
   if(!batch.length&&!active()&&['github','note','owned','save','cancel'].includes(old?.kind))return old;
-  if(!batch.length&&!active()&&/(?:查找|帮我查|搜一下|搜索|找几个|找一下|展开更多|比较第|打开第|^第\d+条|取消来源)/.test(text))return;
+  if(!batch.length&&!active()&&!/(?:更新|维护|修改|新建|沉淀)/.test(text)&&/(?:查找|帮我查|搜一下|搜索|找几个|找一下|展开更多|比较第|打开第|^第\d+条|取消来源)/.test(text))return;
   if(!batch.length&&active()&&/^(?:帮我|请)?(?:确认)?(?:保存|保存吧|存为草稿|保存草稿)[。！!]?$/.test(text.trim()))return {kind:'studio',save:true};
   if(!batch.length&&active()&&/^撤销/.test(text.trim()))return {kind:'studio',undo:true};
   return {kind:'studio',skip:restricted||state?.local||batch.some(i=>i.ref),paste:old?.kind==='text'?old.text:undefined};
@@ -250,7 +258,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   if(intent.hold){
    if(intent.bind&&state){
     if(!await restrict())return {keep:true};
-    if(/(?:AI\s*)?App|Skill|提示词|智能体|工具/i.test(text)){
+    if(/(?:不对|转成|改成|沉淀|我要|生成|提炼|整理成).*(?:(?:AI\s*)?App|Skill|提示词|智能体|工具)/i.test(text)){
      const type=/app/i.test(text)?'ai_app':/skill/i.test(text)?'skill':/提示词/.test(text)?'prompt':/工具/.test(text)?'tool':'agent';
      text='转成 '+type;intent={extra:{type},skip:true};
     }else return;

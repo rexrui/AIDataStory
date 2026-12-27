@@ -303,3 +303,5 @@ body:has(#capture-chat:modal){overflow:hidden}
 #capture-chat .studio-full>summary{font-size:14px;line-height:30px;color:var(--ui-accent)}
 #capture-chat .studio-full[open]>summary{font-size:0}
 #capture-chat .studio-full[open]>summary::after{content:"收起完整说明";font-size:14px}
+
+@media(min-width:721px){#capture-chat .studio-mobile-theme{display:none}}
