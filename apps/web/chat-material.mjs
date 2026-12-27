@@ -2,6 +2,7 @@ import {refusesRemote} from './material-policy.mjs';
 // Source bytes and unsaved proposals stay in the current panel, never in chat memory.
 const link=/https:\/\/github\.com\/[^\s，。！？、）)<>]+/i;
 const record=/^(?:请|帮我|请帮我)?(?:把|将)?(?:以下|这段|这份)?(?:文本|材料|方案|内容)?(?:提炼|沉淀|整理成|转成|生成|记录为)(?:为|成)?\s*(?:一个|多个|几个)?\s*(?:skills?|技能|方法|资产)[：:\s]+([\s\S]+)/i;
+const pastedRecord=new RegExp(record.source.slice(1),record.flags);
 export function materialIntent(text,file,active){
  const line=text.trim().replace(/第\s+([1-9])/g,"第$1");
  if(!file&&active&&/^(?:取消|放弃|结束)(?:提炼|记录|导入|保存)?$/.test(line))return {kind:'cancel'};
@@ -51,13 +52,14 @@ export function materialChat({dialog,entry,log,csrf,account,ready,run,notice}){
  const picker=dialog.querySelector('.material-picker'),pill=dialog.querySelector('.material-file');
  const attach=dialog.querySelector('.material-attach'),groups=[];
  let stack=el('section','','material-stack');
- let file,active,controller,noteFile;
+ let file,active,controller,noteFile,fileLocal=false;
  function choose(next){
   if(next&&entry.readOnly)return;
   if(next&&(!/\.(pdf|pptx|txt|md)$/i.test(next.name)||!next.size||next.size>20*1024*1024)){
    notice('请选择 20 MB 以内的非空 PDF、PPTX、TXT 或 Markdown 文件。');return;
   }
   noteFile=undefined;
+  if(next!==file)fileLocal=false;
   if(next!==file)log.querySelectorAll('.material-ownership button').forEach(b=>b.remove());
   file=next;picker.value='';pill.hidden=!file;pill.replaceChildren();
   if(file)pill.append(el('span',file.name),el('small',Math.ceil(file.size/1024)+' KB'),action('移除',()=>choose()));
@@ -132,7 +134,23 @@ export function materialChat({dialog,entry,log,csrf,account,ready,run,notice}){
   controller=new AbortController();
   const {kind,index}=intent;
   if(kind==='hold'){
-   if(!file&&active?.batch&&refusesRemote(text))active.local=true;
+   if(refusesRemote(text)){
+    if(file)fileLocal=true;
+    else if(active?.batch&&!pastedRecord.test(text)){
+     const item=active;
+     item.local=true;
+     if(!item.restricted){
+      try{
+       const response=await post('extract/assistant/local',{batch:item.batch});
+       if(response.local!==true)throw Error();
+       item.restricted=true;
+      }catch{
+       throw Error('未发送。本页已停止外发，尚未确认其他批次的限制，请重试。');
+      }
+     }
+     throw Error('未发送。此材料的所有批次已限制为站内处理。');
+    }
+   }
    throw Error('未发送。请核对处理要求，或在设置中关闭远程 AI 后仅使用站内功能。');
   }
   if(kind==='save'&&file)throw Error('请先移除输入框中的新材料或发送它。');
@@ -200,7 +218,7 @@ export function materialChat({dialog,entry,log,csrf,account,ready,run,notice}){
      {batch:active.batch,index};
     if(!valid())return;
     const data=await post('extract/assistant',{...input,account,revision:choice.revision,
-     local:choice.state!=='allowed'||kind==='refine'&&!!active.local,instruction:kind==='text'?'':text});
+     local:choice.state!=='allowed'||kind==='file'&&fileLocal||kind==='refine'&&!!active.local,instruction:kind==='text'?'':text});
     if(!valid())return;
     const rows=data.methods.map((item,i)=>card(item,i,false));
     deactivate();active={rows,batch:data.batch,local:data.local};

@@ -284,3 +284,89 @@ test('an explicit local restriction sticks across edits even with valid account 
  await run({filename:'example.txt',data:Buffer.from(text).toString('base64'),instruction:'不要发给火山方舟'});
  assert.equal(calls,1);
 });
+
+test('a material veto covers ancestors, siblings and queued sends but not independent uploads', {timeout:30000},async t=>{
+ const db=await openDb({dataDir:'memory://'}),app=Fastify(),store=identityStore(db);
+ const oldKey=process.env.ARK_API_KEY,original=globalThis.fetch;
+ t.after(async()=>{
+  globalThis.fetch=original;
+  if(oldKey===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=oldKey;
+  await app.close();await db.close();
+ });
+ process.env.ARK_API_KEY='test-only';
+ let calls=0,onSend,beforeLock;
+ globalThis.fetch=async()=>{
+  calls++;
+  if(onSend)await onSend();
+  return Response.json({output:[]});
+ };
+ const wrapped={...db,serialized:async(key,work)=>{
+  if(beforeLock&&key.startsWith('capture:'))await beforeLock();
+  return db.serialized(key,work);
+ }};
+ register(app,wrapped,async req=>{
+  const token=sessionToken(req.headers.cookie);
+  return {actor:await store.actor(token),token,csrf:csrfFor(token)};
+ });
+ async function client(name){
+  const token=await store.register(name+'@example.test',name,'fixture',name);
+  const actor=await store.actor(token),policy=await choose(db,actor.id,true);
+  return async(payload,path='',status=200)=>{
+   const r=await app.inject({url:'/workspace/extract/assistant'+path,method:'POST',headers:{cookie:'ads_session='+token},
+    payload:{...(path?{}:policy),csrf:csrfFor(token),...payload}});
+   assert.equal(r.statusCode,status,r.body);
+   return r.json();
+  };
+ }
+ const a=await client('origin_a'),b=await client('origin_b'),text='盘点操作。核对库存。计算差异。';
+ const upload={filename:'sample.txt',data:Buffer.from(text).toString('base64')};
+ const root=await a(upload);
+ const owner=(await db.query("SELECT id FROM users WHERE nickname='origin_a'")).rows[0].id;
+ const otherToken=await store.issue(owner,'unused');
+ const otherSession=await app.inject({method:'POST',url:'/workspace/extract/assistant/local',
+  headers:{cookie:'ads_session='+otherToken},payload:{batch:root.batch,csrf:csrfFor(otherToken)}});
+ assert.equal(otherSession.statusCode,409);
+ await b({batch:root.batch},'/local',409);
+ await a({batch:root.batch,instruction:'禁止外发'},'/local',400);
+ await a({batch:root.batch,csrf:'bad'},'/local',403);
+ const sibling=await a({batch:root.batch,instruction:'补充说明'});
+ assert.equal(calls,2);
+ const limited=await a({batch:root.batch,instruction:'请勿外发，精简'});
+ for(const {batch} of [root,sibling,limited]){
+  assert.equal((await a({batch,instruction:'重写',local:false})).local,true);
+ }
+ assert.equal(calls,2);
+ await b(upload);
+ assert.equal(calls,3);
+ const independent=await b(upload);
+ assert.equal(calls,4);
+ // Failure after accepting the veto cannot restore an older batch's grant.
+ await b({batch:independent.batch,instruction:'仅在本地。密码：'+'a'.repeat(513)},'',400);
+ assert.equal((await b({batch:independent.batch,instruction:'重试'})).local,true);
+ assert.equal(calls,4);
+ await b(upload);
+ assert.equal(calls,5);
+
+ const c=await client('origin_c');
+ const queued=await c({text});
+ beforeLock=async()=>{
+  beforeLock=undefined;
+  assert.deepEqual(await c({batch:queued.batch},'/local'),{local:true});
+  assert.deepEqual(await c({batch:queued.batch},'/local'),{local:true});
+ };
+ const waiting=await c({batch:queued.batch,instruction:'精简'});
+ assert.equal(waiting.local,true);
+ assert.equal(calls,6);
+ // Pause the first segment in flight, then restrict the original batch.
+ const multi=await c({text:Array(61).fill(text).join('\f')});
+ assert.equal(calls,8);
+ const started=Promise.withResolvers(),release=Promise.withResolvers();
+ onSend=async()=>{onSend=undefined;started.resolve();await release.promise;};
+ const pending=c({batch:multi.batch,instruction:'重写'});
+ await started.promise;
+ try{await c({batch:multi.batch},'/local');}finally{release.resolve();}
+ const child=await pending;
+ assert.equal(child.local,true);
+ await c({batch:child.batch,instruction:'再试'});
+ assert.equal(calls,9);
+});
