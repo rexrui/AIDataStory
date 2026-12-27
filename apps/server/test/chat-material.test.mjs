@@ -69,3 +69,16 @@ test('a local edit takes precedence over an embedded paste command',()=>{
  assert.equal(intent('提炼 Skill：核对库存。',null,'skill').kind,'text');
  assert.equal(intent('精简第一条',null,'skill').kind,'refine');
 });
+
+test('a veto needs separate source text to leave the active batch unrestricted',()=>{
+ for(const ref of ['上面那份材料','刚上传的文件','你刚总结的内容','上一轮的结果']){
+  for(const line of ['提炼 Skill：把'+ref+'精简一下，只在本地处理','仅本机。提炼 Skill：'+ref+'请改写',
+   '提炼 Skill：仅本地。请换个标题，对象是'+ref+'。']){
+   assert.equal(intent(line,null,'skill').restrictActive,true,line);
+  }
+ }
+ for(const body of ['仅限本地','请勿外发。继续','缩短一点，只在本地','盘点流程。请重写。禁止外传']){
+  assert.equal(intent('提炼 Skill：'+body,null,'skill').restrictActive,true,body);
+ }
+ assert.equal(intent('提炼 Skill：盘点流程。核对库存。请勿外发',null,'skill').restrictActive,false);
+});

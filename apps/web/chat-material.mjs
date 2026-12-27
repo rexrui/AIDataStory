@@ -2,15 +2,23 @@ import {refusesRemote} from './material-policy.mjs';
 // Source bytes and unsaved proposals stay in the current panel, never in chat memory.
 const link=/https:\/\/github\.com\/[^\s，。！？、）)<>]+/i;
 const record=/^(?:请|帮我|请帮我)?(?:把|将)?(?:以下|这段|这份)?(?:文本|材料|方案|内容)?(?:提炼|沉淀|整理成|转成|生成|记录为)(?:为|成)?\s*(?:一个|多个|几个)?\s*(?:skills?|技能|方法|资产)[：:\s]+([\s\S]+)/i;
-// Only an independent paste may leave the active batch unrestricted.
-// A command embedded in an edit is not a new source.
+const edit=/改名|命名为|改成|改为|修改|调整|补充|重写|重新提炼|再提炼|细化|合并|拆成|精简|去掉|脱敏|突出|聚焦|保留|换成|更通用/;
+const revisionCue=/改写|再改|续写|继续|缩短|简化|简短|简洁|压缩|删|换个|换一|换下|润色|优化|扩写|重做|重排|重整|重新|重来|拆分|拆开|拆解|浓缩|简练|简略|取舍|还原/;
+// A veto defaults to the active batch. Require a separate source clause,
+// not merely an extraction verb somewhere in a follow-up.
 function independentPaste(line){
  const compact=line.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'');
- if(/(?:这|该|此|当前|上[一个]|原来|刚才|前面|之前)(?:一?[份段条项个批页]|材料|文件|文本|内容|候选|建议|方法|结果|技能|skill)|第[一二三四五六七八九十\d]+[条项份个]|重新提炼|再提炼/i.test(compact))return false;
+ const reference=/(?:这|那|该|此|当前|原|前|上|刚|之前|已有|现有|本次|同一|先前|最近)(?:一?[份段条项个批页版轮张次]|面|文|述|才|上传|发|给|总结|材料|文件|文本|内容|候选|建议|方法|结果|技能|skill)|第[一二三四五六七八九十\d]+[条项份个步版页段]|[它其]|上述|刚刚|上一|前一|最后一|你刚|你给|你写/i;
+ if(reference.test(compact)||edit.test(compact)||revisionCue.test(compact)||/把|帮忙|再|改|更短|更长|标题|原意|照着|沿用|按照|基于|一下|一点/.test(compact))return false;
  const prefix=line.match(/^([^，,。；;\n]+)[，,。；;\n]+\s*/);
  const command=prefix&&refusesRemote(prefix[1])&&!record.test(line)?line.slice(prefix[0].length):line;
- const content=command.match(record)?.[1]?.trim();
- return !!content&&!/^(?:请|帮我|请帮我)?(?:精简|改名|重写|修改|调整|再改|继续|改成|改为)/.test(content);
+ const content=command.match(record)?.[1];
+ if(!content)return false;
+ // A restriction alone, even after a colon, has no source text.
+ return content.split(/[。！？!?；;，,\n]+/).some(part=>{
+  const clause=part.trim();
+  return !refusesRemote(clause)&&!/^(?:请|帮我|只|仅|不要|禁止|勿)/.test(clause)&&/[\p{L}\p{N}]{4}/u.test(clause);
+ });
 }
 export function materialIntent(text,file,active){
  const line=text.trim().replace(/第\s+([1-9])/g,"第$1");
@@ -32,7 +40,7 @@ export function materialIntent(text,file,active){
   const index=n?(Number(n[1])||'一二三四五六七八九'.indexOf(n[1])+1)-1:undefined;
   if(/^(?:请|帮我|只|就|请帮我)?(?:保存|存下|存为私稿|收录|导入)(?:第?\s*(?:[1-9]\d*|[一二三四五六七八九])\s*(?:项|条|个|份)?)?[。！]?$/.test(line))return {kind:'save',index};
   if(active==='skill'&&(n||/^(?:这条|这个|它)?(?:怎么用|怎么做|如何使用|适合什么|依据是什么|需要什么输入)/.test(line))&&/怎么用|怎么做|如何使用|适合什么|依据是什么|展开第|看看第|需要什么输入/.test(line))return {kind:'explain',index};
-  if(active==='skill'&&/改名|命名为|改成|改为|修改|调整|补充|重写|重新提炼|再提炼|细化|合并|拆成|精简|去掉|脱敏|突出|聚焦|保留|换成|更通用/.test(line))return {kind:'refine',index};
+  if(active==='skill'&&edit.test(line))return {kind:'refine',index};
  }
 }
 const el=(tag,text='',cls='')=>Object.assign(document.createElement(tag),{textContent:text,className:cls});
