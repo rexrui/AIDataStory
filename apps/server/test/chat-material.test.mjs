@@ -28,7 +28,7 @@ test('import limits and negative instructions never cause implicit model extract
  const {markdownBody}=await import('../../web/chat-material.mjs');
  for(const size of [163840,163841]){
   const file={name:'notes.MD',size};
-  for(const line of ['','仅导入','不要提炼，仅导入','不用总结','只导入不要生成 Skill','不要外发，提炼 Skill']){
+  for(const line of ['','仅导入','不要提炼，仅导入','不用总结','只导入不要生成 Skill']){
    assert.equal(intent(line,file).kind,'markdown');
   }
   assert.equal(intent('提炼 Skill',file).kind,'file');
@@ -41,4 +41,18 @@ test('import limits and negative instructions never cause implicit model extract
   assert.equal(intent(line,{name:'book.pdf'}).kind,'hold');
   assert.equal(intent(line+'，精简第二条',null,'skill').kind,'hold');
  }
+});
+
+test('a disclosure veto overrides extraction for every attachment, paste and revision',()=>{
+ for(const veto of ['禁止外传','不要发给火山方舟','请勿发给第三方','不能外发','不得传到云端','仅限本地','请勿\n发 出']){
+  for(const ext of ['txt','pdf','pptx','md']){
+   const file={name:'sample.'+ext};
+   assert.equal(intent('提炼 Skill，'+veto,file).kind,'hold');
+   assert.equal(intent('提炼 Skill',file).kind,'file');
+  }
+  assert.equal(intent('提炼 Skill：核对库存。\n'+veto).kind,'hold');
+  assert.equal(intent(veto+'，精简第二条',null,'skill').kind,'hold');
+ }
+ assert.equal(intent('提炼 Skill：核对库存。').kind,'text');
+ assert.equal(intent('精简第二条',null,'skill').kind,'refine');
 });

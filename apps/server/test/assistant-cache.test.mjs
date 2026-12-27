@@ -20,7 +20,7 @@ test('assistant launcher embeds the content-addressed dialog script and styleshe
   assert.equal(url,path+fingerprint(bytes));
   if(ext==='css')assert.deepEqual(bytes,original);
   else{
-   assert.doesNotMatch(bytes.toString(),/chat-material\.mjs/);
+   assert.doesNotMatch(bytes.toString(),/(?:chat-material|material-policy)\.mjs/);
    const dialog=await import('data:text/javascript;base64,'+bytes.toString('base64'));
    assert.equal(typeof dialog.mountChat,'function');
    assert.match(bytes.toString(),/function materialIntent/);

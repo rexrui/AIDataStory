@@ -1,3 +1,4 @@
+import {refusesRemote} from '../../../web/material-policy.mjs';
 import {randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import type {Db} from '../db.js';
@@ -93,7 +94,7 @@ async function save(conn:Db,b:Batch,c:Candidate,data:Record<string,unknown>){
 }
 
 export function register(app:FastifyInstance,db:Db,context:Context){
- const captures=new Map<string,Scope&{material:Material;redactions:Redactions;methods:{method:Method;id:string}[]}>();
+ const captures=new Map<string,Scope&{material:Material;redactions:Redactions;localOnly:boolean;methods:{method:Method;id:string}[]}>();
  const tickets=new Map<string,Scope&Origin&{revision:string;model:string;flow:string;claimed?:boolean}>();
  const batches=new Map<string,Batch>();
  const rates=new Map<string,number[]>();
@@ -144,7 +145,8 @@ export function register(app:FastifyInstance,db:Db,context:Context){
    const index=data.index;
    if(index!==undefined&&(typeof index!=='number'||!Number.isInteger(index)||!prior?.methods[index]))throw new Invalid('请选择要调整的方法。');
    const revision=field(data.revision);
-   const local=data.local===true;
+   const local=data.local===true||prior?.localOnly===true||refusesRemote(request)||
+    (typeof data.text==='string'&&refusesRemote(data.text));
    if(!local){
     const policy=await preference(db,owner);
     if(data.account!==owner||policy.state!=='allowed'||policy.revision!==revision)throw forbidden();
@@ -204,7 +206,7 @@ export function register(app:FastifyInstance,db:Db,context:Context){
      }
     });
     const batch=randomUUID();
-    captures.set(batch,{owner,session,material,redactions,methods,expires:Date.now()+1800000});
+    captures.set(batch,{owner,session,material,redactions,localOnly:local,methods,expires:Date.now()+1800000});
     return {batch,methods:methods.map(({method})=>({...method,missing:review(method,material.pages)})),chunks:chunks.length,pageCount:material.pageCount,skipped:material.skipped,warnings,local:fallback===processed};
    }finally{pending--;}
   }

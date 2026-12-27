@@ -257,3 +257,29 @@ test('assistant masks split fields across chunks, edits, fallback and persisted 
  assert.doesNotMatch(JSON.stringify([calls.at(-1),edit]),/盘点操作/);
  assert.match(calls.at(-1).request,/精简/);
 });
+
+test('an explicit local restriction sticks across edits even with valid account consent',async t=>{
+ const db=await openDb({dataDir:'memory://'}),app=Fastify(),store=identityStore(db);
+ const oldKey=process.env.ARK_API_KEY,original=globalThis.fetch;
+ t.after(async()=>{globalThis.fetch=original;if(oldKey===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=oldKey;await app.close();await db.close();});
+ process.env.ARK_API_KEY='test-only';
+ let calls=0;
+ globalThis.fetch=async()=>{calls++;return Response.json({output:[]});};
+ const token=await store.register('local@example.test','sample_l','fixture','sample_l');
+ const actor=await store.actor(token),csrf=csrfFor(token);
+ register(app,db,async()=>({actor,token,csrf}));
+ const policy=await choose(db,actor.id,true);
+ async function run(data){
+  const r=await app.inject({method:'POST',url:'/workspace/extract/assistant',headers:{cookie:'ads_session='+token},payload:{...policy,csrf,...data}});
+  assert.equal(r.statusCode,200,r.body);
+  return r.json().batch;
+ }
+ const text='盘点操作。核对库存。计算差异。';
+ const batch=await run({text,instruction:'提炼 Skill'});
+ assert.equal(calls,1);
+ const restricted=await run({batch,instruction:'请勿发给第三方，精简'});
+ await run({batch:restricted,instruction:'重写'});
+ await run({text:'禁止外传\n'+text});
+ await run({filename:'example.txt',data:Buffer.from(text).toString('base64'),instruction:'不要发给火山方舟'});
+ assert.equal(calls,1);
+});

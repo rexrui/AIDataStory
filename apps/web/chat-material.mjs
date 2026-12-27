@@ -1,3 +1,4 @@
+import {refusesRemote} from './material-policy.mjs';
 // Source bytes and unsaved proposals stay in the current panel, never in chat memory.
 const link=/https:\/\/github\.com\/[^\s，。！？、）)<>]+/i;
 const record=/^(?:请|帮我|请帮我)?(?:把|将)?(?:以下|这段|这份)?(?:文本|材料|方案|内容)?(?:提炼|沉淀|整理成|转成|生成|记录为)(?:为|成)?\s*(?:一个|多个|几个)?\s*(?:skills?|技能|方法|资产)[：:\s]+([\s\S]+)/i;
@@ -5,9 +6,12 @@ export function materialIntent(text,file,active){
  const line=text.trim().replace(/第\s+([1-9])/g,"第$1");
  if(!file&&active&&/^(?:取消|放弃|结束)(?:提炼|记录|导入|保存)?$/.test(line))return {kind:'cancel'};
  // Size affects validation only. A failed import must never switch to extraction.
- const refuse=/(?:不要|不用|不必|不需|不能|不允许|不想|不准|禁止|拒绝|取消|别|勿|不)[^，。；,;\n]{0,12}(?:提炼|归纳|总结|生成|拆分|整理|修改|调整|精简|外发|发送|上传|联网|调用|远程|模型|AI)|(?:仅|只)(?:在)?(?:本地|站内)(?:处理|整理|提炼)?|(?:仅|只)(?:需|要)?导入|do not (?:send|upload|extract)|local only/i.test(line);
- if(file&&/\.md$/i.test(file.name)&&(refuse||!/(?:提炼|归纳|总结|生成|拆分)/.test(line)))return {kind:'markdown'};
- if(refuse&&(file||active||record.test(line)||/外发|发送|上传|联网|远程|模型|本地|站内|AI|local only|do not/i.test(line)))return {kind:'hold'};
+ if(refusesRemote(line))return {kind:'hold'};
+ const negative=/(?:不|禁止|严禁|拒绝|取消|别|勿|无需|避免|do not)/i.test(line);
+ const extract=/提炼|归纳|总结|生成|拆分/.test(line);
+ const importOnly=/(?:仅|只)(?:需|要)?导入/.test(line);
+ if(file&&/\.md$/i.test(file.name)&&(negative||importOnly||!extract))return {kind:'markdown'};
+ if(importOnly&&file||negative&&(file||extract||active&&/改|调整|精简|补充|重写|合并|细化|突出|聚焦/.test(line)))return {kind:'hold'};
  if(file)return {kind:'file'};
  const content=line.match(record)?.[1];
  if(content)return {kind:'text',text:content};
@@ -127,7 +131,10 @@ export function materialChat({dialog,entry,log,csrf,account,ready,run,notice}){
  async function execute(intent,text,choice,valid){
   controller=new AbortController();
   const {kind,index}=intent;
-  if(kind==='hold')throw Error('未发送。请核对处理要求，或在设置中关闭远程 AI 后仅使用站内功能。');
+  if(kind==='hold'){
+   if(!file&&active?.batch&&refusesRemote(text))active.local=true;
+   throw Error('未发送。请核对处理要求，或在设置中关闭远程 AI 后仅使用站内功能。');
+  }
   if(kind==='save'&&file)throw Error('请先移除输入框中的新材料或发送它。');
   const bubble=el('div',[file?.name,intent.button?'':text].filter(Boolean).join('\n'),'chat-user');
   const pending=el('div',kind==='save'?'正在保存…':kind==='github'?'正在读取公开来源…':'正在阅读材料，整理可用的方法…','chat-pending');
