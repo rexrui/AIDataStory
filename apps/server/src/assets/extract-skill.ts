@@ -9,7 +9,7 @@ import {arkEndpoint,arkModel} from './assist.js';
 import {contentFrom,uuid,validate} from './model.js';
 import {assetStore} from './store.js';
 import {similar} from './extract-match.js';
-import {field,Invalid,mask,methodOf,record,renderBody,review,segments,trialOf,type Method,type Segment,type Trial} from './extract-review.js';
+import {field,Invalid,Redactions,methodOf,record,renderBody,review,segments,trialOf,type Method,type Segment,type Trial} from './extract-review.js';
 
 type Context=(req:FastifyRequest)=>Promise<{actor?:Profile;csrf:string;token:string}>;
 type Origin={source:string;version:string;versionLabel:string;pages:Segment[]};
@@ -93,7 +93,7 @@ async function save(conn:Db,b:Batch,c:Candidate,data:Record<string,unknown>){
 }
 
 export function register(app:FastifyInstance,db:Db,context:Context){
- const captures=new Map<string,Scope&{material:Material;methods:{method:Method;id:string}[]}>();
+ const captures=new Map<string,Scope&{material:Material;redactions:Redactions;methods:{method:Method;id:string}[]}>();
  const tickets=new Map<string,Scope&Origin&{revision:string;model:string;flow:string;claimed?:boolean}>();
  const batches=new Map<string,Batch>();
  const rates=new Map<string,number[]>();
@@ -139,8 +139,8 @@ export function register(app:FastifyInstance,db:Db,context:Context){
   if(path===root+'/assistant'){
    const prior=data.batch===undefined?undefined:captures.get(field(data.batch));
    if(data.batch!==undefined&&(!prior||!belongs(prior)))throw stale();
-   const goal=mask(field(data.instruction,2000));
-   if(prior&&(!goal||data.text||data.filename||data.data))throw new Invalid('请描述要如何修改建议。');
+   const request=field(data.instruction,2000);
+   if(prior&&(!request||data.text||data.filename||data.data))throw new Invalid('请描述要如何修改建议。');
    const index=data.index;
    if(index!==undefined&&(typeof index!=='number'||!Number.isInteger(index)||!prior?.methods[index]))throw new Invalid('请选择要调整的方法。');
    const revision=field(data.revision);
@@ -153,11 +153,15 @@ export function register(app:FastifyInstance,db:Db,context:Context){
    if(pending>=4||recent.length>=6||captures.size>=60)throw new Failure(429,'请求较多，请稍后重试。');
    rates.set(owner,[...recent,now]);pending++;
    try{
-    const material=prior?.material??await readMaterial(data);
+    const redactions=new Redactions(prior?.redactions);
+    redactions.learn(request);
+    const material=prior?{...prior.material,pages:prior.material.pages.map(p=>({...p,text:redactions.clean(p.text)}))}:await readMaterial(data,redactions);
+    const goal=redactions.clean(request);
+    const sanitized=prior?.methods.map(({method,id})=>({method:redactions.method(method),id}));
     const chunks=partition(material.pages);
     const warnings=[...material.warnings],methods:{method:Method;id:string}[]=[];
     const key=process.env.ARK_API_KEY;
-    const previous=prior?.methods.filter((_,i)=>index===undefined||i===index).map(m=>m.method);
+    const previous=sanitized?.filter((_,i)=>index===undefined||i===index).map(m=>m.method);
     let fallback=0,processed=0;
     for(const pages of chunks){
      const selected=previous?.filter(m=>m.steps.some(s=>pages.some(p=>p.page===s.page&&p.text.includes(s.quote))));
@@ -173,7 +177,7 @@ export function register(app:FastifyInstance,db:Db,context:Context){
       try{
        const response=await dispatch(db,owner,req.headers.cookie,revision,()=>fetch(arkEndpoint,{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body,redirect:'error',signal:AbortSignal.timeout(Math.min(remaining,45000))}));
        if(response.status===403)throw forbidden();
-       candidates=(await decode(response)).map(c=>c.method).filter(m=>m.title&&m.steps.length&&m.steps.every(s=>s.action&&s.quote.length>=2&&pages.some(p=>p.page===s.page&&p.text.includes(s.quote))));
+       candidates=(await decode(response)).map(c=>redactions.method(c.method)).filter(m=>m.title&&m.steps.length&&m.steps.every(s=>s.action&&s.quote.length>=2&&pages.some(p=>p.page===s.page&&p.text.includes(s.quote))));
       }catch(e){
        if(e instanceof Failure&&e.status===403)throw e;
       }
@@ -191,7 +195,7 @@ export function register(app:FastifyInstance,db:Db,context:Context){
      if(index!==undefined)break;
     }
     if(!methods.length)throw new Invalid('未找到可引用的操作，请补充说明。');
-    if(prior&&typeof index==='number')methods.splice(0,methods.length,...prior.methods.slice(0,index),...methods,...prior.methods.slice(index+1));
+    if(sanitized&&typeof index==='number')methods.splice(0,methods.length,...sanitized.slice(0,index),...methods,...sanitized.slice(index+1));
     if(fallback)warnings.push('有 '+fallback+' 段按原文整理，请核对。');
     await tx(async conn=>{
      if(!local){
@@ -200,7 +204,7 @@ export function register(app:FastifyInstance,db:Db,context:Context){
      }
     });
     const batch=randomUUID();
-    captures.set(batch,{owner,session,material,methods,expires:Date.now()+1800000});
+    captures.set(batch,{owner,session,material,redactions,methods,expires:Date.now()+1800000});
     return {batch,methods:methods.map(({method})=>({...method,missing:review(method,material.pages)})),chunks:chunks.length,pageCount:material.pageCount,skipped:material.skipped,warnings,local:fallback===processed};
    }finally{pending--;}
   }

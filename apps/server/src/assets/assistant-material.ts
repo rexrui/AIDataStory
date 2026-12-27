@@ -1,8 +1,8 @@
 import {wholeMaterial} from './material-pages.js';
-import {Invalid,field,mask,segments,type Method,type Segment} from './extract-review.js';
+import {Invalid,field,mask,Redactions,segments,type Method,type Segment} from './extract-review.js';
 
 export type Material=Awaited<ReturnType<typeof wholeMaterial>>;
-export async function readMaterial(data:Record<string,unknown>):Promise<Material>{
+export async function readMaterial(data:Record<string,unknown>,redactions:Redactions):Promise<Material>{
  const text=field(data.text,240000);
  if(text&&(data.filename||data.data))throw new Invalid('请一次发送一份材料。');
  const filename=text?'message.txt':field(data.filename,255);
@@ -16,7 +16,7 @@ export async function readMaterial(data:Record<string,unknown>):Promise<Material
  }
  if(!result.pages.length)throw new Invalid('未读到文字。扫描件请先识别文字或粘贴正文。');
  // Mask before partitioning so labelled sensitive terms on distant pages are removed together.
- return {...result,pages:segments(result.pages,true)};
+ return {...result,pages:segments(result.pages,true,redactions)};
 }
 
 export function partition(pages:Segment[]){
@@ -70,7 +70,7 @@ export function localMethods(pages:Segment[],request:string,previous?:Method){
  if(!selected.length){
   const first=sections.find(s=>s.phrases.length);
   if(!first)throw new Invalid('未找到可引用的短句，请补充操作描述或分行整理材料。');
-  selected=[{...first,tasks:[...new Set(sections.flatMap(s=>s.tasks.length?s.tasks:s.phrases))].slice(0,limit)}];
+  selected=[{...first,tasks:[...new Set(sections.flatMap(s=>s.heading&&verbs.test(s.heading)?[s.heading,...s.tasks]:s.tasks.length?s.tasks:s.phrases))].slice(0,limit)}];
  }
  return selected.map(s=>{
   const topic=mask(title||s.heading?.split(/[-—]/).filter(Boolean).at(-1)||s.tasks[0]).trim();

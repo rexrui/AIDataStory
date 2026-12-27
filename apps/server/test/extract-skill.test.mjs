@@ -212,3 +212,48 @@ test('assistant reads the full document, checks account consent per chunk and on
  assert.equal((await post({...renewed,text:'计算差异，核对数据'})).statusCode,403);
  assert.equal(calls.length,start+2);
 });
+
+test('assistant masks split fields across chunks, edits, fallback and persisted private content',async t=>{
+ const db=await openDb({dataDir:'memory://'}),app=Fastify(),store=identityStore(db);
+ const oldKey=process.env.ARK_API_KEY,original=globalThis.fetch,calls=[];
+ t.after(async()=>{globalThis.fetch=original;if(oldKey===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=oldKey;await app.close();await db.close();});
+ process.env.ARK_API_KEY='test-only';
+ globalThis.fetch=async(_,init)=>{
+  calls.push(JSON.parse(JSON.parse(init.body).input[1].content));
+  return Response.json({output:[]});
+ };
+ const token=await store.register('mask@example.test','sample_m','fixture','sample_m');
+ const actor=await store.actor(token),csrf=csrfFor(token);
+ register(app,db,async()=>({actor,token,csrf}));
+ const policy=await choose(db,actor.id,true);
+ async function post(data,suffix=''){
+  const r=await app.inject({method:'POST',url:'/workspace/extract/assistant'+suffix,headers:{cookie:'ads_session='+token},payload:{...policy,csrf,...data}});
+  assert.equal(r.statusCode,200,r.body);
+  return r.json();
+ }
+ const privateValues=/Example42|月桂样本/;
+ const text=[...Array(59).fill('说明'),'客户：月桂样本。密码：','Example42\n核对库存。计算差异。'].join('\f');
+ const first=await post({text,instruction:'突出月桂样本的流程'});
+ assert.equal(first.chunks,2);
+ assert.equal(first.local,true);
+ assert.equal(calls[1].pages[0].page,61);
+ assert.match(calls[1].request,/突出.*流程/);
+ const index=first.methods.length-1;
+ const next=await post({batch:first.batch,index,instruction:'精简 Example42 月桂样本'});
+ assert.equal(calls.at(-1).previous.length,1);
+ assert.deepEqual(next.methods[index].steps.map(s=>[s.page,s.quote]),[[61,'核对库存'],[61,'计算差异']]);
+ const saved=await post({batch:next.batch,index,confirmed:true},'/save');
+ const [draft]=await assetStore(db).owned(actor.id,saved.id);
+ assert.equal(draft.published_revision_id,null);
+ assert.match(draft.content.body,/核对库存/);
+ const long=await post({text:'说明。'.repeat(13332)+'密码：\nExample42\n核对库存。计算差异。'});
+ assert.equal(long.chunks,2);
+ const local=await post({local:true,text,instruction:'命名为月桂样本'});
+ assert.equal(calls.length,5);
+ assert.doesNotMatch(JSON.stringify([calls,first,next,long,local,draft.content]),privateValues);
+ const normal=await post({text:'盘点操作\n核对库存。计算差异。\f复核结果\n确认数量。整理记录。'});
+ assert.deepEqual(normal.methods.flatMap(m=>m.steps.map(s=>[s.page,s.quote])),[[1,'核对库存'],[1,'计算差异'],[2,'确认数量'],[2,'整理记录']]);
+ const edit=await post({batch:normal.batch,index:0,instruction:'客户：盘点操作。精简'});
+ assert.doesNotMatch(JSON.stringify([calls.at(-1),edit]),/盘点操作/);
+ assert.match(calls.at(-1).request,/精简/);
+});
