@@ -146,7 +146,23 @@ function prepare(input:Planning){
    }
   }
  }catch{throw new StudioError(422,'请先清理过长或过多的敏感字段。');}
- const clean=(text:string)=>mask.clean(text).replace(/\0/g,'');
+ // The user can repeat a filename or an opaque reference inside prose,
+ // history or a previous draft. Alias inline occurrences as well as page IDs.
+ const aliases=sources.flatMap((source,i)=>{
+  const names=[source.id,source.assetId,...(source.kind==='file'||source.kind==='image'?[source.name]:[])];
+  return names.flatMap(name=>{
+   if(!name||name.length<4)return [];
+   const value=mask.clean(name);
+   if(!value||/^【[^】]*】$/.test(value))return [];
+   return [{literal:value,pattern:new RegExp(value.replace(/[.*+?^{}$()|[\]\\]/g,'\\$&'),'gi'),alias:'S'+(i+1)}];
+  });
+ }).sort((a,b)=>b.literal.length-a.literal.length);
+ const clean=(text:string)=>{
+  let value=mask.clean(text).replace(/\0/g,'')
+   .replace(/(?:file:\/\/|[A-Za-z]:[\\/]|\/(?:Users|home|private|tmp|var|etc|root)\/)[^\s,;。]+/gi,'【路径】');
+  for(const {pattern,alias} of aliases)value=value.replace(pattern,alias);
+  return value;
+ };
  const pages=raw.map(p=>({...p,text:clean(p.text)})).filter(p=>p.text.trim());
  function context(draft?:Draft){
   if(!draft)return;
@@ -584,7 +600,7 @@ function revise(input:Planning,ctx:Ready,plan:Plan,draft:Draft,generated:Draft,f
 function recommendations(plan:Plan,ctx:Ready,draft?:Draft){
  const suggested:string[]=[];
  if(ctx.sources.some(s=>s.kind==='image'&&(!s.pages.length||s.warnings.length)))suggested.push('补一张清晰截图');
- if(ctx.sources.some(s=>s.kind!=='image'&&(!s.pages.length||s.warnings.length)))suggested.push('补充未识别页的文字');
+ if(ctx.sources.some(s=>s.kind!=='image'&&(!s.pages.length||s.kind!=='asset'&&s.warnings.length)))suggested.push('补充未识别页的文字');
  if(plan.type==='ai_app'&&!draft?.values.url&&!ctx.data.target?.values.url&&!/入口.*(?:空着|留空)/.test(ctx.data.text))suggested.push('补充使用入口');
  if(!draft)return plan.action==='update'?['按完整名称查找','改为新建预览']:[...suggested,'介绍为一个 AI App','整理成可执行的 Skill'].slice(0,3);
  const prompts={
@@ -721,7 +737,7 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
  if(input.target)message='请核对 '+types[type]+' 的修改，确认后才会更新工作版。';
  if(subject)message+='本次只处理“'+subject+'”。';
  if(!input.target&&type==='ai_app'&&!draft.values.url)message+='使用入口待补充。';
- if(ctx.sources.some(s=>s.warnings.length||!s.pages.length))message+='部分内容无法读取，请核对原件。';
+ if(ctx.sources.some(s=>s.kind!=='asset'&&s.warnings.length||!s.pages.length))message+='部分内容无法读取，请核对原件。';
  if(ctx.sources.length>1&&pages.some(p=>/冲突|不确定|矛盾|待核|未签字|有出入|需.{0,8}复核/.test(p.text)))
   message+='不同材料的口径可能有冲突，请核对各来源后再采用。';
  if(pages.some(p=>p.text.length>Math.min(4000,32000/pages.length))&&!generated.values.body)

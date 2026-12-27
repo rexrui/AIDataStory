@@ -321,3 +321,21 @@ test('SSE keeps multi-line sensitive fields together even when the label and val
   assert.doesNotMatch(result.message,/模拟商号|dummy-value/);
  }
 });
+
+test('inline filenames, source IDs and local paths stay out of every model stage',async()=>{
+ const seen=[];
+ const named={...file,id:'fixture-ref-a',name:'demo(2).pdf',pages:[{page:1,text:'资料 demo(2).pdf\n用途:安排会议时间'}]};
+ const previous={type:'skill',values:{title:'Demo(2).PDF',body:'fixture-ref-a'},evidence:[]};
+ const first=input('不对，我要把 Demo(2).PDF 沉淀为 AI App 资产',{
+  sources:[named],previous,history:[{user:'参考 fixture-ref-a',assistant:'读取 file:///fixture/material.pdf'}]
+ });
+ const r=await planTurn(first,remote(async b=>{
+  seen.push(b);
+  return payload(b).stage==='plan'?response({action:'edit',type:'ai_app'}):
+   response({values:{summary:'安排会议时间'},evidence:[ref('summary','安排会议时间','S1',1)]});
+ }));
+ assert.deepEqual(seen.map(b=>payload(b).stage),['plan','draft']);
+ assert.doesNotMatch(JSON.stringify(seen),/demo\(2\)\.pdf|fixture-ref-a|fixture\/material/i);
+ assert.equal(payload(seen[1]).pages[0].source,'S1');
+ assert.ok(r.draft.evidence.some(e=>e.source===named.id&&e.quote==='安排会议时间'));
+});
