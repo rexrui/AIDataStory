@@ -114,13 +114,15 @@ export function appOutline(text){
  const numbered=/^(?:#{1,6}\s*)?(?:(?:功能|能力)\s*)?(?:[（(][0-9一二三四五六七八九十]+[）)]|[0-9一二三四五六七八九十]+(?:[、:：)）]|\.(?!\d)))\s*(.+)$/u;
  const plain=/^(?:[-*•]\s+|#{1,6}\s+|(?:功能|能力)\s*[:：]\s*)(.+)$/u;
  // With no markers, require a heading followed by a sentence or an inline definition.
- const unmarked=/^(?!(?:输入|输出|用途|来源|限制|对象|受众|场景|目标|入口|适用人群|使用说明|权限|依赖|https?)\s*[:：])([^。？！；，,：:]{1,20}[：:].+)$/u;
+ const section=/^(?:输入|输出|用途|来源|限制|对象|受众|场景|目标|入口|适用人群|使用说明|使用边界|能力边界|适用条件|注意事项|权限|依赖|https?)\s*(?:$|[:：])/u;
+ const unmarked=/^([^。？！；，,：:]{1,20}[：:].+)$/u;
  const pattern=lines.some(s=>numbered.test(s))?numbered:lines.some(s=>plain.test(s))?plain:unmarked;
- const paired=pattern===unmarked&&!lines.some(s=>unmarked.test(s));
+ const paired=pattern===unmarked&&!lines.some(s=>!section.test(s)&&unmarked.test(s));
  const items=[];
  for(const [i,line] of lines.entries()){
   const pair=paired&&/^[^。？！；，,：:]{1,20}$/u.test(line)&&/[。！]$/u.test(lines[i+1]||'');
   const heading=pair?line:pattern.exec(line)?.[1];
+  if(section.test(heading||line))continue;
   if(heading){
    if(items.length===2)break;
    const [,title,detail]=heading.match(/^(.+?)(?:[：:]\s*(.+))?$/u);
