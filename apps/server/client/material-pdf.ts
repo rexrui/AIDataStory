@@ -30,7 +30,10 @@ async function extract() {
     const doc = await task.promise;
     let remaining = limit;
     const result = [];
-    for (const n of JSON.parse(process.argv[3])) {
+    const requested = JSON.parse(process.argv[3]);
+    if (requested === 'all' && doc.numPages > 500) throw Error('Too many pages');
+    const pages = requested === 'all' ? Array.from({length:doc.numPages}, (_,i)=>i+1) : requested;
+    for (const n of pages) {
       const row = { page: n, text: '', truncated: remaining === 0 };
       result.push(row);
       if (!remaining || n > doc.numPages) continue;

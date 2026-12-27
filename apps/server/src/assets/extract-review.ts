@@ -21,15 +21,17 @@ export function mask(value:string){
   .replace(/(?:https?:\/\/|www\.)[^\s,;。]+|[\w.+-]{1,128}@[\w.-]{1,128}\.[a-z]{2,}|(?:ads_|gh[pousr]_|github_pat_|sk-|AKIA|eyJ)[\w.=-]+|[a-z0-9_-]{24,}/gi,'【凭证】')
   .replace(/(?:[$¥€]|人民币|USD|CNY)\s*[\d,.]+万?|\d[\d,.]{0,30}\s*(?:万元?|亿元?|元|美元|人民币)|(?:\+?86[- ]?)?1[3-9](?:[- ]?\d){9}|\d{7,}[Xx]?/gi,'【数据】');
 }
-export function segments(input:unknown):Segment[]{
- if(!Array.isArray(input)||!input.length||input.length>60)throw new Invalid('请选择 1 至 60 页');
+export function segments(input:unknown,whole=false):Segment[]{
+ const limit=whole?240000:60000;
+ if(whole&&Array.isArray(input)&&input.length>500)throw new Invalid('文件超过 500 页');
+ if(!Array.isArray(input)||!input.length||(!whole&&input.length>60))throw new Invalid('请选择 1 至 60 页');
  const seen=new Set<number>();
  const privateTerms=new Set<string>();
  let total=0;
  const pages=input.map(item=>{
-  const {page,text}=record(item),raw=field(text,60000);
+  const {page,text}=record(item),raw=field(text,limit);
   if(typeof page!=='number'||!Number.isSafeInteger(page)||page<1||page>1000000||seen.has(page)||!raw)throw new Invalid('请检查原页号和文字，页号不能重复');
-  if((total+=raw.length)>60000)throw new Invalid('选段超过六万字，请分批处理');
+  if((total+=raw.length)>limit)throw new Invalid(whole?'材料超过 24 万字，请分批处理':'选段超过六万字，请分批处理');
   // A labelled name may recur on another page without its label.
   for(const m of raw.normalize('NFKC').matchAll(/(?:客户(?:名称|名)?|甲方|乙方|人员|姓名|联系人|负责人|经办人|顾问|员工|密码|密钥|凭证|口令|令牌|client|customer|password|api[ _-]?key|secret|token)[ \t]*(?:是|为|[:=])[ \t]*([^,;。\n]{2,128})/gi)){
    const value=m[1].trim();

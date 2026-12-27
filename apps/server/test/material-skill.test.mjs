@@ -132,3 +132,19 @@ test('authenticated material access, deletion, excerpt offset and idempotent pri
  assert.equal(saved.published_revision_id,null);assert.equal(saved.working_status,'draft');
  assert.match(saved.content.body,/review/);assert.doesNotMatch(JSON.stringify(saved.content),/private original|source.txt/);
 });
+
+test('whole material keeps final pages, reports blank pages and rejects overflow',async()=>{
+ const {wholeMaterial}=await import('../dist/assets/material-pages.js');
+ const {partition}=await import('../dist/assets/assistant-material.js');
+ const lines=[...Array(60).fill('hello'),'','final'];
+ const result=await wholeMaterial(pdf(lines),'test.pdf');
+ assert.equal(result.pageCount,62);
+ assert.deepEqual(result.skipped,[61]);
+ assert.deepEqual(result.pages.at(-1),{page:62,text:'final'});
+ const text='你'.repeat(39999)+'🌍'+'好'.repeat(80000);
+ const chunks=partition((await wholeMaterial(Buffer.from(text),'test.md')).pages);
+ assert.equal(chunks.flat().map(p=>p.text).join(''),text);
+ assert.ok(chunks.every(chunk=>chunk.length&&chunk.every(p=>p.text.length<=40000&&p.text.isWellFormed())));
+ await assert.rejects(wholeMaterial(Buffer.from('x'.repeat(240001)),'test.txt'));
+ await assert.rejects(wholeMaterial(Buffer.from('x\f'.repeat(500)+'x'),'test.txt'));
+});

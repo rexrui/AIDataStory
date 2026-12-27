@@ -7,16 +7,17 @@ import {digest,sessionToken} from '../identity/security.js';
 // removal already invalidate all consent rows, including this preference.
 const key='00000000-0000-0000-0000-000000000000';
 export async function preference(db:Db,account:string){
- const row=(await db.query<{digest:string;result:{allowed:boolean}}>(`SELECT digest,result FROM assistant_requests
+ const row=(await db.query<{digest:string;result:{allowed:boolean;scope?:string}}>(`SELECT digest,result FROM assistant_requests
    WHERE owner_id=$1 AND op='consent' AND request_id=$2 AND chat_id=$2 AND expires_at='infinity'`,[account,key])).rows[0];
- return {account,state:!row?'unset':row.result?.allowed===true?'allowed':'denied',revision:row?.digest??'0'};
+ return {account,state:row?.result?.allowed===false?'denied':row?.result?.allowed===true&&row.result.scope==='account-ai'?'allowed':'unset',revision:row?.digest??'0'};
 }
 
 export async function choose(db:Db,account:string,enabled:boolean){
  await revokeAssistant(db,account);
+ if(!enabled)await db.query('UPDATE relationship_settings SET enabled=false WHERE owner_id=$1',[account]);
  const revision=randomUUID();
  await db.query(`INSERT INTO assistant_requests(owner_id,op,request_id,chat_id,digest,result,expires_at)
-   VALUES($1,'consent',$2,$2,$3,$4,'infinity')`,[account,key,revision,JSON.stringify({allowed:enabled})]);
+   VALUES($1,'consent',$2,$2,$3,$4,'infinity')`,[account,key,revision,JSON.stringify({allowed:enabled,scope:'account-ai'})]);
  return {account,state:enabled?'allowed':'denied',revision};
 }
 

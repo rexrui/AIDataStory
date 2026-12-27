@@ -12,6 +12,9 @@ export async function withIdentity<T>(db:Db,token:string,id:string,work:(tx:Db,r
 }
 
 export async function revokeAssistant(tx:Db,id:string){
+  // Queued work and preview tickets must not survive a change of consent epoch.
+  await tx.query("UPDATE relationship_jobs SET state='cancelled',lease_until=NULL WHERE owner_id=$1 AND state IN ('queued','running')",[id]);
+  await tx.query("DELETE FROM relationship_previews WHERE owner_id=$1",[id]);
   await tx.query("DELETE FROM assistant_requests WHERE owner_id=$1 AND op='consent'",[id]);
   await tx.query(`UPDATE document_drafts SET content=content-'grant',seq=DEFAULT
     WHERE owner_id=$1 AND kind='capture_chat' AND base_version=-1 AND content ? 'grant'`,[id]);

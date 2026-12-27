@@ -61,18 +61,15 @@ try{
  await editor.fill('尚未保存的工作内容');
  await page.getByRole('tab',{name:/^关联/}).press('Enter');
  await button('分析这项资产').press('Enter');
- await ai.getByText(evidence,{exact:true}).waitFor();
+ await button('允许使用').waitFor();
  assert.equal(requests.length,0);
- assert.doesNotMatch(await ai.innerText(),/本段内容无需发送|尚未保存的工作内容/);
- await check('preview');
- await button('取消预览').tap();
- assert.equal(requests.length,0);
+ await page.keyboard.press('Escape');
  await button('分析这项资产').tap();
- await button('授权本次发送').tap();
+ await button('允许使用').tap();
  await button('重试分析').waitFor();
  await check('failure');
  await button('重试分析').tap();
- await button('授权本次发送').tap();
+ assert.equal(await page.locator('.ai-first-use').count(),0);
  await button('确认关系').waitFor();
  assert.equal(requests.length,2);
  assert.equal(await page.locator('[data-count="relations"]').innerText(),'0');
@@ -88,8 +85,19 @@ try{
  await button('开启自动分析').waitFor();
  await page.getByRole('tab',{name:/^正文/}).tap();
  assert.match(await editor.innerText(),/尚未保存的工作内容/);
+ assert.doesNotMatch(JSON.stringify(requests),/本段内容无需发送|尚未保存的工作内容/);
+ await page.goto(origin+'/settings#assistant-settings');
+ await button('关闭远程 AI').click();
+ await button('允许使用远程 AI').waitFor();
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+ await page.goto(origin+'/workspace/'+id);
+ await page.getByRole('tab',{name:/^关联/}).press('Enter');
+ await button('分析这项资产').click();
+ await ai.getByText(/远程 AI 未开启/).waitFor();
+ assert.equal(await page.locator('.ai-first-use').count(),0);
+ assert.equal(requests.length,2);
  assert.deepEqual(errors,[]);
- console.log('relationship-ai: authorization, failure, retry, confirm, unlink, keyboard, touch and 18 layout/contrast checks passed');
+ console.log('relationship-ai: authorization, failure, retry, confirm, unlink, keyboard, touch and 12 layout/contrast checks passed');
 }finally{
  await browser?.close();await app.close();await db.close();
 }

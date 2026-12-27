@@ -36,13 +36,14 @@ async function presentation(bytes:Buffer){
    if(id&&file&&!/TargetMode=["']External/.test(tag))links.set(id,'ppt/'+file);
  }
  const order=Array.from((await xml('ppt/presentation.xml')).matchAll(/<p:sldId\s[^<>]*?\br:id=["']([^"']+)["']/g),m=>m[1]);
- return async(n:number)=>{
+ const read=async(n:number)=>{
    const slide=await xml(links.get(order[n-1])||'');
    let text='';
    for(const m of slide.matchAll(/<a:t(?:\s[^<>]*)?>([^<]*)<\/a:t>|<\/a:p>|<a:br\b/g))
      text+=m[1]===undefined?'\n':decodeXML(m[1]);
    return {text,visual:/<(?:p:pic|p:graphicFrame|c:chart|a:blip|p:oleObj)\b/.test(slide)};
  };
+ return {read,count:order.length};
 }
 
 export async function extractPages(bytes:Buffer,name:string,input:number[]):Promise<Segment[]>{
@@ -56,7 +57,7 @@ export async function extractPages(bytes:Buffer,name:string,input:number[]):Prom
    if(ext==='pdf'){
      const rows=await selectedPdf(bytes,pages);
      if(Array.isArray(rows))read=async n=>({...rows.find(row=>row.page===n)!,visual:true});
-   }else if(ext==='pptx')read=await presentation(bytes);
+   }else if(ext==='pptx')read=(await presentation(bytes)).read;
    else if(ext==='txt'||ext==='md'){
      const text=decode(bytes);
      let start=0,number=1;
@@ -84,4 +85,37 @@ export async function extractPages(bytes:Buffer,name:string,input:number[]):Prom
    }catch{row.warnings.push('该页无法读取，请检查页码或按页补录。');}
  }
  return result;
+}
+
+// Whole-document capture rejects overflows rather than treating an excerpt as a complete document.
+export async function wholeMaterial(bytes:Buffer,name:string){
+ if(!bytes.length||bytes.length>20*1024*1024)throw Error('Invalid size');
+ const ext=name.split('.').pop()?.toLowerCase();
+ const rows:{page:number;text:string}[]=[];
+ let total=0;
+ function append(text:string){
+  if(rows.length>=500||(total+=text.length)>240000)throw Error('Material too long');
+  rows.push({page:rows.length+1,text:text.replaceAll('\0',' ').replace(/[\uD800-\uDFFF]/gu,'').trim()});
+ }
+ if(ext==='pdf'){
+  const result=await selectedPdf(bytes,'all');
+  if(!Array.isArray(result)||result.some(r=>r.truncated))throw Error('PDF unreadable or too long');
+  for(const r of result)append(r.text);
+ }else if(ext==='pptx'){
+  const {count,read}=await presentation(bytes);
+  if(count>500)throw Error('Too many slides');
+  for(let page=1;page<=count;page++){
+   let text='';
+   try{text=(await read(page)).text;}catch{/* Explicitly report the unreadable slide below. */}
+   append(text);
+  }
+ }else if(ext==='txt'||ext==='md'){
+  if(bytes.length>4*240000)throw Error('Text too long');
+  for(const part of decode(bytes).split('\f',501))append(part);
+ }else throw Error('Unknown format');
+ const pages=rows.filter(p=>p.text),skipped=rows.filter(p=>!p.text).map(p=>p.page);
+ const warnings:string[]=[];
+ if(ext==='pdf'||ext==='pptx')warnings.push('仅解析文字，图片、图表及排版可能影响识别，请核对引用。');
+ if(skipped.length)warnings.push('未读到文字的页码为 '+skipped.join('、')+'，已跳过。');
+ return {pages,skipped,pageCount:rows.length,warnings};
 }

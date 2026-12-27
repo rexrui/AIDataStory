@@ -1,3 +1,4 @@
+import {materialChat} from './chat-material.mjs';
 const root='/workspace/chats';
 function node(tag,cls,text){
  const el=document.createElement(tag);
@@ -199,11 +200,9 @@ export function mountChat({trigger,data,state,remember,invalidate}){
   </aside>
   <div class="history-divider" role="separator" aria-orientation="vertical" aria-controls="chat-side" aria-label="调整历史栏宽度" tabindex="0" hidden></div>
   <section class="chat-options" hidden><button class="chat-back">← 返回</button>
-   <h3>隐私 · 外部聊天</h3>
+   <h3>AI 偏好</h3>
    <p class="chat-auth" role="status"></p>
-   <p>允许后，本账号在各设备和新旧会话中都可使用火山方舟。仅发送当前普通聊天和本次授权后同一会话最近最多 6 轮普通模型对话。</p>
-   <p>站内查询、结果、卡片、资产和附件不会发送。请勿输入敏感信息。关闭后停止后续发送，已发送内容无法收回。</p>
-   <button class="chat-allow chat-primary">允许外部聊天</button><button class="chat-revoke">关闭外部聊天</button>
+   <button class="chat-allow chat-primary">允许远程 AI</button><button class="chat-revoke">关闭远程 AI</button>
    <button class="chat-reread" hidden>重新读取</button>
    <p class="chat-notice" role="status"></p>
   </section>
@@ -213,13 +212,16 @@ export function mountChat({trigger,data,state,remember,invalidate}){
     <button hidden class="chat-latest">查看新消息 ↓</button>
     <div class="chat-status" role="status"></div>
     <section role="dialog" id="chat-consent" aria-labelledby="consent-title" hidden>
-     <strong id="consent-title">允许将普通聊天发送至火山方舟？</strong>
+     <strong id="consent-title">允许使用远程 AI？</strong>
      <button class="consent-close" aria-label="暂不选择">×</button>
-     <p>发送本次问题和本次授权后本会话最近最多 6 轮普通聊天。站内查询与资产内容留在站内。此选择对当前账号持续有效，可在设置中更改。</p>
+     <p>使用 AI 功能时，系统会按需将当前问题、同一会话最近 6 轮普通聊天、你选择的材料内容或资产节选与公开候选摘要发送至火山方舟，可能产生模型费用。请确保有权分享，避免提交敏感信息。授权在本账号各设备持续生效，可随时在个人设置中关闭。</p>
      <button class="chat-local">不允许</button><button class="chat-grant chat-primary">允许并继续</button>
     </section>
+    <div class="material-file" hidden></div>
+    <input type="file" class="material-picker" aria-label="选择材料" accept=".pdf,.pptx,.txt,.md" hidden>
     <form class="chat-compose" autocomplete="off">
      <button class="chat-new" type="button" title="新对话" aria-label="新对话">＋</button>
+     <button type="button" class="material-attach" aria-label="添加材料" title="添加 PDF、PPTX、TXT 或 Markdown" hidden><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m20 12-8.6 8.5a6 6 0 0 1-8.5-8.4l9.4-9.4a4.3 4.3 0 0 1 6.1 6.1L9 18.1a2.5 2.5 0 0 1-3.5-3.5l8.4-8.4"/></svg></button>
      <textarea rows="1" aria-label="对话内容" aria-describedby="chat-keys" placeholder="输入问题，或继续追问…" maxlength="4000" required></textarea>
      <button class="chat-primary" type="submit" aria-label="发送消息" title="发送消息（Enter）">↑</button>
     </form><small id="chat-keys">Enter 发送 · Alt + Enter 换行</small><small class="chat-count"></small>
@@ -247,6 +249,12 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  const changes=!guest&&typeof BroadcastChannel==='function'?new BroadcastChannel('assistant:preference'):null;
  let generation=0,sending=false;
  let chat={turns:[]},base,waiting=false,listRequest=0;
+ const material=guest?null:materialChat({dialog,entry,log,csrf,account,ready,run:sendMaterial,notice:text=>status.textContent=text});
+ if(material){
+   composer.classList.add('with-material');
+   get('.material-attach').hidden=false;
+   entry.placeholder='提问、粘贴 GitHub 链接或拖入材料…';
+ }
  function forgetGuestResults(){
    chat={turns:[]};
    context=undefined;
@@ -348,12 +356,14 @@ export function mountChat({trigger,data,state,remember,invalidate}){
 
  function ready(){
    entry.readOnly=waiting;
-   send.disabled=waiting||!entry.value.trim();
+   send.disabled=waiting||(!entry.value.trim()&&!material?.hasFile());
+   get('.material-attach').disabled=waiting;
+   for(const b of dialog.querySelectorAll('.material-stack button,.material-file button'))b.disabled=waiting;
    get('.chat-auth').textContent=guest?'访客仅可在站内查找公开资产。':!choice?(reread.hidden?'正在核对账号授权…':'未能核对账号授权'):
     choice.state==='allowed'?'已允许 · 本账号所有会话':choice.state==='denied'?'已关闭 · 仅站内功能':'未选择 · 旧授权不再生效';
    allow.hidden=!choice||choice.state==='allowed';
    revoke.hidden=!choice||choice.state==='denied';
-   revoke.textContent='关闭外部聊天';
+   revoke.textContent='关闭远程 AI';
    allow.disabled=waiting;
    revoke.disabled=waiting&&!sending;
    decline.disabled=waiting;
@@ -450,7 +460,11 @@ export function mountChat({trigger,data,state,remember,invalidate}){
    log.replaceChildren();
    if(!chat.turns.length){
      const intro=node('div','chat-empty');
-     intro.append(node('strong','','想找什么资产？'));
+     intro.append(node('strong','',guest?'想找什么资产？':'想找资产，还是记录新方法？'));
+     if(material){
+       intro.append(node('p','','拖入 PDF、PPTX 或笔记，整理成可用的 Skill。也可以直接粘贴 GitHub 链接。'),
+        button('添加材料',material.pick,'material-start'));
+     }
      if(guest)intro.append(node('p','','可查公开资产，登录后可查看自己的资产并保存草稿。仅本页签保留。'));
      for(const example of ['帮我查查PPT相关的资产','找几个做访谈纪要的 Skill']){
        intro.append(button(example,()=>{entry.value=example;entry.focus();ready();}));
@@ -510,11 +524,13 @@ export function mountChat({trigger,data,state,remember,invalidate}){
      if(turn.card)response.append(proposal(turn,latestCard));
      log.append(node('div','chat-user',turn.text),response);
    }
+   material?.show();
    const last=log.lastElementChild;
    if(received&&last?.querySelector('.chat-results'))log.scrollTop+=last.getBoundingClientRect().top-log.getBoundingClientRect().top-16;
    else log.scrollTop=log.scrollHeight;
  }
  function select(next){
+   material?.clear();
    consent.hidden=true;
    drafts.set(chat.id,{text:entry.value,base,inserted});
    chat=next;
@@ -615,24 +631,24 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  async function permission(enabled,fromPrompt=false){
    if(guest||!choice||closed||waiting&&(!sending||enabled))return;
    const pending=fromPrompt&&!consent.hidden&&promptText===entry.value?promptText:null;
-   if(fromPrompt&&!pending)return;
+   if(fromPrompt&&pending===null)return;
    const token=++generation;
    ++consentRead;
    const revision=choice.revision;
    sending=false;waiting=true;consent.hidden=true;
    hint();ready();notice.textContent='正在保存…';
    try{
-     const data=await request('/consent',{scope:'account',account,revision,enabled});
+     const data=await request('/consent',{scope:'account-ai',account,revision,enabled});
      if(token!==generation||closed)return;
      if(data.account!==account){invalidate();return;}
      choice=preference(data,account);
      if(choice.state!==(enabled?'allowed':'denied'))throw Error('授权状态已变化。');
      blocked=false;
-     changes?.postMessage(account);
+     changes?.postMessage(account);document.dispatchEvent(new Event('ai-consent-changed'));
      notice.textContent=enabled?'已允许。可随时关闭。':'已关闭。已发送内容无法收回。';
      if(fromPrompt&&dialog.open&&!document.hidden&&promptText===pending&&entry.value===pending){
        promptText=undefined;
-       if(enabled){
+       if(enabled||material?.intent(entry.value)){
          waiting=false;
          return sendTurn();
        }
@@ -660,8 +676,39 @@ export function mountChat({trigger,data,state,remember,invalidate}){
    await readChoice();
    status.textContent='账号授权已变更，未自动发送。';
  };
+ async function sendMaterial(intent){
+   if(waiting||closed)return;
+   const text=entry.value,token=++generation;
+   const valid=()=>token===generation&&!closed;
+   waiting=true;consent.hidden=true;ready();status.replaceChildren();
+   try{
+     if(['file','text','refine'].includes(intent.kind)){
+       if(!await readChoice()||!valid())return;
+       if(choice.state==='unset'){
+         if(dialog.open)showConsent(true);
+         return;
+       }
+     }
+     const result=await material.execute(intent,text,choice,valid);
+     if(!valid()||result?.keep)return;
+     if(!['owned','save'].includes(intent.kind)||material.intent(text)?.kind==='save'){
+       entry.value='';inserted=base=undefined;drafts.delete(chat.id);
+     }
+     if(intent.kind==='owned')entry.value='';
+     material.choose();
+   }catch(error){
+     if(valid())status.textContent=error instanceof TypeError?'未能完成请求，请检查连接并重试。':error.message;
+   }finally{
+     if(valid()){
+       waiting=false;ready();
+       if(dialog.open&&consent.hidden)entry.focus({preventScroll:true});
+     }
+   }
+ }
  async function sendTurn(){
    const text=entry.value;
+   const intent=material?.intent(text);
+   if(intent)return sendMaterial(intent);
    if(blocked){status.replaceChildren(button('请先在设置中核对授权',openSettings));return;}
    if(waiting||!text.trim())return;
    const token=++generation;
@@ -681,6 +728,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
      }else result=await submit('turn',{id:chat.id,seq:chat.seq,text,action:'chat',account,revision:choice?.revision,base,requestId:crypto.randomUUID()});
      if(token!==generation)return;
      drafts.delete(chat.id);
+     material?.advance();
      entry.value='';inserted=undefined;chat=result;base=undefined;
      const top=log.scrollTop,reading=log.scrollHeight-log.clientHeight-top>60;
      render(true);hint();
@@ -692,11 +740,11 @@ export function mountChat({trigger,data,state,remember,invalidate}){
      render();hint();
      if(err.code==='CONSENT_REQUIRED'){
        if(!await readChoice()||choice?.state!=='unset'){
-         status.replaceChildren(node('span','','请核对外部聊天授权。'),button('前往设置',openSettings));
+         status.replaceChildren(node('span','','请核对远程 AI授权。'),button('前往设置',openSettings));
        }else if(token===generation&&entry.value===text&&dialog.open&&settings.hidden)showConsent(true);
      }else if(err.code==='CONSENT_DENIED'||err.code==='STALE_CONSENT'){
        await readChoice();
-       status.replaceChildren(node('span','',err.code==='CONSENT_DENIED'?'外部聊天已关闭，未发送。':'授权已变化，请重新核对。'),button('前往设置',openSettings));
+       status.replaceChildren(node('span','',err.code==='CONSENT_DENIED'?'远程 AI已关闭，未发送。':'授权已变化，请重新核对。'),button('前往设置',openSettings));
      }else if(err.code==='STALE_SEQ'){
        await reloadChat();
        status.textContent=message(err);
@@ -725,7 +773,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
    const action=composerKey(e,composing,waiting||performance.now()-compositionEnd<80);
    if(!action)return;
    e.preventDefault();
-   if(action==='send'&&entry.value.trim())sendTurn();
+   if(action==='send'&&(entry.value.trim()||material?.hasFile()))sendTurn();
    if(action==='newline'&&entry.value.length-entry.selectionEnd+entry.selectionStart<entry.maxLength){
      if(inserted&&entry.selectionStart<inserted.length)inserted=undefined;
      entry.setRangeText('\n',entry.selectionStart,entry.selectionEnd,'end');
@@ -840,7 +888,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  };
  get('.chat-new').onclick=()=>{
   if(waiting)return;
-  if(!chat.id&&entry.value.trim()&&!confirm('新建对话将清空未发送的内容，继续吗？')){
+  if((material?.hasFile()||!chat.id&&entry.value.trim())&&!confirm('新建对话将清空未发送的内容，继续吗？')){
     entry.focus();return;
   }
   if(!chat.id){entry.value='';inserted=base=undefined;}
@@ -900,7 +948,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
   },
   clear(){
    listRequest++;list.replaceChildren();log.replaceChildren();
-   changes?.close();closed=true;generation++;drafts.clear();context=undefined;entry.value='';chat={turns:[]};
+   changes?.close();closed=true;material?.clear();generation++;drafts.clear();context=undefined;entry.value='';chat={turns:[]};
    port?.postMessage({key:memoryKey,action:'clear'});
    dialog.close();dialog.remove();trigger.setAttribute('aria-expanded','false');
   }

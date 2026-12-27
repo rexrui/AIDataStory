@@ -203,3 +203,20 @@ body:has(#capture-chat:modal){overflow:hidden}
 #capture-chat .chat-count:empty{display:none}
 @media(pointer:coarse){#capture-chat #chat-keys{display:none}}
 @media(max-width:359px){#capture-chat .chat-top strong .glass-mark{display:none}}
+
+/* The file is part of the next message. Keep the text field usable at 320px. */
+#capture-chat .chat-compose.with-material{grid-template-columns:40px 36px minmax(0,1fr) 44px;gap:3px}
+#capture-chat .with-material .chat-new{width:40px}
+#capture-chat .with-material .material-attach{width:36px;display:grid;place-items:center}
+#capture-chat .material-file{display:flex;align-items:center;gap:8px;border:1px solid var(--ui-line);border-radius:12px;margin:0 0 6px;padding:4px 8px 4px 12px;background:var(--tint)}
+#capture-chat .material-file span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#capture-chat .material-stack{display:flex;flex-direction:column;gap:14px;min-width:0}
+#capture-chat .material-stack:empty{display:none}
+#capture-chat .material-card{padding:14px 16px;margin:12px 0;border:1px solid var(--ui-line);border-radius:16px;background:linear-gradient(130deg,var(--tint),var(--ui-panel) 65%)}
+#capture-chat .material-card h3{font-size:16px;line-height:1.45;margin:6px 0}
+#capture-chat .material-card p{margin:6px 0}
+#capture-chat .material-card :is(small,summary){color:var(--ui-accent);font-weight:600}
+#capture-chat .material-card summary{cursor:pointer;padding:6px 0}
+#capture-chat .material-body{white-space:pre-wrap;font-size:14px;line-height:1.7}
+#capture-chat .material-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:10px}
+#capture-chat .chat-empty button.material-start{background:var(--ui-accent);color:var(--ui-on-accent)}

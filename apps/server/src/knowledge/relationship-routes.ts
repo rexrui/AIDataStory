@@ -1,3 +1,4 @@
+import {preference} from '../assets/chat-consent.js';
 import {randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import type {Db} from '../db.js';
@@ -41,6 +42,12 @@ async function write(db:Db,ctx:Context,form:Form,configured:boolean){
  const {owner,asset}=ctx;
  if(!await owned(db,ctx))return absent();
  const action=field(form,'action'),scope=field(form,'scope'),id=field(form,'id');
+ if(configured&&(action==='enable'||action==='analyze'||action==='preview')){
+  await db.query('SELECT id FROM users WHERE id=$1 FOR SHARE',[owner]);
+  const policy=await preference(db,owner);
+  if(policy.state!=='allowed'||policy.revision!==field(form,'revision')||owner!==field(form,'account'))
+   return fail(403,'请在个人设置中核对 AI 授权。');
+ }
  if(action==='enable'||action==='disable'){
   if(action==='enable'&&!configured)return fail(503,'外部分析暂不可用。');
   await db.query(`INSERT INTO relationship_settings(owner_id,enabled) VALUES($1,$2)

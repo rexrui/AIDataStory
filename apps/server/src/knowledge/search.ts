@@ -1,3 +1,4 @@
+import {concepts} from '../discovery/concepts.js';
 import type {Db} from '../db.js';
 
 // Access is inherited at every step; never trust a leaf's shared flag alone.
@@ -84,4 +85,26 @@ export async function matches(db:Db,viewer:string|null,keys:string[],titles:stri
  if(!keys.length&&!titles.length)return [];
  return (await db.query<Hit>(`${visible()} SELECT ${columns} FROM allowed
  WHERE key=ANY($2::text[]) OR title=ANY($3::text[])`,[viewer,keys,titles])).rows;
+}
+
+export function titleBodyMatches(legacy:string){
+ return assetMatches('word','false',legacy,undefined,undefined,undefined,true);
+}
+
+export function conceptMatch(legacy:string,matches:string){
+ const dimensions="jsonb_array_elements("+legacy+"::jsonb->'concepts') AS features(aliases)";
+ const aliases="jsonb_array_elements_text(aliases) AS terms(word)";
+ const expanded=`NOT EXISTS(SELECT 1 FROM ${dimensions} WHERE NOT EXISTS(
+   SELECT 1 FROM ${aliases} WHERE ${matches}))`;
+ return {dimensions,aliases,expanded};
+}
+
+// Web catalogs preserve their broad literal search and expand known concepts
+// in the title and body only. A model outage leaves literal results intact.
+export function catalogConcepts(query:string){
+ if(!query||process.env.ADS_SEMANTIC==='off')return [];
+ try{
+  const groups=concepts(query);
+  return groups.some(group=>group.length>1)?groups:[];
+ }catch{return [];}
 }

@@ -1,5 +1,5 @@
 import {listTail} from '/list-tail.mjs';
-import {mountColumns,savedFilters,validSearch} from '/catalog-columns.mjs';
+import {mountColumns,setupSearch,validSearch} from '/catalog-columns.mjs';
 import {mountFocus} from '/asset-focus.mjs';
 import { mountGraph } from '/asset-topology.mjs';
 import { atlasBounds, atlasTopics, topicLayout } from '/discovery-atlas.mjs';
@@ -69,21 +69,7 @@ const [type,subtype='']=(incoming.get('type')??'').split(':');
 if(Object.values(types).includes(type)){state.query.type=type;state.query.subtype=type==='Tool'&&Object.values(subtypes).includes(subtype)?subtype:'';}
 const typeSelect=$('asset-type'), sort=$('list-sort'), topic=$('topic-filter'), search=$('search-input'), tag=$('tag-filter');
 let loadedPages=1,pinnedFulltext=false;
-const modes=$('search-modes'),placeholder=search.placeholder;
 let mode=incoming.get('mode')||'',actual=initial.search?.effective_mode||mode;
-const labels={'':'综合',fulltext:'全文',semantic:'语义'};
-function syncMode(){
- for(const input of modes.querySelectorAll('input'))input.checked=input.value===mode;
- search.placeholder=mode==='semantic'?'描述你想找的内容':mode?'仅搜索标题和正文':placeholder;
-}
-syncMode();
-function choose(value){
- if(!validSearch(search)){syncMode();return;}
- mode=value;syncMode();change({text:search.value.trim(),tag:tag.value.trim()});
-}
-modes.onchange=e=>choose(e.target.value);
-$('retry-semantic').onclick=()=>choose('semantic');
-$('try-fulltext').onclick=()=>choose('fulltext');
 const resultsPanel=$('results'), live=$('status'), context=$('context');
 const lookup=id=>assets.find(a=>a.id===id);
 const inspector=$('inspector');
@@ -125,7 +111,7 @@ const saved=filterSelect('saved','收藏与 Star',[['','全部'],['favorite','�
 saved.hidden=bar.dataset.account==='guest';
 saved.title='全部 / 我的收藏 / 我的 Star';
 const days=filterSelect('days','更新时间',[['','全部时间'],['7','近 7 天'],['30','近 30 天'],['90','近 90 天']]);
-savedFilters(bar,search);
+setupSearch(search);
 const cluster=document.createElement('button');
 cluster.type='button';cluster.textContent='聚合密集主题';cluster.setAttribute('aria-pressed','false');
 cluster.onclick=()=>{
@@ -165,14 +151,11 @@ function detail(id){
 }
 function showStatus(){
  $('discovery').dataset.effectiveMode=actual;
- $('semantic-notice').hidden=mode!=='semantic'||actual!=='fulltext'||failed;
- $('retry-semantic').disabled=loading;
- $('try-fulltext').hidden=actual!=='semantic'||loading;
- live.textContent=loading?'正在更新资产…':failed?'资产暂未更新':`${labels[actual]} · ${total} 条${onlyDeleted?'已删除':mixed?'可见':'公开'}资产${next?' · 当前载入 '+assets.length+' 条':''}`;
+ live.textContent=loading?'正在更新资产…':failed?'资产暂未更新':`${total} 条${onlyDeleted?'已删除':mixed?'可见':'公开'}资产${next?' · 当前载入 '+assets.length+' 条':''}`;
  resultsPanel.setAttribute('aria-busy',String(loading));
  feedback.hidden=!failed;
  const summary=$('list-summary');
- if(summary)summary.textContent=loading?'正在查找…':`${labels[actual]}检索 · 找到 ${total} 条资产${state.query.topic?' · '+state.query.topic:''} · 选择一条开始探索`;
+ if(summary)summary.textContent=loading?'正在查找…':`找到 ${total} 条资产${state.query.topic?' · '+state.query.topic:''} · 选择一条开始探索`;
  $('more-points').disabled=loading||failed;
 }
 function showFilters(){
@@ -301,7 +284,7 @@ async function load(append=false,refresh=false,restoreFallback=false,signal){
 }
 function change(patch){
  if(Object.hasOwn(patch,'text')&&patch.text&&!validSearch(search))return;
- if(Object.hasOwn(patch,'text')){search.value=patch.text;search.setCustomValidity('');}
+ if(Object.hasOwn(patch,'text')){mode='';search.value=patch.text;search.setCustomValidity('');}
  if(Object.hasOwn(patch,'tag'))tag.value=patch.tag;
  state.query={...state.query,...patch};state.selectedId=null;limit=24;save();void load();
 }
@@ -324,7 +307,7 @@ const reset=()=>{
   $('deleted-filter')?.setAttribute('aria-pressed','false');
  }
  statusFilter.disabled=false;statusFilter.value='';days.value='';saved.value='';
- mode='';syncMode();sort.value='relevance';change({text:'',tag:'',type:'',subtype:'',topic:''});
+ mode='';sort.value='relevance';change({text:'',tag:'',type:'',subtype:'',topic:''});
 };
 const deletedFilter=$('deleted-filter');
 if(deletedFilter)deletedFilter.onclick=()=>{

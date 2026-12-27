@@ -87,7 +87,7 @@ function loadStyles(){
   document.head.append(link);
  });
 }
-const settingsLink=document.getElementById('assistant-settings');
+
 let wantsSettings=false;
 async function toggle(settings=false){
  if(settings)wantsSettings=true;
@@ -134,15 +134,6 @@ if(account){
   if(!matchMedia('(pointer:coarse)').matches)setTimeout(()=>trigger.classList.remove('intro'),4000);
  }
  movable(trigger,trigger,'ball');
- settingsLink?.addEventListener('click',e=>{
-  if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
-  e.preventDefault();void toggle(true);
- });
- function deepLink(){
-  if(!settingsLink||location.hash!=='#assistant-settings')return false;
-  void toggle(true);return true;
- }
- window.addEventListener('hashchange',deepLink);
  trigger.onclick=e=>{e.preventDefault();void toggle();};
  channel?.postMessage(account);
  if(state.assetKey===null){
@@ -152,7 +143,13 @@ if(account){
   if(key&&key===state.assetKey){state.open=false;write(state);}
   else if(key&&key===state.returnKey)state.open=true;
  }
- if(!deepLink()&&(location.hash==='#assistant'||state.open))toggle();
+ const launch=new URL(location.href);
+ const capture=launch.searchParams.get('assistant')==='1'||location.hash==='#assistant';
+ if(capture){
+   launch.searchParams.delete('assistant');launch.hash='';
+   history.replaceState(history.state,'',launch);
+ }
+ if(capture||state.open&&location.hash!=='#assistant-settings')toggle();
  channel?.addEventListener('message',e=>{if(e.data!==account)void recheck();});
  window.addEventListener('storage',e=>{if(e.key===changeKey)void recheck();});
  document.addEventListener('submit',e=>{

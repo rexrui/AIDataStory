@@ -119,6 +119,8 @@ test('management requires a live bearer, not a cookie; only its JSON POST routes
 test('five asset types, field validation, publication checks and opt-in post-publish behavior',async t=>{
  const {db,owner}=await setup(t,{relationshipAI:{transport:async()=>[],intervalMs:600000}});
  const {get,post}=await owner.issue();
+ const {choose}=await import('../dist/assets/chat-consent.js');
+ await choose(db,owner.id,true);
  await db.query('INSERT INTO relationship_settings(owner_id,enabled) VALUES($1,true)',[owner.id]);
  for(const specific of [
   {type:'prompt',body:'正文'},

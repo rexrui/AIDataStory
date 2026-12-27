@@ -50,7 +50,7 @@ test('product uses one movable launcher and links account settings to the same a
  assert.equal(html.match(/data-assistant-toggle/g)?.length,1);
  assert.doesNotMatch(html.match(/<header[\s\S]*?<\/header>/)[0],/data-assistant-toggle|brand-star/);
  assert.match(html,/<button type="button" data-assistant-toggle data-account="demo-user" aria-label="打开 AI 资产助手" aria-expanded="false" aria-controls="capture-chat"/);
- assert.match(form,/id="assistant-settings" href="#assistant-settings">AI 助手授权/);
+ assert.match(form,/id="assistant-settings".*远程 AI.*ai-consent.mjs/);
  assert.match(form,/action="\/settings"/);
  const mark='<i class="glass-mark" aria-hidden="true"></i>';
  assert.equal(html.split(mark).length-1,2);
