@@ -1,0 +1,120 @@
+import {randomUUID} from 'node:crypto';
+import type {Db} from '../db.js';
+import {Invalid,type Redactions} from './extract-review.js';
+import {wholeMaterial} from './material-pages.js';
+import {uuid} from './model.js';
+import {StudioError,type Input,type Remote,type Source} from './studio-protocol.js';
+import {cleanPng,describeImage} from './studio-vision.js';
+
+const limit=20*1024*1024;
+function invalid():never{throw new StudioError(400,'材料格式不正确，请检查后重新添加。');}
+function overflow():never{throw new StudioError(413,'每批最多 5 份、20 MiB、500 页和 24 万字，请分批处理。');}
+
+async function reference(db:Db,owner:string,id?:string,version?:number){
+ if(typeof id!=='string'||!uuid.test(id)||!Number.isSafeInteger(version)||!version||version<1)return invalid();
+ const row=(await db.query<{version:number;title:string;summary:string;body:string}>(`
+   SELECT a.version,r.content->>'title' AS title,r.content->>'summary' AS summary,r.content->>'body' AS body
+   FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id AND r.asset_id=a.id
+   JOIN users u ON u.id=a.owner_id WHERE a.owner_id=$1 AND a.id=$2 AND a.deleted_at IS NULL
+   AND a.hidden_at IS NULL AND u.disabled_at IS NULL`,[owner,id])).rows[0];
+ if(!row)throw new StudioError(404,'引用不可用，请重新选择本人资产。');
+ if(row.version!==version)throw new StudioError(409,'引用的工作版已变化，请重新选择。');
+ return row;
+}
+
+export async function recheckSources(db:Db,owner:string,sources:Source[]){
+ for(const source of sources)if(source.kind==='asset')await reference(db,owner,source.assetId,source.version);
+}
+
+function prepare(inputs:Input[]){
+ if(!Array.isArray(inputs))return invalid();
+ if(inputs.length>5)return overflow();
+ let total=0;
+ return inputs.map(item=>{
+  if(!item||typeof item!=='object'||Array.isArray(item))return invalid();
+  const keys=Object.keys(item).sort().join(',');
+  if(keys==='assetId,version'&&'assetId' in item)return item;
+  if(keys==='text'&&'text' in item){
+   if(typeof item.text!=='string'||!item.text.trim()||item.text.includes('\0'))return invalid();
+   if(item.text.length>240000||(total+=Buffer.byteLength(item.text))>limit)return overflow();
+   return item;
+  }
+  if(keys!=='data,filename'||!('filename' in item))return invalid();
+  const {filename,data}=item;
+  if(typeof filename!=='string'||filename.length>255||/[\\/:\p{Cc}\p{Cf}]/u.test(filename)||
+    !/^.+\.(pdf|pptx|txt|md|png)$/i.test(filename)||typeof data!=='string'||!data)return invalid();
+  if(data.length>4*Math.ceil((limit-total)/3))return overflow();
+  const bytes=Buffer.from(data,'base64');
+  if((total+=bytes.length)>limit)return overflow();
+  if(!bytes.length||bytes.toString('base64')!==data)return invalid();
+  return {filename,bytes};
+ });
+}
+
+function conceal(sources:Source[],redactions:Redactions){
+ try{
+  for(const source of sources)for(const page of source.pages)redactions.learn(page.text);
+  let size=0;
+  for(const source of sources){
+   source.name=redactions.clean(source.name);
+   for(const page of source.pages){
+    page.text=redactions.clean(page.text);
+    if((size+=page.text.length)>240000)return overflow();
+   }
+  }
+ }catch(error){
+  if(error instanceof Invalid)throw new StudioError(400,'请清理材料中的敏感字段后重试。');
+  throw error;
+ }
+}
+
+export async function readSources(db:Db,owner:string,inputs:Input[],redactions:Redactions,remote:Remote):Promise<Source[]>{
+ const sources:Source[]=[],images:{source:Source;png:Buffer}[]=[];
+ let count=0,chars=0,imageBytes=0;
+ remote.signal.throwIfAborted();
+ for(const item of prepare(inputs)){
+  remote.signal.throwIfAborted();
+  const id=randomUUID();
+  let source:Source,pages=1;
+  if('assetId' in item){
+   const {assetId,version}=item;
+   const {title,summary,body}=await reference(db,owner,assetId,version);
+   source={id,kind:'asset',assetId,version,name:title,pages:[{page:1,text:[title,summary,body].filter(Boolean).join('\n')}],warnings:['本人工作版，仅在站内使用。']};
+  }else if('text' in item){
+   source={id,kind:'text',name:'粘贴文字',pages:[{page:1,text:item.text.trim()}],warnings:[]};
+  }else if(/\.png$/i.test(item.filename)){
+   const png=await cleanPng(item.bytes);
+   if((imageBytes+=png.length)>limit)return overflow();
+   source={id,kind:'image',name:item.filename,pages:[],warnings:[]};
+   images.push({source,png});
+  }else{
+   const result=await wholeMaterial(item.bytes,item.filename).catch(()=>{
+    throw new StudioError(400,'无法完整读取材料，请检查格式、页数及字数，或粘贴所需文字。');
+   });
+   pages=result.pageCount;
+   source={id,kind:'file',name:item.filename,pages:result.pages,warnings:result.warnings};
+  }
+  if((count+=pages)>500)return overflow();
+  for(const page of source.pages)if((chars+=page.text.length)>240000)return overflow();
+  sources.push(source);
+ }
+ // No outbound work until the entire batch passes, including later entries.
+ conceal(sources,redactions);
+ await recheckSources(db,owner,sources);
+ const local=sources.some(s=>s.kind==='asset');
+ for(const [i,{source,png}] of images.entries()){
+  remote.signal.throwIfAborted();
+  if(local||!remote.send||remote.imageAllowed!==true){
+   source.warnings.push('本次未发送图片，请粘贴图中文字或数据。');
+   continue;
+  }
+  const text=await describeImage(png,i+1,remote);
+  if(text){
+   source.pages.push({page:1,text});
+   source.warnings.push('图'+(i+1)+' 为机器识别，请核对原图、单位和范围。');
+  }else source.warnings.push('未能可靠识别图片，请补充文字或数据。');
+ }
+ remote.signal.throwIfAborted();
+ if(images.some(i=>i.source.pages.length))conceal(sources,redactions);
+ return sources;
+}
