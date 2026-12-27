@@ -44,7 +44,7 @@ test('import limits and negative instructions never cause implicit model extract
 });
 
 test('a disclosure veto overrides extraction for every attachment, paste and revision',()=>{
- for(const veto of ['禁止外传','不要发给火山方舟','请勿发给第三方','不能外发','不得传到云端','仅限本地','请勿\n发 出']){
+ for(const veto of ['禁止外传','不要发给火山方舟','请勿发给第三方','不能外发','不得传到云端','仅限本地','只做本地处理','仅做本地提炼','请在本机上完成','提炼仅限站内','保持离线','本地和远程都试试','请勿\n发 出']){
   for(const ext of ['txt','pdf','pptx','md']){
    const file={name:'sample.'+ext};
    assert.equal(intent('提炼 Skill，'+veto,file).kind,'hold');

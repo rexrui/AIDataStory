@@ -280,6 +280,7 @@ test('an explicit local restriction sticks across edits even with valid account 
  const restricted=await run({batch,instruction:'请勿发给第三方，精简'});
  await run({batch:restricted,instruction:'重写'});
  await run({text:'禁止外传\n'+text});
+ await run({text,instruction:'仅做本地提炼'});
  await run({filename:'example.txt',data:Buffer.from(text).toString('base64'),instruction:'不要发给火山方舟'});
  assert.equal(calls,1);
 });
