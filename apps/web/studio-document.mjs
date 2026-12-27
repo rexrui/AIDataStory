@@ -20,6 +20,10 @@ export function documentCard(state,act,ask,notice){
  card.append(header);
  if(parent)card.append(button('← 返回 '+parent.title,()=>act('parent')));
  const body=el('section','','studio-paper');
+ if(target&&before){
+  const changed=keys.filter(k=>names[k]&&(before[k]||'')!==(values[k]||''));
+  if(changed.length)body.append(el('small','仅修改 '+changed.map(k=>names[k]).join('、')+' · 其余字段不变'));
+ }
  let editor;
  function start(row,k,read){
   if(editor){editor.focus();return;}
@@ -32,9 +36,14 @@ export function documentCard(state,act,ask,notice){
  for(const k of keys){
   if(k==='audience'&&draft.type==='ai_app'){
    const outline=el('ol','','studio-outline');
-   for(const match of (values.body||'').matchAll(/^(?:\d+[.、]|功能\s*[一二三四五六七八九0-9]+[:：])\s*([^\n]{2,56})/gmu)){
-    outline.append(el('li',match[1]));
-    if(outline.childElementCount===2)break;
+   const text=values.body||'';
+   const headings=[...text.matchAll(/^(?:\d+[.、]|功能\s*[一二三四五六七八九0-9]+[:：])[ \t]*([^\n]{2,56})/gmu)];
+   for(const [index,match] of headings.slice(0,2).entries()){
+    const item=el('li',match[1]);
+    const lines=text.slice(match.index+match[0].length,headings[index+1]?.index).split(/[\n。]/).map(s=>s.trim());
+    const description=lines.find(s=>s.length>=6&&!/[?？]$/.test(s));
+    if(description)item.append(el('span',description.split(/[,，；;]/)[0]));
+    outline.append(item);
    }
    if(outline.childElementCount)body.append(outline);
   }
@@ -77,10 +86,14 @@ export function documentCard(state,act,ask,notice){
   for(const k of new Set([...Object.keys(old),...Object.keys(next)])){
    if(!names[k]||(old[k]||'')===(next[k]||''))continue;
    details.append(el('h4',names[k]));
+   if(old[k]&&next[k]?.startsWith(old[k])){
+    details.append(el('small','原文保留，末尾新增'),el('ins',next[k].slice(old[k].length)));
+    continue;
+   }
    if(old[k])details.append(el('del',old[k]));
    details.append(el('ins',next[k]||'清空'));
   }
-  details.append(el('p',target?'更新「'+target.title+'」工作版 v'+target.version+'，保留现有 '+state.files+' 个附件。公开版不变。':'新建本人草稿，仅自己可见。'),
+  details.append(el('p',target?'更新「'+target.title+'」工作版 v'+target.version+'（'+(state.status==='private'?'私有工作版':'本人草稿')+'），仅本人可见。保留现有 '+state.files+' 个附件。已发布的公开版和团队版不变。':'新建本人草稿，仅自己可见。'),
    el('p','仅保存文字，不附本次材料原件。'));
   if(confirm)details.append(button(undo?'确认撤销':'确认保存',()=>act(undo?'undo':'save',{confirmed:true}),'chat-primary'));
   details.append(button('返回',()=>{details.hidden=true;body.hidden=false;foot.hidden=false;}));

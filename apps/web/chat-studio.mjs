@@ -143,7 +143,8 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   for(const item of items)menu.append(candidate(item,target));
  }
  function candidate(item,target){
-  return btn(item.title+' · '+item.type+' v'+item.version,()=>{
+  const label=target?[item.title,item.type+' v'+item.version,item.summary,item.updated,'编号 '+item.id.slice(0,8)]:[item.title,item.type,'仅引用'];
+  return btn(label.filter(Boolean).join(' · '),()=>{
    if(entry.readOnly)return;
    menu.hidden=true;
    if(target)return ask('更新所选工作版',{target:{id:item.id,version:item.version}});
@@ -193,6 +194,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    const input=el('input');input.placeholder='按名称查找工作版';input.maxLength=120;
    actions.append(input,btn('查找',()=>options(true,input.value).catch(e=>notice(e.message))),btn('改为新建',()=>ask('新建一份',{create:true})));
   }
+  if(next.target&&!next.proposalId)actions.append(el('span','已定位「'+next.target.title+'」工作版 v'+next.target.version));
   if(next.parent&&!next.proposalId)actions.append(btn('返回原稿',()=>act('parent')));
   for(const item of next.matches||[])actions.append(candidate(item,false));
   if(!next.selectTarget)actions.append(btn('重新生成',()=>ask('重新生成',{regenerate:true})));

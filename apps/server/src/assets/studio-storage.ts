@@ -16,7 +16,8 @@ const conflict=()=>new StudioError(409,'工作版已变化，请重新选择资�
 export async function findTargets(db:Db,owner:string,query:string,type?:AssetType):Promise<Target[]>{
   if(!uuid.test(owner)||typeof query!=='string'||query.length>240||query.includes('\0')||
     (type!==undefined&&!isType(type)))throw new StudioError(422,'请检查资产类型和搜索词。');
-  return (await db.query<Target>(`SELECT a.id,a.type,a.version,coalesce(r.content->>'title','') AS title
+  return (await db.query<Target>(`SELECT a.id,a.type,a.version,coalesce(r.content->>'title','') AS title,
+      left(coalesce(r.content->>'summary',''),72) AS summary,to_char(a.updated_at,'YYYY-MM-DD') AS updated
     FROM assets a JOIN users u ON a.owner_id=u.id
     JOIN asset_revisions r ON r.id=a.working_revision_id AND r.asset_id=a.id
     WHERE a.owner_id=$1 AND u.disabled_at IS NULL AND a.hidden_at IS NULL AND a.deleted_at IS NULL
