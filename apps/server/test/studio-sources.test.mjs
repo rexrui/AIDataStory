@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {PGlite} from '@electric-sql/pglite';
 import {Redactions} from '../dist/assets/extract-review.js';
-import {readSources,recheckSources} from '../dist/assets/studio-sources.js';
+import {readFile} from 'node:fs/promises';
+import {appendEvent} from '../dist/assets/team-access.js';
+import {readSources,recheckSources,searchReferences} from '../dist/assets/studio-sources.js';
 
 const remote={signal:new AbortController().signal,delta:async()=>{}};
 const file=(filename,bytes)=>({filename,data:Buffer.from(bytes).toString('base64')});
@@ -65,13 +67,15 @@ test('reject ambiguous inputs and cumulative overflows rather than returning exc
  }
 });
 
-test('reference only selects the active owner working text and must still match at reuse',async t=>{
+test('reference follows working, public and team visibility and rejects stale grants',async t=>{
  const db=new PGlite('memory://');
  t.after(()=>db.close());
  const owner=randomUUID(),assetId=randomUUID(),revision=randomUUID();
- await db.exec(`CREATE TABLE users(id uuid,disabled_at timestamptz);
- CREATE TABLE assets(id uuid,owner_id uuid,working_revision_id uuid,version int,hidden_at timestamptz,deleted_at timestamptz);
+ await db.exec(`CREATE TABLE users(id uuid,disabled_at timestamptz,user_code text,nickname text);
+ CREATE TABLE assets(id uuid,owner_id uuid,working_revision_id uuid,version int,hidden_at timestamptz,deleted_at timestamptz,type text DEFAULT 'skill',published_revision_id uuid);
+ CREATE TABLE ads_schema_migrations(filename text);
  CREATE TABLE asset_revisions(id uuid,asset_id uuid,content jsonb);`);
+ await db.exec(await readFile(new URL('../migrations/022-ads-ext-team-events.sql',import.meta.url),'utf8'));
  await db.query('INSERT INTO users(id) VALUES ($1)',[owner]);
  await db.query('INSERT INTO assets VALUES ($1,$2,$3,1)',[assetId,owner,revision]);
  await db.query('INSERT INTO asset_revisions VALUES ($1,$2,$3)',[revision,assetId,JSON.stringify({title:'巡检',body:'整理步骤',attachments:[{name:'internal'}],source:'internal',bodyHtml:'internal'})]);
@@ -88,6 +92,37 @@ test('reference only selects the active owner working text and must still match 
  await assert.rejects(run(owner),{status:404});
  await db.exec('UPDATE assets SET hidden_at=NULL,deleted_at=now()');
  await assert.rejects(run(owner),{status:404});
- await db.exec('UPDATE assets SET deleted_at=NULL;UPDATE users SET disabled_at=now()');
+ await db.exec('UPDATE assets SET deleted_at=NULL');
+ const reader=randomUUID(),shared=randomUUID(),team=randomUUID();
+ await db.query('INSERT INTO users(id) VALUES ($1)',[reader]);
+ await db.query('INSERT INTO asset_revisions VALUES ($1,$2,$3)',[shared,assetId,JSON.stringify({title:'Visible',body:'reviewed'})]);
+ const search=()=>searchReferences(db,reader,'vis');
+ assert.deepEqual(await search(),[]);
+ await db.query('UPDATE assets SET published_revision_id=$1',[shared]);
+ const [pub]=await search();
+ assert.deepEqual(Object.keys(pub).sort(),['id','title','type','version']);
+ assert.deepEqual(await searchReferences(db,reader,'巡检'),[]);
+ const load=target=>readSources(db,reader,[{assetId,version:target.version}],new Redactions(),remote);
+ const published=await load(pub);
+ assert.match(published[0].pages[0].text,/reviewed/);
+ assert.doesNotMatch(JSON.stringify(published),/整理步骤|internal/);
+ await db.exec('UPDATE assets SET version=3');
+ await recheckSources(db,reader,published);
+ await db.exec('UPDATE assets SET published_revision_id=NULL');
+ await assert.rejects(recheckSources(db,reader,published),{status:404});
+ await appendEvent(db,'create',owner,{team,name:'synthetic'});
+ const membership=await appendEvent(db,'assign',owner,{team,member:owner});
+ await appendEvent(db,'assign',owner,{team,member:reader});
+ await appendEvent(db,'publish',owner,{team,asset:assetId,revision:shared,membership});
+ const [teamTarget]=await search();
+ const teamSources=await load(teamTarget);
+ assert.match(teamSources[0].warnings[0],/团队版/);
+ await assert.rejects(load(pub),{status:409});
+ await appendEvent(db,'remove',owner,{team,member:reader});
+ await assert.rejects(recheckSources(db,reader,teamSources),{status:404});
+ await appendEvent(db,'assign',owner,{team,member:reader});
+ await assert.rejects(recheckSources(db,reader,teamSources),{status:409});
+ await db.exec('UPDATE users SET disabled_at=now()');
+ assert.deepEqual(await search(),[]);
  await assert.rejects(run(owner),{status:404});
 });

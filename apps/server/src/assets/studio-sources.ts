@@ -1,24 +1,45 @@
-import {randomUUID} from 'node:crypto';
+import {teamGrant,teamRevision} from './team-access.js';
+import {createHash,randomUUID} from 'node:crypto';
 import type {Db} from '../db.js';
 import {Invalid,type Redactions} from './extract-review.js';
 import {wholeMaterial} from './material-pages.js';
 import {uuid} from './model.js';
-import {StudioError,type Input,type Remote,type Source} from './studio-protocol.js';
+import {StudioError,type Input,type Remote,type Source,type Target} from './studio-protocol.js';
 import {cleanPng,describeImage} from './studio-vision.js';
 
 const limit=20*1024*1024;
 function invalid():never{throw new StudioError(400,'材料格式不正确，请检查后重新添加。');}
 function overflow():never{throw new StudioError(413,'每批最多 5 份、20 MiB、500 页和 24 万字，请分批处理。');}
 
+// Match discovery's working / public / team precedence. Never expose the
+// working version of someone else's asset, even as a change counter.
+const visible=`FROM assets a
+ JOIN users author_user ON author_user.id=a.owner_id AND author_user.disabled_at IS NULL
+ JOIN users viewer ON viewer.id=$1 AND viewer.disabled_at IS NULL
+ JOIN asset_revisions r ON r.asset_id=a.id AND r.id=CASE WHEN a.owner_id=$1 THEN a.working_revision_id
+   ELSE coalesce(a.published_revision_id,${teamRevision}) END
+ WHERE a.hidden_at IS NULL AND a.deleted_at IS NULL`;
+const projection=`a.id,a.type,r.content->>'title' AS title,r.id AS revision,
+ CASE WHEN a.owner_id=$1 THEN a.version END AS working,
+ CASE WHEN a.owner_id<>$1 AND a.published_revision_id IS NULL THEN ${teamGrant} END AS grant_id`;
+type Visible=Omit<Target,'version'>&{working:number|null;revision:string;grant_id:string|null};
+function stamp(row:Visible){
+ return row.working??(1+createHash('sha256').update(row.revision+':'+(row.grant_id??'public')).digest().readUIntBE(0,6));
+}
+export async function searchReferences(db:Db,owner:string,query:string):Promise<Target[]>{
+ if(typeof query!=='string'||query.length>240||query.includes('\0'))return invalid();
+ const result=await db.query<Visible>(`SELECT ${projection} ${visible}
+  AND strpos(lower(r.content->>'title'),lower($2))>0
+  ORDER BY (a.owner_id=$1) DESC,lower(r.content->>'title'),a.id LIMIT 10`,[owner,query.trim()]);
+ return result.rows.map(row=>({id:row.id,type:row.type,title:row.title,version:stamp(row)}));
+}
+
 async function reference(db:Db,owner:string,id?:string,version?:number){
  if(typeof id!=='string'||!uuid.test(id)||!Number.isSafeInteger(version)||!version||version<1)return invalid();
- const row=(await db.query<{version:number;title:string;summary:string;body:string}>(`
-   SELECT a.version,r.content->>'title' AS title,r.content->>'summary' AS summary,r.content->>'body' AS body
-   FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id AND r.asset_id=a.id
-   JOIN users u ON u.id=a.owner_id WHERE a.owner_id=$1 AND a.id=$2 AND a.deleted_at IS NULL
-   AND a.hidden_at IS NULL AND u.disabled_at IS NULL`,[owner,id])).rows[0];
- if(!row)throw new StudioError(404,'引用不可用，请重新选择本人资产。');
- if(row.version!==version)throw new StudioError(409,'引用的工作版已变化，请重新选择。');
+ const row=(await db.query<Visible&{summary:string;body:string}>(`SELECT ${projection},
+   r.content->>'summary' AS summary,r.content->>'body' AS body ${visible} AND a.id=$2`,[owner,id])).rows[0];
+ if(!row)throw new StudioError(404,'引用不可用，请重新选择可见资产。');
+ if(stamp(row)!==version)throw new StudioError(409,'引用的版本已变化，请重新选择。');
  return row;
 }
 
@@ -82,8 +103,8 @@ export async function readSources(db:Db,owner:string,inputs:Input[],redactions:R
   let source:Source,pages=1;
   if('assetId' in item){
    const {assetId,version}=item;
-   const {title,summary,body}=await reference(db,owner,assetId,version);
-   source={id,kind:'asset',assetId,version,name:title,pages:[{page:1,text:[title,summary,body].filter(Boolean).join('\n')}],warnings:['本人工作版，仅在站内使用。']};
+   const {title,summary,body,working,grant_id}=await reference(db,owner,assetId,version);
+   source={id,kind:'asset',assetId,version,name:title,pages:[{page:1,text:[title,summary,body].filter(Boolean).join('\n')}],warnings:[(working?'本人工作版':grant_id?'团队版':'公开版')+'，仅在站内使用。']};
   }else if('text' in item){
    source={id,kind:'text',name:'粘贴文字',pages:[{page:1,text:item.text.trim()}],warnings:[]};
   }else if(/\.png$/i.test(item.filename)){
