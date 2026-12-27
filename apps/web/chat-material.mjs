@@ -3,13 +3,17 @@ const link=/https:\/\/github\.com\/[^\s，。！？、）)<>]+/i;
 const record=/^(?:请|帮我|请帮我)?(?:把|将)?(?:以下|这段|这份)?(?:文本|材料|方案|内容)?(?:提炼|沉淀|整理成|转成|生成|记录为)(?:为|成)?\s*(?:一个|多个|几个)?\s*(?:skills?|技能|方法|资产)[：:\s]+([\s\S]+)/i;
 export function materialIntent(text,file,active){
  const line=text.trim().replace(/第\s+([1-9])/g,"第$1");
- if(file)return {kind:/\.md$/i.test(file.name)&&(file.size??0)<=160*1024&&!/(提炼|归纳|总结|生成|拆分)/.test(line)?'markdown':'file'};
+ if(!file&&active&&/^(?:取消|放弃|结束)(?:提炼|记录|导入|保存)?$/.test(line))return {kind:'cancel'};
+ // Size affects validation only. A failed import must never switch to extraction.
+ const refuse=/(?:不要|不用|不必|不需|不能|不允许|不想|不准|禁止|拒绝|取消|别|勿|不)[^，。；,;\n]{0,12}(?:提炼|归纳|总结|生成|拆分|整理|修改|调整|精简|外发|发送|上传|联网|调用|远程|模型|AI)|(?:仅|只)(?:在)?(?:本地|站内)(?:处理|整理|提炼)?|(?:仅|只)(?:需|要)?导入|do not (?:send|upload|extract)|local only/i.test(line);
+ if(file&&/\.md$/i.test(file.name)&&(refuse||!/(?:提炼|归纳|总结|生成|拆分)/.test(line)))return {kind:'markdown'};
+ if(refuse&&(file||active||record.test(line)||/外发|发送|上传|联网|远程|模型|本地|站内|AI|local only|do not/i.test(line)))return {kind:'hold'};
+ if(file)return {kind:'file'};
  const content=line.match(record)?.[1];
  if(content)return {kind:'text',text:content};
  const url=line.match(link)?.[0];
  if(url&&(line===url||/导入|保存|记录|收录|添加|记下/.test(line)))return {kind:'github',url};
  if(active){
-  if(/^(?:取消|放弃|结束)(?:提炼|记录|导入|保存)?$/.test(line))return {kind:'cancel'};
   const n=line.match(/(?:第|^(?:请|帮我|只|就|请帮我)?(?:保存|存下|存为私稿|收录|导入))\s*([1-9]\d*|[一二三四五六七八九])\s*(?:项|条|个|份)?/);
   const index=n?(Number(n[1])||'一二三四五六七八九'.indexOf(n[1])+1)-1:undefined;
   if(/^(?:请|帮我|只|就|请帮我)?(?:保存|存下|存为私稿|收录|导入)(?:第?\s*(?:[1-9]\d*|[一二三四五六七八九])\s*(?:项|条|个|份)?)?[。！]?$/.test(line))return {kind:'save',index};
@@ -24,6 +28,12 @@ function action(label,fn,primary=false){
 }
 function details(title,body){
  const d=el('details');d.append(el('summary',title),el('div',body,'material-body'));return d;
+}
+export async function markdownBody(file){
+ if(file.size>160*1024)throw Error('直接导入的 Markdown 不能超过 160 KiB。文件已保留，请拆分后导入。');
+ const body=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
+ if(body.length>40000)throw Error('直接导入限四万字。文件已保留，请拆分后导入。');
+ return body;
 }
 function encode(file){
  return new Promise((resolve,reject)=>{
@@ -117,6 +127,7 @@ export function materialChat({dialog,entry,log,csrf,account,ready,run,notice}){
  async function execute(intent,text,choice,valid){
   controller=new AbortController();
   const {kind,index}=intent;
+  if(kind==='hold')throw Error('未发送。请核对处理要求，或在设置中关闭远程 AI 后仅使用站内功能。');
   if(kind==='save'&&file)throw Error('请先移除输入框中的新材料或发送它。');
   const bubble=el('div',[file?.name,intent.button?'':text].filter(Boolean).join('\n'),'chat-user');
   const pending=el('div',kind==='save'?'正在保存…':kind==='github'?'正在读取公开来源…':'正在阅读材料，整理可用的方法…','chat-pending');
@@ -154,9 +165,7 @@ export function materialChat({dialog,entry,log,csrf,account,ready,run,notice}){
      source=await post('import/resolve',{link:intent.url});
      source.note=text.replace(intent.url,'').replace(/^(请|帮我|把|导入|保存|记录|收录|添加|记下|[：:\s])+/g,'').trim().slice(0,800);
     }else{
-     if(file.size>160*1024)throw Error('直接导入的 Markdown 需小于 160 KB。可改为发送“提炼 Skill”。');
-     const body=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
-     if(body.length>40000)throw Error('直接导入限四万字，请附上“提炼 Skill”分段处理。');
+     const body=await markdownBody(file);
      const license=body.match(/^(?:---\r?\n(?:(?!^---)[^\n]*\n){0,30}license:\s*|SPDX-License-Identifier:\s*)(MIT|Apache-2\.0|BSD-[23]-Clause|CC0-1\.0)\s*$/m)?.[1];
      if(!license&&kind!=='owned'){
       deactivate();

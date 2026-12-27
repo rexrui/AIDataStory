@@ -23,3 +23,22 @@ test('only explicit positive selection saves an active material, follow-ups reta
  assert.equal(ask('搜索报告模板'),undefined);
  assert.equal(intent('保存第二条'),undefined);
 });
+
+test('import limits and negative instructions never cause implicit model extraction',async()=>{
+ const {markdownBody}=await import('../../web/chat-material.mjs');
+ for(const size of [163840,163841]){
+  const file={name:'notes.MD',size};
+  for(const line of ['','仅导入','不要提炼，仅导入','不用总结','只导入不要生成 Skill','不要外发，提炼 Skill']){
+   assert.equal(intent(line,file).kind,'markdown');
+  }
+  assert.equal(intent('提炼 Skill',file).kind,'file');
+ }
+ assert.equal((await markdownBody(new Blob(['a'.repeat(40000)]))).length,40000);
+ await assert.rejects(markdownBody(new Blob(['a'.repeat(40001)])),/四万字/);
+ await assert.rejects(markdownBody(new Blob(['a'.repeat(163840)])),/四万字/);
+ await assert.rejects(markdownBody(new Blob(['a'.repeat(163841)])),/160 KiB/);
+ for(const line of ['不外发','不要发送给模型','只在本地处理','不要提炼','禁止使用远程 AI']){
+  assert.equal(intent(line,{name:'book.pdf'}).kind,'hold');
+  assert.equal(intent(line+'，精简第二条',null,'skill').kind,'hold');
+ }
+});
