@@ -40,13 +40,9 @@ export function documentCard(state,act,ask,notice){
  for(const k of keys){
   if(k==='audience'&&draft.type==='ai_app'){
    const outline=el('ol','','studio-outline');
-   const text=values.body||'';
-   const headings=[...text.matchAll(/^(?:\d+[.、]|功能\s*[一二三四五六七八九0-9]+[:：])[ \t]*([^\n]{2,56})/gmu)];
-   for(const [index,match] of headings.slice(0,2).entries()){
-    const item=el('li',match[1]);
-    const lines=text.slice(match.index+match[0].length,headings[index+1]?.index).split(/[\n。]/).map(s=>s.trim());
-    const description=lines.find(s=>s.length>=6&&!/[?？]$/.test(s));
-    if(description)item.append(el('span',description.split(/[,，；;]/)[0]));
+   for(const {title,description} of appOutline(values.body||'')){
+    const item=el('li',title);
+    if(description)item.append(el('span',description));
     outline.append(item);
    }
    if(outline.childElementCount)body.append(outline);
@@ -110,4 +106,28 @@ export function documentCard(state,act,ask,notice){
  foot.append(button(target?'更新工作版…':'保存草稿…',()=>compare(false,true),'chat-primary'));
  card.append(body,details,foot);
  return {card,compare,editing:()=>!!editor};
+}
+
+// Only list capabilities marked by the author. Unstructured paragraphs remain in the document.
+export function appOutline(text){
+ const lines=text.split(/[\r\n\u2028\u2029]+/).map(s=>s.trim()).filter(Boolean);
+ const numbered=/^(?:#{1,6}\s*)?(?:(?:功能|能力)\s*)?(?:[（(][0-9一二三四五六七八九十]+[）)]|[0-9一二三四五六七八九十]+(?:[、:：)）]|\.(?!\d)))\s*(.+)$/u;
+ const plain=/^(?:[-*•]\s+|#{1,6}\s+|(?:功能|能力)\s*[:：]\s*)(.+)$/u;
+ // With no markers, require a heading followed by a sentence or an inline definition.
+ const unmarked=/^(?!(?:输入|输出|用途|来源|限制|对象|受众|场景|目标|入口|适用人群|使用说明|权限|依赖|https?)\s*[:：])([^。？！；，,：:]{1,20}[：:].+)$/u;
+ const pattern=lines.some(s=>numbered.test(s))?numbered:lines.some(s=>plain.test(s))?plain:unmarked;
+ const paired=pattern===unmarked&&!lines.some(s=>unmarked.test(s));
+ const items=[];
+ for(const [i,line] of lines.entries()){
+  const pair=paired&&/^[^。？！；，,：:]{1,20}$/u.test(line)&&/[。！]$/u.test(lines[i+1]||'');
+  const heading=pair?line:pattern.exec(line)?.[1];
+  if(heading){
+   if(items.length===2)break;
+   const [,title,detail]=heading.match(/^(.+?)(?:[：:]\s*(.+))?$/u);
+   items.push({title,description:detail||''});
+  }else if(items.length&&!items.at(-1).description&&!/[?？]$/.test(line)&&!plain.test(line)){
+   items.at(-1).description=line.split(/[。！？]/u)[0];
+  }
+ }
+ return items;
 }

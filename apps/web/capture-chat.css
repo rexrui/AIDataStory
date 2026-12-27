@@ -264,7 +264,7 @@ body:has(#capture-chat:modal){overflow:hidden}
 #capture-chat .studio-field strong{font-size:13px}
 #capture-chat .studio-field .studio-value{white-space:pre-wrap;color:var(--ui-text);padding:3px 0;border-radius:6px;text-align:left;display:block;width:100%;font-size:15px;line-height:1.75}
 #capture-chat .studio-title .studio-value{font:600 clamp(22px,3cqw,30px)/1.36 'Songti SC',serif}
-#capture-chat .studio-card summary,#capture-chat .studio-actions summary{font-size:12px;color:var(--ui-muted);cursor:pointer;padding-block:7px}
+#capture-chat .studio-card summary,#capture-chat .studio-actions summary{box-sizing:border-box;min-height:44px;line-height:30px;font-size:12px;color:var(--ui-muted);cursor:pointer;padding-block:7px}
 #capture-chat .studio-card blockquote{border-left:2px solid var(--ui-accent);margin:5px 0 14px;padding:3px 12px;font-size:14px;color:var(--ui-muted)}
 #capture-chat .studio-compare :is(ins,del){display:block;padding:10px;margin:6px 0;border-radius:8px}
 #capture-chat .studio-compare del{background:color-mix(in srgb,#bd503b 10%,var(--ui-panel))}
@@ -306,4 +306,4 @@ body:has(#capture-chat:modal){overflow:hidden}
 
 @media(min-width:721px){#capture-chat .studio-mobile-theme{display:none}}
 #capture-chat .studio-outline li{max-width:100%;min-width:0;overflow-wrap:anywhere}
-#capture-chat .studio-outline li span{display:block;font-size:13px;font-weight:400;line-height:1.5;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#capture-chat .studio-outline li span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;font-size:13px;font-weight:400;line-height:1.5;overflow:hidden}
