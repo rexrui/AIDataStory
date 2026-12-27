@@ -36,8 +36,9 @@ export function materialIntent(text,file,active){
  // In an attachment instruction 识别 is a verb. Preserve a separate 别 or any other denial.
  // Only classify the object of a quality constraint here. Permission
  // checks above and the actual submitted instruction always use the full text.
+ const reuse=file&&/沿用|复用|同一份/.test(line)?line.replace(/不要重复取材(?=[，,。；;！!\s]|$)/g,''):line;
  const routed=file&&/生成|整理|提炼|创建|维护/.test(line)?
-  line.replace(/不要编造(?:网址|页号|页码|链接)(?:(?:或|和|、)(?:网址|页号|页码|链接))*(?=[，,。；;！!\s]|$)/g,''):line;
+  reuse.replace(/不要编造(?:网址|页号|页码|链接)(?:(?:或|和|、)(?:网址|页号|页码|链接))*(?=[，,。；;！!\s]|$)/g,''):reuse;
  const negative=/(?:不|禁止|严禁|拒绝|取消|别|勿|无需|避免|do not)/i.test((file?routed.replace(/识别/g,''):line)
   .replace(/^(?:不对|不正确|不是这个意思|理解错了|错了)[，,。!！、\s]*/,'')
   .replace(/^不是\s*(?:AI\s*App|Skill|Agent|Prompt|Tool|智能体|工具|提示词|应用)[，,。\s]+(?=是|我要|改成)/i,'')

@@ -158,3 +158,12 @@ test('quality constraints keep the attachment but do not override refusal',()=>{
   }
  }
 });
+
+test('an explicit same-source correction can request deduplication without removing vetoes',()=>{
+ const file={name:'guide.pdf'};
+ const line='不对，我要沉淀为AI App资产；沿用刚才同一份 PDF 纠正，不要重复取材';
+ assert.equal(intent(line,file,'skill').kind,'file');
+ for(const veto of ['不读取附件','不要再用原材料','禁止外发']){
+  assert.equal(intent(line+'，'+veto,file,'skill').kind,'hold');
+ }
+});
