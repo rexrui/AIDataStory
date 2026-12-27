@@ -146,3 +146,15 @@ test('the verb 识别 does not cancel an attached chart, explicit denials still 
  assert.equal(route('仅本次允许识别图表'),'file');
  for(const text of ['别识别图表','不要识别图片','识别图表但禁止外发','识别图表，别上传'])assert.equal(route(text),'hold');
 });
+
+test('quality constraints keep the attachment but do not override refusal',()=>{
+ const pdf={name:'guide.pdf'};
+ for(const line of ['根据这份维护材料生成一个 AI App 预览；材料没有使用入口时先留空，不要编造网址或页号',
+  '根据这份维护材料生成一个 AI App；没有使用入口时留空，不要编造页号']){
+  assert.equal(intent(line,pdf).kind,'file');
+  for(const veto of ['不读取附件','禁止外发','不要提炼','不要提交','不要识别图片']){
+   assert.equal(intent(line+'，'+veto,pdf).kind,'hold');
+   assert.equal(intent(veto+'。'+line,pdf,'skill').kind,'hold');
+  }
+ }
+});

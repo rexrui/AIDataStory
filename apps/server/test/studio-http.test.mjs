@@ -209,6 +209,12 @@ test('studio integrates additions from untouched proposals through retries and p
   calls.push(payload.stage);
   assert.ok(!Object.hasOwn(payload,'addedSourceIds'));
   if(!complete)return Response.json({output:[]});
+  if(payload.pages?.some(p=>p.text.includes('回店率'))){
+   const quote=payload.pages.find(p=>p.text.includes('回店率')).text;
+   const result=payload.stage==='plan'?{action:'create',type:'ai_app'}:
+    {values:{summary:quote},evidence:[{field:'summary',source:'S2',page:1,quote}]};
+   return Response.json({output_text:JSON.stringify(result)});
+  }
   const chart=payload.pages?.some(p=>p.source==='S3');
   const quote=chart?figure:'库存核对台';
   const value=vision?{text:figure,unit:'件',range:'本周'}:payload.stage==='plan'?{action:'create',type:'ai_app'}:
@@ -251,6 +257,27 @@ test('studio integrates additions from untouched proposals through retries and p
  assert.deepEqual(calls,['vision']);
  calls.length=0;
  assert.ok(!calls.includes('vision'));
+ for(const mode of ['empty','full','local']){
+  complete=mode==='full';
+  const {chatId}=await post('open');
+  calls.length=0;
+  const turn=(seq,text,more={})=>post('turn',{chatId,seq,text,requestId:randomUUID(),remote:true,revision,...more});
+  const initial=await turn(0,'请识别图表',{inputs:[{withheldImage:true}],local:mode==='local'});
+  const first=await turn(initial.seq,'图中文字：本期回店率8%，上期6%。请据此整理一个 AI App。');
+  const retry=await turn(first.seq,'重新生成',{regenerate:true});
+  for(const result of [first,retry]){
+   assert.equal(result.local,mode==='local');
+   assert.equal(result.draft.type,'ai_app');
+   assert.match(result.draft.values.body,/本期回店率8%.*上期6%/);
+   assert.ok(!result.draft.values.title&&!result.draft.values.url&&!result.draft.values.audience);
+   assert.equal(result.sources.length,2);
+   assert.equal(result.sources[1].name,'用户输入');
+   assert.ok(result.draft.evidence.length&&result.draft.evidence.every(e=>e.source===result.sources[1].id));
+  }
+  assert.ok(!calls.includes('vision'));
+  if(mode==='local')assert.deepEqual(calls,[]);
+  if(complete)assert.deepEqual(calls,['plan','draft','plan','draft']);
+ }
  for(const scenario of ['calendar','append','chart','manual']){
   complete=scenario==='chart';
   const {chatId}=await post('open');

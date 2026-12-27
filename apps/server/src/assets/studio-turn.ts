@@ -30,8 +30,9 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   signal.throwIfAborted();
   if(c.run!==run||c.expires<=Date.now())throw stale();
  };
- const inputs=b.inputs===undefined?[]:b.inputs;
- if(!Array.isArray(inputs)||inputs.length>5||inputs.some(x=>!x||typeof x!=='object'))throw new Invalid('请一次选择最多五份材料。');
+ const submitted=b.inputs===undefined?[]:b.inputs;
+ if(!Array.isArray(submitted)||submitted.length>5||submitted.some(x=>!x||typeof x!=='object'))throw new Invalid('请一次选择最多五份材料。');
+ let inputs=submitted;
  const retry=b.regenerate===true;
  if(retry&&(!c.last||inputs.length))throw stale();
  const instruction=retry?c.last!:field(b.text,40000);
@@ -43,7 +44,13 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const wasAnonymous=c.anonymous;
  const anonymous=c.anonymous||/匿名|去掉客户|客户名.*(?:拿掉|去掉|删除)|隐去名称|移除客户/.test(text);
  if(anonymous)anonymize(c,mask);
- const type=requestedType(text,b.type)??(replace?c.draft?.type:c.pending?.type);
+ // A labelled transcription is user text. Only the trailing instruction
+ // selects the type, and a retry reuses the existing text source.
+ const transcription=!inputs.length&&!c.pending&&c.sources.some(s=>s.kind==='image'&&!s.pages.length)?
+  text.match(/^(?:图中(?:的)?文字|图中数据|图片文字|手填文字)\s*[:：]\s*([\s\S]+?[。！？；;\n])\s*((?:请|帮我|据此|根据以上|用这些|把这些|整理|生成|创建|提炼)[^。！？\n]*[。！？]?)$/):null;
+ const command=transcription?.[2]??text;
+ const type=requestedType(command,b.type)??(replace?c.draft?.type:c.pending?.type);
+ if(transcription&&type&&!retry)inputs=[{text:transcription[1]}];
  const split=!replace&&!!c.draft&&type==='skill'&&/拆|单独|另存/.test(text);
  const chosen=b.target===undefined?undefined:record(b.target);
  const separate=split||b.create===true||!!(c.target&&type&&type!==c.target.type);
@@ -53,7 +60,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   target=await readTarget(db,owner,idOf(chosen.id),Number(chosen.version));
   if(type&&target.type!==type)throw new Invalid('目标类型不同，请重新选择。');
  }
- const locating=!target&&!separate&&(!!c.pending&&!replace||existingRequest(text));
+ const locating=!target&&!separate&&(!!c.pending&&!replace||existingRequest(command));
  const drop=b.removeSource===undefined?undefined:idOf(b.removeSource);
  if(drop&&!c.sources.some(s=>s.id===drop))throw stale();
  const reset=replace||!!drop;
@@ -118,6 +125,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  if(inputs.length){
   emit({event:'phase',message:'正在读取材料…'});
   const added=await readSources(db,owner,inputs as Input[],mask,remote,sources);
+  if(transcription&&type&&added[0]?.kind==='text')added[0].name='用户输入';
   addedSourceIds.push(...added.map(s=>s.id));
   sources=sources.concat(added);
  }
@@ -147,7 +155,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  // A request to inspect only missing images has no observations to plan from.
  const imageOnly=missing.length>0&&missing.length===added.length&&
   (!clean||(/图|照片|识别|OCR/i.test(clean)&&!/[：:\n]|整理|生成|修改|提炼|创建|补充|追加|改为|更新/.test(clean)));
- const result=imageOnly?{plan:{action:'clarify' as const},message:'',local:true,suggestions:[],draft:undefined}:await planTurn({text:clean,sources,addedSourceIds,previous,target:requestTarget,type:type??target?.type,history,
+ const result=imageOnly?{plan:{action:'clarify' as const},message:'',local:true,suggestions:[],draft:undefined}:await planTurn({text:transcription&&type?mask.clean(command):clean,sources,addedSourceIds,previous,target:requestTarget,type:type??target?.type,history,
   action:target?'update':separate?'create':undefined},remote);
  await verify();current();
  if(result.plan.action==='update'&&!target&&!separate)return locate(result.plan.query??'');

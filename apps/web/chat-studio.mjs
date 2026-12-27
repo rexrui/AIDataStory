@@ -237,7 +237,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   if(next.sources?.length){
    const details=el('details');details.append(el('summary','本轮材料 · '+next.sources.length));
    for(const s of next.sources){
-    details.append(el('div',s.name+' · '+s.count+' 页'),el('small',s.warnings.join(' ')),btn('移除并重新整理',()=>ask('按剩余材料重新整理',{removeSource:s.id,type:state.draft?.type,create:!state.target})));
+    details.append(el('div',s.kind==='text'?s.name:s.name+' · '+s.count+' 页'),el('small',s.warnings.join(' ')),btn('移除并重新整理',()=>ask('按剩余材料重新整理',{removeSource:s.id,type:state.draft?.type,create:!state.target})));
    }
    actions.append(details);
   }

@@ -63,10 +63,10 @@ export function documentCard(state,act,ask,notice){
     return;
    }
    const citations=el('details');
-   citations.append(el('summary','核对原文 · '+[...new Set(refs.map(e=>'第 '+e.page+' 页'))].join('、')));
+   citations.append(el('summary','核对原文 · '+[...new Set(refs.map(e=>sources.find(s=>s.id===e.source)?.kind==='text'?'用户输入':'第 '+e.page+' 页'))].join('、')));
    for(const e of refs){
     const source=sources.find(s=>s.id===e.source);
-    citations.append(el('small',source.name+' · '+(source.kind==='image'?'图片识别，待核对':'第 '+e.page+' 页')),el('blockquote',e.quote));
+    citations.append(el('small',source.kind==='text'?'用户输入':source.name+' · '+(source.kind==='image'?'图片识别，待核对':'第 '+e.page+' 页')),el('blockquote',e.quote));
    }
    if(k==='title'&&value.includes('|')&&!refs.some(e=>e.quote.includes(value.split('|').at(-1).trim())))row.append(el('small','英文拟译 · 待确认'));
    row.append(citations);
