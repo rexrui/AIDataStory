@@ -18,11 +18,15 @@ function independentPaste(line){
   return body.some(s=>s&&!refusesRemote(s));
  }
  if(!match)return false;
- // Unknown clauses (including requests about an existing draft) are not
- // source evidence. An optional heading cannot stand in for a procedure.
- const action=/^(?:核对|核验|检查|统计|清点|盘点|确认|计算|记录|登记|生成|收集|汇总|测量|验证|比对|复核|填写|采集|导出|导入|保存|提交|分拣|扫描|打印|查询|分析|整理|标注|筛选|评估|跟踪|更新|校验|监测|发送|处理|执行|建立|创建|打开|关闭)[\p{L}\p{N}]+$/u;
- if(body.length>1&&/(?:流程|操作|记录|检查|盘点|规程|清单|手册|方案|计划)$/.test(body[0]))body.shift();
- return body.every(s=>action.test(s)&&!refusesRemote(s)&&!edit.test(s)&&!/(?:原稿|候选|上文|以上|这份|那份|刚才|上一|前一|当前|本轮|第.+条|再|改|一下|字数|格式|标题|版本|段落|摘要|上面|前面|步骤|提纲|要点)/.test(s));
+ // Unmarked text needs a concrete subject. Do not infer independence
+ // from a verb, a generic output request or the length of a sentence.
+ // Other domains can use an explicit new-source marker above.
+ const operation=/^(?:核对|核验|检查|统计|清点|盘点|确认|计算|收集|汇总|测量|验证|比对|复核|查询|分析|整理|登记|记录|更新|监测)(?:本周|本月|每日|每月|当日|实际|门店|仓库|商品|仓库的)?(?:库存|货位|货架|商品|货物|包裹|订单|物流|入库|出库|访问量|销量|销售额|价格|成本|账款|发票|温度|湿度|设备|水位|客流量|订单量)(?:差异|变化|数量|状态|金额|明细)?$/;
+ const heading=/^(?:每日|每月|门店|仓库|配送|盘点|值班|交接|巡检|入库|出库|仓库值班)(?:流程|操作|记录|检查|盘点|规程|清单|手册|方案|计划)$/;
+ const supporting=/^(?:记录|登记|计算|确认|生成)(?:差异|短缺|状态|清单|异常|结果|新材料)$/;
+ if(body.length>1&&heading.test(body[0]))body.shift();
+ const steps=body.flatMap(s=>s.split(/并且|并|然后|之后/));
+ return steps.some(s=>operation.test(s))&&steps.every(s=>operation.test(s)||supporting.test(s));
 }
 export function materialIntent(text,file,active){
  const line=text.trim().replace(/第\s+([1-9])/g,"第$1");

@@ -96,3 +96,19 @@ test('unmarked directions are not pasted procedures, even after a veto clause',(
   assert.equal(intent('提炼 Skill：'+body+'禁止外传',null,'skill').restrictActive,false,body);
  }
 });
+
+test('the object of an action must identify a source, not refer to a prior result',()=>{
+ for(const task of ['整理它','检查上述内容','分析这段材料','复核刚刚给的文本','整理之前的结果','核对第二步',
+  '整理前两条','检查原文','整理成表格','生成一个大纲','核对这段文字','核对它的库存','整理上述库存','核对原表库存',
+  '把上面那份材料换成清单。核对库存','整理这段原文']){
+  assert.equal(intent('提炼 Skill：'+task+'。请勿外发',null,'skill').restrictActive,true,task);
+ }
+ for(const verb of ['复核','整理','分析']){
+  for(const ref of ['刚上传的文件','你刚总结的内容','本批材料','这份材料']){
+   assert.equal(intent('提炼 Skill：'+verb+ref+'，只在本地处理',null,'skill').restrictActive,true,verb+ref);
+  }
+  for(const marker of ['','新材料如下。']){
+   assert.equal(intent('提炼 Skill：'+marker+verb+'库存差异，禁止外传。',null,'skill').restrictActive,false);
+  }
+ }
+});
