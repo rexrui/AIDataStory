@@ -229,20 +229,28 @@ function movable(node,handle,kind){
   const protectedRows=narrow?[...document.querySelectorAll('.team-space label'),document.querySelector('[data-copy-status]'),
    document.getElementById('assistant-settings')?.parentElement].filter(Boolean)
    .map(el=>el.getBoundingClientRect()).filter(r=>r.right>x&&r.left<x+52&&r.height):[];
+  const obstacles=narrow?[...document.querySelectorAll('main input,main textarea,main select,main button,main summary,main a')]
+   .map(el=>el.getBoundingClientRect()).filter(r=>r.right>x&&r.left<x+52&&r.height&&r.bottom>b.top&&r.top<b.top+b.h+52):[];
   let fallback;
   function free(top){
+   if(obstacles.some(r=>r.bottom>top&&r.top<top+52))return false;
    if(samples.some(dx=>[26,8,44].some(dy=>
     document.elementsFromPoint(x+dx,top+dy).some(el=>!node.contains(el)&&el.closest(controls)))))return false;
    fallback??=top;
    return !protectedRows.some(r=>r.bottom>top&&r.top<top+52);
   }
   if(free(y))return y;
+  // A usable gap can be narrower than the scan stride.
+  const edges=[b.top,b.top+b.h,...[...obstacles,...protectedRows].flatMap(r=>[Math.floor(r.top)-53,Math.ceil(r.bottom)+1])];
+  if(narrow)for(const top of edges.sort((a,c)=>Math.abs(a-y)-Math.abs(c-y))){
+   if(top>=b.top&&top<=b.top+b.h&&free(top))return top;
+  }
   const step=protectedRows.length?12:56;
   for(let offset=step;offset<=b.h;offset+=step){
    if(y-offset>=b.top&&free(y-offset))return y-offset;
    if(y+offset<=b.top+b.h&&free(y+offset))return y+offset;
   }
-  return fallback??y;
+  return fallback;
  }
  function enabled(){return ball?trigger.getAttribute('aria-expanded')!=='true':node.open&&node.classList.contains('floating')&&innerWidth>720;}
  function place(){
@@ -253,8 +261,13 @@ function movable(node,handle,kind){
   }
   const b=bounds(),x=b.left+b.w*(saved?.x??1);
   const y=b.top+(saved?b.h*saved.y:Math.min(b.h,(b.h+node.offsetHeight)*.64));
-  if(ball)node.classList.toggle('at-left',saved?.x===0);
-  put(x,ball?avoid(x,y,b):y);
+  if(!ball)return put(x,y);
+  const preferred=avoid(x,y,b);
+  const opposite=x===b.left?b.left+b.w:b.left;
+  const alternate=preferred===undefined&&innerWidth<=480?avoid(opposite,y,b):undefined;
+  const side=alternate===undefined?x:opposite;
+  node.classList.toggle('at-left',side===b.left);
+  put(side,preferred??alternate??y);
  }
  function schedule(){
   if(!pending)pending=requestAnimationFrame(()=>{pending=0;place();});

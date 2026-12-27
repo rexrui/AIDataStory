@@ -1,4 +1,3 @@
-import {ensureAI} from './ai-consent.mjs';
 const node=(tag,text,cls)=>{
  const el=document.createElement(tag);
  if(text)el.textContent=text;
@@ -37,7 +36,9 @@ export function suggestions(panel,guide,refresh){
   status.textContent='正在处理…';
   try{
    if(action==='preview'||action==='enable'){
-    const grant=await ensureAI();
+    const consent=await import('./ai-consent.mjs').catch(()=>null);
+    if(!consent)return message('授权组件已更新，请刷新页面后重试。');
+    const grant=await consent.ensureAI();
     if(closed||!root.isConnected||panel.hidden)return;
     if(!grant)return load('远程 AI 未开启，可在个人设置中更改。');
     data={...data,account:grant.account,revision:grant.revision};

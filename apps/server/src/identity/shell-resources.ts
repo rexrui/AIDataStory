@@ -24,7 +24,11 @@ export const shellStyles={
 export const discoveryScript=bundle('/shell-product-discovery.mjs',
  readFileSync(new URL('../assets/discovery-client.mjs',import.meta.url),'utf8'));
 const dialogCSS=bundle('/shell-chat.css',read('capture-chat.css'));
-const dialogJS=bundle('/shell-chat.mjs',read('capture-chat.mjs'));
+// The immutable dialog must also work after rollback removes the material route.
+const material=read('chat-material.mjs').replace(/^export /gm,'');
+const dialog=read('capture-chat.mjs').replace("import {materialChat} from './chat-material.mjs';",
+ ()=>"const materialChat=(()=>{\n"+material+"\nreturn materialChat;})();");
+const dialogJS=bundle('/shell-chat.mjs',dialog);
 const launch=read('assistant.mjs').replace("'/capture-chat.mjs'",JSON.stringify(dialogJS)).replace("'/capture-chat.css'",JSON.stringify(dialogCSS));
 export const shellScript=bundle('/shell-theme.js',read('app-theme.js')+
  "\ndocument.addEventListener('DOMContentLoaded',()=>{\n"+launch+"\n});");
