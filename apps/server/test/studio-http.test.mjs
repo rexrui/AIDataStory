@@ -281,3 +281,18 @@ test('studio integrates additions from untouched proposals through retries and p
   for(const [k,v] of Object.entries(again.draft.values))assert.equal(row.content[k],v);
  }
 });
+
+test('stop consumes click activation before abort can restore submit on the shared button',async()=>{
+ const {stopActivation}=await import('../../web/chat-studio.mjs');
+ const button=new EventTarget();
+ button.type='button';
+ let stops=0;
+ button.addEventListener('click',stopActivation(()=>{
+  stops++;
+  button.type='submit';
+ }));
+ const runDefault=button.dispatchEvent(new Event('click',{cancelable:true}));
+ assert.equal(stops,1);
+ assert.equal(button.type,'submit');
+ assert.equal(runDefault,false);
+});

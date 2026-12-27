@@ -50,6 +50,12 @@ export async function readEvents(response,receive){
  return result;
 }
 
+// Aborting can restore type=submit before the browser runs click activation.
+// Cancel activation synchronously, including keyboard and touch-generated clicks.
+export function stopActivation(stop){
+ return event=>{event.preventDefault();stop();};
+}
+
 export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,legacy}){
  const get=s=>dialog.querySelector(s),room=get('.chat-room'),picker=get('.material-picker');
  const send=get('[type=submit]'),bottom=get('.chat-bottom'),attach=get('.material-attach');
@@ -275,8 +281,14 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   catch{notice('未能确认限制。当前页已暂停外发，请重试。');return false;}
   state.local=true;say('这组材料将仅在站内处理。');return true;
  }
+ function resetImagePermission(){
+  selected=false;
+  const box=queue.querySelector('input[type=checkbox]');
+  if(box)box.checked=false;
+ }
  function stop(){
-  if(!flight)return;
+  if(!flight||flight.controller.signal.aborted)return;
+  resetImagePermission();
   const {chatId,requestId,controller}=flight;
   controller.abort();void post('stop',{chatId,requestId}).catch(()=>{});
  }
@@ -292,9 +304,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   if(!intent.hold&&batch.some(i=>i.preview&&!i.png)){notice('请等图片预览完成后再发送。');return {keep:true};}
   if(!intent.hold&&(locked||documentView?.editing())){notice('请先完成当前编辑。');return {keep:true};}
   if(intent.hold){
-   selected=false;
-   const imageBox=queue.querySelector('input[type=checkbox]');
-   if(imageBox)imageBox.checked=false;
+   resetImagePermission();
    if(intent.bind&&state){
     if(!await restrict())return {keep:true};
     if(/(?:不对|转成|改成|沉淀|我要|生成|提炼|整理成).*(?:(?:AI\s*)?App|Skill|提示词|智能体|工具)/i.test(text)){
@@ -340,25 +350,21 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   flight={controller,requestId,chatId};scrolled=false;
   const bubble=say([...batch.map(i=>i.name),text].filter(Boolean).join('\n'),'chat-user');
   const answer=say('正在准备…','chat-response studio-answer');
-  send.type='button';send.onclick=stop;send.disabled=false;send.textContent='■';send.setAttribute('aria-label','停止生成');
+  send.type='button';send.onclick=stopActivation(stop);send.disabled=false;send.textContent='■';send.setAttribute('aria-label','停止生成');
   log.scrollTop=log.scrollHeight;actions.inert=true;
   if(documentView)documentView.card.inert=true;
   try{
    const inputs=[];
    for(const item of batch)inputs.push(item.preview?null:item.ref||await convert(item.file));
-   if(!current()||controller.signal.aborted)return {keep:true};
+   controller.signal.throwIfAborted();
+   if(!current())return {keep:true};
    const local=!!(intent.local||state.local||restricted||batch.some(i=>i.local||i.ref));
    const imageAllowed=!local&&choice?.state==='allowed'&&selected&&batch.some(i=>i.png);
    for(const [i,item] of batch.entries()){
     if(item.preview)inputs[i]=imageAllowed?item.png:{withheldImage:true};
    }
    if(intent.paste)inputs.push({text:intent.paste});
-   if(selected){
-    // A failed/aborted request also consumes the one-turn approval.
-    selected=false;
-    const box=queue.querySelector('input[type=checkbox]');
-    if(box)box.checked=false;
-   }
+   resetImagePermission();
    const response=await post('turn',{chatId,seq:state.seq,requestId,text:intent.paste?'提炼 Skill':text,inputs,
     remote:!local&&choice?.state==='allowed',revision:choice?.revision,local,imageAllowed,...intent.extra},
     AbortSignal.any([controller.signal,AbortSignal.timeout(155000)]));
@@ -369,7 +375,8 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
     if(event.event==='delta'){received+=event.text;answer.textContent=received;}
     if(!scrolled)log.scrollTop=log.scrollHeight;
    });
-   if(!current()||controller.signal.aborted)return {keep:true};
+   controller.signal.throwIfAborted();
+   if(!current())return {keep:true};
    answer.textContent=next.message;
    if(next.local&&!state.local)answer.prepend('仅在站内处理。');
    batch.forEach(release);batch=[];draw();display(next);
