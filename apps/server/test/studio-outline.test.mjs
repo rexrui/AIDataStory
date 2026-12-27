@@ -21,6 +21,9 @@ test('App outline does not invent capabilities or duplicate unstructured prose',
  assert.deepEqual(appOutline('1) 核对\n2) 筛选\n3) 导出'),[{title:'核对',description:''},{title:'筛选',description:''}]);
 });
 test('Usage notes and limits do not displace unnumbered features',()=>{
+ for(const prefix of ['','使用']){
+  assert.deepEqual(appOutline(prefix+'说明\n仅供仓库主管使用。\n'+prefix+'边界\n只读汇总数据。'),[]);
+ }
  const one='库存核对\n逐行核实存量。';
  const two=one+'\n库存导出\n按季度，导出结果。';
  assert.deepEqual(appOutline(one+'\n使用边界\n仅供仓库主管使用。'),[{title:'库存核对',description:'逐行核实存量'}]);
