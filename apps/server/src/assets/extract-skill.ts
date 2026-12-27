@@ -4,7 +4,7 @@ import type {Db} from '../db.js';
 import type {Profile} from '../identity/store.js';
 import {digest,equalHex} from '../identity/security.js';
 import {page,esc} from '../identity/views.js';
-import {active} from './chat-consent.js';
+import {active,preference} from './chat-consent.js';
 import {arkEndpoint,arkModel} from './assist.js';
 import {contentFrom,uuid,validate} from './model.js';
 import {assetStore} from './store.js';
@@ -93,7 +93,7 @@ async function save(conn:Db,b:Batch,c:Candidate,data:Record<string,unknown>){
 }
 
 export function register(app:FastifyInstance,db:Db,context:Context){
- const tickets=new Map<string,Scope&Origin&{model:string;flow:string;claimed?:boolean}>();
+ const tickets=new Map<string,Scope&Origin&{revision:string;model:string;flow:string;claimed?:boolean}>();
  const batches=new Map<string,Batch>();
  const rates=new Map<string,number[]>();
  let pending=0;
@@ -139,7 +139,8 @@ export function register(app:FastifyInstance,db:Db,context:Context){
    const pages=segments(data.pages),ticket=randomUUID();
    if(tickets.size>=150)throw new Failure(429,'当前预览较多，请稍后再试。');
    const selected=model();
-   tickets.set(ticket,{owner,session,flow,source:digest(source),version:digest(version),versionLabel:version,pages,model:selected,expires:Date.now()+300000});
+   const {revision}=await preference(db,owner);
+   tickets.set(ticket,{revision,owner,session,flow,source:digest(source),version:digest(version),versionLabel:version,pages,model:selected,expires:Date.now()+300000});
    return {ticket,pages,recipient,model:selected};
   }
   if(path===root+'/cancel'){
@@ -160,7 +161,9 @@ export function register(app:FastifyInstance,db:Db,context:Context){
    rates.set(owner,[...recent,now]);pending++;
    try{
     const body=JSON.stringify({model:t.model,stream:false,thinking:{type:'disabled'},input:[{role:'system',content:instruction},{role:'user',content:JSON.stringify({pages:t.pages})}]});
-    const {request}=await tx(async()=>{
+    const {request}=await tx(async conn=>{
+     const policy=await preference(conn,owner);
+     if(policy.state==='denied'||policy.revision!==t.revision)throw forbidden();
      if(tickets.get(id)!==t||!belongs(t)||t.model!==model())throw stale();
      tickets.delete(id);
      const request=fetch(arkEndpoint,{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body,redirect:'error',signal:AbortSignal.timeout(30000)});

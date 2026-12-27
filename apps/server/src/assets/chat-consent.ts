@@ -40,3 +40,31 @@ export async function dispatch(db:Db,owner:string,cookie:string|undefined,revisi
  if(!result)return new Response(null,{status:403});
  return result.pending;
 }
+
+// Schema 022 rollback target only. Run before constructing the server, with
+// the previous writers stopped. A failed transaction must prevent startup.
+export async function prepareRollback(db:Db){
+ if(!db.serialized)throw Error('Rollback preparation requires a transaction');
+ await db.serialized('relationship-ai',async tx=>{
+  const affected=`SELECT owner_id FROM assistant_requests
+   WHERE op='consent' AND request_id=$1 AND chat_id=$1 AND expires_at='infinity'
+   AND result->>'scope'='account-ai'`;
+  await tx.query(`SELECT id FROM users WHERE id IN (${affected}) ORDER BY id FOR UPDATE`,[key]);
+  // Snapshot the owners before removing their jobs and previews. Other
+  // legacy preferences are paused by the server configuration, not rewritten.
+  await tx.query(`UPDATE relationship_settings SET enabled=false WHERE enabled AND owner_id IN (
+   ${affected} UNION SELECT owner_id FROM relationship_jobs WHERE state IN ('queued','running')
+   UNION SELECT owner_id FROM relationship_previews)`,[key]);
+  // A revocation or suspension can leave a job with no remaining consent row.
+  await tx.query("UPDATE relationship_jobs SET state='cancelled',lease_until=NULL WHERE state IN ('queued','running')");
+  await tx.query('DELETE FROM relationship_previews');
+  await tx.query(`DELETE FROM assistant_requests WHERE op='consent' AND expires_at<>'infinity'
+   AND owner_id IN (${affected})`,[key]);
+  await tx.query(`UPDATE document_drafts SET content=content-'grant',seq=DEFAULT
+   WHERE kind='capture_chat' AND base_version=-1 AND content ? 'grant' AND owner_id IN (${affected})`,[key]);
+  // Remove the new scope once. Never convert a refusal to an unset preference.
+  await tx.query(`UPDATE assistant_requests SET result='{"allowed":false}'::jsonb,digest=gen_random_uuid()::text
+   WHERE op='consent' AND request_id=$1 AND chat_id=$1 AND expires_at='infinity'
+   AND result->>'scope'='account-ai'`,[key]);
+ });
+}

@@ -1,3 +1,4 @@
+import {prepareRollback} from './assets/chat-consent.js';
 import {withIdentity} from './identity/access.js';
 import {activate,appendEvent,unshared,seat,scopeStamp} from './assets/team-access.js';
 import {teamRoutes,myTeam,shared,teamDetail,publicationBar} from './identity/teams.js';
@@ -57,6 +58,14 @@ type Form=Record<string,string|string[]>;
 const field=(form:Form,key:string)=>typeof form[key]==='string'?form[key]:'';
 const send=(reply:FastifyReply,body:string,code=200)=>reply.code(code).type('text/html; charset=utf-8').send(body);
 const emailPattern=/^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// This release cannot start a relationship worker or publish through either
+// enqueue path, even if the host still has model credentials configured.
+export async function createRollbackApp(db:Db,options:Parameters<typeof createApp>[1]){
+  await activate(db);
+  await prepareRollback(db);
+  return createApp(db,{...options,relationshipAI:undefined});
+}
+
 export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustProxy=false,attachmentDir,attachmentStorage,officePreviewDir,relationshipAI}:{origin:string;additionalOrigins?:readonly string[];marketingDir?:string;trustProxy?:string|false;attachmentDir?:string;attachmentStorage?:AttachmentStorage;officePreviewDir?:string;relationshipAI?:RelationshipAI}) {
   const app=Fastify({bodyLimit:8192,logger:false,trustProxy,requestTimeout:15000});
   const postOrigins=new Set([origin,...additionalOrigins]);
