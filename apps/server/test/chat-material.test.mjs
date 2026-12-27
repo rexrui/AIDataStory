@@ -56,3 +56,16 @@ test('a disclosure veto overrides extraction for every attachment, paste and rev
  assert.equal(intent('提炼 Skill：核对库存。').kind,'text');
  assert.equal(intent('精简第二条',null,'skill').kind,'refine');
 });
+
+test('a local edit takes precedence over an embedded paste command',()=>{
+ for(const line of ['这份材料只在本地重新提炼 Skill：精简第一条','只在本地，提炼 Skill：精简第 1 条',
+  '提炼 Skill：当前材料仅在本机处理','提炼 Skill：请精简，只在本地','请把这份材料提炼 Skill：不要外传']){
+  assert.deepEqual(intent(line,null,'skill'),{kind:'hold',restrictActive:true},line);
+ }
+ for(const line of ['提炼 Skill：核对库存。请勿外发','禁止外传，提炼 Skill：核对库存。']){
+  assert.deepEqual(intent(line,null,'skill'),{kind:'hold',restrictActive:false},line);
+ }
+ assert.equal(intent('仅在本地',{name:'new.txt'},'skill').restrictActive,false);
+ assert.equal(intent('提炼 Skill：核对库存。',null,'skill').kind,'text');
+ assert.equal(intent('精简第一条',null,'skill').kind,'refine');
+});

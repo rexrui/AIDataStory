@@ -2,12 +2,21 @@ import {refusesRemote} from './material-policy.mjs';
 // Source bytes and unsaved proposals stay in the current panel, never in chat memory.
 const link=/https:\/\/github\.com\/[^\s，。！？、）)<>]+/i;
 const record=/^(?:请|帮我|请帮我)?(?:把|将)?(?:以下|这段|这份)?(?:文本|材料|方案|内容)?(?:提炼|沉淀|整理成|转成|生成|记录为)(?:为|成)?\s*(?:一个|多个|几个)?\s*(?:skills?|技能|方法|资产)[：:\s]+([\s\S]+)/i;
-const pastedRecord=new RegExp(record.source.slice(1),record.flags);
+// Only an independent paste may leave the active batch unrestricted.
+// A command embedded in an edit is not a new source.
+function independentPaste(line){
+ const compact=line.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'');
+ if(/(?:这|该|此|当前|上[一个]|原来|刚才|前面|之前)(?:一?[份段条项个批页]|材料|文件|文本|内容|候选|建议|方法|结果|技能|skill)|第[一二三四五六七八九十\d]+[条项份个]|重新提炼|再提炼/i.test(compact))return false;
+ const prefix=line.match(/^([^，,。；;\n]+)[，,。；;\n]+\s*/);
+ const command=prefix&&refusesRemote(prefix[1])&&!record.test(line)?line.slice(prefix[0].length):line;
+ const content=command.match(record)?.[1]?.trim();
+ return !!content&&!/^(?:请|帮我|请帮我)?(?:精简|改名|重写|修改|调整|再改|继续|改成|改为)/.test(content);
+}
 export function materialIntent(text,file,active){
  const line=text.trim().replace(/第\s+([1-9])/g,"第$1");
  if(!file&&active&&/^(?:取消|放弃|结束)(?:提炼|记录|导入|保存)?$/.test(line))return {kind:'cancel'};
  // Size affects validation only. A failed import must never switch to extraction.
- if(refusesRemote(line))return {kind:'hold'};
+ if(refusesRemote(line))return {kind:'hold',restrictActive:!file&&active==='skill'&&!independentPaste(line)};
  const negative=/(?:不|禁止|严禁|拒绝|取消|别|勿|无需|避免|do not)/i.test(line);
  const extract=/提炼|归纳|总结|生成|拆分/.test(line);
  const importOnly=/(?:仅|只)(?:需|要)?导入/.test(line);
@@ -136,7 +145,7 @@ export function materialChat({dialog,entry,log,csrf,account,ready,run,notice}){
   if(kind==='hold'){
    if(refusesRemote(text)){
     if(file)fileLocal=true;
-    else if(active?.batch&&!pastedRecord.test(text)){
+    else if(active?.batch&&intent.restrictActive){
      const item=active;
      item.local=true;
      if(!item.restricted){
