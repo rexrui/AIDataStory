@@ -65,8 +65,8 @@ if(prepare||action==='check'||action==='deploy'){
   }
   input=JSON.stringify(payload);
   if(Buffer.byteLength(input)>24*1024*1024)throw Error('Release too large');
-}else if(!['status','restart','rollback'].includes(action)||args.length){
-  throw Error('Expected prepare, status, check, deploy, restart or rollback');
+}else if(!['status','observe','restart','rollback'].includes(action)||args.length){
+  throw Error('Expected prepare, status, observe, check, deploy, restart or rollback');
 }
 const host=git('config','--local','--get','aidatastory.deployHost');
 if(!/^[a-z0-9][a-z0-9.-]*$/i.test(host))throw Error('Invalid deployment hostname');

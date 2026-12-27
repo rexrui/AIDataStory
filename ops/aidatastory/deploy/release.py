@@ -260,10 +260,54 @@ def activate(current, target):
     return target.name
 
 
+def observe(current):
+    # No caller-selected queries, paths or service names. Use the existing
+    # read-only dump role and never return raw SQL or service output.
+    schema = schema_module()
+    db, _, _ = schema._config()
+    config = schema.CONFIG / 'monitor-pgdata'
+    trusted_file(config)
+    data = Path(config.read_text().strip())
+    require(data.is_absolute() and (data / 'pg_wal').is_dir())
+    volumes, groups = {}, {}
+    for name, path in [('release', current), ('backup', schema.STATE),
+                       ('archives', schema.STATE / 'archives'),
+                       ('database', data), ('wal', data / 'pg_wal')]:
+        stats = os.statvfs(path)
+        volumes[name] = dict(group=groups.setdefault(path.stat().st_dev, len(groups)),
+                             freeBytes=stats.f_bavail * stats.f_frsize, freeFiles=stats.f_favail)
+    fields = ['ActiveState', 'KillMode', 'TimeoutStopUSec', 'SendSIGKILL', 'Restart']
+    result = subprocess.run(['/usr/bin/systemctl', 'show', 'aidatastory.service',
+                             '--property=' + ','.join(fields)], capture_output=True,
+                            check=True, timeout=5, text=True)
+    unit = dict(line.split('=', 1) for line in result.stdout.splitlines())
+    require(set(unit) == set(fields))
+    row = schema._sql(schema.BACKUP, db, """
+BEGIN READ ONLY;
+SET LOCAL search_path = pg_catalog;
+SET LOCAL statement_timeout = '3s';
+SELECT pg_database_size(current_database()),
+ (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+  AND backend_type='client backend' AND pid<>pg_backend_pid()),
+ (SELECT count(*) FROM pg_prepared_xacts WHERE database=current_database()),
+ (SELECT count(*) FROM public.document_uploads WHERE touched_at >= now()-interval '1 hour');
+ROLLBACK;
+""")
+    require(re.fullmatch(r'[0-9]+(?:[|][0-9]+){3}', row))
+    size, clients, prepared, recent = map(int, row.split('|'))
+    return dict(sampledAt=int(time.time()), current=current.name, volumes=volumes,
+                unit=unit, databaseBytes=size, otherClients=clients, prepared=prepared,
+                uploadRowsTouchedLastHour=recent, transfersInFlight=None,
+                writesFenced=None, objectsProtected=None)
+
+
 def execute(action, raw):
     current = version('current')
     pending = ROOT / '.migration-pending'
     blocked = pending.exists() or pending.is_symlink()
+    if action == 'observe':
+        require(not raw)
+        return observe(current)
     if action == 'status':
         return {'current': current.name, 'blocked': blocked, 'healthy': healthy(),
                 'previous': version('previous').name if (ROOT / 'previous').is_symlink() else None}
