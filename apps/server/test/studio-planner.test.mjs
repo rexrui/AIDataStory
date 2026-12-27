@@ -142,3 +142,111 @@ test('a revoked session between plan and draft cannot degrade into a valid previ
   throw error;
  })),e=>e===error);
 });
+
+test('a long single page and a second source are split safely and merged under one proposal',async()=>{
+ const pages=[{page:9,text:'甲'.repeat(39999)+'😀末段内容'}];
+ const sources=[{...file,pages},{...file,id:'other',name:'internal.md',pages:[{page:9,text:'第二来源说明。'}]}];
+ const seen=[];
+ const result=await planTurn(input(appTurn,{sources}),remote(async body=>{
+  const p=payload(body);
+  if(p.stage==='plan')return response({action:'create',type:'ai_app'});
+  seen.push(p);
+  const evidence=p.pages.map(page=>({field:'body',source:page.source,page:page.page,quote:page.text.slice(-4)}));
+  return response({values:{body:evidence.map(e=>e.quote).join('\n')},evidence});
+ }));
+ assert.equal(result.local,false);
+ assert.equal(seen.length,2);
+ assert.equal(seen.flatMap(p=>p.pages).filter(p=>p.source==='S1').map(p=>p.text).join(''),pages[0].text);
+ assert.deepEqual(seen.map(p=>p.part),[1,2]);
+ assert.ok(seen.every(p=>p.pages.reduce((n,page)=>n+page.text.length,0)<=40000));
+ assert.doesNotMatch(JSON.stringify(seen),/private-id|other|internal\.md/);
+ assert.match(result.draft.values.body,/末段内容/);
+ assert.deepEqual([...new Set(result.draft.evidence.map(e=>e.source))],['private-id','other']);
+});
+
+test('auth loss on a later part and stop during send discard prior output and cancel late bodies',async()=>{
+ const sources=[{...file,pages:[{page:1,text:'可引用'.repeat(14500)}]}];
+ let requests=0;
+ const denied=remote(async body=>{
+  const p=payload(body);
+  requests++;
+  if(p.stage==='plan')return response({action:'create',type:'ai_app'});
+  if(p.part===1)return response({values:{body:'第一份结果'},evidence:[{field:'body',page:1,source:'S1',quote:'可引用'}]});
+  return new Response(null,{status:403});
+ });
+ await assert.rejects(planTurn(input(appTurn,{sources}),denied),e=>e instanceof StudioError&&e.status===403);
+ assert.equal(requests,3);
+ const control=new AbortController(),late=Promise.withResolvers();
+ let cancelled=false;
+ const work=planTurn(input(appTurn),remote(()=>late.promise,undefined,control.signal));
+ control.abort();
+ await assert.rejects(work,e=>e instanceof StudioError&&e.status===409);
+ late.resolve(new Response(new ReadableStream({cancel(){cancelled=true;}})));
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.ok(cancelled);
+});
+
+test('mask spans sources, aliases hide metadata and a real quote cannot justify a fabricated metric',async()=>{
+ const sources=[{...file,pages:[{page:1,text:'客户:示范甲\n用途:管理工单。'}]},
+  {...file,id:'internal',name:'示范甲',pages:[{page:1,text:'示范甲的补充需要复核。'}]}];
+ const seen=[];
+ const r=await planTurn(input(appTurn,{sources,history:[{user:'示范甲的工单',assistant:'确认'}]}),remote(async body=>{
+  seen.push(body);
+  return payload(body).stage==='plan'?response({action:'create',type:'ai_app'}):response({
+   values:{summary:'提升99%',title:'工单工具'},evidence:[{source:'S1',page:1,field:'summary',quote:'管理工单'},
+    {source:'S1',page:1,field:'title',quote:'管理工单'}]});
+ }));
+ assert.equal(seen.length,2);
+ assert.doesNotMatch(JSON.stringify(seen),/示范甲|private-id|hidden\.pdf/);
+ assert.doesNotMatch(JSON.stringify(r),/示范甲|99%/);
+ assert.match(r.message,/冲突/);
+});
+
+test('ten successive edits preserve selected fields, remove only the example and never restore names',async()=>{
+ const source={...file,pages:[{page:1,text:'蓝湾运营台\n用途:核对排班和到岗情况。\n适用人群:主管'},
+  {page:2,text:'02 到岗情况\n按 5 天为周期。到岗率以应到人数为分母。\n演示结果\n应到 50 人，实到 25 人，到岗率为 50%。'}]};
+ const history=[];
+ let previous=(await planTurn(input(appTurn,{sources:[source]}),remote())).draft;
+ const anon=await planTurn(input('去掉客户名称，业务别删。',{previous,sources:[source]}),remote());
+ assert.doesNotMatch(JSON.stringify(anon),/蓝湾/);
+ assert.match(anon.draft.values.body,/到岗率/);
+ const edits=['改叫到岗台。','把客户名都拿掉。','主要给值班主管用，负责人看报告。','开头短一点，一句话就行。',
+  '补充到岗情况。','算清楚分母。','放个算例。','入口先空着。','提醒一下，审批另行办理。','只把算例删掉。'];
+ for(const [i,text] of edits.entries()){
+  const {draft,message}=await planTurn(input(text,{history,previous,sources:[source]}),remote());
+  assert.equal(draft?.values.title,'到岗台',text);
+  if(i>=2)assert.match(draft.values.audience,/值班主管/);
+  if(i===6)assert.match(draft.values.body,/25 ÷ 50 = 50%/);
+  if(i>0)assert.doesNotMatch(JSON.stringify(draft),/蓝湾/);
+  history.push({user:text,assistant:message});
+  previous=draft;
+ }
+ assert.match(previous.values.body,/应到人数为分母/);
+ assert.match(previous.values.body,/5 天/);
+ assert.doesNotMatch(previous.values.body,/25 人|25 ÷/);
+});
+
+test('split sensitive text is buffered, malformed or incomplete streams never become valid answers',async()=>{
+ for(const [parts,completed] of [[['客户','名称:测试品牌。','已处理。'],true],[['{"values":','"bad"}'],true],[['前半句'],false]]){
+  const output=[];
+  const stream=new ReadableStream({start(c){
+   for(const part of parts)c.enqueue(encode(event('response.output_text.delta',part)));
+   if(completed)c.enqueue(encode(event('response.completed')));
+   c.close();
+  }});
+  const work=planTurn(input('怎么使用？'),streamApi(stream,async d=>output.push(d)));
+  if(completed)await work;
+  else await assert.rejects(work,e=>e instanceof StudioError&&e.status===502);
+  assert.doesNotMatch(output.join(''),/测试品牌|values|bad/);
+ }
+});
+
+test('a private reference stays local and unreadable images get a contextual suggestion',async()=>{
+ let calls=0;
+ const docs=[{...file,kind:'asset',assetId:'asset-key'},{...file,id:'image',kind:'image',pages:[],warnings:['看不清']}];
+ const result=await planTurn(input(appTurn,{sources:docs}),remote(async()=>{calls++;return response({});}));
+ assert.equal(calls,0);
+ assert.ok(result.suggestions.some(s=>s.includes('清晰截图')));
+ assert.ok(result.suggestions.some(s=>s.includes('入口')));
+ assert.match(result.message,/无法读取/);
+});
