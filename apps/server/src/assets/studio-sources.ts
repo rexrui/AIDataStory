@@ -53,7 +53,11 @@ function prepare(inputs:Input[]){
 
 function conceal(sources:Source[],redactions:Redactions){
  try{
-  for(const source of sources)for(const page of source.pages)redactions.learn(page.text);
+  const pages=sources.flatMap(source=>source.pages);
+  // A label can end a page and its value start the next file. Learn both
+  // across boundaries and independently so adjacent labels cannot hide one another.
+  redactions.learn(pages.map(page=>page.text).join('\n'));
+  for(const page of pages)redactions.learn(page.text);
   let size=0;
   for(const source of sources){
    source.name=redactions.clean(source.name);
