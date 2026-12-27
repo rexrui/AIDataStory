@@ -175,7 +175,7 @@ function prepare(input:Planning){
  const data={text:clean(input.text),type:input.type,action:input.action,anonymous,
   previous:context(input.previous),target:context(input.target),
   history:input.history.slice(-6).map(t=>({user:clean(t.user).slice(0,600),assistant:clean(t.assistant).slice(0,600)}))};
- const added=sources.filter(s=>input.addedSourceIds?.includes(s.id));
+ const added=sources.filter(s=>input.addedSourceIds?.includes(s.id)&&(s.kind!=='image'||s.pages.length>0));
  return {clean,pages,data,sources,added};
 }
 type Ready=ReturnType<typeof prepare>;
@@ -856,7 +856,7 @@ function revise(input:Planning,ctx:Ready,plan:Plan,draft:Draft,generated:Draft,r
 
 function recommendations(plan:Plan,ctx:Ready,draft?:Draft){
  const suggested:string[]=[];
- if(ctx.sources.some(s=>s.kind==='image'&&(!s.pages.length||s.warnings.length)))suggested.push('补一张清晰截图');
+ if(ctx.sources.some(s=>s.kind==='image'&&!s.withheld&&!s.pages.length))suggested.push('补一张清晰截图');
  if(ctx.sources.some(s=>s.kind!=='image'&&(!s.pages.length||s.kind!=='asset'&&s.warnings.some(w=>!w.startsWith('仅解析文字')))))suggested.push('补充未识别页的文字');
  if(plan.type==='ai_app'&&!draft?.values.url&&!ctx.data.target?.values.url&&!/入口.*(?:空着|留空)/.test(ctx.data.text))suggested.push('补充使用入口');
  if(!draft)return plan.action==='update'?['按完整名称查找','改为新建预览']:[...suggested,'介绍为一个 AI App','整理成可执行的 Skill'].slice(0,3);
@@ -1014,7 +1014,8 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
  if(subject)message+='本次只处理“'+subject+'”。';
  if(!input.target&&type==='ai_app'&&!draft.values.url)message+='使用入口待补充。';
  if(ctx.sources.some(s=>s.warnings.some(w=>w.startsWith('仅解析文字'))))message+='仅解析文字，嵌图可另附截图。';
- if(ctx.sources.some(s=>s.kind!=='asset'&&s.warnings.some(w=>!w.startsWith('仅解析文字'))||!s.pages.length))message+='部分内容无法读取，请核对原件。';
+ if(ctx.sources.some(s=>s.kind==='image'?!s.withheld&&!s.pages.length:
+    !s.pages.length||s.kind!=='asset'&&s.warnings.some(w=>!w.startsWith('仅解析文字'))))message+='部分内容无法读取，请核对原件。';
  if(review.notice)message+=review.notice;
  else if(ctx.sources.length>1&&pages.some(p=>/冲突|不确定|矛盾|待核|未签字|有出入|需.{0,8}复核/.test(p.text)))
   message+='不同材料的口径可能有冲突，请核对各来源后再采用。';

@@ -128,15 +128,26 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const previous=sameDraft?cleanDraft(c.draft,mask):undefined;
  const history=!sameDraft?[]:c.history.map(h=>({user:mask.clean(h.user),assistant:mask.clean(h.assistant)}));
  const requestTarget=target&&cleanDraft(fromTarget(target),mask);
+ const added=sources.filter(s=>addedSourceIds.includes(s.id));
+ const missing=added.filter(s=>s.kind==='image'&&!s.pages.length);
+ const withheld=missing.some(s=>s.withheld);
+ const restricted=c.local||declineImage||b.remote!==true;
+ const imageNotice=withheld?(restricted?'图片未发送。可以直接输入图中文字。':
+  '本次未授权识图，图片未发送。可以直接输入图中文字，或在发送时勾选本次图片识别。'):
+  missing.length?'未能可靠识别图片，请补充文字或数据。':'';
+ const prefixNotice=withheld?'图片未发送，本次未读取图片。仅使用可读内容。':imageNotice;
  const locate=async(query:string)=>{
   const items=await findTargets(db,owner,query.slice(0,240),type);
   await verify();current();
   c.pending={text:clean,type,addedSourceIds};c.sources=sources;c.mask=mask;c.seq++;c.proposal=undefined;
-  return {...view(c),targets:items,message:items.length?'请选择要更新的工作版。':'没有找到可编辑的工作版。请换个名称，或选择新建。'};
+  return {...view(c),targets:items,imageNotice:!!imageNotice,message:prefixNotice+(items.length?'请选择要更新的工作版。':'没有找到可编辑的工作版。请换个名称，或选择新建。')};
  };
  if(locating)return locate(text.match(/[《「“"]([^》」”"]+)[》」”"]/)?.[1]??'');
  emit({event:'phase',message:remoteAllowed?'正在整理…':'正在站内整理…'});
- const result=await planTurn({text:clean,sources,addedSourceIds,previous,target:requestTarget,type:type??target?.type,history,
+ // A request to inspect only missing images has no observations to plan from.
+ const imageOnly=missing.length>0&&missing.length===added.length&&
+  (!clean||(/图|照片|识别|OCR/i.test(clean)&&!/[：:\n]|整理|生成|修改|提炼|创建|补充|追加|改为|更新/.test(clean)));
+ const result=imageOnly?{plan:{action:'clarify' as const},message:'',local:true,suggestions:[],draft:undefined}:await planTurn({text:clean,sources,addedSourceIds,previous,target:requestTarget,type:type??target?.type,history,
   action:target?'update':separate?'create':undefined},remote);
  await verify();current();
  if(result.plan.action==='update'&&!target&&!separate)return locate(result.plan.query??'');
@@ -185,7 +196,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  if(reset){c.draft=undefined;c.previous=undefined;c.origin=undefined;c.parent=undefined;c.proposal=undefined;}
  if(target?.id!==c.target?.id)c.undo=undefined;
  c.sources=sources;c.mask=mask;c.last=clean;c.lastAdded=addedSourceIds;c.pending=undefined;
- const message=mask.clean(result.message);
+ const message=(imageOnly?imageNotice:prefixNotice)+mask.clean(result.message);
  c.history=[...history,{user:clean,assistant:message}].slice(-12);
  if(draft){
   c.target=target;
@@ -197,5 +208,5 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   }
   c.seq++;
  }
- return {...view(c),message,matches,localResult:result.local,suggestions:result.suggestions.map(s=>mask.clean(s)).slice(0,3)};
+ return {...view(c),message,imageNotice:!!imageNotice,matches,localResult:result.local,suggestions:result.suggestions.map(s=>mask.clean(s)).slice(0,3)};
 }

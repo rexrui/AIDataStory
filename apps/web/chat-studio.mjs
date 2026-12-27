@@ -214,7 +214,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   if(entry.value.trim()||batch.length)return notice('请先处理尚未发送的内容。');
   entry.value=text;ready();run({...intent(text),extra});
  }
- function display(next,scroll=true){
+ function display(next,scroll=true,anchor){
   state=next;
   documentView?.card.remove();documentView=undefined;
   if(next.proposalId&&next.draft)documentView=documentCard(next,act,ask,notice);
@@ -244,7 +244,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   feed.append(actions);
   if(documentView&&panel.hidden)feed.insertBefore(documentView.card,actions);
   if(scroll&&!scrolled)requestAnimationFrame(()=>{
-   if(documentView&&panel.hidden)log.scrollTop+=documentView.card.getBoundingClientRect().top-log.getBoundingClientRect().top-12;
+   if(anchor||documentView&&panel.hidden)log.scrollTop+=(anchor||documentView.card).getBoundingClientRect().top-log.getBoundingClientRect().top-12;
    else log.scrollTop=log.scrollHeight;
   });
  }
@@ -313,7 +313,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
     }else return;
    }else{
     for(const item of batch)item.local=true;
-    notice('未提交。已保留输入。');
+    notice(batch.some(i=>i.preview)&&refusesRemote(text)?'未提交。图片未发送。已保留输入。':'未提交。已保留输入。');
     if(batch.length&&refusesRemote(text)&&!/本机|本地|离线|不上传|不提交|不出端|设备端/.test(text)){
      const pending=batch.slice();
      dialog.querySelector('.chat-status').append(btn('仅在站内继续',()=>{
@@ -379,7 +379,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    if(!current())return {keep:true};
    answer.textContent=next.message;
    if(next.local&&!state.local)answer.prepend('仅在站内处理。');
-   batch.forEach(release);batch=[];draw();display(next);
+   batch.forEach(release);batch=[];draw();display(next,true,next.imageNotice?answer:undefined);
   }catch(error){
    if(current()){
     bubble.remove();answer.remove();

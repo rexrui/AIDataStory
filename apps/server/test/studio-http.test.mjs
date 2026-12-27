@@ -233,6 +233,23 @@ test('studio integrates additions from untouched proposals through retries and p
  calls.length=0;
  const withheld=await post('turn',{chatId:hold.chatId,seq:0,text:'别识别图表',inputs:[picture],requestId:randomUUID(),remote:true,revision,imageAllowed:true});
  assert.equal(withheld.sources[0].count,0);
+ assert.doesNotMatch(withheld.message,/勾选/);
+ for(const limited of [false,true]){
+  const {chatId}=await post('open');
+  const data={chatId,text:limited?'请识别图表，但禁止外发':'请识别图表',remote:true,revision};
+  calls.length=0;
+  const result=await post('turn',{...data,seq:0,inputs:[{withheldImage:true}],requestId:randomUUID()});
+  assert.equal(result.message,limited?'图片未发送。可以直接输入图中文字。':'本次未授权识图，图片未发送。可以直接输入图中文字，或在发送时勾选本次图片识别。');
+  assert.deepEqual(result.suggestions,[]);
+  assert.equal(result.local,limited);
+  const again=await post('turn',{...data,seq:result.seq,regenerate:true,requestId:randomUUID()});
+  assert.equal(again.message,result.message);
+  assert.deepEqual(calls,[]);
+ }
+ const unread=await post('turn',{chatId:(await post('open')).chatId,seq:0,text:'请识别图表',inputs:[picture],requestId:randomUUID(),remote:true,revision,imageAllowed:true});
+ assert.match(unread.message,/未能可靠识别/);
+ assert.deepEqual(calls,['vision']);
+ calls.length=0;
  assert.ok(!calls.includes('vision'));
  for(const scenario of ['calendar','append','chart','manual']){
   complete=scenario==='chart';
@@ -243,6 +260,11 @@ test('studio integrates additions from untouched proposals through retries and p
   calls.length=0;
   let first=await turn(0,complete||scenario==='calendar'?'整理为 AI App':'不是 Skill，改成 AI App',{inputs:seed});
   assert.ok(!calls.includes('vision'));
+  if(complete){
+   assert.match(first.message,/未读取图片/);
+   assert.doesNotMatch(JSON.stringify(first.suggestions),/清晰截图/);
+   assert.match(first.draft.values.body,/库存/);
+  }
   assert.ok(!first.draft.manual?.length);
   if(scenario==='manual'){
    first=await post('edit',{chatId,seq:first.seq,proposalId:first.proposalId,values:{body:'人工确认的正文。'}});

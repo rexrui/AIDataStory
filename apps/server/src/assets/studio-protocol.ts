@@ -3,7 +3,7 @@ import type {Redactions} from './extract-review.js';
 import type {AssetType,Content,fields} from './model.js';
 export type Values=Partial<Record<keyof typeof fields,string>>;
 export type Evidence={source:string;page:number;quote:string;field:keyof typeof fields};
-export type Source={id:string;name:string;pages:{page:number;text:string}[];warnings:string[];kind:'file'|'text'|'image'|'asset';assetId?:string;version?:number};
+export type Source={id:string;name:string;pages:{page:number;text:string}[];warnings:string[];withheld?:boolean;kind:'file'|'text'|'image'|'asset';assetId?:string;version?:number};
 export type Input={withheldImage:true}|{filename:string;data:string}|{text:string}|{assetId:string;version:number};
 export type Target={summary?:string;updated?:string;id:string;title:string;type:AssetType;version:number};
 export type Snapshot=Target&{content:Content;files?:number;status?:'draft'|'private'};

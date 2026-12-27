@@ -134,7 +134,7 @@ export async function readSources(db:Db,owner:string,inputs:Input[],redactions:R
   }else if('text' in item){
    source={id,kind:'text',name:'粘贴文字',pages:[{page:1,text:item.text.trim()}],warnings:[]};
   }else if('withheldImage' in item){
-   source={id,kind:'image',name:'未发送图片',pages:[],warnings:['本次未发送图片，请粘贴图中文字或数据。']};
+   source={id,kind:'image',withheld:true,name:'未发送图片',pages:[],warnings:['本次未发送图片，请粘贴图中文字或数据。']};
   }else if(/\.png$/i.test(item.filename)){
    const png=await cleanPng(item.bytes);
    if((imageBytes+=png.length)>limit)return overflow();
@@ -161,6 +161,7 @@ export async function readSources(db:Db,owner:string,inputs:Input[],redactions:R
  for(const [i,{source,png}] of images.entries()){
   remote.signal.throwIfAborted();
   if(local||!remote.send||remote.imageAllowed!==true){
+   source.withheld=true;
    source.warnings.push('本次未发送图片，请粘贴图中文字或数据。');
    continue;
   }
