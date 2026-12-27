@@ -8,8 +8,8 @@ export type Snapshot=Target&{content:Content};
 export type Draft={type:AssetType;values:Values;evidence:Evidence[]};
 export type Plan={action:'create'|'update'|'edit'|'answer'|'search'|'clarify';type?:AssetType;query?:string;message?:string};
 export type Result={plan:Plan;draft?:Draft;message:string;suggestions:string[];local:boolean};
-export type Remote={signal:AbortSignal;send?:(body:unknown)=>Promise<Response>;delta:(text:string)=>Promise<void>};
+export type Remote={imageAllowed?:boolean;signal:AbortSignal;send?:(body:unknown)=>Promise<Response>;delta:(text:string)=>Promise<void>};
 export type Planning={text:string;sources:Source[];previous?:Draft;target?:Draft;type?:AssetType;action?:Plan['action'];history:{user:string;assistant:string}[]};
 export class StudioError extends Error{
- constructor(readonly status:number,message:string){super(message);}
+ constructor(readonly status:number,message:string,readonly confirmation?:string){super(message);}
 }

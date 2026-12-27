@@ -112,3 +112,13 @@ test('the object of an action must identify a source, not refer to a prior resul
   }
  }
 });
+
+test('a type correction preserves disclosure policy and an explicit veto still wins',async()=>{
+ const {refusesRemote}=await import('../../web/material-policy.mjs');
+ for(const text of ['不对，我要沉淀为AI App资产','不是 Skill，是 AI App','不对，我要 App','去掉客户名称']){
+  assert.equal(refusesRemote(text),false,text);
+ }
+ for(const text of ['不对，我要 AI App，不要外发','不要把材料发给第三方','不对，我要 App，只在本地','别交给模型','请勿发给 AI App','不要用 AI']){
+  assert.equal(refusesRemote(text),true,text);
+ }
+});

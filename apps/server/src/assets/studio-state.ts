@@ -1,0 +1,96 @@
+import {randomUUID} from 'node:crypto';
+import {digest} from '../identity/security.js';
+import type {Db} from '../db.js';
+import {Redactions,Invalid,field,record} from './extract-review.js';
+import {contentKeys,fields,isType,uuid,type AssetType} from './model.js';
+import {StudioError,type Draft,type Source,type Snapshot,type Target,type Values} from './studio-protocol.js';
+import {readTarget,saveDraft} from './studio-storage.js';
+
+export type Run={id:string;controller:AbortController};
+export type Conversation={
+ id:string;owner:string;session:string;expires:number;seq:number;
+ local:boolean;sources:Source[];history:{user:string;assistant:string}[];mask:Redactions;
+ run?:Run;busy?:boolean;draft?:Draft;proposal?:string;target?:Snapshot;
+ previous?:Draft;undo?:Snapshot;confirmation?:string;last?:string;
+ parent?:{title:string;assetId?:string};pending?:{text:string;type?:AssetType};
+};
+export const stale=()=>new StudioError(409,'会话或预览已变更，请刷新后重新核对。');
+export const denied=()=>new StudioError(403,'授权或登录状态已变化，请重新核对。');
+export function idOf(input:unknown){
+ if(typeof input!=='string'||!uuid.test(input))throw new Invalid('标识无效。');
+ return input;
+}
+export function valuesFor(type:AssetType,input:unknown){
+ const data=record(input),values:Values={};
+ for(const key of Object.keys(data)){
+  if(!contentKeys(type).some(k=>k===key)||typeof data[key]!=='string')throw new Invalid('字段与资产类型不符。');
+  const k=key as keyof Values;
+  values[k]=field(data[k],fields[k]);
+ }
+ return values;
+}
+export function fromTarget(target:Snapshot):Draft{
+ const {type,content}=target;
+ return {type,evidence:[],values:Object.fromEntries(contentKeys(type).map(k=>[k,content[k]??'']))};
+}
+export function project(target:Target){
+ const {id,version,title,type}=target;
+ return {id,version,title,type};
+}
+export function cleanDraft(draft:Draft|undefined,mask:Redactions):Draft|undefined{
+ if(!draft)return;
+ return {...draft,values:Object.fromEntries(Object.entries(draft.values).map(([k,v])=>[k,mask.clean(v)])),
+  evidence:draft.evidence.map(e=>({...e,quote:mask.clean(e.quote)}))};
+}
+export function checkedDraft(draft:Draft,sources:Source[],mask:Redactions){
+ if(!isType(draft.type))throw new Invalid('生成类型无效。');
+ const values=valuesFor(draft.type,draft.values);
+ const evidence=draft.evidence.filter(e=>contentKeys(draft.type).includes(e.field)&&e.quote.trim().length>=2&&
+  e.quote.length<=300&&sources.some(s=>s.id===e.source&&s.pages.some(p=>p.page===e.page&&p.text.includes(e.quote)))).slice(0,60);
+ return cleanDraft({type:draft.type,values,evidence},mask)!;
+}
+export function view(c:Conversation){
+ return {chatId:c.id,seq:c.seq,proposalId:c.proposal,local:c.local,draft:c.draft,parent:c.parent,
+  target:c.target&&project(c.target),before:c.target?fromTarget(c.target).values:c.previous?.values,
+  canUndo:!!c.undo,canRevert:!!c.previous,selectTarget:!!c.pending,
+  sources:c.sources.map(({id,name,kind,pages,warnings})=>({id,name,kind,count:pages.length,warnings}))};
+}
+export function replaceDraft(c:Conversation,draft:Draft){
+ c.previous=c.draft;c.draft=draft;c.proposal=randomUUID();c.confirmation=undefined;c.seq++;
+}
+export function editDraft(c:Conversation,data:Record<string,unknown>){
+ if(!c.draft||!c.proposal||data.proposalId!==c.proposal||data.seq!==c.seq)throw stale();
+ if(data.revert===true){
+  if(!c.previous||c.previous.type!==c.draft.type)throw stale();
+  replaceDraft(c,c.previous);
+ }else{
+  const patch=valuesFor(c.draft.type,data.values);
+  if(!Object.keys(patch).length)throw new Invalid('没有可修改的字段。');
+  const evidence=c.draft.evidence.filter(e=>!Object.hasOwn(patch,e.field)||patch[e.field]===c.draft!.values[e.field]);
+  replaceDraft(c,{...c.draft,values:{...c.draft.values,...patch},evidence});
+ }
+ return view(c);
+}
+
+// Bind the receipt to the login, request, version and explicit action. Never
+// store source bodies in receipts. Expired proposals cannot be reconstructed.
+export async function confirm(tx:Db,c:Conversation,b:Record<string,unknown>,undo:boolean){
+ if(b.confirmed!==true)throw new Invalid('请先确认保存目标和差异。');
+ const request=idOf(b.requestId),proposal=idOf(b.proposalId);
+ const hash=digest(JSON.stringify(['studio-v3',c.id,c.session,request,proposal,b.seq,undo,b.acceptDuplicate===true]));
+ const existing=(await tx.query<{digest:string;result:{assetId:string;version:number}}>(
+  "SELECT digest,result FROM assistant_requests WHERE owner_id=$1 AND op='save-draft' AND request_id=$2 AND expires_at>now()",[c.owner,request])).rows[0];
+ if(existing){
+  if(existing.digest!==hash)throw stale();
+  await readTarget(tx,c.owner,existing.result.assetId,existing.result.version);
+  return {receipt:existing.result};
+ }
+ if(c.pending||!c.draft||proposal!==c.proposal||b.seq!==c.seq)throw stale();
+ if(undo&&(!c.undo||!c.target||c.undo.id!==c.target.id))throw stale();
+ const draft=undo?fromTarget(c.undo!):c.draft;
+ const saved=await saveDraft(tx,c.owner,draft,c.target,b.acceptDuplicate===true?c.confirmation:undefined);
+ const receipt={assetId:saved.id,version:saved.version};
+ await tx.query(`INSERT INTO assistant_requests(owner_id,op,request_id,chat_id,digest,result,expires_at)
+  VALUES($1,'save-draft',$2,$3,$4,$5,now()+interval '24 hours')`,[c.owner,request,c.id,hash,JSON.stringify(receipt)]);
+ return {saved,receipt};
+}
