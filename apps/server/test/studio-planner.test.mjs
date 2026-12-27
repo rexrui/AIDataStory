@@ -171,7 +171,7 @@ test('auth loss on a later part and stop during send discard prior output and ca
   const p=payload(body);
   requests++;
   if(p.stage==='plan')return response({action:'create',type:'ai_app'});
-  if(p.part===1)return response({values:{body:'第一份结果'},evidence:[{field:'body',page:1,source:'S1',quote:'可引用'}]});
+  if(p.part===1)return response({values:{body:'可引用'},evidence:[{field:'body',page:1,source:'S1',quote:'可引用'}]});
   return new Response(null,{status:403});
  });
  await assert.rejects(planTurn(input(appTurn,{sources}),denied),e=>e instanceof StudioError&&e.status===403);
@@ -249,4 +249,60 @@ test('a private reference stays local and unreadable images get a contextual sug
  assert.ok(result.suggestions.some(s=>s.includes('清晰截图')));
  assert.ok(result.suggestions.some(s=>s.includes('入口')));
  assert.match(result.message,/无法读取/);
+});
+
+const schedule={...file,pages:[{page:5,text:'值班看板\n适用人群:仓库主管\n用途:查看值班情况\n按周导出排班表\n应用入口尚未确定\n不得修改权限。'}]};
+const ref=(field,quote,source='S1',page=5)=>({field,quote,source,page});
+function propose(values,evidence,sources=[schedule]){
+ return planTurn(input(appTurn,{sources}),remote(async body=>payload(body).stage==='plan'?
+  response({action:'create',type:'ai_app'}):response({values,evidence})));
+}
+
+test('each proposed field requires matching content, not just a quote somewhere on the right page',async()=>{
+ for(const [field,valid,invented] of [
+  ['title','值班看板','星际采购系统'],['audience','仓库主管','药房专员'],
+  ['summary','查看值班情况','统一采购耗材'],['body','按周导出排班表','自动采购耗材并扣款']
+ ]){
+  const accepted=await propose({[field]:valid},[ref(field,valid)]);
+  assert.equal(accepted.draft.values[field],valid,field);
+  assert.deepEqual(accepted.draft.evidence.filter(e=>e.field===field),[{...ref(field,valid),source:schedule.id}]);
+  for(const quote of [invented,'应用入口尚未确定']){
+   const rejected=await propose({[field]:invented},[ref(field,quote)]);
+   assert.ok(!rejected.draft.values[field]?.includes(invented));
+   assert.match(rejected.message,/待确认|请核对原文/);
+   assert.ok(rejected.draft.values[field].includes(valid),field);
+  }
+ }
+});
+
+test('wrong file, wrong page, mixed evidence and unsupported deductions cannot be promoted',async()=>{
+ const extra={...file,id:'second',pages:[{page:5,text:'其他说明'}]};
+ const field='summary',approved='查看值班情况',wrong='应用入口尚未确定';
+ for(const bad of [ref(field,approved,'S2'),ref(field,approved,'S1',6),ref('body',approved)]){
+  const r=await propose({summary:approved},[bad],[schedule,extra]);
+  assert.ok(r.local);
+  assert.ok(r.draft.evidence.every(e=>e.field!=='summary'||e.source===schedule.id&&e.page===5));
+ }
+ const mixed=await propose({summary:approved},[ref(field,wrong),ref(field,approved),ref(field,'不存在')]);
+ assert.deepEqual(mixed.draft.evidence.filter(e=>e.field===field).map(e=>e.quote),[approved]);
+ const ungrounded=await propose({summary:approved+'，自动采购物资',body:'修改权限'},
+  [ref(field,approved),ref(field,wrong),ref('body','不得修改权限')]);
+ assert.ok(!ungrounded.draft.values.summary.includes('采购'));
+ assert.notEqual(ungrounded.draft.values.body,'修改权限');
+});
+
+test('a translated name remains a suggestion. Supported paraphrases can combine multiple quotes',async()=>{
+ const value='按周导出排班表，同时查询值班情况';
+ const r=await propose({title:'值班看板 | Shift Board',summary:value},
+  [ref('title','值班看板'),ref('summary','查看值班情况'),ref('summary','按周导出排班表')]);
+ assert.equal(r.draft.values.title,'值班看板');
+ assert.equal(r.draft.values.summary,value.normalize('NFKC'));
+ assert.match(r.message,/Shift Board.*待确认/);
+ assert.deepEqual(new Set(r.draft.evidence.filter(e=>e.field==='summary').map(e=>e.quote)),new Set(['查看值班情况','按周导出排班表']));
+ assert.doesNotMatch(JSON.stringify(r.draft.evidence),/Shift Board/);
+ const unavailable=await propose({title:'推测名称',audience:'不详'},[ref('title','应用入口尚未确定'),ref('audience','应用入口尚未确定')],
+  [{...file,pages:[{page:5,text:'应用入口尚未确定'}]}]);
+ assert.equal(unavailable.draft?.values.title,undefined);
+ assert.equal(unavailable.draft?.values.audience,undefined);
+ assert.ok(!unavailable.draft?.evidence.some(e=>['title','audience'].includes(e.field)));
 });
