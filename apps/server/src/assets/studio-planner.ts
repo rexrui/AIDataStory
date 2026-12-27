@@ -603,10 +603,12 @@ function recommendations(plan:Plan,ctx:Ready,draft?:Draft){
 const sensitiveLabels=['客户','甲方','乙方','公司名称','项目代号','报价','合同额','含税价','金额','预算','人员','姓名',
  '联系人','负责人','经办人','顾问','员工','电话','邮箱','密码','密钥','凭证','口令','令牌'];
 function safeEnd(text:string){
- const boundary=Math.max(...['。','，',',',';','；','\n'].map(separator=>text.lastIndexOf(separator)))+1;
+ // Redactions.learn/clean treats a newline *after* a field name as a
+ // separator between the label and its value. Keep both in the same window.
+ const boundary=Math.max(...['。','，',',',';','；'].map(separator=>text.lastIndexOf(separator)))+1;
  const suffix=text.slice(boundary);
  if(!suffix)return boundary;
- if(/(?:customer|client|contact|owner|price|budget|bearer|password|authorization|api[ _-]?key|secret|token)\b/i.test(suffix))return boundary;
+ if(/(?:customer|client|contact|owner|price|budget|bearer|password|authorization|api[ _-]?key|secret|token)\b|\bapi[ _-]?$/i.test(suffix))return boundary;
  for(const label of sensitiveLabels){
   if(suffix.includes(label))return boundary;
   for(let n=1;n<label.length;n++)if(suffix.endsWith(label.slice(0,n)))return boundary;
@@ -620,7 +622,7 @@ async function answer(remote:Remote,ctx:Ready,plan:Plan){
  let message='',pending='';
  const emit=async(part:string,final=false)=>{
   check(remote);
-  pending+=part;
+  pending+=part.normalize('NFKC').replace(/\p{Cf}/gu,'');
   if(!message&&!pending.trim())return;
   if(/[\x60{}<]|^\s*\[|"tool_calls"\s*:/i.test(pending)||pending.length>16000)throw new Unavailable();
   const end=final?pending.length:safeEnd(pending);

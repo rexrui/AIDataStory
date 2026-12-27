@@ -306,3 +306,18 @@ test('a translated name remains a suggestion. Supported paraphrases can combine 
  assert.equal(unavailable.draft?.values.audience,undefined);
  assert.ok(!unavailable.draft?.evidence.some(e=>['title','audience'].includes(e.field)));
 });
+
+test('SSE keeps multi-line sensitive fields together even when the label and value arrive in distinct events',async()=>{
+ for(const parts of [['已处理。客','户名称：\n','模拟商号。'],['已处理。secret:','\n','dummy-value','。'],['已处理。api ','key:\n','dummy-value。']]){
+  const seen=[];
+  const stream=new ReadableStream({start(c){
+   for(const part of parts)c.enqueue(encode(event('response.output_text.delta',part)));
+   c.enqueue(encode(event('response.completed')));
+   c.close();
+  }});
+  const result=await planTurn(input('如何处理？'),streamApi(stream,async text=>seen.push(text)));
+  assert.equal(seen.join(''),result.message);
+  assert.match(result.message,/已处理。.*已遮蔽/);
+  assert.doesNotMatch(result.message,/模拟商号|dummy-value/);
+ }
+});
