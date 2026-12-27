@@ -58,6 +58,7 @@ function prepare(inputs:Input[],total:number){
  return inputs.map(item=>{
   if(!item||typeof item!=='object'||Array.isArray(item))return invalid();
   const keys=Object.keys(item).sort().join(',');
+  if(keys==='withheldImage'&&'withheldImage' in item&&item.withheldImage===true)return item;
   if(keys==='assetId,version'&&'assetId' in item)return item;
   if(keys==='text'&&'text' in item){
    if(typeof item.text!=='string'||!item.text.trim()||item.text.includes('\0'))return invalid();
@@ -89,7 +90,9 @@ function conceal(sources:Source[],redactions:Redactions){
   for(const source of sources){
    source.name=redactions.clean(source.name);
    for(const page of source.pages){
-    page.text=redactions.clean(page.text)
+    // Preserve empty lines as paragraph boundaries, including CRLF and
+    // Unicode separators, before grouping examples and instructions.
+    page.text=redactions.clean(page.text).replace(/\r\n?|\u2028/g,'\n').replace(/\u2029/g,'\n\n')
      .replace(/(?:file:\/\/|[A-Za-z]:[\\/]|\/(?:Users|home|private|tmp|var|etc|root)\/)[^\s,;。]+/gi,'【路径】');
     if((size+=page.text.length)>240000)return overflow();
    }
@@ -130,6 +133,8 @@ export async function readSources(db:Db,owner:string,inputs:Input[],redactions:R
    source={id,kind:'asset',assetId,version,name:title,pages:[{page:1,text:[title,summary,body].filter(Boolean).join('\n')}],warnings:[(working?'本人工作版':grant_id?'团队版':'公开版')+'，仅在站内使用。']};
   }else if('text' in item){
    source={id,kind:'text',name:'粘贴文字',pages:[{page:1,text:item.text.trim()}],warnings:[]};
+  }else if('withheldImage' in item){
+   source={id,kind:'image',name:'未发送图片',pages:[],warnings:['本次未发送图片，请粘贴图中文字或数据。']};
   }else if(/\.png$/i.test(item.filename)){
    const png=await cleanPng(item.bytes);
    if((imageBytes+=png.length)>limit)return overflow();

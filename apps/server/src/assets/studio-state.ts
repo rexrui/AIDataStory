@@ -11,8 +11,8 @@ export type Conversation={
  id:string;owner:string;session:string;expires:number;seq:number;
  local:boolean;sources:Source[];history:{user:string;assistant:string}[];mask:Redactions;
  run?:Run;busy?:boolean;draft?:Draft;proposal?:string;target?:Snapshot;
- previous?:Draft;undo?:Snapshot;confirmation?:string;last?:string;
- anonymous?:boolean;origin?:{draft:Draft;target?:Snapshot;undo?:Snapshot};parent?:{title:string;assetId?:string};pending?:{text:string;type?:AssetType};
+ previous?:Draft;undo?:Snapshot;confirmation?:string;last?:string;lastAdded?:string[];
+ anonymous?:boolean;origin?:{draft:Draft;target?:Snapshot;undo?:Snapshot};parent?:{title:string;assetId?:string};pending?:{addedSourceIds:string[];text:string;type?:AssetType};
 };
 export const stale=()=>new StudioError(409,'会话或预览已变更，请刷新后重新核对。');
 export const denied=()=>new StudioError(403,'授权或登录状态已变化，请重新核对。');

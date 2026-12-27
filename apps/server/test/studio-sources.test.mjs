@@ -149,3 +149,15 @@ test('unchanged TXT uploads keep the original source and changed bytes with the 
  assert.match(added[0].pages[0].text,/红色/);
  assert.notEqual(added[0].id,prior[0].id);
 });
+
+test('studio keeps paragraph boundaries and withheld images never supply pixels',async()=>{
+ const absent={withheldImage:true};
+ const [source,image]=await readSources(null,'',[
+  file('notes.txt','示例\r\n合计 10 件。\r\n\r\n安排\u2029下一段。'),absent
+ ],new Redactions(),{...remote,imageAllowed:true,send:async()=>assert.fail('withheld image sent')});
+ assert.equal(source.pages[0].text,'示例\n合计 10 件。\n\n安排\n\n下一段。');
+ assert.equal(image.kind,'image');
+ assert.deepEqual(image.pages,[]);
+ assert.match(image.warnings[0],/未发送图片/);
+ await assert.rejects(read([{...absent,data:'bad'}]));
+});

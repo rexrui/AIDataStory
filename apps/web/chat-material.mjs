@@ -33,7 +33,8 @@ export function materialIntent(text,file,active){
  if(!file&&active&&/^(?:取消|放弃|结束)(?:提炼|记录|导入|保存)?$/.test(line))return {kind:'cancel'};
  // Size affects validation only. A failed import must never switch to extraction.
  if(refusesRemote(line))return {kind:'hold',restrictActive:!file&&active==='skill'&&!independentPaste(line)};
- const negative=/(?:不|禁止|严禁|拒绝|取消|别|勿|无需|避免|do not)/i.test(line
+ // In an attachment instruction 识别 is a verb. Preserve a separate 别 or any other denial.
+ const negative=/(?:不|禁止|严禁|拒绝|取消|别|勿|无需|避免|do not)/i.test((file?line.replace(/识别/g,''):line)
   .replace(/^(?:不对|不正确|不是这个意思|理解错了|错了)[，,。!！、\s]*/,'')
   .replace(/^不是\s*(?:AI\s*App|Skill|Agent|Prompt|Tool|智能体|工具|提示词|应用)[，,。\s]+(?=是|我要|改成)/i,'')
   .replace(/(?:其[他它余]|剩下)(?:部分|字段|内容)?(?:保持)?(?:不动|不变|不改动?|不要动|不要改)/g,''));

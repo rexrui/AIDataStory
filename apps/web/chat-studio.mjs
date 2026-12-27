@@ -91,7 +91,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   queue.replaceChildren();menu.hidden=true;search++;
   for(const item of batch){
    const row=el('div','','studio-chip');
-   if(item.url){const image=el('img');image.alt='图片预览';image.src=item.url;row.append(image);}
+   if(item.preview)row.append(item.preview);
    const name=el('span',item.name);
    name.title=item.name;
    row.append(name);
@@ -107,20 +107,45 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    const remove=btn('×',()=>{if(entry.readOnly)return;batch=batch.filter(x=>x!==item);release(item);draw();});
    remove.setAttribute('aria-label','移除 '+item.name);row.append(remove);queue.append(row);
   }
-  if(batch.some(i=>i.url)){
+  if(batch.some(i=>i.preview)){
    const label=el('label'),box=el('input');box.type='checkbox';box.checked=selected;
+   box.disabled=batch.some(i=>i.preview&&!i.png);
    box.onchange=()=>{selected=box.checked;};
    label.append(box,'本次允许识别所选图片（已遮挡敏感文字）');queue.append(label);
   }
   entry.required=!batch.length;ready();
  }
- function release(item){if(item.url)URL.revokeObjectURL(item.url);selected=false;}
+ function release(item){item.preview?.removeAttribute('src');item.png=undefined;selected=false;}
+ async function previewImage(item){
+  try{
+   // The same flattened PNG backs both the local preview and one authorized turn.
+   const png=await convert(item.file);
+   if(!batch.includes(item))return;
+   item.preview.src='data:image/png;base64,'+png.data;
+   await item.preview.decode();
+   if(!batch.includes(item))return;
+   item.png=png;
+   const box=queue.querySelector('input[type=checkbox]');
+   if(box)box.disabled=batch.some(i=>i.preview&&!i.png);
+  }catch(error){
+   if(!batch.includes(item))return;
+   batch=batch.filter(i=>i!==item);release(item);draw();
+   notice(error instanceof DOMException?'图片无法预览，请换一张图片。':error.message);
+  }
+ }
  function add(files){
   if(entry.readOnly)return;
   const items=[...new Set(files)];
   if(items.some(f=>!f.size||!(/\.(?:pdf|txt|md|pptx)$/i.test(f.name)||picture(f))))return notice('请选择非空 PDF、PPTX、TXT、Markdown、PNG、JPEG 或 WebP。');
   if(items.length+batch.length+(state?.sources.length||0)>5||[...items,...batch.map(i=>i.file)].reduce((sum,f)=>sum+(f?.size||0),0)>20*1024*1024)return notice('一组最多 5 份、合计 20 MiB。请移除部分材料。');
-  for(const file of items)batch.push({name:file.name,file,url:picture(file)?URL.createObjectURL(file):undefined});
+  for(const file of items){
+   const item={name:file.name,file};
+   batch.push(item);
+   if(picture(file)){
+    item.preview=el('img');item.preview.alt='图片预览';
+    void previewImage(item);
+   }
+  }
   selected=false;notice('');draw();entry.focus();
  }
  picker.multiple=true;picker.accept='.pdf,.pptx,.txt,.md,.png,.jpg,.jpeg,.webp';
@@ -264,8 +289,12 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
  function watch(){if(flight)scrolled=true;}
  log.addEventListener('wheel',watch);log.addEventListener('touchmove',watch);
  async function execute(intent,text,choice,valid){
+  if(!intent.hold&&batch.some(i=>i.preview&&!i.png)){notice('请等图片预览完成后再发送。');return {keep:true};}
   if(!intent.hold&&(locked||documentView?.editing())){notice('请先完成当前编辑。');return {keep:true};}
   if(intent.hold){
+   selected=false;
+   const imageBox=queue.querySelector('input[type=checkbox]');
+   if(imageBox)imageBox.checked=false;
    if(intent.bind&&state){
     if(!await restrict())return {keep:true};
     if(/(?:不对|转成|改成|沉淀|我要|生成|提炼|整理成).*(?:(?:AI\s*)?App|Skill|提示词|智能体|工具)/i.test(text)){
@@ -316,12 +345,22 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   if(documentView)documentView.card.inert=true;
   try{
    const inputs=[];
-   for(const item of batch)inputs.push(item.ref||await convert(item.file));
-   if(intent.paste)inputs.push({text:intent.paste});
-   if(!current())return {keep:true};
+   for(const item of batch)inputs.push(item.preview?null:item.ref||await convert(item.file));
+   if(!current()||controller.signal.aborted)return {keep:true};
    const local=!!(intent.local||state.local||restricted||batch.some(i=>i.local||i.ref));
+   const imageAllowed=!local&&choice?.state==='allowed'&&selected&&batch.some(i=>i.png);
+   for(const [i,item] of batch.entries()){
+    if(item.preview)inputs[i]=imageAllowed?item.png:{withheldImage:true};
+   }
+   if(intent.paste)inputs.push({text:intent.paste});
+   if(selected){
+    // A failed/aborted request also consumes the one-turn approval.
+    selected=false;
+    const box=queue.querySelector('input[type=checkbox]');
+    if(box)box.checked=false;
+   }
    const response=await post('turn',{chatId,seq:state.seq,requestId,text:intent.paste?'提炼 Skill':text,inputs,
-    remote:!local&&choice?.state==='allowed',revision:choice?.revision,local,imageAllowed:!local&&selected&&batch.some(i=>i.url),...intent.extra},
+    remote:!local&&choice?.state==='allowed',revision:choice?.revision,local,imageAllowed,...intent.extra},
     AbortSignal.any([controller.signal,AbortSignal.timeout(155000)]));
    let received='';
    const next=await readEvents(response,event=>{

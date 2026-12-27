@@ -140,3 +140,9 @@ test('an attached correction routes as a file unless extraction or disclosure is
   }
  }
 });
+
+test('the verb 识别 does not cancel an attached chart, explicit denials still win',()=>{
+ const route=text=>intent(text,{name:'chart.png'},'skill').kind;
+ assert.equal(route('仅本次允许识别图表'),'file');
+ for(const text of ['别识别图表','不要识别图片','识别图表但禁止外发','识别图表，别上传'])assert.equal(route(text),'hold');
+});

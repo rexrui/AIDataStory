@@ -193,3 +193,91 @@ test('model projections learn unsanitized labels in document order, not JSON ins
   }
  }
 });
+
+test('studio integrates additions from untouched proposals through retries and private saves',async t=>{
+ const db=await openDb({dataDir:'memory://'}),origin='https://studio.test',app=createApp(db,{origin});
+ const oldKey=process.env.ARK_API_KEY;
+ process.env.ARK_API_KEY='test-double';
+ t.after(async()=>{if(oldKey===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=oldKey;await app.close();await db.close();});
+ const store=identityStore(db),token=await store.register('test@example.test','editor','fixture','editor');
+ const {id:account}=await store.actor(token),csrf=csrfFor(token),{revision}=await choose(db,account,true);
+ const calls=[],figure='库存曲线向上';
+ let complete=false;
+ t.mock.method(globalThis,'fetch',async(_,init)=>{
+  const {input}=JSON.parse(init.body);
+  const vision=Array.isArray(input[0].content),payload=vision?{stage:'vision'}:JSON.parse(input[1].content);
+  calls.push(payload.stage);
+  assert.ok(!Object.hasOwn(payload,'addedSourceIds'));
+  if(!complete)return Response.json({output:[]});
+  const chart=payload.pages?.some(p=>p.source==='S3');
+  const quote=chart?figure:'库存核对台';
+  const value=vision?{text:figure,unit:'件',range:'本周'}:payload.stage==='plan'?{action:'create',type:'ai_app'}:
+   {values:{summary:quote},evidence:[{field:'summary',source:chart?'S3':'S1',page:1,quote}]};
+  return Response.json({output:[{content:[{type:'output_text',text:JSON.stringify(value)}]}]});
+ });
+ const post=async(op,data={})=>{
+  const r=await app.inject({url:'/workspace/assistant/studio/'+op,method:'POST',
+   headers:{origin,cookie:'ads_session='+token},payload:{protocol:3,csrf,account,...data}});
+  assert.equal(r.statusCode,200,r.body);
+  if(op!=='turn')return r.json();
+  const result=JSON.parse(r.body.trim().split('\n').at(-1));
+  assert.equal(result.event,'done',r.body);
+  return result;
+ };
+ const textFile=s=>({filename:'notes.txt',data:Buffer.from(s).toString('base64')});
+ const original=textFile('排班台\n用途:规划周值班\n适用人群:值班主管\n自动生成排班计划。');
+ const extra=textFile('复核台\n用途:核实入库清单\n适用人群:复核员\n逐件核实已入库凭证。');
+ const schedule='交付安排\n每周二 16 点发布简报。\n下一次复核在 9 月 18 日。';
+ const picture={filename:'trend.png',data:'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAGHRFWHRDb21tZW50AHByaXZhdGUtbWV0YWRhdGFvg3uxAAAAEUlEQVR4nGPgUbJg4BKR+w8ABEYBorV/NcUAAAAASUVORK5CYII='};
+ const hold=await post('open');
+ calls.length=0;
+ const withheld=await post('turn',{chatId:hold.chatId,seq:0,text:'别识别图表',inputs:[picture],requestId:randomUUID(),remote:true,revision,imageAllowed:true});
+ assert.equal(withheld.sources[0].count,0);
+ assert.ok(!calls.includes('vision'));
+ for(const scenario of ['calendar','append','chart','manual']){
+  complete=scenario==='chart';
+  const {chatId}=await post('open');
+  const turn=(seq,text,more={})=>post('turn',{chatId,seq,text,requestId:randomUUID(),remote:true,revision,...more});
+  const seed=complete?[{text:'库存核对台\n用途:核查仓库货物\n适用人群:审核员\n核对每一批库存。'},{withheldImage:true}]:
+   scenario==='calendar'?[textFile('简报台\n用途:整理简报\n适用人群:值班主管\n算例\n总计 125 件。\n上期为 20%。\n\n'+schedule)]:[original];
+  calls.length=0;
+  let first=await turn(0,complete||scenario==='calendar'?'整理为 AI App':'不是 Skill，改成 AI App',{inputs:seed});
+  assert.ok(!calls.includes('vision'));
+  assert.ok(!first.draft.manual?.length);
+  if(scenario==='manual'){
+   first=await post('edit',{chatId,seq:first.seq,proposalId:first.proposalId,values:{body:'人工确认的正文。'}});
+  }
+  if(scenario==='calendar')assert.ok(first.draft.values.body.includes('\n\n'+schedule));
+  const second=complete?await turn(first.seq,'整理为 AI App',{inputs:[picture],imageAllowed:true}):
+   scenario==='calendar'?await turn(first.seq,'仅删掉算例'):await turn(first.seq,'追加这份附件，重新生成全部字段',{inputs:[extra]});
+  assert.equal(calls.filter(s=>s==='vision').length,complete?1:0);
+  if(scenario==='manual'){
+   assert.equal(second.draft.values.body,'人工确认的正文。');
+   assert.ok(!second.draft.evidence.some(e=>e.field==='body'));
+   continue;
+  }
+  calls.length=0;
+  const again=await turn(second.seq,'',{regenerate:true,imageAllowed:true});
+  assert.ok(!calls.includes('vision'));
+  for(const card of [second,again]){
+   const {values,evidence}=card.draft;
+   assert.deepEqual(card.sources.slice(0,first.sources.length),first.sources);
+   assert.equal(new Set(evidence.map(e=>JSON.stringify(e))).size,evidence.length);
+   if(scenario==='calendar'){
+    assert.ok(values.body.includes(schedule));assert.doesNotMatch(values.body,/算例|125 件|20%/);
+   }else{
+    const addition=complete?figure:'逐件核实已入库凭证';
+    if(!complete)assert.match(values.body,/自动生成排班计划/);
+    const citation=evidence.find(e=>e.source===card.sources.at(-1).id&&e.page===1&&e.quote.includes(complete?figure:'入库'));
+    assert.ok(citation,JSON.stringify(card.draft));
+    assert.equal(values[citation.field].split(addition).length,2);
+   }
+  }
+  const save={chatId,seq:again.seq,proposalId:again.proposalId,confirmed:true,requestId:randomUUID()};
+  const {receipt}=await post('save',save);
+  assert.deepEqual((await post('save',save)).receipt,receipt);
+  const [row]=(await db.query('SELECT a.version,a.published_revision_id,r.content FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id WHERE a.id=$1',[receipt.assetId])).rows;
+  assert.equal(row.version,1);assert.equal(row.published_revision_id,null);
+  for(const [k,v] of Object.entries(again.draft.values))assert.equal(row.content[k],v);
+ }
+});

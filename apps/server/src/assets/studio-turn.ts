@@ -90,7 +90,8 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const verify=()=>db.serialized!('capture:'+owner,check);
  await verify();
  let calls=0;
- const remote:Remote={signal,imageAllowed:b.imageAllowed===true,
+ const declineImage=/(?:别|不要|禁止|无需|勿|停止|取消|拒绝|不能|不可)(?:再|继续|自动)?识别/.test(instruction.replace(/\s/g,''));
+ const remote:Remote={signal,imageAllowed:b.imageAllowed===true&&!declineImage,
   delta:async chunk=>{
    await verify();current();
    emit({event:'delta',text:mask.clean(chunk)});
@@ -111,9 +112,13 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   if(response.status===403)throw denied();
   return response;
  };
+ // Retry uses the previous turn's extracted text, never the image pixels.
+ const inherited=retry?c.lastAdded:!reset?c.pending?.addedSourceIds:undefined;
+ const addedSourceIds=(inherited??[]).filter(id=>sources.some(s=>s.id===id));
  if(inputs.length){
   emit({event:'phase',message:'正在读取材料…'});
   const added=await readSources(db,owner,inputs as Input[],mask,remote,sources);
+  addedSourceIds.push(...added.map(s=>s.id));
   sources=sources.concat(added);
  }
  if(sources.reduce((total,s)=>total+s.pages.reduce((n,p)=>n+p.text.length,0),0)>240000||
@@ -126,12 +131,12 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const locate=async(query:string)=>{
   const items=await findTargets(db,owner,query.slice(0,240),type);
   await verify();current();
-  c.pending={text:clean,type};c.sources=sources;c.mask=mask;c.seq++;c.proposal=undefined;
+  c.pending={text:clean,type,addedSourceIds};c.sources=sources;c.mask=mask;c.seq++;c.proposal=undefined;
   return {...view(c),targets:items,message:items.length?'请选择要更新的工作版。':'没有找到可编辑的工作版。请换个名称，或选择新建。'};
  };
  if(locating)return locate(text.match(/[《「“"]([^》」”"]+)[》」”"]/)?.[1]??'');
  emit({event:'phase',message:remoteAllowed?'正在整理…':'正在站内整理…'});
- const result=await planTurn({text:clean,sources,previous,target:requestTarget,type:type??target?.type,history,
+ const result=await planTurn({text:clean,sources,addedSourceIds,previous,target:requestTarget,type:type??target?.type,history,
   action:target?'update':separate?'create':undefined},remote);
  await verify();current();
  if(result.plan.action==='update'&&!target&&!separate)return locate(result.plan.query??'');
@@ -139,13 +144,23 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const draft=result.draft&&checkedDraft(result.draft,sources,mask);
  if(draft&&((type&&type!==draft.type)||(target&&target.type!==draft.type)))throw new Invalid('资产类型不一致，请核对目标。');
  if(draft&&previous?.type===draft.type&&!drop&&!split&&!separate){
-  draft.manual=previous.manual?.filter(k=>!(k in draft.values)||draft.values[k as keyof Draft['values']]===previous.values[k as keyof Draft['values']]);
+  // An attachment is not authority to replace a manual field. The owner
+  // can still edit it directly or request the change in a follow-up.
+  const protectManual=addedSourceIds.length>0&&!anonymous;
+  draft.manual=previous.manual?.filter(k=>protectManual||!Object.hasOwn(draft.values,k)||
+   draft.values[k as keyof Draft['values']]===previous.values[k as keyof Draft['values']]);
   for(const key of draft.manual??[]){
    const k=key as keyof Draft['values'];
    if(!anonymous&&c.draft?.values[k]!==undefined)draft.values[k]=c.draft.values[k];
    draft.evidence=draft.evidence.filter(e=>e.field!==k);
   }
-  draft.evidence.push(...previous.evidence.filter(e=>!Object.hasOwn(draft.values,e.field)));
+  // A delta may omit unchanged fields. Keep their checked references
+  // only when the current projection still contains the quote.
+  const cited=new Set(draft.evidence.map(e=>e.field));
+  draft.evidence.push(...previous.evidence.filter(e=>!cited.has(e.field)&&!draft.manual?.includes(e.field)&&
+   (!Object.hasOwn(draft.values,e.field)||draft.values[e.field]===previous.values[e.field])&&
+   sources.some(s=>s.id===e.source&&s.pages.some(p=>p.page===e.page&&p.text.includes(e.quote)))
+  ).slice(0,60-draft.evidence.length));
   draft.values={...previous.values,...draft.values};
  }
  await verify();current();
@@ -169,7 +184,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  }
  if(reset){c.draft=undefined;c.previous=undefined;c.origin=undefined;c.parent=undefined;c.proposal=undefined;}
  if(target?.id!==c.target?.id)c.undo=undefined;
- c.sources=sources;c.mask=mask;c.last=clean;c.pending=undefined;
+ c.sources=sources;c.mask=mask;c.last=clean;c.lastAdded=addedSourceIds;c.pending=undefined;
  const message=mask.clean(result.message);
  c.history=[...history,{user:clean,assistant:message}].slice(-12);
  if(draft){
