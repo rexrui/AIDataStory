@@ -368,21 +368,37 @@ function capability(line:string){
  if(!name||/^(?:调用|使用|依赖|通过|需|执行|接入|借助|禁止)/.test(name))return;
  return {name,type:/(助手|智能体|机器人|Agent)$/i.test(name)?'agent':'tool'};
 }
-function byCapability(type:AssetType,pages:Page[]){
+function byCapability(type:AssetType,pages:Page[],request:string,prior?:string){
  if(type!=='agent'&&type!=='tool')return pages;
- const selected:Page[]=[];
+ const groups=new Map<string,Page[]>();
+ let active:Page[]|undefined,source='';
  for(const page of pages){
-  let start=0,active=false;
+  // A new source or declaration closes the current capability. A bare page
+  // break in the same document does not.
+  if(page.source!==source){active=undefined;source=page.source;}
+  let start=0;
+  const append=(end:number)=>{
+   const text=page.text.slice(start,end).trim();
+   if(active&&text)active.push({...page,text});
+  };
   for(const match of page.text.matchAll(/(?:^|(?<=[。!?;\n]))[^\n。!?;]+/gu)){
    const role=capability(match[0].trim());
    if(!role)continue;
-   if(active)selected.push({...page,text:page.text.slice(start,match.index).trim()});
-   active=role.type===type;
+   append(match.index);
+   active=undefined;
+   if(role.type===type){
+    active=groups.get(role.name)??[];
+    groups.set(role.name,active);
+   }
    start=match.index;
   }
-  if(active)selected.push({...page,text:page.text.slice(start).trim()});
+  append(page.text.length);
  }
- return selected.length?selected:pages;
+ if(!groups.size)return pages;
+ if(groups.size===1)return [...groups.values()][0];
+ const named=[...groups.keys()].filter(name=>request.includes(name));
+ if(named.length===1)return groups.get(named[0]);
+ if(!named.length&&prior)return groups.get(prior);
 }
 
 const adding=/(?:补上|追加|添加|增加|补充|加上|只加|只补|补入|补齐)/;
@@ -608,7 +624,9 @@ function merge(base:Draft,next:Draft,append=false){
 function withoutExamples(body:string){
  const lines:string[]=[];
  let inExample=false;
- for(const line of body.split('\n')){
+ const paragraphs=body.split('\n');
+ for(const [i,line] of paragraphs.entries()){
+  if(!line.trim()&&!/^(?:比较|对比|环比|同比|上(?:一)?期)/.test(paragraphs[i+1]?.trim()??''))inExample=false;
   if(/^\s*(?:#+\s|\d+[.、)]\s)/.test(line))inExample=false;
   const kept:string[]=[];
   for(const sentence of line.split(/(?<=[。;!?；])/)){
@@ -831,7 +849,9 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
  }
  if(!plan.type||plan.action==='clarify')return respond('想介绍一个应用，还是将操作整理成可以照做的步骤？');
  const type=plan.type;
- const {pages,subject}=focus(ctx.data.text,input.previous,byCapability(type,ctx.pages));
+ const scoped=byCapability(type,ctx.pages,ctx.data.text,input.previous?.values.title??input.target?.values.title);
+ if(!scoped)return respond('材料包含多个 '+types[type]+'，请指定要整理的名称。');
+ const {pages,subject}=focus(ctx.data.text,input.previous,scoped);
  if(subject==='')return respond('无法确定所指的功能，请补充功能名称或编号。');
  if(input.sources.length&&!pages.length&&!input.previous&&!input.target)return respond('材料中没有可核对的文字，请补充文字、选取可读页或手动填写。');
  const fallback=extract(type,pages,ctx,subject);

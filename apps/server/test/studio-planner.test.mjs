@@ -457,3 +457,43 @@ test('a PDF wrap inside the first sentence does not truncate the Skill synopsis 
  assert.match(draft.values.summary,/生成本期工时核对报告。$/);
  assert.ok(draft.evidence.some(e=>e.field==='summary'&&e.quote.includes('\n')&&page.pages[0].text.includes(e.quote)));
 });
+
+test('a capability keeps its unlabeled continuation and stops at a new tool on the same source',async()=>{
+ const fileDoc={...file,pages:[
+  {page:3,text:'配送工具为只读 API。'},
+  {page:4,text:'依赖出库编号。返回送达时间。'},
+  {page:5,text:'退货工具为独立插件。\n依赖退货授权单。返回退款状态。'}
+ ]};
+ const request=text=>planTurn(input(text,{sources:[fileDoc]}),unavailable());
+ const {draft}=await request('登记配送工具');
+ assert.equal(draft.values.title,'配送工具');
+ assert.match(draft.values.dependencies,/出库编号/);
+ assert.match(draft.values.body,/返回送达时间/);
+ assert.ok(draft.evidence.some(e=>e.field==='dependencies'&&e.page===4&&fileDoc.pages[1].text.includes(e.quote)));
+ assert.doesNotMatch(JSON.stringify(draft),/退货|退款|独立插件/);
+ const second=await request('只登记退货工具');
+ assert.equal(second.draft.values.title,'退货工具');
+ assert.match(second.draft.values.dependencies,/退货授权单/);
+ assert.doesNotMatch(JSON.stringify(second.draft),/出库编号|配送工具/);
+ assert.equal((await request('登记工具')).draft,undefined);
+});
+
+test('example removal preserves a separate schedule and applying the edit twice leaves it intact',async()=>{
+ const schedule='交付安排\n每周二 16 点发布简报。\n下一次复核在 9 月 18 日。';
+ const previous={type:'ai_app',values:{title:'排班台',summary:'保留说明',body:'算例\n总计 125 件。\n上期为 20%。\n\n'+schedule},evidence:[]};
+ const remove=async prior=>(await planTurn(input('仅删掉算例',{sources:[],previous:prior}),unavailable())).draft;
+ const first=await remove(previous);
+ assert.deepEqual(first.values,{...previous.values,body:schedule});
+ assert.deepEqual(await remove(first),first);
+});
+
+test('a valid old citation cannot overwrite unrelated latest edits',async()=>{
+ const latest={type:'ai_app',values:{title:'轮岗台',summary:'短说明',body:'按天排班',audience:'协调员'},manual:['title','body'],evidence:[]};
+ const calls=remote(async b=>payload(b).stage==='plan'?response({action:'edit',type:'ai_app'}):response({
+  values:{title:'排班台',summary:'规划周值班并查看汇总',audience:'值班主管'},
+  evidence:[ref('title','排班台','S1',1),ref('summary','规划周值班并查看汇总','S1',1),ref('audience','值班主管','S1',1)]
+ }));
+ const out=await planTurn(input('只修改摘要，标题和人群保持不动',{previous:latest}),calls);
+ assert.deepEqual(out.draft.values,{...latest.values,summary:'规划周值班并查看汇总'});
+ assert.deepEqual(out.draft.evidence.map(e=>e.field),['summary']);
+});
