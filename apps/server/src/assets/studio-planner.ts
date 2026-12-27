@@ -130,9 +130,13 @@ function prepare(input:Planning){
  const anonymous=[input.text,...input.history.map(h=>h.user)].some(t=>/匿名|去掉客户|客户名.*(?:拿掉|去掉|删除)|隐去名称|移除客户|去掉【已遮蔽】|把【已遮蔽】/.test(t));
  const raw=sources.flatMap((source,i)=>source.pages.map(p=>({source:'S'+(i+1),page:p.page,text:p.text})));
  try{
-  const texts=[input.text,...raw.map(p=>p.text),...input.history.flatMap(t=>[t.user,t.assistant]),
-   ...Object.values(input.previous?.values??{}),...Object.values(input.target?.values??{})];
+  const texts=[input.text,...raw.map(p=>p.text),...input.history.flatMap(t=>[t.user,t.assistant])];
   mask.learn(texts.filter(Boolean).join('\n'));
+  // A structured audience ending in 人员 is not a label for the next field.
+  // Preserve multiline learning inside fields and across raw document pages.
+  for(const draft of [input.previous,input.target]){
+   if(draft)mask.learnFields(draft.values);
+  }
   if(anonymous){
    const titles=[input.previous?.values.title,input.target?.values.title,...raw.map(p=>p.text.split('\n')[0])];
    for(const name of titles)for(const part of name?.split(/[|｜]/)??[]){
@@ -649,7 +653,9 @@ function revise(input:Planning,ctx:Ready,plan:Plan,draft:Draft,generated:Draft,s
    const hidden=ctx.clean(raw);
    if(hidden!==raw||hidden.includes('【已遮蔽】')){
     const safe=key==='title'?hidden.split(/[|｜]/)[0].replace(/【已遮蔽】/g,'').trim():hidden.replace(/【已遮蔽】/g,'某企业');
-    set(key,safe||types[draft.type]);
+    if(key==='summary'&&!safe.replace(/某企业|【[^】]+】|[\s\p{P}]/gu,'')){
+     set(key,'');
+    }else set(key,safe||types[draft.type]);
    }
   }
   result.evidence=result.evidence.filter(e=>ctx.clean(e.quote)===e.quote&&!e.quote.includes('【已遮蔽】'));

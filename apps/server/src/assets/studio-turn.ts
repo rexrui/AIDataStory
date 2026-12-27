@@ -35,15 +35,16 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const retry=b.regenerate===true;
  if(retry&&(!c.last||inputs.length))throw stale();
  const instruction=retry?c.last!:field(b.text,40000);
- const text=c.pending?.text||instruction;
+ const replace=inputs.length>0&&/(?:换用|改用|只用|仅用|换成|替换为)(?:这(?:次|份|个|张)?|刚|新|上传的|附上的|选择的|当前|本轮)*(?:附件|文件|文档|材料|PDF|图片)(?:为准)?/i.test(instruction.replace(/\s/g,''));
+ const text=(!replace&&c.pending?.text)||instruction;
  if(!text&&!inputs.length&&!c.sources.length)throw new Invalid('请输入要求或添加材料。');
  const mask=new Redactions(c.mask);
  mask.learn(text);
  const wasAnonymous=c.anonymous;
  const anonymous=c.anonymous||/匿名|去掉客户|客户名.*(?:拿掉|去掉|删除)|隐去名称|移除客户/.test(text);
  if(anonymous)anonymize(c,mask);
- const type=requestedType(text,b.type)??c.pending?.type;
- const split=!!c.draft&&type==='skill'&&/拆|单独|另存/.test(text);
+ const type=requestedType(text,b.type)??(replace?c.draft?.type:c.pending?.type);
+ const split=!replace&&!!c.draft&&type==='skill'&&/拆|单独|另存/.test(text);
  const chosen=b.target===undefined?undefined:record(b.target);
  const separate=split||b.create===true||!!(c.target&&type&&type!==c.target.type);
  let target=separate?undefined:c.target;
@@ -52,10 +53,11 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   target=await readTarget(db,owner,idOf(chosen.id),Number(chosen.version));
   if(type&&target.type!==type)throw new Invalid('目标类型不同，请重新选择。');
  }
- const locating=!target&&!separate&&(!!c.pending||existingRequest(text));
+ const locating=!target&&!separate&&(!!c.pending&&!replace||existingRequest(text));
  const drop=b.removeSource===undefined?undefined:idOf(b.removeSource);
  if(drop&&!c.sources.some(s=>s.id===drop))throw stale();
- let sources=c.sources.filter(s=>s.id!==drop);
+ const reset=replace||!!drop;
+ let sources=replace?[]:c.sources.filter(s=>s.id!==drop);
  if(sources.length+inputs.length>5)throw new Invalid('本次对话最多同时引用五份材料。');
  const privateReference=sources.some(s=>s.kind==='asset')||inputs.some(x=>'assetId' in x);
  // A reference may also survive in an earlier proposal or undo record.
@@ -106,11 +108,11 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  }
  if(sources.reduce((total,s)=>total+s.pages.reduce((n,p)=>n+p.text.length,0),0)>240000||
     sources.reduce((total,s)=>total+s.pages.length,0)>500)throw new Invalid('合计超过 500 页或 24 万字，请分开处理。');
- if(target)mask.learn(Object.values(fromTarget(target).values).join('\n'));
+ if(target)mask.learnFields(fromTarget(target).values);
  sources=scrub(sources,mask);
  const clean=mask.clean(text.replace(/去掉客户名称|去掉客户名|移除客户名称/g,'匿名化'));
- const previous=drop||chosen&&chosen.id!==c.target?.id?undefined:cleanDraft(c.draft,mask);
- const history=drop||chosen&&chosen.id!==c.target?.id?[]:c.history.map(h=>({user:mask.clean(h.user),assistant:mask.clean(h.assistant)}));
+ const previous=reset||chosen&&chosen.id!==c.target?.id?undefined:cleanDraft(c.draft,mask);
+ const history=reset||chosen&&chosen.id!==c.target?.id?[]:c.history.map(h=>({user:mask.clean(h.user),assistant:mask.clean(h.assistant)}));
  const requestTarget=target&&cleanDraft(fromTarget(target),mask);
  const locate=async(query:string)=>{
   const items=await findTargets(db,owner,query.slice(0,240),type);
@@ -156,7 +158,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   if(c.parent)c.parent.title=mask.clean(c.parent.title);
   if(c.origin)c.origin.draft=cleanDraft(c.origin.draft,mask)!;
  }
- if(drop){c.draft=undefined;c.previous=undefined;c.origin=undefined;c.parent=undefined;c.proposal=undefined;}
+ if(reset){c.draft=undefined;c.previous=undefined;c.origin=undefined;c.parent=undefined;c.proposal=undefined;}
  if(target?.id!==c.target?.id)c.undo=undefined;
  c.sources=sources;c.mask=mask;c.last=clean;c.pending=undefined;
  const message=mask.clean(result.message);

@@ -130,3 +130,13 @@ test('scope constraints on an existing App update allow the PDF, while vetoes wi
  assert.equal(intent(line+'禁止外发',pdf).kind,'hold');
  assert.equal(intent(line+'不要提炼',pdf).kind,'hold');
 });
+
+test('an attached correction routes as a file unless extraction or disclosure is refused',()=>{
+ const pdf={name:'report.pdf'};
+ for(const line of ['不对，我要沉淀为AI App资产','不对，换用这份新 PDF，我要沉淀为AI App资产','不对，把新附件一起加上，我要沉淀为AI App资产','不是 Skill，是 AI App']){
+  for(const active of [null,'skill']){
+   assert.equal(intent(line,pdf,active).kind,'file');
+   for(const veto of ['禁止外发','不要提炼','禁用外部模型'])assert.equal(intent(line+'，'+veto,pdf,active).kind,'hold');
+  }
+ }
+});

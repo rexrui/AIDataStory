@@ -145,3 +145,13 @@ test('role predicates survive redaction while personnel values stay hidden',asyn
  for(const text of ['运营人员可以收窄范围。','是否触达由运营人员审核。'])assert.equal(mask(text),text);
  for(const text of ['人员：模拟甲','人员模拟乙','运营人员：模拟丙'])assert.doesNotMatch(mask(text),/模拟/);
 });
+
+test('role lists do not relabel the next business sentence as a person',async()=>{
+ const {Redactions}=await import('../dist/assets/extract-review.js');
+ const mask=new Redactions();
+ const summary='运营专员核对门店报表并复盘活动效果。';
+ mask.learnFields({summary,audience:'主管、运营人员',body:summary+'再核对数量。'});
+ assert.equal(mask.clean(summary),summary);
+ mask.learnFields({summary:'联系人：',body:'示例甲。'});
+ assert.doesNotMatch(mask.clean('示例甲'),/示例甲/);
+});

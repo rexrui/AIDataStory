@@ -130,3 +130,13 @@ test('reference follows working, public and team visibility and rejects stale gr
  assert.deepEqual(await search(),[]);
  await assert.rejects(run(owner),{status:404});
 });
+
+test('a reselected PDF keeps one source, while another file of the same name remains distinct',async()=>{
+ const a=file('guide.pdf',pdf(['检修单'],true)),b=file('guide.pdf',pdf(['盘点单'],true));
+ const prior=await read([a]);
+ const added=await readSources(null,'',[a,b],new Redactions(),remote,prior);
+ assert.equal(added.length,1);
+ assert.match(added[0].pages[0].text,/盘点单/);
+ assert.notEqual(added[0].id,prior[0].id);
+ assert.equal((await read([a,a])).length,1);
+});

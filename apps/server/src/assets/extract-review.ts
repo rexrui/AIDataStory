@@ -39,6 +39,13 @@ export class Redactions{
    if(this.terms.size>100)throw new Invalid('敏感字段过多，请先清理选段。');
   }
  }
+ // End a role list at the structured audience boundary. Keep the original
+ // cross-line and cross-field checks for explicit labels and credentials.
+ learnFields(values:Record<string,string>){
+  const parts=Object.entries(values).map(([key,value])=>
+   key==='audience'&&/[^\s]人员\s*$/.test(value)?value+'。':value);
+  this.learn(parts.join('\n'));
+ }
  clean(text:string){
   if(!this.terms.size)return mask(text);
   if(!this.pattern){

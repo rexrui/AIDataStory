@@ -50,7 +50,7 @@ export async function recheckSources(db:Db,owner:string,sources:Source[]){
 // Object spread in the conversation copies this accounting, but JSON and
 // the model projection never receive it. Count blank pages and original bytes.
 const usage=Symbol('source usage');
-type Measured=Source&{[usage]?:{pages:number;bytes:number}};
+type Measured=Source&{[usage]?:{pages:number;bytes:number;pdf?:string}};
 
 function prepare(inputs:Input[],total:number){
  if(!Array.isArray(inputs))return invalid();
@@ -101,7 +101,10 @@ function conceal(sources:Source[],redactions:Redactions){
 }
 
 export async function readSources(db:Db,owner:string,inputs:Input[],redactions:Redactions,remote:Remote,existing:Measured[]=[]):Promise<Source[]>{
- const sources:Source[]=[],images:{source:Source;png:Buffer}[]=[];
+ // Re-selecting the same PDF does not create another source or change its page IDs.
+ // Keep fingerprints only on the in-memory source, outside the model and API views.
+ const pdfs=new Set(existing.map(s=>s[usage]?.pdf).filter(Boolean));
+ const sources:Measured[]=[],images:{source:Source;png:Buffer}[]=[];
  let count=0,chars=0,imageBytes=0;
  remote.signal.throwIfAborted();
  if(!Array.isArray(inputs))return invalid();
@@ -115,6 +118,9 @@ export async function readSources(db:Db,owner:string,inputs:Input[],redactions:R
  if(count>500||bytes>limit||chars>240000)return overflow();
  for(const item of prepare(inputs,bytes)){
   remote.signal.throwIfAborted();
+  const pdf='bytes' in item&&/\.pdf$/i.test(item.filename)?createHash('sha256').update(item.bytes).digest('hex'):undefined;
+  if(pdf&&pdfs.has(pdf))continue;
+  if(pdf)pdfs.add(pdf);
   const id=randomUUID();
   let source:Measured,pages=1;
   if('assetId' in item){
@@ -137,7 +143,7 @@ export async function readSources(db:Db,owner:string,inputs:Input[],redactions:R
   }
   if((count+=pages)>500)return overflow();
   for(const page of source.pages)if((chars+=page.text.length)>240000)return overflow();
-  source[usage]={pages,bytes:'bytes' in item?item.bytes.length:'text' in item?Buffer.byteLength(item.text):0};
+  source[usage]={pages,pdf,bytes:'bytes' in item?item.bytes.length:'text' in item?Buffer.byteLength(item.text):0};
   sources.push(source);
  }
  // No outbound work until the entire batch passes, including later entries.
