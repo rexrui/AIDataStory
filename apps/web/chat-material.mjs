@@ -3,22 +3,26 @@ import {refusesRemote} from './material-policy.mjs';
 const link=/https:\/\/github\.com\/[^\s，。！？、）)<>]+/i;
 const record=/^(?:请|帮我|请帮我)?(?:把|将)?(?:以下|这段|这份)?(?:文本|材料|方案|内容)?(?:提炼|沉淀|整理成|转成|生成|记录为)(?:为|成)?\s*(?:一个|多个|几个)?\s*(?:skills?|技能|方法|资产)[：:\s]+([\s\S]+)/i;
 const edit=/改名|命名为|改成|改为|修改|调整|补充|重写|重新提炼|再提炼|细化|合并|拆成|精简|去掉|脱敏|突出|聚焦|保留|换成|更通用/;
-const revisionCue=/改写|再改|续写|继续|缩短|简化|简短|简洁|压缩|删|换个|换一|换下|润色|优化|扩写|重做|重排|重整|重新|重来|拆分|拆开|拆解|浓缩|简练|简略|取舍|还原/;
-// A veto defaults to the active batch. Require a separate source clause,
-// not merely an extraction verb somewhere in a follow-up.
+// A veto belongs to the active batch by default. Only separate an explicit
+// new source, or a self-contained procedure with actions and their objects.
 function independentPaste(line){
- const compact=line.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'');
- const reference=/(?:这|那|该|此|当前|原|前|上|刚|之前|已有|现有|本次|同一|先前|最近)(?:一?[份段条项个批页版轮张次]|面|文|述|才|上传|发|给|总结|材料|文件|文本|内容|候选|建议|方法|结果|技能|skill)|第[一二三四五六七八九十\d]+[条项份个步版页段]|[它其]|上述|刚刚|上一|前一|最后一|你刚|你给|你写/i;
- if(reference.test(compact)||edit.test(compact)||revisionCue.test(compact)||/把|帮忙|再|改|更短|更长|标题|原意|照着|沿用|按照|基于|一下|一点/.test(compact))return false;
- const prefix=line.match(/^([^，,。；;\n]+)[，,。；;\n]+\s*/);
- const command=prefix&&refusesRemote(prefix[1])&&!record.test(line)?line.slice(prefix[0].length):line;
- const content=command.match(record)?.[1];
- if(!content)return false;
- // A restriction alone, even after a colon, has no source text.
- return content.split(/[。！？!?；;，,\n]+/).some(part=>{
-  const clause=part.trim();
-  return !refusesRemote(clause)&&!/^(?:请|帮我|只|仅|不要|禁止|勿)/.test(clause)&&/[\p{L}\p{N}]{4}/u.test(clause);
- });
+ const parts=line.normalize('NFKC').replace(/\p{Cf}/gu,'').split(/[。！？!?；;，,\n]+/).map(s=>s.trim()).filter(Boolean);
+ const veto=s=>refusesRemote(s)&&/^(?:请|务必|千万)?(?:(?:不要|别|禁止|严禁|不得|拒绝|勿|不)(?:外发|外传|上传|联网|发给(?:第三方|模型|火山方舟))|(?:仅|只)?(?:限|在|做)?(?:本地|本机|离线|站内)(?:处理|提炼)?)$/.test(s.replace(/\s/g,''));
+ if(parts.length&&veto(parts[0])&&!record.test(parts[0]))parts.shift();
+ const match=parts.join('\n').match(record);
+ const body=(match?match[1].split('\n'):parts).map(s=>s.trim()).filter(s=>s&&!veto(s));
+ if(!body.length)return false;
+ const marked=/^(?:(?:以下|下面)是)?(?:另一份|另外一份|全新|新(?:的|一份|一段)?)(?:材料|文件|正文|文本|内容|资料)(?:如下)?(?:[:\s]|$)/;
+ if(marked.test(body[0])){
+  body[0]=body[0].replace(marked,'').trim();
+  return body.some(s=>s&&!refusesRemote(s));
+ }
+ if(!match)return false;
+ // Unknown clauses (including requests about an existing draft) are not
+ // source evidence. An optional heading cannot stand in for a procedure.
+ const action=/^(?:核对|核验|检查|统计|清点|盘点|确认|计算|记录|登记|生成|收集|汇总|测量|验证|比对|复核|填写|采集|导出|导入|保存|提交|分拣|扫描|打印|查询|分析|整理|标注|筛选|评估|跟踪|更新|校验|监测|发送|处理|执行|建立|创建|打开|关闭)[\p{L}\p{N}]+$/u;
+ if(body.length>1&&/(?:流程|操作|记录|检查|盘点|规程|清单|手册|方案|计划)$/.test(body[0]))body.shift();
+ return body.every(s=>action.test(s)&&!refusesRemote(s)&&!edit.test(s)&&!/(?:原稿|候选|上文|以上|这份|那份|刚才|上一|前一|当前|本轮|第.+条|再|改|一下|字数|格式|标题|版本|段落|摘要|上面|前面|步骤|提纲|要点)/.test(s));
 }
 export function materialIntent(text,file,active){
  const line=text.trim().replace(/第\s+([1-9])/g,"第$1");

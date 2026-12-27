@@ -82,3 +82,17 @@ test('a veto needs separate source text to leave the active batch unrestricted',
  }
  assert.equal(intent('提炼 Skill：盘点流程。核对库存。请勿外发',null,'skill').restrictActive,false);
 });
+
+test('unmarked directions are not pasted procedures, even after a veto clause',()=>{
+ for(const instruction of ['按原稿列出要点','对照首版梳理流程','前两步对调','首条缩成一句话','篇幅减半',
+  '写得短些','前两条合成一条','简明扼要些','压到三行','用刚出的版本做底稿','开头那句拿掉',
+  '字数减半，格式不变','参照本轮候选列出操作要点','以原稿为准','内容控制在三行以内']){
+  for(const body of [instruction+'，只在本地处理','请勿外发。'+instruction]){
+   assert.equal(intent('提炼 Skill：'+body,null,'skill').restrictActive,true,body);
+  }
+ }
+ for(const body of ['新材料如下。把货物分类。核对库存。','新材料如下。清点其他品类的货物。',
+  '统计本周访问量。','配送操作。检查包裹。记录状态。','盘点库存并登记差异。']){
+  assert.equal(intent('提炼 Skill：'+body+'禁止外传',null,'skill').restrictActive,false,body);
+ }
+});
