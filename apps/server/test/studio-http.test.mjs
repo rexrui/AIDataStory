@@ -213,7 +213,7 @@ test('studio integrates additions from untouched proposals through retries and p
    const quote=payload.pages.find(p=>p.text.includes('回店率')).text;
    const result=payload.stage==='plan'?{action:'create',type:'ai_app'}:
     {values:{summary:quote},evidence:[{field:'summary',source:'S2',page:1,quote}]};
-   return Response.json({output_text:JSON.stringify(result)});
+   return Response.json({output:[{content:[{type:'output_text',text:JSON.stringify(result)}]}]});
   }
   const chart=payload.pages?.some(p=>p.source==='S3');
   const quote=chart?figure:'库存核对台';
