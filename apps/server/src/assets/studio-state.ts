@@ -12,7 +12,7 @@ export type Conversation={
  local:boolean;sources:Source[];history:{user:string;assistant:string}[];mask:Redactions;
  run?:Run;busy?:boolean;draft?:Draft;proposal?:string;target?:Snapshot;
  previous?:Draft;undo?:Snapshot;confirmation?:string;last?:string;
- parent?:{title:string;assetId?:string};pending?:{text:string;type?:AssetType};
+ anonymous?:boolean;origin?:{draft:Draft;target?:Snapshot;undo?:Snapshot};parent?:{title:string;assetId?:string};pending?:{text:string;type?:AssetType};
 };
 export const stale=()=>new StudioError(409,'会话或预览已变更，请刷新后重新核对。');
 export const denied=()=>new StudioError(403,'授权或登录状态已变化，请重新核对。');
@@ -45,14 +45,14 @@ export function cleanDraft(draft:Draft|undefined,mask:Redactions):Draft|undefine
 export function checkedDraft(draft:Draft,sources:Source[],mask:Redactions){
  if(!isType(draft.type))throw new Invalid('生成类型无效。');
  const values=valuesFor(draft.type,draft.values);
- const evidence=draft.evidence.filter(e=>contentKeys(draft.type).includes(e.field)&&e.quote.trim().length>=2&&
+ const evidence=draft.evidence.filter(e=>contentKeys(draft.type).includes(e.field)&&values[e.field]?.trim()&&e.quote.trim().length>=2&&
   e.quote.length<=300&&sources.some(s=>s.id===e.source&&s.pages.some(p=>p.page===e.page&&p.text.includes(e.quote)))).slice(0,60);
  return cleanDraft({type:draft.type,values,evidence},mask)!;
 }
 export function view(c:Conversation){
  return {chatId:c.id,seq:c.seq,proposalId:c.proposal,local:c.local,draft:c.draft,parent:c.parent,
   target:c.target&&project(c.target),before:c.target?fromTarget(c.target).values:c.previous?.values,
-  canUndo:!!c.undo,canRevert:!!c.previous,selectTarget:!!c.pending,
+  status:c.target?.status,files:c.target?.files??0,undoValues:c.undo&&fromTarget(c.undo).values,canUndo:!!c.undo,canRevert:!!c.previous,selectTarget:!!c.pending,
   sources:c.sources.map(({id,name,kind,pages,warnings})=>({id,name,kind,count:pages.length,warnings}))};
 }
 export function replaceDraft(c:Conversation,draft:Draft){

@@ -6,7 +6,7 @@ import {checkSubmission} from './assist.js';
 import {working} from './chat-intent.js';
 import {draftFor} from './documents.js';
 import {inspect,ReviewUnavailable} from './duplicates.js';
-import {contentFrom,contentKeys,isType,subtypes,uuid,validate,type AssetType} from './model.js';
+import {fileList,contentFrom,contentKeys,isType,subtypes,uuid,validate,type AssetType} from './model.js';
 import {assetStore,type Asset} from './store.js';
 import {StudioError,type Draft,type Snapshot,type Target} from './studio-protocol.js';
 
@@ -39,7 +39,7 @@ async function current(db:Db,owner:string,id:string,version:number,lock:boolean)
 // A snapshot is a text projection. Never hand object keys, raw HTML or private bindings to the planner.
 function snapshot(a:Asset):Snapshot{
   const content=contentFrom(a.type,Object.fromEntries(contentKeys(a.type).map(k=>[k,a.content[k]])),undefined,true);
-  return {id:a.id,type:a.type,version:a.version,title:content.title,content};
+  return {id:a.id,type:a.type,version:a.version,title:content.title,content,status:a.working_status,files:fileList(a.content).length};
 }
 
 export async function readTarget(db:Db,owner:string,id:string,version:number):Promise<Snapshot>{

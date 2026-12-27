@@ -133,7 +133,7 @@ export async function readSources(db:Db,owner:string,inputs:Input[],redactions:R
     throw new StudioError(400,'无法完整读取材料，请检查格式、页数及字数，或粘贴所需文字。');
    });
    pages=result.pageCount;
-   source={id,kind:'file',name:item.filename,pages:result.pages,warnings:result.warnings};
+   source={id,kind:'file',name:item.filename,pages:result.pages,warnings:/\.(pdf|pptx)$/i.test(item.filename)?[...result.warnings,'仅解析文字，未读取嵌图。可另附截图。']:result.warnings};
   }
   if((count+=pages)>500)return overflow();
   for(const page of source.pages)if((chars+=page.text.length)>240000)return overflow();

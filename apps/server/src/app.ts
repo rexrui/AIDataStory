@@ -1,3 +1,4 @@
+import {studioRoutes} from './assets/studio-routes.js';
 import {withIdentity} from './identity/access.js';
 import {activate,appendEvent,unshared,seat,scopeStamp} from './assets/team-access.js';
 import {teamRoutes,myTeam,shared,teamDetail,publicationBar} from './identity/teams.js';
@@ -163,6 +164,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   teamRoutes(app,db,context);
   materialsPage(app,db,context,files);
   extractionPage(app,db,context);
+  studioRoutes(app,db,context);
   communityPage(app,db,context);
   sourcePage(app,db,context);
   accountRoutes(db,app,context,secure,ip=>{if(!allowAuth(ip))return null;hashes++;return ()=>{hashes--;};});

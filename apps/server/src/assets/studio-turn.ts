@@ -1,0 +1,151 @@
+import type {Db} from '../db.js';
+import {active,dispatch,preference} from './chat-consent.js';
+import {arkEndpoint} from './assist.js';
+import {field,Invalid,record,Redactions} from './extract-review.js';
+import {requestedType,existingRequest} from './studio-intent.js';
+import {readSources,recheckSources,searchReferences} from './studio-sources.js';
+import {findTargets,readTarget} from './studio-storage.js';
+import {planTurn} from './studio-planner.js';
+import {checkedDraft,cleanDraft,denied,fromTarget,idOf,replaceDraft,stale,view,type Conversation,type Run} from './studio-state.js';
+import {StudioError,type Input,type Remote,type Source,type Draft} from './studio-protocol.js';
+
+function scrub(sources:Source[],mask:Redactions){
+ return sources.map(s=>({...s,name:mask.clean(s.name),pages:s.pages.map(p=>({...p,text:mask.clean(p.text)}))}));
+}
+function anonymize(c:Conversation,mask:Redactions){
+ const name=c.draft?.values.title??'';
+ const original=c.sources.flatMap(s=>s.pages.slice(0,1).map(p=>p.text.split('\n')[0]));
+ for(const title of [name,...original]){
+  for(const part of title.split(/[|｜]/)){
+   const brand=part.trim().match(/^([\p{Script=Han}]{2,12}?)(?:会员|运营|管理|智能|工作|数据|助手|平台|系统|应用|科技|集团|零售)|^([a-zA-Z]{3,})\s+/u);
+   if(brand)mask.learn('客户：'+(brand[1]||brand[2]));
+  }
+ }
+}
+type Options={db:Db;cookie?:string;conversation:Conversation;run:Run;body:Record<string,unknown>;emit:(event:object)=>void};
+export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Options){
+ const {owner}=c;
+ const signal=AbortSignal.any([run.controller.signal,AbortSignal.timeout(145000)]);
+ const current=()=>{
+  signal.throwIfAborted();
+  if(c.run!==run||c.expires<=Date.now())throw stale();
+ };
+ const inputs=b.inputs===undefined?[]:b.inputs;
+ if(!Array.isArray(inputs)||inputs.length>5||inputs.some(x=>!x||typeof x!=='object'))throw new Invalid('请一次选择最多五份材料。');
+ const retry=b.regenerate===true;
+ if(retry&&(!c.last||inputs.length))throw stale();
+ const instruction=retry?c.last!:field(b.text,40000);
+ const text=c.pending?.text||instruction;
+ if(!text&&!inputs.length&&!c.sources.length)throw new Invalid('请输入要求或添加材料。');
+ const mask=new Redactions(c.mask);
+ mask.learn(text);
+ const anonymous=c.anonymous||/匿名|去掉客户|客户名.*(?:拿掉|去掉|删除)|隐去名称|移除客户/.test(text);
+ if(anonymous)anonymize(c,mask);
+ const type=requestedType(text,b.type)??c.pending?.type;
+ const split=!!c.draft&&type==='skill'&&/拆|单独|另存/.test(text);
+ const chosen=b.target===undefined?undefined:record(b.target);
+ const separate=split||b.create===true||!!(c.target&&type&&type!==c.target.type);
+ let target=separate?undefined:c.target;
+ if(chosen){
+  if(!Number.isSafeInteger(chosen.version))throw stale();
+  target=await readTarget(db,owner,idOf(chosen.id),Number(chosen.version));
+  if(type&&target.type!==type)throw new Invalid('目标类型不同，请重新选择。');
+ }
+ const locating=!target&&!separate&&(!!c.pending||existingRequest(text));
+ const drop=b.removeSource===undefined?undefined:idOf(b.removeSource);
+ if(drop&&!c.sources.some(s=>s.id===drop))throw stale();
+ let sources=c.sources.filter(s=>s.id!==drop);
+ if(sources.length+inputs.length>5)throw new Invalid('本次对话最多同时引用五份材料。');
+ const privateReference=sources.some(s=>s.kind==='asset')||inputs.some(x=>'assetId' in x);
+ // A reference may also survive in an earlier proposal or undo record.
+ if(privateReference)c.local=true;
+ const revision=field(b.revision);
+ const key=process.env.ARK_API_KEY?.trim();
+ const remoteAllowed=!!key&&!c.local&&!privateReference&&b.remote===true;
+ let sent=false;
+ const check=async(conn:Db)=>{
+  current();
+  if(!await active(conn,owner,cookie))throw denied();
+  if(sent||remoteAllowed){
+   const policy=await preference(conn,owner);
+   if(c.local||policy.state!=='allowed'||policy.revision!==revision)throw denied();
+  }
+  await recheckSources(conn,owner,sources);
+  if(target)await readTarget(conn,owner,target.id,target.version);
+  current();
+ };
+ const verify=()=>db.serialized!('capture:'+owner,check);
+ await verify();
+ let calls=0;
+ const remote:Remote={signal,imageAllowed:b.imageAllowed===true,
+  delta:async chunk=>{
+   await verify();current();
+   emit({event:'delta',text:mask.clean(chunk)});
+  }};
+ if(remoteAllowed)remote.send=async body=>{
+  await verify();
+  if(++calls>24)throw new StudioError(429,'本轮请求较多，请缩小范围。');
+  const response=await dispatch(db,owner,cookie,revision,()=>{
+   current();if(c.local)throw denied();
+   sent=true;
+   return fetch(arkEndpoint,{method:'POST',redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(45000)]),
+    headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  });
+  current();
+  if(response.status===403)throw denied();
+  return response;
+ };
+ if(inputs.length){
+  emit({event:'phase',message:'正在读取材料…'});
+  const added=await readSources(db,owner,inputs as Input[],mask,remote,sources);
+  sources=sources.concat(added);
+ }
+ if(sources.reduce((total,s)=>total+s.pages.reduce((n,p)=>n+p.text.length,0),0)>240000||
+    sources.reduce((total,s)=>total+s.pages.length,0)>500)throw new Invalid('合计超过 500 页或 24 万字，请分开处理。');
+ if(target)mask.learn(Object.values(fromTarget(target).values).join('\n'));
+ sources=scrub(sources,mask);
+ const clean=mask.clean(text.replace(/去掉客户名称|去掉客户名|移除客户名称/g,'匿名化'));
+ const previous=drop||chosen&&chosen.id!==c.target?.id?undefined:cleanDraft(c.draft,mask);
+ const history=drop||chosen&&chosen.id!==c.target?.id?[]:c.history.map(h=>({user:mask.clean(h.user),assistant:mask.clean(h.assistant)}));
+ const requestTarget=target&&cleanDraft(fromTarget(target),mask);
+ const locate=async(query:string)=>{
+  const items=await findTargets(db,owner,query.slice(0,240),type);
+  await verify();current();
+  c.pending={text:clean,type};c.sources=sources;c.mask=mask;c.seq++;c.proposal=undefined;
+  return {...view(c),targets:items,message:items.length?'请选择要更新的工作版。':'没有找到可编辑的工作版。请换个名称，或选择新建。'};
+ };
+ if(locating)return locate(text.match(/[《「“"]([^》」”"]+)[》」”"]/)?.[1]??'');
+ emit({event:'phase',message:remoteAllowed?'正在整理…':'正在站内整理…'});
+ const result=await planTurn({text:clean,sources,previous,target:requestTarget,type:type??target?.type,history,
+  action:target?'update':separate?'create':undefined},remote);
+ await verify();current();
+ if(result.plan.action==='update'&&!target&&!separate)return locate(result.plan.query??'');
+ const matches=result.plan.action==='search'?await searchReferences(db,owner,field(result.plan.query,240)):undefined;
+ const draft=result.draft&&checkedDraft(result.draft,sources,mask);
+ if(draft&&((type&&type!==draft.type)||(target&&target.type!==draft.type)))throw new Invalid('资产类型不一致，请核对目标。');
+ if(draft&&previous?.type===draft.type&&!drop&&!split&&!separate){
+  draft.evidence.push(...previous.evidence.filter(e=>!Object.hasOwn(draft.values,e.field)));
+  draft.values={...previous.values,...draft.values};
+ }
+ await verify();current();
+ if(split&&c.draft){
+  c.parent={title:mask.clean(c.draft.values.title||'原稿'),assetId:c.target?.id};
+  c.origin={draft:cleanDraft(c.draft,mask)!,target:c.target,undo:c.undo};
+ }
+ if(anonymous){
+  c.previous=undefined;c.anonymous=true;
+  if(c.parent)c.parent.title=mask.clean(c.parent.title);
+  if(c.origin)c.origin.draft=cleanDraft(c.origin.draft,mask)!;
+ }
+ if(drop){c.draft=undefined;c.previous=undefined;c.origin=undefined;c.parent=undefined;c.proposal=undefined;}
+ if(target?.id!==c.target?.id)c.undo=undefined;
+ c.sources=sources;c.mask=mask;c.last=clean;c.pending=undefined;
+ const message=mask.clean(result.message);
+ c.history=[...history,{user:clean,assistant:message}].slice(-12);
+ if(draft){
+  c.target=target;
+  replaceDraft(c,draft);
+  if(anonymous||split||separate||chosen)c.previous=undefined;
+ }else c.seq++;
+ return {...view(c),message,matches,localResult:result.local,suggestions:result.suggestions.map(s=>mask.clean(s)).slice(0,3)};
+}

@@ -1,0 +1,142 @@
+import {randomUUID} from 'node:crypto';
+import {PassThrough} from 'node:stream';
+import type {FastifyInstance,FastifyRequest} from 'fastify';
+import {refusesRemote} from '../../../web/material-policy.mjs';
+import type {Db} from '../db.js';
+import {digest,equalHex} from '../identity/security.js';
+import {active} from './chat-consent.js';
+import {field,Invalid,record,Redactions} from './extract-review.js';
+import {StudioError} from './studio-protocol.js';
+import {requestedType} from './studio-intent.js';
+import {studioTurn} from './studio-turn.js';
+import {recheckSources,searchReferences} from './studio-sources.js';
+import {findTargets,readTarget} from './studio-storage.js';
+import {confirm,denied,editDraft,fromTarget,idOf,replaceDraft,stale,view,type Conversation} from './studio-state.js';
+
+type Context=(r:FastifyRequest)=>Promise<{actor?:{id:string};token:string;csrf:string}>;
+const allowed={
+ open:[],close:[],state:[],targets:['query','type'],references:['query'],local:[],stop:['requestId'],
+ turn:['seq','requestId','text','inputs','remote','revision','imageAllowed','local','regenerate','type','target','create','removeSource'],
+ edit:['seq','proposalId','values','revert'],parent:['seq','proposalId'],
+ save:['seq','proposalId','requestId','confirmed','acceptDuplicate'],undo:['seq','proposalId','requestId','confirmed','acceptDuplicate']
+};
+function failure(error:unknown){
+ if(error instanceof StudioError)return {status:error.status,error:error.message,duplicate:!!error.confirmation};
+ if(error instanceof Invalid)return {status:400,error:error.message||'材料或字段无效。'};
+ if(error instanceof Error&&['AbortError','TimeoutError'].includes(error.name))return {status:408,error:'生成已停止，保留上一版。'};
+ return {status:503,error:'处理暂未完成，请稍后重试。'};
+}
+const expiry=()=>Date.now()+30*60_000;
+export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
+ const sessions=new Map<string,Conversation>(),rates=new Map<string,number[]>();
+ let running=0;
+ const expire=()=>{
+  for(const [id,c] of sessions)if(c.expires<=Date.now()&&!c.busy){c.run?.controller.abort();sessions.delete(id);}
+  for(const [key,items] of rates)if((items.at(-1)??0)<Date.now()-60000)rates.delete(key);
+ };
+ const timer=setInterval(expire,60000).unref();
+ app.addHook('onClose',async()=>{clearInterval(timer);for(const c of sessions.values())c.run?.controller.abort();sessions.clear();});
+ function rate(key:string,max:number){
+  const now=Date.now(),items=(rates.get(key)??[]).filter(t=>t>now-60000);
+  if(items.length>=max)throw new StudioError(429,'请求较多，请稍后再试。');
+  rates.set(key,[...items,now]);
+ }
+ for(const op of Object.keys(allowed) as (keyof typeof allowed)[]){
+  app.post('/workspace/assistant/studio/'+op,{bodyLimit:op==='turn'?28*1024*1024:256*1024},async(req,reply)=>{
+   reply.header('Cache-Control','private, no-store, no-transform');
+   try{
+    const {actor,token,csrf}=await context(req),b=record(req.body);
+    if(!actor||!token||!equalHex(field(b.csrf),csrf))throw denied();
+    const owner=actor.id,session=digest(token);
+    const keys=op==='local'?['chatId','csrf']:['protocol','account','csrf','chatId',...allowed[op]];
+    if(op!=='local'&&(b.account!==owner||b.protocol!==3))throw denied();
+    if(Object.keys(b).some(k=>!keys.includes(k)))throw new Invalid('不支持的字段。');
+    expire();
+    if(op==='open'){
+     rate('open:'+owner,24);
+     if(sessions.size>=120)throw new StudioError(429,'会话较多，请稍后重试。');
+     const c:Conversation={id:randomUUID(),seq:0,owner,session,expires:expiry(),sources:[],local:false,mask:new Redactions(),history:[]};
+     sessions.set(c.id,c);
+     return view(c);
+    }
+    if(op==='targets'||op==='references'){
+     rate('search:'+owner,100);
+     const query=field(b.query,240);
+     return {items:op==='targets'?await findTargets(db,owner,query,requestedType('',b.type)):await searchReferences(db,owner,query)};
+    }
+    const c=sessions.get(idOf(b.chatId));
+    if(!c||c.owner!==owner||c.session!==session)throw stale();
+    c.expires=expiry();
+    // Accept a restriction even on a stale ancestor. It narrows the whole
+    // lineage before any quota, version, parse or model step can fail.
+    if(op==='local'||op==='turn'&&(b.local===true||typeof b.text==='string'&&refusesRemote(b.text)||
+      Array.isArray(b.inputs)&&b.inputs.some(v=>typeof v?.text==='string'&&refusesRemote(v.text)))){
+     c.local=true;c.run?.controller.abort();
+     if(op==='local')return {local:true};
+    }
+    if(op==='stop'){
+     const id=idOf(b.requestId);
+     if(c.run?.id===id){c.run.controller.abort();c.run=undefined;}
+     return {stopped:true,seq:c.seq};
+    }
+    if(c.busy)throw stale();
+    if(op==='close'){c.run?.controller.abort();sessions.delete(c.id);return {closed:true};}
+    if(c.run)throw stale();
+    if(op==='turn'){
+     if(b.seq!==c.seq)throw stale();
+     if(running>=4)throw new StudioError(429,'正在处理其他材料，请稍后重试。');
+     rate('turn:'+owner,30);
+     const run={id:idOf(b.requestId),controller:new AbortController()};
+     c.run=run;running++;
+     const stream=new PassThrough();
+     const emit=(data:object)=>{
+      if(!stream.destroyed&&!stream.writableEnded)stream.write(JSON.stringify(data)+'\n');
+     };
+     const stop=()=>{if(c.run===run)run.controller.abort();};
+     reply.raw.once('close',stop);
+     const heartbeat=setInterval(()=>emit({event:'ping'}),10000).unref();
+     emit({event:'start',requestId:run.id,seq:c.seq});
+     void studioTurn({db,conversation:c,run,body:b,cookie:req.headers.cookie,emit})
+      .then(data=>{if(c.run===run&&!run.controller.signal.aborted)emit({event:'done',...data});})
+      .catch(error=>emit({event:'error',...failure(error)}))
+      .finally(()=>{
+       if(c.run===run)c.run=undefined;
+       running--;clearInterval(heartbeat);reply.raw.removeListener('close',stop);stream.end();
+      });
+     return reply.header('X-Accel-Buffering','no').type('application/x-ndjson; charset=utf-8').send(stream);
+    }
+    c.busy=true;
+    try{
+     const result=await db.serialized!('capture:'+owner,async tx=>{
+      if(!await active(tx,owner,req.headers.cookie))throw denied();
+      await recheckSources(tx,owner,c.sources);
+      if(op==='save'||op==='undo')return confirm(tx,c,b,op==='undo');
+      if(c.target)await readTarget(tx,owner,c.target.id,c.target.version);
+     });
+     if(result){
+      if(result.saved){
+       c.undo=c.target;c.target=result.saved;c.previous=undefined;c.confirmation=undefined;
+       c.seq++;c.proposal=randomUUID();
+       if(op==='undo')c.draft=fromTarget(c.target);
+      }
+      return {...view(c),receipt:result.receipt};
+     }
+     if(op==='edit')return editDraft(c,b);
+     if(op==='parent'){
+      if(!c.origin||b.seq!==c.seq||b.proposalId!==c.proposal)throw stale();
+      if(c.origin.target)await readTarget(db,owner,c.origin.target.id,c.origin.target.version);
+      replaceDraft(c,c.origin.draft);c.target=c.origin.target;c.undo=c.origin.undo;
+      c.origin=undefined;c.parent=undefined;c.previous=undefined;
+     }
+     return view(c);
+    }catch(error){
+     if(error instanceof StudioError&&error.confirmation)c.confirmation=error.confirmation;
+     throw error;
+    }finally{c.busy=false;}
+   }catch(error){
+    const result=failure(error);
+    return reply.code(result.status).send(result);
+   }
+  });
+ }
+}

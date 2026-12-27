@@ -18,7 +18,7 @@ export function mask(value:string){
  return normalize(value)
   .replace(/-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)/gi,'【凭证】')
   .replace(labelled,'【已遮蔽】')
-  .replace(/(?:客户|甲方|乙方|联系人|负责人|报价|预算|人员|姓名|密码|密钥|凭证|口令|令牌|Bearer\s+)[ \t]*[^,;。\s】]{1,150}/gi,'【已遮蔽】')
+  .replace(/(?:客户|甲方|乙方|联系人|负责人|报价|预算|人员(?!审核(?:[。；，,.\s]|$))|姓名|密码|密钥|凭证|口令|令牌|Bearer\s+)[ \t]*[^,;。\s】]{1,150}/gi,'【已遮蔽】')
   .replace(/[\p{Script=Han}A-Za-z0-9]{2,35}(?:有限公司|集团|股份公司|公司)|[\p{Script=Han}]{1,3}(?:先生|女士|经理|总监)/gu,'【名称】')
   .replace(/(?:https?:\/\/|www\.)[^\s,;。]+|[\w.+-]{1,128}@[\w.-]{1,128}\.[a-z]{2,}|(?:ads_|gh[pousr]_|github_pat_|sk-|AKIA|eyJ)[\w.=-]+|[a-z0-9_-]{24,}/gi,'【凭证】')
   .replace(/(?:[$¥€]|人民币|USD|CNY)\s*[\d,.]+万?|\d[\d,.]{0,30}\s*(?:万元?|亿元?|元|美元|人民币)|(?:\+?86[- ]?)?1[3-9](?:[- ]?\d){9}|\d{7,}[Xx]?/gi,'【数据】');
