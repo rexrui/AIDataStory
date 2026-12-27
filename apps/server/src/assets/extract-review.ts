@@ -12,13 +12,13 @@ export function field(v:unknown,max=800){
 
 // Conservatively hide labelled values up to the next field boundary, including
 // free-form customer names. The author also sees and approves the exact result.
-const labelled=/(?:客户(?:名称|名)?|甲方|乙方|公司名称|项目代号|报价|含税价|合同额|金额|预算|人员|姓名|联系人|负责人|经办人|顾问|员工|电话|邮箱|密码|密钥|凭证|口令|令牌|customer|client|contact|owner|price|budget|bearer|password|authorization|api[ _-]?key|secret|token)(?:\s*(?:是|为|[:=])\s*|[ \t]*[\n\r\f\u2028\u2029]\s*)([^,;。\r\n\f\u2028\u2029]+)/gi;
-const normalize=(value:string)=>value.normalize('NFKC').replace(/\p{Cf}/gu,'');
+const labelled=/(?:客户(?:名称|名)?|甲方|乙方|公司名称|项目代号|报价|含税价|合同额|金额|预算|人员|姓名|联系人|负责人|经办人|顾问|员工|电话|邮箱|核对码|密码|密钥|凭证|口令|令牌|customer|client|contact|owner|price|budget|bearer|password|authorization|api[ _-]?key|secret|token)(?:\s*(?:是|为|[:=])\s*|[ \t]*[\n\r\f\u2028\u2029]\s*)([^,;。\r\n\f\u2028\u2029]+)/gi;
+const normalize=(value:string)=>value.normalize('NFKC').replace(/\p{Cf}/gu,'').replaceAll('⻔','门').replaceAll('⻅','见');
 export function mask(value:string){
  return normalize(value)
   .replace(/-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)/gi,'【凭证】')
   .replace(labelled,'【已遮蔽】')
-  .replace(/(?:客户|甲方|乙方|联系人|负责人|报价|预算|人员|姓名|密码|密钥|凭证|口令|令牌|Bearer\s+)[ \t]*[^,;。\s】]{1,150}/gi,'【已遮蔽】')
+  .replace(/(?:客户|甲方|乙方|联系人|负责人|报价|预算|人员(?!(?:审核|复核|确认)(?:[。；，,.\s]|$)|(?:可以|负责|应当|需要|必须|可按|可在|可将|通过|根据)(?:收窄|调整|审核|复核|确认|查看|选择|设置|执行|处理|使用|管理|操作))|姓名|核对码|密码|密钥|凭证|口令|令牌|Bearer\s+)[ \t]*[^,;。\s】]{1,150}/gi,'【已遮蔽】')
   .replace(/[\p{Script=Han}A-Za-z0-9]{2,35}(?:有限公司|集团|股份公司|公司)|[\p{Script=Han}]{1,3}(?:先生|女士|经理|总监)/gu,'【名称】')
   .replace(/(?:https?:\/\/|www\.)[^\s,;。]+|[\w.+-]{1,128}@[\w.-]{1,128}\.[a-z]{2,}|(?:ads_|gh[pousr]_|github_pat_|sk-|AKIA|eyJ)[\w.=-]+|[a-z0-9_-]{24,}/gi,'【凭证】')
   .replace(/(?:[$¥€]|人民币|USD|CNY)\s*[\d,.]+万?|\d[\d,.]{0,30}\s*(?:万元?|亿元?|元|美元|人民币)|(?:\+?86[- ]?)?1[3-9](?:[- ]?\d){9}|\d{7,}[Xx]?/gi,'【数据】');
@@ -37,6 +37,17 @@ export class Redactions{
    this.terms.add(value);
    this.pattern=undefined;
    if(this.terms.size>100)throw new Invalid('敏感字段过多，请先清理选段。');
+  }
+ }
+ // End a role list at the structured audience boundary. Keep the original
+ // cross-line and cross-field checks for explicit labels and credentials.
+ learnFields(values:Record<string,string>){
+  const parts=Object.entries(values).map(([key,value])=>
+   key==='audience'&&/[^\s]人员\s*$/.test(value)?value+'。':value);
+  const filled=parts.filter(v=>v.trim());
+  for(const [i,value] of filled.entries()){
+   this.learn(value);
+   if(i+1<filled.length)this.learn(value+'\n'+filled[i+1]);
   }
  }
  clean(text:string){

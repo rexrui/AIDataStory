@@ -1,3 +1,4 @@
+import {studioRoutes} from './assets/studio-routes.js';
 import {withIdentity} from './identity/access.js';
 import {activate,appendEvent,unshared,seat,scopeStamp} from './assets/team-access.js';
 import {teamRoutes,myTeam,shared,teamDetail,publicationBar} from './identity/teams.js';
@@ -149,7 +150,13 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     if(!stopping&&!cleaning)cleaning=clean().finally(()=>{cleaning=undefined;});
   },3600_000);
   cleanup.unref();
-  app.addHook('onClose',async()=>{stopping=true;clearInterval(cleanup);await cleaning;});
+  app.addHook('preClose',async()=>{stopping=true;clearInterval(cleanup);});
+  // server.close() reaps connections already idle at shutdown. An active
+  // response can become keep-alive later, after that initial sweep.
+  app.addHook('onResponse',async()=>{
+    if(stopping)setImmediate(()=>app.server.closeIdleConnections());
+  });
+  app.addHook('onClose',async()=>{await cleaning;});
   function allowAuth(ip:string) {
     const now=Date.now();
     if(hashes>=2) return false;
@@ -163,6 +170,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   teamRoutes(app,db,context);
   materialsPage(app,db,context,files);
   extractionPage(app,db,context);
+  studioRoutes(app,db,context);
   communityPage(app,db,context);
   sourcePage(app,db,context);
   accountRoutes(db,app,context,secure,ip=>{if(!allowAuth(ip))return null;hashes++;return ()=>{hashes--;};});
@@ -184,7 +192,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     reply.header('cache-control','private, no-store');
     return {types,subtypes,teamStamp:actor?await scopeStamp(db,actor.id):undefined,account:actor?.id??'guest',csrf:actor?csrf:'',topics:actor?Object.fromEntries(choices(await readTopics(db))):{}};
   });
-  for(const file of ['source-import.mjs','source-import.css','material-skill.mjs','material-skill.css','extract-skill.mjs','extract-skill.css','chat-material.mjs','material-policy.mjs','ai-consent.mjs','assistant.mjs','assistant-memory.mjs','duplicate-review.css','knowledge.css','knowledge.mjs','relationship-ai.mjs','atlas.css','atlas.mjs','capture-chat.mjs','capture-chat.css','catalog-columns.mjs','tag-library.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
+  for(const file of ['source-import.mjs','source-import.css','material-skill.mjs','material-skill.css','extract-skill.mjs','extract-skill.css','chat-material.mjs','chat-studio.mjs','studio-document.mjs','material-policy.mjs','ai-consent.mjs','assistant.mjs','assistant-memory.mjs','duplicate-review.css','knowledge.css','knowledge.mjs','relationship-ai.mjs','atlas.css','atlas.mjs','capture-chat.mjs','capture-chat.css','catalog-columns.mjs','tag-library.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
   app.get('/document-editor.mjs',async(req,reply)=>{
     if(req.url===editorURL)reply.header('cache-control','public, max-age=31536000, immutable');
     return reply.type('text/javascript').send(editorBytes);

@@ -33,7 +33,16 @@ export function materialIntent(text,file,active){
  if(!file&&active&&/^(?:取消|放弃|结束)(?:提炼|记录|导入|保存)?$/.test(line))return {kind:'cancel'};
  // Size affects validation only. A failed import must never switch to extraction.
  if(refusesRemote(line))return {kind:'hold',restrictActive:!file&&active==='skill'&&!independentPaste(line)};
- const negative=/(?:不|禁止|严禁|拒绝|取消|别|勿|无需|避免|do not)/i.test(line);
+ // In an attachment instruction 识别 is a verb. Preserve a separate 别 or any other denial.
+ // Only classify the object of a quality constraint here. Permission
+ // checks above and the actual submitted instruction always use the full text.
+ const reuse=file&&/沿用|复用|同一份/.test(line)?line.replace(/不要重复取材(?=[，,。；;！!\s]|$)/g,''):line;
+ const routed=file&&/生成|整理|提炼|创建|维护/.test(line)?
+  reuse.replace(/不要编造(?:网址|页号|页码|链接)(?:(?:或|和|、)(?:网址|页号|页码|链接))*(?=[，,。；;！!\s]|$)/g,''):reuse;
+ const negative=/(?:不|禁止|严禁|拒绝|取消|别|勿|无需|避免|do not)/i.test((file?routed.replace(/识别/g,''):line)
+  .replace(/^(?:不对|不正确|不是这个意思|理解错了|错了)[，,。!！、\s]*/,'')
+  .replace(/^不是\s*(?:AI\s*App|Skill|Agent|Prompt|Tool|智能体|工具|提示词|应用)[，,。\s]+(?=是|我要|改成)/i,'')
+  .replace(/(?:其[他它余]|剩下)(?:部分|字段|内容)?(?:保持)?(?:不动|不变|不改动?|不要动|不要改)/g,''));
  const extract=/提炼|归纳|总结|生成|拆分/.test(line);
  const importOnly=/(?:仅|只)(?:需|要)?导入/.test(line);
  if(file&&/\.md$/i.test(file.name)&&(negative||importOnly||!extract))return {kind:'markdown'};
@@ -73,13 +82,13 @@ function encode(file){
   reader.readAsDataURL(file);
  });
 }
-export function materialChat({dialog,entry,log,csrf,account,ready,run,notice}){
+export function materialChat({dialog,entry,log,csrf,account,ready,run,notice,managed=false}){
  const picker=dialog.querySelector('.material-picker'),pill=dialog.querySelector('.material-file');
  const attach=dialog.querySelector('.material-attach'),groups=[];
  let stack=el('section','','material-stack');
  let file,active,controller,noteFile,fileLocal=false;
- function choose(next){
-  if(next&&entry.readOnly)return;
+ function choose(next,internal=false){
+  if(next&&entry.readOnly&&!internal)return;
   if(next&&(!/\.(pdf|pptx|txt|md)$/i.test(next.name)||!next.size||next.size>20*1024*1024)){
    notice('请选择 20 MB 以内的非空 PDF、PPTX、TXT 或 Markdown 文件。');return;
   }
@@ -102,8 +111,8 @@ export function materialChat({dialog,entry,log,csrf,account,ready,run,notice}){
   choose(files[0]);
  }
  dialog.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault();});
- dialog.addEventListener('drop',accept);
- entry.addEventListener('paste',accept);
+ if(!managed)dialog.addEventListener('drop',accept);
+ if(!managed)entry.addEventListener('paste',accept);
  // Material turns remain private to this page. Place each group before
  // subsequent server turns, even when the user pages back through history.
  function advance(){

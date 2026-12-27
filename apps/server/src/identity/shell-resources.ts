@@ -28,8 +28,12 @@ const dialogCSS=bundle('/shell-chat.css',read('capture-chat.css'));
 const material=read('chat-material.mjs')
  .replace("import {refusesRemote} from './material-policy.mjs';",()=>read('material-policy.mjs'))
  .replace(/^export /gm,'');
-const dialog=read('capture-chat.mjs').replace("import {materialChat} from './chat-material.mjs';",
- ()=>"const materialChat=(()=>{\n"+material+"\nreturn materialChat;})();");
+const paper=read('studio-document.mjs').replace(/^export /gm,'');
+const studio=read('chat-studio.mjs').replace(/^import .*$/gm,'').replace(/^export /gm,'');
+const dialog=read('capture-chat.mjs')
+ .replace("import {materialChat} from './chat-material.mjs';",()=>"const {materialChat,materialIntent,refusesRemote}=(()=>{\n"+material+"\nreturn {materialChat,materialIntent,refusesRemote};})();")
+ .replace("import {mountStudio} from './chat-studio.mjs';",()=>"const documentCard=(()=>{\n"+paper+"\nreturn documentCard;})();\n"+
+  "const mountStudio=(()=>{\n"+studio+"\nreturn mountStudio;})();");
 const dialogJS=bundle('/shell-chat.mjs',dialog);
 const launch=read('assistant.mjs').replace("'/capture-chat.mjs'",JSON.stringify(dialogJS)).replace("'/capture-chat.css'",JSON.stringify(dialogCSS));
 export const shellScript=bundle('/shell-theme.js',read('app-theme.js')+

@@ -1,3 +1,4 @@
+import {mountStudio} from './chat-studio.mjs';
 import {materialChat} from './chat-material.mjs';
 const root='/workspace/chats';
 function node(tag,cls,text){
@@ -186,7 +187,9 @@ export function mountChat({trigger,data,state,remember,invalidate}){
   <div class="chat-resize" role="separator" aria-label="调整助手宽度" aria-orientation="vertical" tabindex="0"></div>
   <div class="chat-top">
    <button class="chat-history" title="历史" aria-label="对话历史" aria-controls="chat-side" aria-expanded="false">☰</button>
-   <strong><i class="glass-mark" aria-hidden="true"></i>AI 资产助手</strong>
+   <strong><i class="glass-mark" aria-hidden="true"></i>AIDataStory</strong>
+   <button class="chat-new" type="button" title="新对话" aria-label="新对话">✎</button>
+   <button class="studio-theme" type="button" title="切换主题" aria-label="切换主题">☾</button>
    <button class="chat-zoom" title="放大" aria-label="放大">⛶</button>
    <button class="chat-settings" aria-label="助手设置" title="助手设置">设置</button>
    <button class="chat-more" title="更多" aria-label="更多" aria-expanded="false">•••</button>
@@ -200,7 +203,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
   </aside>
   <div class="history-divider" role="separator" aria-orientation="vertical" aria-controls="chat-side" aria-label="调整历史栏宽度" tabindex="0" hidden></div>
   <section class="chat-options" hidden><button class="chat-back">← 返回</button>
-   <h3>AI 偏好</h3>
+   <h3>AI 偏好</h3><p>使用远程 AI 时，问题、近期上下文及所选材料的必要节选会发送至火山方舟，可能产生费用。引用资产仅在站内处理。图片须另行勾选本次识别，可见文字不会自动遮挡，请先裁剪或遮挡敏感信息。可随时关闭授权。</p>
    <p class="chat-auth" role="status"></p>
    <button class="chat-allow chat-primary">允许远程 AI</button><button class="chat-revoke">关闭远程 AI</button>
    <button class="chat-reread" hidden>重新读取</button>
@@ -214,14 +217,14 @@ export function mountChat({trigger,data,state,remember,invalidate}){
     <section role="dialog" id="chat-consent" aria-labelledby="consent-title" hidden>
      <strong id="consent-title">允许使用远程 AI？</strong>
      <button class="consent-close" aria-label="暂不选择">×</button>
-     <p>使用 AI 功能时，系统会按需将当前问题、同一会话最近 6 轮普通聊天、你选择的材料内容或资产节选与公开候选摘要发送至火山方舟，可能产生模型费用。请确保有权分享，避免提交敏感信息。授权在本账号各设备持续生效，可随时在个人设置中关闭。</p>
+     <p>使用远程 AI 时，问题、近期上下文及所选材料的必要节选会发送至火山方舟，可能产生费用。引用资产仅在站内处理。图片须另行勾选本次识别，可见文字不会自动遮挡，请先裁剪或遮挡敏感信息。可随时关闭授权。</p>
      <button class="chat-local">不允许</button><button class="chat-grant chat-primary">允许并继续</button>
     </section>
     <div class="material-file" hidden></div>
-    <input type="file" class="material-picker" aria-label="选择材料" accept=".pdf,.pptx,.txt,.md" hidden>
+    <input type="file" class="material-picker" aria-label="选择材料" accept=".pdf,.pptx,.txt,.md,.png,.jpg,.jpeg,.webp" multiple hidden>
     <form class="chat-compose" autocomplete="off">
-     <button class="chat-new" type="button" title="新对话" aria-label="新对话">＋</button>
-     <button type="button" class="material-attach" aria-label="添加材料" title="添加 PDF、PPTX、TXT 或 Markdown" hidden><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m20 12-8.6 8.5a6 6 0 0 1-8.5-8.4l9.4-9.4a4.3 4.3 0 0 1 6.1 6.1L9 18.1a2.5 2.5 0 0 1-3.5-3.5l8.4-8.4"/></svg></button>
+
+     <button type="button" class="material-attach" aria-label="添加材料" title="添加文件、图片或引用资产" hidden>＋</button>
      <textarea rows="1" aria-label="对话内容" aria-describedby="chat-keys" placeholder="输入问题，或继续追问…" maxlength="4000" required></textarea>
      <button class="chat-primary" type="submit" aria-label="发送消息" title="发送消息（Enter）">↑</button>
     </form><small id="chat-keys">Enter 发送 · Alt + Enter 换行</small><small class="chat-count"></small>
@@ -249,11 +252,20 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  const changes=!guest&&typeof BroadcastChannel==='function'?new BroadcastChannel('assistant:preference'):null;
  let generation=0,sending=false;
  let chat={turns:[]},base,waiting=false,listRequest=0;
- const material=guest?null:materialChat({dialog,entry,log,csrf,account,ready,run:sendMaterial,notice:text=>status.textContent=text});
+ const material=guest?null:materialChat({dialog,entry,log,csrf,account,ready,managed:true,run:sendMaterial,notice:text=>status.textContent=text});
+ const studio=guest?null:mountStudio({dialog,entry,log,csrf,account,ready,legacy:material,run:sendMaterial,notice:text=>status.textContent=text});
+ get('.studio-theme').onclick=()=>{
+   const next=document.documentElement.dataset.theme==='dark'?'light':'dark';
+   const change=document.querySelector('[data-theme-choice="'+next+'"]');
+   if(change)change.click();else document.documentElement.dataset.theme=next;
+ };
+ get('.chat-menu').append(get('.chat-settings'));
+ const themeAction=button('切换主题',()=>{get('.studio-theme').click();showMenu(false);},'studio-mobile-theme');
+ get('.chat-menu').append(themeAction);
  if(material){
    composer.classList.add('with-material');
    get('.material-attach').hidden=false;
-   entry.placeholder='提问、粘贴 GitHub 链接或拖入材料…';
+   entry.placeholder='提问，或粘贴文件和想法…';
  }
  function forgetGuestResults(){
    chat={turns:[]};
@@ -356,7 +368,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
 
  function ready(){
    entry.readOnly=waiting;
-   send.disabled=waiting||(!entry.value.trim()&&!material?.hasFile());
+   send.disabled=!studio?.running()&&(waiting||(!entry.value.trim()&&!studio?.hasFile()));
    get('.material-attach').disabled=waiting;
    for(const b of dialog.querySelectorAll('.material-stack button,.material-file button'))b.disabled=waiting;
    get('.chat-auth').textContent=guest?'访客仅可在站内查找公开资产。':!choice?(reread.hidden?'正在核对账号授权…':'未能核对账号授权'):
@@ -460,15 +472,9 @@ export function mountChat({trigger,data,state,remember,invalidate}){
    log.replaceChildren();
    if(!chat.turns.length){
      const intro=node('div','chat-empty');
-     intro.append(node('strong','',guest?'想找什么资产？':'想找资产，还是记录新方法？'));
-     if(material){
-       intro.append(node('p','','拖入 PDF、PPTX 或笔记，整理成可用的 Skill。也可以直接粘贴 GitHub 链接。'),
-        button('添加材料',material.pick,'material-start'));
-     }
+     intro.append(node('strong','',guest?'想找什么资产？':'今天想整理什么？'));
      if(guest)intro.append(node('p','','可查公开资产，登录后可查看自己的资产并保存草稿。仅本页签保留。'));
-     for(const example of ['帮我查查PPT相关的资产','找几个做访谈纪要的 Skill']){
-       intro.append(button(example,()=>{entry.value=example;entry.focus();ready();}));
-     }
+     const star=node('i','glass-mark');star.setAttribute('aria-hidden','true');intro.prepend(star);
      log.append(intro);
    }
    if(chat.before)log.append(button('查看更早消息',async()=>{
@@ -524,12 +530,13 @@ export function mountChat({trigger,data,state,remember,invalidate}){
      if(turn.card)response.append(proposal(turn,latestCard));
      log.append(node('div','chat-user',turn.text),response);
    }
-   material?.show();
+   material?.show();studio?.show();
    const last=log.lastElementChild;
    if(received&&last?.querySelector('.chat-results'))log.scrollTop+=last.getBoundingClientRect().top-log.getBoundingClientRect().top-16;
    else log.scrollTop=log.scrollHeight;
  }
  function select(next){
+   studio?.clear();
    material?.clear();
    consent.hidden=true;
    drafts.set(chat.id,{text:entry.value,base,inserted});
@@ -621,7 +628,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
      if(closed||id!==consentRead)return false;
      if(data.account!==account){invalidate();return false;}
      choice=preference(data,account);
-     if(choice.state==='denied')blocked=false;
+     if(choice.state==='denied'){blocked=false;studio?.forgetSuggestions();}
      return true;
    }catch(error){
      if(id===consentRead){notice.textContent=message(error);reread.hidden=false;}
@@ -632,6 +639,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
    if(guest||!choice||closed||waiting&&(!sending||enabled))return;
    const pending=fromPrompt&&!consent.hidden&&promptText===entry.value?promptText:null;
    if(fromPrompt&&pending===null)return;
+   if(!enabled){studio?.stop();studio?.forgetSuggestions();}
    const token=++generation;
    ++consentRead;
    const revision=choice.revision;
@@ -648,7 +656,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
      notice.textContent=enabled?'已允许。可随时关闭。':'已关闭。已发送内容无法收回。';
      if(fromPrompt&&dialog.open&&!document.hidden&&promptText===pending&&entry.value===pending){
        promptText=undefined;
-       if(enabled||material?.intent(entry.value)){
+       if(enabled||studio?.intent(entry.value)){
          waiting=false;
          return sendTurn();
        }
@@ -672,7 +680,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  if(changes)changes.onmessage=async e=>{
    if(closed||e.data!==account)return;
    promptText=undefined;consent.hidden=true;
-   if(sending){generation++;sending=waiting=false;render();}
+   if(sending){studio?.stop();generation++;sending=waiting=false;render();}
    await readChoice();
    status.textContent='账号授权已变更，未自动发送。';
  };
@@ -682,34 +690,35 @@ export function mountChat({trigger,data,state,remember,invalidate}){
    const valid=()=>token===generation&&!closed;
    waiting=true;consent.hidden=true;ready();status.replaceChildren();
    try{
-     if(['file','text','refine'].includes(intent.kind)){
+     if(intent.kind==='studio')sending=true;
+     if(['file','text','refine'].includes(intent.kind)||intent.kind==='studio'&&!intent.hold&&!intent.markdown&&!intent.save&&!intent.undo&&!intent.skip){
        if(!await readChoice()||!valid())return;
        if(choice.state==='unset'){
          if(dialog.open)showConsent(true);
          return;
        }
      }
-     const result=await material.execute(intent,text,choice,valid);
+     const result=await (intent.kind==='studio'?studio:material).execute(intent,text,choice,valid);
      if(!valid()||result?.keep)return;
      if(!['owned','save'].includes(intent.kind)||material.intent(text)?.kind==='save'){
        entry.value='';inserted=base=undefined;drafts.delete(chat.id);
      }
      if(intent.kind==='owned')entry.value='';
-     material.choose();
+     if(intent.kind!=='studio'||intent.markdown)material.choose();
    }catch(error){
      if(valid())status.textContent=error instanceof TypeError?'未能完成请求，请检查连接并重试。':error.message;
    }finally{
      if(valid()){
-       waiting=false;ready();
+       waiting=sending=false;ready();
        if(dialog.open&&consent.hidden)entry.focus({preventScroll:true});
      }
    }
  }
  async function sendTurn(){
    const text=entry.value;
-   const intent=material?.intent(text);
+   const intent=studio?.intent(text);
+   if(blocked&&!intent?.hold){status.replaceChildren(button('请先在设置中核对授权',openSettings));return;}
    if(intent)return sendMaterial(intent);
-   if(blocked){status.replaceChildren(button('请先在设置中核对授权',openSettings));return;}
    if(waiting||!text.trim())return;
    const token=++generation;
    waiting=sending=true;consent.hidden=true;ready();
@@ -773,7 +782,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
    const action=composerKey(e,composing,waiting||performance.now()-compositionEnd<80);
    if(!action)return;
    e.preventDefault();
-   if(action==='send'&&(entry.value.trim()||material?.hasFile()))sendTurn();
+   if(action==='send'&&(entry.value.trim()||studio?.hasFile()))sendTurn();
    if(action==='newline'&&entry.value.length-entry.selectionEnd+entry.selectionStart<entry.maxLength){
      if(inserted&&entry.selectionStart<inserted.length)inserted=undefined;
      entry.setRangeText('\n',entry.selectionStart,entry.selectionEnd,'end');
@@ -830,12 +839,12 @@ export function mountChat({trigger,data,state,remember,invalidate}){
   if(!dialog.open)modal?dialog.showModal():dialog.show();
   const nextSplit=!guest&&large&&!mobile.matches&&dialog.clientWidth>=680;
   if(nextSplit!==split){
-    split=nextSplit;expanded=true;drawer=false;
+    split=nextSplit;expanded=false;drawer=false;
   }
   syncHistory();
   position.hidden=mobile.matches||large;
   position.textContent=centered?'移到右侧':'居中显示';
-  zoom.hidden=more.hidden=mobile.matches;
+  zoom.hidden=mobile.matches;studio?.place();
   if(mobile.matches)showMenu(false);
   zoom.title=large?'还原':'放大';zoom.setAttribute('aria-label',zoom.title);
   zoom.textContent=large?'⧉':'⛶';
@@ -888,7 +897,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  };
  get('.chat-new').onclick=()=>{
   if(waiting)return;
-  if((material?.hasFile()||!chat.id&&entry.value.trim())&&!confirm('新建对话将清空未发送的内容，继续吗？')){
+  if((studio?.hasFile()||studio?.active()||!chat.id&&entry.value.trim())&&!confirm('新建对话将清空未发送的内容，继续吗？')){
     entry.focus();return;
   }
   if(!chat.id){entry.value='';inserted=base=undefined;}
@@ -896,7 +905,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
   showMenu(false);select({turns:[]});
   if(!side.hidden)refresh();
  };
- toggle.hidden=guest;entry.maxLength=guest?2000:4000;
+ toggle.hidden=guest;entry.maxLength=guest?2000:40000;
  toggle.onclick=()=>{showMenu(false);showHistory(side.hidden);if(side.hidden)entry.focus();};
  async function restore(){
   if(initialized)return;
@@ -922,7 +931,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
    if(!fresh&&!waiting&&chat.id)await reloadChat();
    if(closed)return;
    const visible=!side.hidden;
-   if(!dialog.open){expanded=true;drawer=false;room.hidden=false;settings.hidden=true;}
+   if(!dialog.open){expanded=false;drawer=false;room.hidden=false;settings.hidden=true;}
    layout();log.scrollTop=state.top??log.scrollHeight;
    if(visible&&!side.hidden)refresh();
   },
@@ -948,7 +957,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
   },
   clear(){
    listRequest++;list.replaceChildren();log.replaceChildren();
-   changes?.close();closed=true;material?.clear();generation++;drafts.clear();context=undefined;entry.value='';chat={turns:[]};
+   changes?.close();closed=true;studio?.clear();material?.clear();generation++;drafts.clear();context=undefined;entry.value='';chat={turns:[]};
    port?.postMessage({key:memoryKey,action:'clear'});
    dialog.close();dialog.remove();trigger.setAttribute('aria-expanded','false');
   }

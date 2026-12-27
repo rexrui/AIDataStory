@@ -112,3 +112,58 @@ test('the object of an action must identify a source, not refer to a prior resul
   }
  }
 });
+
+test('a type correction preserves disclosure policy and an explicit veto still wins',async()=>{
+ const {refusesRemote}=await import('../../web/material-policy.mjs');
+ for(const text of ['不对，我要沉淀为AI App资产','不是 Skill，是 AI App','不对，我要 App','去掉客户名称','再提醒一下，这里不会直接发消息。']){
+  assert.equal(refusesRemote(text),false,text);
+ }
+ for(const text of ['不对，我要 AI App，不要外发','不要把材料发给第三方','不对，我要 App，只在本地','别交给模型','请勿发给 AI App','不要用 AI','停止外发','禁用外部模型','关闭远程处理','停止发送给模型','关掉外发','这里不会直接发消息。请勿外发。']){
+  assert.equal(refusesRemote(text),true,text);
+ }
+});
+
+test('scope constraints on an existing App update allow the PDF, while vetoes win',()=>{
+ const line='帮我更新之前那个 App，只补上效果复盘，其他不动。';
+ const pdf={name:'guide.pdf'};
+ assert.equal(intent(line,pdf).kind,'file');
+ assert.equal(intent(line+'禁止外发',pdf).kind,'hold');
+ assert.equal(intent(line+'不要提炼',pdf).kind,'hold');
+});
+
+test('an attached correction routes as a file unless extraction or disclosure is refused',()=>{
+ const pdf={name:'report.pdf'};
+ for(const line of ['不对，我要沉淀为AI App资产','不对，换用这份新 PDF，我要沉淀为AI App资产','不对，把新附件一起加上，我要沉淀为AI App资产','不是 Skill，是 AI App']){
+  for(const active of [null,'skill']){
+   assert.equal(intent(line,pdf,active).kind,'file');
+   for(const veto of ['禁止外发','不要提炼','禁用外部模型'])assert.equal(intent(line+'，'+veto,pdf,active).kind,'hold');
+  }
+ }
+});
+
+test('the verb 识别 does not cancel an attached chart, explicit denials still win',()=>{
+ const route=text=>intent(text,{name:'chart.png'},'skill').kind;
+ assert.equal(route('仅本次允许识别图表'),'file');
+ for(const text of ['别识别图表','不要识别图片','识别图表但禁止外发','识别图表，别上传'])assert.equal(route(text),'hold');
+});
+
+test('quality constraints keep the attachment but do not override refusal',()=>{
+ const pdf={name:'guide.pdf'};
+ for(const line of ['根据这份维护材料生成一个 AI App 预览；材料没有使用入口时先留空，不要编造网址或页号',
+  '根据这份维护材料生成一个 AI App；没有使用入口时留空，不要编造页号']){
+  assert.equal(intent(line,pdf).kind,'file');
+  for(const veto of ['不读取附件','禁止外发','不要提炼','不要提交','不要识别图片']){
+   assert.equal(intent(line+'，'+veto,pdf).kind,'hold');
+   assert.equal(intent(veto+'。'+line,pdf,'skill').kind,'hold');
+  }
+ }
+});
+
+test('an explicit same-source correction can request deduplication without removing vetoes',()=>{
+ const file={name:'guide.pdf'};
+ const line='不对，我要沉淀为AI App资产；沿用刚才同一份 PDF 纠正，不要重复取材';
+ assert.equal(intent(line,file,'skill').kind,'file');
+ for(const veto of ['不读取附件','不要再用原材料','禁止外发']){
+  assert.equal(intent(line+'，'+veto,file,'skill').kind,'hold');
+ }
+});
