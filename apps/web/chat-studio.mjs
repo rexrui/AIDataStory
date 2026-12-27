@@ -168,7 +168,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
  function intent(text){
   const file=batch[0]?.file,old=legacy.intent(text);
   const route=materialIntent(text,file,active()?'skill':null);
-  if(refusesRemote(text)||batch.length&&route?.kind==='hold'&&!/^不对/.test(text.trim()))return {kind:'studio',hold:true,bind:!batch.length&&route.restrictActive};
+  if(refusesRemote(text)||batch.length&&route?.kind==='hold')return {kind:'studio',hold:true,bind:!batch.length&&route.restrictActive};
   if(batch.length===1&&route?.kind==='markdown'&&!/(?:维护|创建|沉淀|整理成).*(?:app|应用|智能体|工具|提示词|skill)/i.test(text))return {kind:'studio',markdown:true};
   if(!batch.length&&!active()&&['github','note','owned','save','cancel'].includes(old?.kind))return old;
   if(!batch.length&&!active()&&!/(?:更新|维护|修改|新建|沉淀)/.test(text)&&/(?:查找|帮我查|搜一下|搜索|找几个|找一下|展开更多|比较第|打开第|^第\d+条|取消来源)/.test(text))return;
@@ -264,7 +264,15 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
     }else return;
    }else{
     for(const item of batch)item.local=true;
-    notice('未提交。已保留输入，可在站内处理或移除。');return {keep:true};
+    notice('未提交。已保留输入。');
+    if(batch.length&&refusesRemote(text)&&!/本机|本地|离线|不上传|不提交|不出端|设备端/.test(text)){
+     const pending=batch.slice();
+     dialog.querySelector('.chat-status').append(btn('仅在站内继续',()=>{
+      if(text!==entry.value||pending.length!==batch.length||pending.some((v,i)=>v!==batch[i]))return notice('输入已变化，请重新确认。');
+      run({kind:'studio',skip:true,local:true});
+     }));
+    }
+    return {keep:true};
    }
   }
   if(intent.markdown){
@@ -301,7 +309,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    for(const item of batch)inputs.push(item.ref||await convert(item.file));
    if(intent.paste)inputs.push({text:intent.paste});
    if(!current())return {keep:true};
-   const local=!!(state.local||restricted||batch.some(i=>i.local||i.ref));
+   const local=!!(intent.local||state.local||restricted||batch.some(i=>i.local||i.ref));
    const response=await post('turn',{chatId,seq:state.seq,requestId,text:intent.paste?'提炼 Skill':text,inputs,
     remote:!local&&choice?.state==='allowed',revision:choice?.revision,local,imageAllowed:!local&&selected&&batch.some(i=>i.url),...intent.extra},
     AbortSignal.any([controller.signal,AbortSignal.timeout(155000)]));

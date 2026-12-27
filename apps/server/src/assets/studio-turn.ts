@@ -61,7 +61,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  if(privateReference)c.local=true;
  const revision=field(b.revision);
  const key=process.env.ARK_API_KEY?.trim();
- const remoteAllowed=!!key&&!c.local&&!privateReference&&b.remote===true;
+ const remoteAllowed=!!key&&!locating&&!c.local&&!privateReference&&b.remote===true;
  let sent=false;
  const check=async(conn:Db)=>{
   current();
@@ -84,6 +84,9 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   }};
  if(remoteAllowed)remote.send=async body=>{
   await verify();
+  const input=record(body).input;
+  if(Array.isArray(input)&&Array.isArray(record(input[0]).content)&&
+    (!remote.imageAllowed||!inputs.some(x=>typeof x.filename==='string'&&/\.png$/i.test(x.filename))))throw denied();
   if(++calls>24)throw new StudioError(429,'本轮请求较多，请缩小范围。');
   const response=await dispatch(db,owner,cookie,revision,()=>{
    current();if(c.local)throw denied();
@@ -152,6 +155,11 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   c.target=target;
   replaceDraft(c,draft);
   if(anonymous||split||separate||chosen||c.previous?.type!==draft.type)c.previous=undefined;
- }else c.seq++;
+ }else{
+  if(chosen){
+   c.target=target;c.draft=undefined;c.proposal=undefined;c.previous=undefined;c.confirmation=undefined;
+  }
+  c.seq++;
+ }
  return {...view(c),message,matches,localResult:result.local,suggestions:result.suggestions.map(s=>mask.clean(s)).slice(0,3)};
 }

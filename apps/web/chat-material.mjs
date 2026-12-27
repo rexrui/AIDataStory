@@ -33,7 +33,7 @@ export function materialIntent(text,file,active){
  if(!file&&active&&/^(?:取消|放弃|结束)(?:提炼|记录|导入|保存)?$/.test(line))return {kind:'cancel'};
  // Size affects validation only. A failed import must never switch to extraction.
  if(refusesRemote(line))return {kind:'hold',restrictActive:!file&&active==='skill'&&!independentPaste(line)};
- const negative=/(?:不|禁止|严禁|拒绝|取消|别|勿|无需|避免|do not)/i.test(line);
+ const negative=/(?:不|禁止|严禁|拒绝|取消|别|勿|无需|避免|do not)/i.test(line.replace(/(?:其[他它余]|剩下)(?:部分|字段|内容)?(?:保持)?(?:不动|不变|不改动?|不要动|不要改)/g,''));
  const extract=/提炼|归纳|总结|生成|拆分/.test(line);
  const importOnly=/(?:仅|只)(?:需|要)?导入/.test(line);
  if(file&&/\.md$/i.test(file.name)&&(negative||importOnly||!extract))return {kind:'markdown'};

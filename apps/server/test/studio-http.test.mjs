@@ -15,7 +15,12 @@ test('studio HTTP isolates context, local veto and confirmed working revisions',
  t.after(async()=>{if(oldKey===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=oldKey;await app.close();await db.close();});
  const calls=[];
  t.mock.method(globalThis,'fetch',async(_,init)=>{
-  calls.push(JSON.parse(JSON.parse(init.body).input[1].content));
+  const {input}=JSON.parse(init.body);
+  if(Array.isArray(input[0].content)){
+   calls.push({stage:'vision'});
+   return Response.json({output:[{content:[{type:'output_text',text:JSON.stringify({text:'库存数量',unit:'件',range:'本周'})}]}]});
+  }
+  calls.push(JSON.parse(input[1].content));
   return Response.json({output:[]});
  });
  const store=identityStore(db),token=await store.register('studio@example.test','studio','fixture','studio');
@@ -69,6 +74,24 @@ test('studio HTTP isolates context, local veto and confirmed working revisions',
  await app.close();app=createApp(db,{origin});
  assert.equal((await post('save',save)).statusCode,409);
  assert.equal((await db.query('SELECT id FROM assets')).rows.length,1);
+ const picture={filename:'chart.png',data:'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAGHRFWHRDb21tZW50AHByaXZhdGUtbWV0YWRhdGFvg3uxAAAAEUlEQVR4nGPgUbJg4BKR+w8ABEYBorV/NcUAAAAASUVORK5CYII='};
+ for(const phrase of ['停止外发','禁用外部模型','关掉外发','关闭远程处理','停止发送给模型','不要外发','不对，我要沉淀为AI App资产']){
+  const {chatId}=await request('open');
+  let seq=0;
+  const inputs=[picture,{text:'库存管理台。检查库存数量。'}];
+  const blocked=!phrase.startsWith('不对');
+  for(const change of [{text:phrase+'，生成 AI App',inputs},{regenerate:true},{text:'精简第一条'},{text:'生成 AI App',inputs}]){
+   calls.length=0;
+   const result=await turn(seq,'',{chatId,local:false,imageAllowed:true,...change});
+   assert.equal(result.local,blocked,phrase);
+   if(blocked)assert.deepEqual(calls,[],phrase);
+   else{
+    assert.equal(calls.some(c=>c.stage==='vision'),!!change.inputs);
+    assert.ok(calls.some(c=>c.stage==='plan'));
+   }
+   seq=result.seq;
+  }
+ }
 });
 
 test('studio transport keeps UTF-8 deltas in order and rejects truncated responses',async()=>{
@@ -83,4 +106,10 @@ test('studio transport keeps UTF-8 deltas in order and rejects truncated respons
  assert.deepEqual(chunks,['一','二']);
  assert.equal(done.seq,1);
  await assert.rejects(readEvents(new Response('{"event":"start"}\n'),()=>{}),/中断/);
+});
+
+test('role predicates survive redaction while personnel values stay hidden',async()=>{
+ const {mask}=await import('../dist/assets/extract-review.js');
+ for(const text of ['运营人员可以收窄范围。','是否触达由运营人员审核。'])assert.equal(mask(text),text);
+ for(const text of ['人员：模拟甲','人员模拟乙','运营人员：模拟丙'])assert.doesNotMatch(mask(text),/模拟/);
 });

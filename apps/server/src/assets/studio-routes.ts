@@ -71,7 +71,7 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
     // Accept a restriction even on a stale ancestor. It narrows the whole
     // lineage before any quota, version, parse or model step can fail.
     if(op==='local'||op==='turn'&&(b.local===true||typeof b.text==='string'&&refusesRemote(b.text)||
-      Array.isArray(b.inputs)&&b.inputs.some(v=>typeof v?.text==='string'&&refusesRemote(v.text)))){
+      Array.isArray(b.inputs)&&refusesRemote([b.text,...b.inputs.map(v=>v?.text)].filter(v=>typeof v==='string').join('\n')))){
      c.local=true;c.run?.controller.abort();
      if(op==='local')return {local:true};
     }

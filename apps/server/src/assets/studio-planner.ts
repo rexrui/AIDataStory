@@ -1,3 +1,4 @@
+import {refusesRemote as refuses} from '../../../web/material-policy.mjs';
 import {arkModel} from './assist.js';
 import {record,Redactions} from './extract-review.js';
 import {contentKeys,fields,isType,subtypes,types,type AssetType} from './model.js';
@@ -121,13 +122,6 @@ async function request(remote:Remote,stage:Stage,prompt:string,data:object,emit?
 function parse(raw:string){
  try{return record(JSON.parse(raw.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi,'')));}
  catch{throw new Unavailable();}
-}
-
-// Explicit business corrections must not be mistaken for a privacy veto.
-// The route additionally retains a veto across runs even after history eviction.
-function refuses(text:string){
- const compact=text.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'');
- return /(?:不(?:要|得|可|许|能|允许|同意|准|用)?|别|禁止|拒绝|严禁|停止|禁用|切勿)(?:再|向外|对外|把[^。！？]{0,16}|将[^。！？]{0,16})?(?:外发|外传|上传|联网|出站|发到外部|发给(?:外部|模型|AI|第三方)|发送给(?:外部|模型|AI|第三方)|(?:调用|使用|用)(?:外部|远程|云端|AI)?模型)|(?:只|仅|留)在?(?:本机|本地|站内)(?:处理|分析|生成|使用)?|(?:don.?t|donot|never)(?:send|upload|share)|(?:local|offline)only/iu.test(compact);
 }
 
 function prepare(input:Planning){

@@ -118,7 +118,15 @@ test('a type correction preserves disclosure policy and an explicit veto still w
  for(const text of ['不对，我要沉淀为AI App资产','不是 Skill，是 AI App','不对，我要 App','去掉客户名称','再提醒一下，这里不会直接发消息。']){
   assert.equal(refusesRemote(text),false,text);
  }
- for(const text of ['不对，我要 AI App，不要外发','不要把材料发给第三方','不对，我要 App，只在本地','别交给模型','请勿发给 AI App','不要用 AI','这里不会直接发消息。请勿外发。']){
+ for(const text of ['不对，我要 AI App，不要外发','不要把材料发给第三方','不对，我要 App，只在本地','别交给模型','请勿发给 AI App','不要用 AI','停止外发','禁用外部模型','关闭远程处理','停止发送给模型','关掉外发','这里不会直接发消息。请勿外发。']){
   assert.equal(refusesRemote(text),true,text);
  }
+});
+
+test('scope constraints on an existing App update allow the PDF, while vetoes win',()=>{
+ const line='帮我更新之前那个 App，只补上效果复盘，其他不动。';
+ const pdf={name:'guide.pdf'};
+ assert.equal(intent(line,pdf).kind,'file');
+ assert.equal(intent(line+'禁止外发',pdf).kind,'hold');
+ assert.equal(intent(line+'不要提炼',pdf).kind,'hold');
 });
