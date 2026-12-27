@@ -13,8 +13,10 @@ export async function preference(db:Db,account:string){
 }
 
 export async function choose(db:Db,account:string,enabled:boolean){
+ // A legacy automatic setting is not permission under the expanded scope.
+ const keepAutomatic=enabled&&(await preference(db,account)).state==='allowed';
  await revokeAssistant(db,account);
- if(!enabled)await db.query('UPDATE relationship_settings SET enabled=false WHERE owner_id=$1',[account]);
+ if(!keepAutomatic)await db.query('UPDATE relationship_settings SET enabled=false WHERE owner_id=$1',[account]);
  const revision=randomUUID();
  await db.query(`INSERT INTO assistant_requests(owner_id,op,request_id,chat_id,digest,result,expires_at)
    VALUES($1,'consent',$2,$2,$3,$4,'infinity')`,[account,key,revision,JSON.stringify({allowed:enabled,scope:'account-ai'})]);

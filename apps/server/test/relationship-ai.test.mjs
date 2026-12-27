@@ -468,3 +468,32 @@ test('ten public candidates, three results at most, no retries after an expired 
  assert.equal(requests[0].candidates.length,10);
  assert.equal((await status()).pending.length,3);
 });
+
+test('upgrading a legacy preference requires a fresh automatic analysis opt-in',async t=>{
+ const {a,db,ok,status,save,work,requests}=await fixture(t);
+ const path='/workspace/chats/consent';
+ const read=async()=> (await a.get(path)).json();
+ const change=async enabled=>{
+  const {account,revision}=await read();
+  const result=await a.post(path,{account,revision,scope:'account-ai',enabled,protocol:2});
+  assert.equal(result.statusCode,200);
+  return result.json().revision;
+ };
+ await ok('enable');
+ await db.query("UPDATE assistant_requests SET result=result-'scope' WHERE owner_id=$1 AND op='consent'",[a.id]);
+ assert.equal((await read()).state,'unset');
+ await save('旧授权。'+evidence);await work();assert.equal(requests.length,0);
+ const revision=await change(true);
+ assert.equal((await status()).enabled,false);
+ await save('首次扩大授权。'+evidence);await work();assert.equal(requests.length,0);
+ await ok('enable',{revision});
+ await read();await read();
+ assert.equal((await status()).enabled,true);
+ await change(true);
+ assert.equal((await status()).enabled,true);
+ await save('主动开启。'+evidence);await work();assert.equal(requests.length,1);
+ await save('队列等待。'+evidence);
+ await change(false);await change(true);
+ await work();assert.equal(requests.length,1);
+ assert.equal((await status()).enabled,false);
+});
