@@ -7,7 +7,7 @@ import {readSources,recheckSources,searchReferences} from './studio-sources.js';
 import {findTargets,readTarget} from './studio-storage.js';
 import {planTurn} from './studio-planner.js';
 import {checkedDraft,cleanDraft,denied,fromTarget,idOf,replaceDraft,stale,view,type Conversation,type Run} from './studio-state.js';
-import {StudioError,type Input,type Remote,type Source,type Draft} from './studio-protocol.js';
+import {learnDraft,StudioError,type Input,type Remote,type Source,type Draft} from './studio-protocol.js';
 
 function scrub(sources:Source[],mask:Redactions){
  return sources.map(s=>({...s,name:mask.clean(s.name),pages:s.pages.map(p=>({...p,text:mask.clean(p.text)}))}));
@@ -59,6 +59,16 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const reset=replace||!!drop;
  let sources=replace?[]:c.sources.filter(s=>s.id!==drop);
  if(sources.length+inputs.length>5)throw new Invalid('本次对话最多同时引用五份材料。');
+ // Learn from raw, authorized fields before cleaning a label can destroy
+ // its relationship to the following value. Also cover partial edits on an
+ // existing target, where label and value may come from different versions.
+ const sameDraft=!reset&&(!chosen||chosen.id===c.target?.id);
+ const base=target&&fromTarget(target);
+ if(base)learnDraft(mask,base.type,base.values);
+ if(sameDraft&&c.draft){
+  learnDraft(mask,c.draft.type,c.draft.values);
+  if(base?.type===c.draft.type)learnDraft(mask,base.type,{...base.values,...c.draft.values});
+ }
  const privateReference=sources.some(s=>s.kind==='asset')||inputs.some(x=>'assetId' in x);
  // A reference may also survive in an earlier proposal or undo record.
  if(privateReference)c.local=true;
@@ -108,11 +118,10 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  }
  if(sources.reduce((total,s)=>total+s.pages.reduce((n,p)=>n+p.text.length,0),0)>240000||
     sources.reduce((total,s)=>total+s.pages.length,0)>500)throw new Invalid('合计超过 500 页或 24 万字，请分开处理。');
- if(target)mask.learnFields(fromTarget(target).values);
  sources=scrub(sources,mask);
  const clean=mask.clean(text.replace(/去掉客户名称|去掉客户名|移除客户名称/g,'匿名化'));
- const previous=reset||chosen&&chosen.id!==c.target?.id?undefined:cleanDraft(c.draft,mask);
- const history=reset||chosen&&chosen.id!==c.target?.id?[]:c.history.map(h=>({user:mask.clean(h.user),assistant:mask.clean(h.assistant)}));
+ const previous=sameDraft?cleanDraft(c.draft,mask):undefined;
+ const history=!sameDraft?[]:c.history.map(h=>({user:mask.clean(h.user),assistant:mask.clean(h.assistant)}));
  const requestTarget=target&&cleanDraft(fromTarget(target),mask);
  const locate=async(query:string)=>{
   const items=await findTargets(db,owner,query.slice(0,240),type);

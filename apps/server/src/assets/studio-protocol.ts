@@ -1,3 +1,5 @@
+import {documentKeys} from '../../../web/studio-document.mjs';
+import type {Redactions} from './extract-review.js';
 import type {AssetType,Content,fields} from './model.js';
 export type Values=Partial<Record<keyof typeof fields,string>>;
 export type Evidence={source:string;page:number;quote:string;field:keyof typeof fields};
@@ -12,4 +14,9 @@ export type Remote={imageAllowed?:boolean;signal:AbortSignal;send?:(body:unknown
 export type Planning={text:string;sources:Source[];previous?:Draft;target?:Draft;type?:AssetType;action?:Plan['action'];history:{user:string;assistant:string}[]};
 export class StudioError extends Error{
  constructor(readonly status:number,message:string,readonly confirmation?:string){super(message);}
+}
+
+export function learnDraft(mask:Redactions,type:AssetType,values:Values){
+ const ordered=Object.fromEntries(documentKeys(type,values).map(k=>[k,values[k as keyof Values]??'']));
+ mask.learnFields(ordered);
 }

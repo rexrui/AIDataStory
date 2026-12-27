@@ -6,10 +6,14 @@ const el=(tag,text='',cls='')=>Object.assign(document.createElement(tag),{textCo
 function button(text,onclick,cls=''){
  return Object.assign(el('button',text,cls),{type:'button',onclick});
 }
+// The server uses this order before projecting text to the model.
+export function documentKeys(type,values,before={}){
+ return [...new Set(['title','summary',...fields[type],...Object.keys(values).filter(k=>values[k]||before?.[k])])];
+}
 export function documentCard(state,act,ask,notice){
  const {draft,target,seq,parent,sources,before,undoValues}=state;
  const values={...target?before:{},...draft.values};
- const keys=[...new Set(['title','summary',...fields[draft.type],...Object.keys(values).filter(k=>values[k]||before?.[k])])];
+ const keys=documentKeys(draft.type,values,before);
  const card=el('article','','studio-card');
  card.setAttribute('aria-label','资产预览');
  const header=el('header'),type=el('select');

@@ -14,6 +14,7 @@ test('studio HTTP isolates context, local veto and confirmed working revisions',
  process.env.ARK_API_KEY='test-double';
  t.after(async()=>{if(oldKey===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=oldKey;await app.close();await db.close();});
  const calls=[];
+ let model=false;
  t.mock.method(globalThis,'fetch',async(_,init)=>{
   const {input}=JSON.parse(init.body);
   if(Array.isArray(input[0].content)){
@@ -21,6 +22,11 @@ test('studio HTTP isolates context, local veto and confirmed working revisions',
    return Response.json({output:[{content:[{type:'output_text',text:JSON.stringify({text:'库存数量',unit:'件',range:'本周'})}]}]});
   }
   calls.push(JSON.parse(input[1].content));
+  if(model){
+   const stage=calls.at(-1).stage;
+   const text=stage==='answer'?'已核对。':JSON.stringify(stage==='plan'?{action:'edit',type:'ai_app'}:{values:{},evidence:[]});
+   return Response.json({output:[{content:[{type:'output_text',text}]}]});
+  }
   return Response.json({output:[]});
  });
  const store=identityStore(db),token=await store.register('studio@example.test','studio','fixture','studio');
@@ -106,6 +112,24 @@ test('studio HTTP isolates context, local veto and confirmed working revisions',
   }
  }
  await app.close();app=createApp(db,{origin});
+ model=true;
+ const opened=await request('open');
+ const scope={chatId:opened.chatId};
+ const initial=await turn(0,'生成 AI App',{...scope,inputs:[{text:'排班台。核实门店安排。'}]});
+ const values={body:'模拟成员甲。核实门店。',audience:'联系人：'};
+ let current=await request('edit',{...key(initial),...scope,values});
+ for(const [text,stage] of [['精简标题','draft'],['','draft'],['简单解释这份材料的用途','answer'],['','answer']]){
+  calls.length=0;
+  current=await turn(current.seq,text,{...scope,regenerate:!text});
+  assert.deepEqual(calls.map(c=>c.stage),['plan',stage]);
+  for(const packet of calls){
+   assert.doesNotMatch(JSON.stringify(packet),/模拟成员甲/);
+   assert.match(packet.previous.values.body,/核实门店/);
+  }
+  assert.equal(current.draft.values.body,values.body);
+ }
+ model=false;
+ await app.close();app=createApp(db,{origin});
  const picture={filename:'chart.png',data:'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAGHRFWHRDb21tZW50AHByaXZhdGUtbWV0YWRhdGFvg3uxAAAAEUlEQVR4nGPgUbJg4BKR+w8ABEYBorV/NcUAAAAASUVORK5CYII='};
  for(const phrase of ['停止外发','禁用外部模型','关掉外发','关闭远程处理','停止发送给模型','不要外发','不对，我要沉淀为AI App资产']){
   const {chatId}=await request('open');
@@ -154,4 +178,18 @@ test('role lists do not relabel the next business sentence as a person',async()=
  assert.equal(mask.clean(summary),summary);
  mask.learnFields({summary:'联系人：',body:'示例甲。'});
  assert.doesNotMatch(mask.clean('示例甲'),/示例甲/);
+});
+
+test('model projections learn unsanitized labels in document order, not JSON insertion order',async()=>{
+ const {learnDraft}=await import('../dist/assets/studio-protocol.js');
+ const {Redactions}=await import('../dist/assets/extract-review.js');
+ for(const [type,first,second] of [['ai_app','audience','body'],['skill','summary','body'],['prompt','summary','body'],['tool','permissions','dependencies'],['agent','audience','workflow']]){
+  for(const label of ['联系人：','运营人员：','密码：']){
+   const mask=new Redactions();
+   const values={[second]:'模拟成员甲。核实门店。',[first]:label};
+   learnDraft(mask,type,values);
+   assert.equal(mask.clean(values[second]),'【已遮蔽】。核实门店。');
+   assert.equal(values[second],'模拟成员甲。核实门店。');
+  }
+ }
 });

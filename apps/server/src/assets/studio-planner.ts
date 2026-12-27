@@ -2,7 +2,7 @@ import {refusesRemote as refuses} from '../../../web/material-policy.mjs';
 import {arkModel} from './assist.js';
 import {record,Redactions} from './extract-review.js';
 import {contentKeys,fields,isType,subtypes,types,type AssetType} from './model.js';
-import {StudioError,type Draft,type Evidence,type Plan,type Planning,type Remote,type Result,type Values} from './studio-protocol.js';
+import {learnDraft,StudioError,type Draft,type Evidence,type Plan,type Planning,type Remote,type Result,type Values} from './studio-protocol.js';
 
 type Page={source:string;page:number;text:string};
 type Field=keyof Values;
@@ -135,7 +135,7 @@ function prepare(input:Planning){
   // A structured audience ending in 人员 is not a label for the next field.
   // Preserve multiline learning inside fields and across raw document pages.
   for(const draft of [input.previous,input.target]){
-   if(draft)mask.learnFields(draft.values);
+   if(draft)learnDraft(mask,draft.type,draft.values);
   }
   if(anonymous){
    const titles=[input.previous?.values.title,input.target?.values.title,...raw.map(p=>p.text.split('\n')[0])];
@@ -193,7 +193,8 @@ function intent(input:Planning,model:Record<string,unknown>):Plan{
  const existing=/(?:更新|修改|维护|编辑|完善|补充|替换).{0,30}(?:已有|现有|之前|原有|上次|那个|已保存|库里|我的|《|「|“)|^(?:请|帮我|请帮我)?更新/i.test(line);
  const editing=/改成|改为|改叫|改一下|更短|短一点|修改|去掉|去除|拿掉|删|补|换成|精简|匿名|不对|拆成|拆出|增加|调整|缩短|保留|重新生成|主要给|主要面向|算例|分母|来除|提醒|空着|留空|入口|再加|把【已遮蔽】/.test(line);
  let selected:Plan['action'];
- if(input.action)selected=input.action;
+ if(/^(?:请|帮我|请帮我)?(?:简单|简要|详细)?(?:解释|介绍一下|说明一下|回答|请问|为什么|如何|怎么用)/.test(line)&&!editing)selected='answer';
+ else if(input.action)selected=input.action;
  else if(input.target||existing)selected='update';
  else if(/(?:查找|找找|找一下|搜索|搜一下|搜搜|列出)/.test(line))selected='search';
  else if(/^(?:什么|为什么|如何|怎么|能否|请问)|[?？]$/.test(line)&&!editing)selected='answer';

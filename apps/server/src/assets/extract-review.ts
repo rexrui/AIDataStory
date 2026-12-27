@@ -44,7 +44,11 @@ export class Redactions{
  learnFields(values:Record<string,string>){
   const parts=Object.entries(values).map(([key,value])=>
    key==='audience'&&/[^\s]人员\s*$/.test(value)?value+'。':value);
-  this.learn(parts.join('\n'));
+  const filled=parts.filter(v=>v.trim());
+  for(const [i,value] of filled.entries()){
+   this.learn(value);
+   if(i+1<filled.length)this.learn(value+'\n'+filled[i+1]);
+  }
  }
  clean(text:string){
   if(!this.terms.size)return mask(text);
