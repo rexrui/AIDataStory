@@ -2,17 +2,15 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 
-for(const phase of ['normal','initial','periodic','index-error','listen-error']){
+for(const phase of ['normal','initial','periodic','rollback-error','index-error','listen-error']){
  test('server drains before database close: '+phase,()=>{
   const program=`
    import {registerHooks} from 'node:module';
    const phase=process.argv[1];
    const modules={
-    'team-access.js':'export async function activate(){}',
-    'app.js':"export const createApp=()=>({async listen(){console.log('listen');if(process.argv[1]==='listen-error')throw Error()},async close(){console.log('close')}})",
+    'app.js':"export async function createRollbackApp(){if(process.argv[1]==='rollback-error')throw Error('rollback failed');return {async listen(){console.log('listen');if(process.argv[1]==='listen-error')throw Error()},async close(){console.log('close')}}}",
     'db.js':"export const openDb=async()=>({close:async()=>console.log('db-end')}),businessAvailable=async()=>true",
     'tos.js':"export const configuredTos=()=>undefined",
-    'relationship-model.js':"export const relationshipArk=()=>undefined",
     'duplicates.js':"export const indexMissing=()=>globalThis.runIndex()"
    };
    registerHooks({load(url,context,next){
@@ -36,6 +34,7 @@ for(const phase of ['normal','initial','periodic','index-error','listen-error'])
   assert.equal(result.status,phase.endsWith('error')?1:0,result.stderr);
   const lines=result.stdout.trim().split('\n');
   assert.equal(lines.at(-1),'db-end');
+  if(phase==='rollback-error')return assert.deepEqual(lines,['db-end']);
   assert.equal(lines.filter(x=>x==='close').length,1);
   assert.equal(lines.includes('listen'),!['initial','index-error'].includes(phase));
   if(phase==='periodic')assert.ok(lines.includes('done2'));
