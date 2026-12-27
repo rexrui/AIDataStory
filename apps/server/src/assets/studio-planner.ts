@@ -874,7 +874,7 @@ function recommendations(plan:Plan,ctx:Ready,draft?:Draft){
 // or sensitive label. Hold that suffix until a delimiter or completion, then
 // redact the whole unit. Normal text still arrives before the next event.
 const sensitiveLabels=['客户','甲方','乙方','公司名称','项目代号','报价','合同额','含税价','金额','预算','人员','姓名',
- '联系人','负责人','经办人','顾问','员工','电话','邮箱','密码','密钥','凭证','口令','令牌'];
+ '联系人','负责人','经办人','顾问','员工','电话','邮箱','核对码','密码','密钥','凭证','口令','令牌'];
 function safeEnd(text:string){
  // Redactions.learn/clean treats a newline *after* a field name as a
  // separator between the label and its value. Keep both in the same window.

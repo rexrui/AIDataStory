@@ -345,3 +345,49 @@ test('stop consumes click activation before abort can restore submit on the shar
  assert.equal(button.type,'submit');
  assert.equal(runDefault,false);
 });
+
+test('anonymous inspections keep business facts but not labelled codes in transport, citations or saved revisions',async t=>{
+ const db=await openDb({dataDir:'memory://'}),origin='https://studio.test',app=createApp(db,{origin});
+ const old=process.env.ARK_API_KEY;
+ process.env.ARK_API_KEY='test-double';
+ t.after(async()=>{if(old===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=old;await app.close();await db.close();});
+ const store=identityStore(db),token=await store.register('check@example.test','check','fixture','check');
+ const {id:account}=await store.actor(token),csrf=csrfFor(token),{revision}=await choose(db,account,true);
+ const post=async(op,data={})=>{
+  const r=await app.inject({url:'/workspace/assistant/studio/'+op,method:'POST',
+   headers:{origin,cookie:'ads_session='+token},payload:{protocol:3,csrf,account,...data}});
+  assert.equal(r.statusCode,200);
+  return op==='turn'?JSON.parse(r.body.trim().split('\n').at(-1)):r.json();
+ };
+ const wire=[];
+ let complete=false;
+ t.mock.method(globalThis,'fetch',async(_,init)=>{
+  wire.push(init.body);
+  if(!complete)return Response.json({output:[]});
+  const payload=JSON.parse(init.body).input;
+  const stage=JSON.parse(payload[1].content).stage;
+  const quote='每月检查密封件';
+  const value=stage==='plan'?{action:'create',type:'ai_app'}:
+   {values:{summary:quote},evidence:[{field:'summary',source:'S1',page:1,quote}]};
+  return Response.json({output:[{content:[{type:'output_text',text:JSON.stringify(value)}]}]});
+ });
+ for(const mode of ['full','fallback','local']){
+  complete=mode==='full';wire.length=0;
+  const code='Demo-'+randomUUID().slice(0,8);
+  const text='巡检台'+mode+'\n客户名称：示例机电厂。\n核对码：'+code+'\n设备编号 P-17，9 月 18 日。\n轴承温度 62℃，入口压力 0.34MPa。\n每月检查密封件，每季度换油。';
+  const {chatId}=await post('open');
+  const card=await post('turn',{chatId,seq:0,text:'去掉客户名称，保留设备维护业务信息并摘要，整理为 AI App',
+   requestId:randomUUID(),inputs:[{filename:'inspection.txt',data:Buffer.from(text).toString('base64')}],remote:mode!=='local',revision});
+  assert.equal(card.event,'done');
+  assert.equal(wire.length,complete?2:mode==='local'?0:1);
+  assert.ok(card.draft.evidence.length);
+  const result=await post('save',{chatId,seq:card.seq,proposalId:card.proposalId,requestId:randomUUID(),confirmed:true});
+  const [row]=(await db.query('SELECT a.published_revision_id,r.content FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id WHERE a.id=$1',[result.receipt.assetId])).rows;
+  assert.equal(row.published_revision_id,null);
+  for(const value of [...wire,card,result,row]){
+   const json=JSON.stringify(value);
+   assert.ok(!json.includes(code)&&!json.includes('示例机电厂'));
+   for(const fact of ['P-17','9 月 18 日','62','0.34MPa','每季度'])assert.ok(json.includes(fact),fact);
+  }
+ }
+});

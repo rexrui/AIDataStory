@@ -161,3 +161,19 @@ test('studio keeps paragraph boundaries and withheld images never supply pixels'
  assert.match(image.warnings[0],/未发送图片/);
  await assert.rejects(read([{...absent,data:'bad'}]));
 });
+
+test('verification labels span PDF pages, TXT boundaries and lines without consuming equipment data',async()=>{
+ const codes=Array.from({length:3},()=>randomUUID().slice(0,8));
+ const mask=new Redactions();
+ const inputs=[file('check.pdf',pdf(['核对码：',codes[0]+'。','核对码：'],true)),
+  file('check.txt',codes[1]+'。\n核对码：\n'+codes[2]+'。\n设备编号 P-17，每季度保养，9 月 18 日，温度 62℃，压力 0.34MPa。')];
+ const original=structuredClone(inputs);
+ const sources=await read(inputs,mask);
+ assert.deepEqual(inputs,original);
+ const output=JSON.stringify(sources);
+ for(const code of codes){
+  assert.ok(!output.includes(code));
+  assert.ok(!mask.clean('再核实'+code).includes(code));
+ }
+ for(const fact of ['P-17','每季度','9 月 18 日','62','0.34MPa'])assert.ok(output.includes(fact),fact);
+});
