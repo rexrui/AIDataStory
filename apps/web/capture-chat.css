@@ -220,3 +220,86 @@ body:has(#capture-chat:modal){overflow:hidden}
 #capture-chat .material-body{white-space:pre-wrap;font-size:14px;line-height:1.7}
 #capture-chat .material-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:10px}
 #capture-chat .chat-empty button.material-start{background:var(--ui-accent);color:var(--ui-on-accent)}
+
+/* Studio: the same document moves between the message stream and the reading pane. */
+#capture-chat .chat-room{background:var(--ui-bg);container-type:inline-size}
+#capture-chat .chat-top{padding-inline:12px;gap:4px}
+#capture-chat .chat-top strong{gap:8px;font-size:16px;letter-spacing:-.03em}
+#capture-chat .chat-top .chat-new{background:transparent;color:var(--ui-text);font-size:23px}
+#capture-chat .chat-top .chat-new::after{content:" 新对话";font-size:14px;vertical-align:middle}
+#capture-chat .chat-top .chat-new{width:auto;min-width:44px;padding-inline:8px}
+#capture-chat .chat-room:has(.chat-empty){grid-template-rows:minmax(0,1fr) auto minmax(0,1fr)}
+#capture-chat .chat-room:has(.chat-empty) .chat-log{display:grid;align-items:end;padding-block:10px}
+#capture-chat .chat-empty{margin:0;text-align:center}
+#capture-chat .chat-empty .glass-mark{display:block;margin:0 auto 18px;width:54px;height:54px}
+#capture-chat .chat-empty strong{font:600 clamp(23px,4cqw,32px)/1.45 'Songti SC',serif}
+#capture-chat .chat-bottom{padding-block:10px 20px;max-height:50dvh}
+#capture-chat .chat-compose,#capture-chat .chat-compose.with-material{background:var(--ui-panel);border-radius:22px;padding:10px 12px;grid-template-columns:44px minmax(0,1fr) 44px;gap:4px;box-shadow:0 7px 25px #0930420a}
+#capture-chat .chat-compose textarea{grid-area:1/1/2/-1;padding:6px;min-height:42px;max-height:18dvh}
+#capture-chat .chat-compose .material-attach{grid-area:2/1;background:var(--ui-bg);color:var(--ui-text);width:44px}
+#capture-chat .chat-compose .chat-primary{grid-area:2/3}
+#capture-chat #chat-keys{display:none}
+#capture-chat .chat-user{margin-top:14px;background:color-mix(in srgb,var(--ui-text) 7%,var(--ui-bg));padding:10px 14px}
+#capture-chat .studio-answer,.studio-paper,.studio-compare{white-space:pre-wrap}
+#capture-chat .studio-answer{font-size:16px;line-height:1.8;margin-bottom:8px}
+#capture-chat .studio-actions{display:flex;gap:4px;flex-wrap:wrap;margin-block:10px}
+#capture-chat .studio-actions button,#capture-chat .studio-picker button{font-size:13px;color:var(--ui-accent);min-height:44px;text-align:left}
+#capture-chat .studio-actions details{width:100%;color:var(--ui-muted);font-size:13px}
+#capture-chat .studio-queue{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+#capture-chat .studio-queue label{display:flex;align-items:center;gap:6px;font-size:13px;min-height:44px}
+#capture-chat .studio-queue input{width:18px;height:18px}
+#capture-chat .studio-chip{display:flex;align-items:center;gap:8px;max-width:100%;padding-left:10px;border:1px solid var(--ui-line);border-radius:14px;background:var(--ui-panel);margin-bottom:8px}
+#capture-chat .studio-chip span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#capture-chat .studio-chip small{white-space:nowrap;margin:0}
+#capture-chat .studio-chip img{width:44px;height:44px;object-fit:contain}
+#capture-chat .studio-chip button{min-width:44px;min-height:44px;font-size:20px}
+#capture-chat .studio-picker{display:flex;flex-direction:column;background:var(--ui-panel);border:1px solid var(--ui-line);border-radius:14px;max-height:24dvh;overflow:auto;margin-bottom:8px}
+#capture-chat .studio-card{background:var(--ui-panel);border:1px solid var(--ui-line);border-radius:18px;padding:16px;min-width:0;line-height:1.7}
+#capture-chat .studio-card header,#capture-chat .studio-card footer{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+#capture-chat .studio-card footer{border-top:1px solid var(--ui-line);margin-top:10px;padding-top:10px;justify-content:flex-end}
+#capture-chat .studio-card :is(select,textarea),#capture-chat .studio-actions input{font:inherit;border:1px solid var(--ui-line);border-radius:10px;padding:8px;background:var(--ui-bg);color:inherit;max-width:100%;min-height:44px}
+#capture-chat .studio-card textarea{width:100%;resize:vertical;font-size:16px}
+#capture-chat .studio-card button{min-height:44px}
+#capture-chat .studio-field{margin-block:15px}
+#capture-chat .studio-field strong{font-size:13px}
+#capture-chat .studio-field .studio-value{white-space:pre-wrap;color:var(--ui-text);padding:3px 0;border-radius:6px;text-align:left;display:block;width:100%;font-size:15px;line-height:1.75}
+#capture-chat .studio-title .studio-value{font:600 clamp(22px,3cqw,30px)/1.36 'Songti SC',serif}
+#capture-chat .studio-card summary,#capture-chat .studio-actions summary{font-size:12px;color:var(--ui-muted);cursor:pointer;padding-block:7px}
+#capture-chat .studio-card blockquote{border-left:2px solid var(--ui-accent);margin:5px 0 14px;padding:3px 12px;font-size:14px;color:var(--ui-muted)}
+#capture-chat .studio-compare :is(ins,del){display:block;padding:10px;margin:6px 0;border-radius:8px}
+#capture-chat .studio-compare del{background:color-mix(in srgb,#bd503b 10%,var(--ui-panel))}
+#capture-chat .studio-compare ins{background:var(--tint);text-decoration:none}
+#capture-chat .studio-split{grid-template-columns:minmax(0,45fr) minmax(0,55fr)}
+#capture-chat .studio-split :is(.chat-log,.chat-bottom){grid-column:1;padding-inline:clamp(16px,2vw,32px)}
+#capture-chat .studio-panel{grid-area:1/2/3/3;min-width:0;overflow:auto;border-left:1px solid var(--ui-line);background:var(--ui-panel)}
+#capture-chat .studio-panel .studio-card{border:0;border-radius:0;padding:28px clamp(24px,3vw,56px) 0;min-height:100%;display:flex;flex-direction:column}
+#capture-chat .studio-panel .studio-paper{flex:1}
+#capture-chat .studio-panel footer{position:sticky;bottom:0;padding-bottom:14px;background:var(--ui-panel)}
+@media(min-width:721px){
+ #capture-chat.large{inset:0;width:100vw;height:100dvh;border:0;border-radius:0}
+}
+@container (width < 600px){
+ #capture-chat .studio-card{padding:12px}
+ #capture-chat .studio-field{margin-block:8px}
+ #capture-chat .studio-field .studio-value{font-size:14px;min-height:44px;line-height:1.55}
+ #capture-chat .studio-title .studio-value{font-size:22px}
+ #capture-chat .chat-bottom{padding-block:6px max(8px,env(safe-area-inset-bottom))}
+ #capture-chat .chat-compose.with-material{padding:6px 8px}
+}
+@media(max-width:720px){
+ #capture-chat .chat-top{padding-inline:6px;gap:0}
+ #capture-chat .chat-top strong{font-size:14px;gap:4px}
+ #capture-chat .chat-top .chat-new::after{display:none}
+ #capture-chat .chat-top strong .glass-mark{display:block;width:22px;height:22px}
+ #capture-chat .chat-top .studio-theme{display:none}
+}
+@media(max-height:480px){
+ #capture-chat .chat-room:has(.chat-empty){grid-template-rows:minmax(0,1fr) auto}
+ #capture-chat .chat-empty .glass-mark{display:none}
+}
+#capture-chat .studio-outline{display:flex;flex-wrap:wrap;gap:8px 16px;list-style:none;counter-reset:feature;padding:0;font-weight:600;font-size:14px}
+#capture-chat .studio-outline li::before{counter-increment:feature;content:counter(feature,decimal-leading-zero);margin-right:8px;color:var(--ui-accent)}
+#capture-chat .studio-card .studio-value:hover{background:color-mix(in srgb,var(--ui-accent) 4%,var(--ui-panel))}
+#capture-chat .studio-full>summary{font-size:14px;line-height:30px;color:var(--ui-accent)}
+#capture-chat .studio-full[open]>summary{font-size:0}
+#capture-chat .studio-full[open]>summary::after{content:"收起完整说明";font-size:14px}

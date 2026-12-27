@@ -73,13 +73,13 @@ function encode(file){
   reader.readAsDataURL(file);
  });
 }
-export function materialChat({dialog,entry,log,csrf,account,ready,run,notice}){
+export function materialChat({dialog,entry,log,csrf,account,ready,run,notice,managed=false}){
  const picker=dialog.querySelector('.material-picker'),pill=dialog.querySelector('.material-file');
  const attach=dialog.querySelector('.material-attach'),groups=[];
  let stack=el('section','','material-stack');
  let file,active,controller,noteFile,fileLocal=false;
- function choose(next){
-  if(next&&entry.readOnly)return;
+ function choose(next,internal=false){
+  if(next&&entry.readOnly&&!internal)return;
   if(next&&(!/\.(pdf|pptx|txt|md)$/i.test(next.name)||!next.size||next.size>20*1024*1024)){
    notice('请选择 20 MB 以内的非空 PDF、PPTX、TXT 或 Markdown 文件。');return;
   }
@@ -102,8 +102,8 @@ export function materialChat({dialog,entry,log,csrf,account,ready,run,notice}){
   choose(files[0]);
  }
  dialog.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault();});
- dialog.addEventListener('drop',accept);
- entry.addEventListener('paste',accept);
+ if(!managed)dialog.addEventListener('drop',accept);
+ if(!managed)entry.addEventListener('paste',accept);
  // Material turns remain private to this page. Place each group before
  // subsequent server turns, even when the user pages back through history.
  function advance(){
