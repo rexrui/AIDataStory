@@ -352,3 +352,108 @@ test('model stages bound generation before dispatch with no hidden retries',asyn
  await planTurn(input(appTurn),remote(send));
  assert.deepEqual(calls,[['plan',512],['draft',4096]]);
 });
+
+const unavailable=()=>remote(async()=>Response.json({output:[]}));
+const toolText='余量查询工具为只读 API。仅授权库管专员可用，依赖物料编码。传入货号和库位，返回可用数量。库位无效时返回失败。禁止查询单据。';
+const agentText='交接助手负责在库房主管要求下调用余量查询工具，核对退料，编写交接说明。缺少货号时先问主管。不得调整库存。输出交主管复核。';
+const sourceOf=text=>({...file,pages:[{page:8,text:text.normalize('NFKC')}]});
+
+test('Tool and Agent select their own named capabilities, including reversed same-page input',async()=>{
+ for(const text of [toolText+'\n'+agentText,agentText+toolText]){
+  const source=sourceOf('合成说明\n'+text);
+  const data={sources:[source]};
+  const tool=(await planTurn(input('登记查询工具',data),unavailable())).draft;
+  const agent=(await planTurn(input('将交接助手整理成 Agent',data),unavailable())).draft;
+  assert.equal(tool.values.title,'余量查询工具');
+  assert.equal(agent.values.title,'交接助手');
+  assert.notEqual(tool.values.summary,agent.values.summary);
+  assert.match(tool.values.summary,/查询|返回/);
+  assert.match(agent.values.summary,/交接说明/);
+  assert.equal(tool.values.subtype,'api');
+  assert.match(tool.values.permissions,/只读/);
+  assert.match(tool.values.dependencies,/物料编码/);
+  assert.match(tool.values.risks,/禁止查询单据/);
+  assert.match(tool.values.body,/传入货号和库位.*返回可用数量/);
+  assert.doesNotMatch(JSON.stringify(tool),/交接助手|不得调整库存/);
+  assert.equal(agent.values.audience,'库房主管');
+  assert.match(agent.values.workflow,/缺少货号/);
+  assert.match(agent.values.bounds,/不得调整库存/);
+  assert.match(agent.values.dependencies,/余量查询工具/);
+  assert.doesNotMatch(JSON.stringify(agent),/库管专员|只读 API|禁止查询单据/);
+  for(const d of [agent,tool]){
+   for(const field of ['title','summary','body'])assert.ok(d.evidence.some(e=>e.field===field));
+   assert.ok(d.evidence.every(e=>e.page===8&&source.pages[0].text.includes(e.quote)));
+  }
+ }
+});
+
+test('a partial model response cannot substitute the tool description for the requested assistant',async()=>{
+ const sources=[sourceOf(toolText+'\n'+agentText)];
+ const seen=[];
+ const result=await planTurn(input('生成 Agent',{sources}),remote(async b=>{
+  const p=payload(b);seen.push(p);
+  return response(p.stage==='plan'?{action:'create',type:'agent'}:
+   {values:{summary:'余量查询工具为只读 API'},evidence:[ref('summary','余量查询工具为只读 API','S1',8)]});
+ }));
+ assert.equal(result.draft.values.title,'交接助手');
+ assert.match(result.draft.values.summary,/交接说明/);
+ assert.doesNotMatch(seen[1].pages[0].text,/只读 API/);
+});
+
+test('Prompt turns data into fillable variables without carrying quoted example values into the template',async()=>{
+ const page=sourceOf('质检看板\n用途:核对批次合格率。\n合格率以抽检件数为分母。\n演示结果\n抽检 240 件,其中 180 件合格,合格率为 75%。\n上期为 61.2%。');
+ const data=input('写一份提示词，批次数据留空由同事填写。',{sources:[page]});
+ for(const api of [unavailable(),remote(async b=>payload(b).stage==='plan'?response({action:'create',type:'prompt'}):
+  response({values:{body:'上期为 61.2%。'},evidence:[ref('body','上期为 61.2%。','S1',8)]}))]){
+  const {draft}=await planTurn(data,api);
+  assert.equal(draft.type,'prompt');
+  assert.match(draft.values.body,/\{\{批次\}\}/);
+  assert.match(draft.values.body,/\{\{抽检件数\}\}/);
+  assert.match(draft.values.body,/分母.*零|零.*分母/);
+  assert.match(draft.values.body,/表格|列出/);
+  assert.doesNotMatch(JSON.stringify(draft),/240|180|75%|61\.2%/);
+  assert.ok(draft.evidence.some(e=>e.field==='body'&&page.pages[0].text.includes(e.quote)));
+ }
+});
+
+test('append one requested feature to an existing working copy once, leaving other fields and source text intact',async()=>{
+ const original='1. 排班管理\n保留本人调整的值班安排。';
+ const target={type:'ai_app',values:{title:'周值班',summary:'未改',body:original,audience:'值班主管'},evidence:[]};
+ for(const request of ['帮我更新之前的 App，只补上周报汇总，其他不动。','只补第二项功能，保留现有内容。']){
+  const data=input(request,{target,action:'update'});
+  const {draft}=await planTurn(data,unavailable());
+  assert.deepEqual(Object.keys(draft.values),['body']);
+  assert.ok(draft.values.body.startsWith(original));
+  assert.match(draft.values.body,/周报汇总[\s\S]*按班组整理/);
+  assert.doesNotMatch(draft.values.body,/本周可用时间/);
+  assert.ok(draft.evidence.length&&draft.evidence.every(e=>e.page===7&&e.field==='body'));
+  const existing={...target,values:{...target.values,body:draft.values.body}};
+  const repeat=await planTurn({...data,target:existing},unavailable());
+  assert.equal(repeat.plan.action,'update');
+  assert.equal(repeat.draft,undefined);
+  assert.match(repeat.message,/已包含|已有/);
+  assert.equal(target.values.body,original);
+ }
+});
+
+test('removing an example removes the dependent comparison, keeps thresholds and does not duplicate an existing denominator',async()=>{
+ const source=sourceOf('作业周期为 4 至 15 天。\n完成率以接单量为分母。\n演示结果\n接单 250 单,完成 200 单,完成率 80%。\n比较口径\n上一期为 67.5%。两组口径不同,不可推断原因。\n验收阈值为 92%。');
+ let previous={type:'ai_app',manual:['title'],values:{title:'已定名',summary:'保持摘要',body:source.pages[0].text},evidence:[]};
+ for(const text of ['说明计算分母。','放个算例。','还是删掉算例，别动名称。']){
+  const result=await planTurn(input(text,{sources:[source],previous}),unavailable());
+  previous=result.draft;
+  assert.equal(previous.values.title,'已定名');
+  assert.equal(previous.values.summary,'保持摘要');
+  assert.equal(previous.values.body.match(/以接单量为分母/g)?.length,1);
+ }
+ assert.doesNotMatch(previous.values.body,/67\.5%|80%|250|200/);
+ assert.match(previous.values.body,/4 至 15 天/);
+ assert.match(previous.values.body,/92%/);
+});
+
+test('a PDF wrap inside the first sentence does not truncate the Skill synopsis or manufacture a quote',async()=>{
+ const page=sourceOf('03 周报汇总\n按日期与班组核对各工作站的有效工时和异常记录，生成本期工时\n核对报告。下一句应留在正文。');
+ const {draft}=await planTurn(input('周报汇总整理成 Skill',{sources:[page]}),unavailable());
+ assert.match(draft.values.summary,/生成本期工时核对报告。$/);
+ assert.ok(draft.evidence.some(e=>e.field==='summary'&&e.quote.includes('\n')&&page.pages[0].text.includes(e.quote)));
+});
