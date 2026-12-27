@@ -42,3 +42,22 @@ for(const phase of ['normal','initial','periodic','index-error','listen-error'])
   if(phase!=='index-error')assert.ok(lines.includes('done1'));
  });
 }
+
+for(const path of ['direct','proxy']){
+ test('SIGTERM drains Studio over '+path+' without abandoning a save',{skip:process.env.ADS_TEST_HTTP!=='1'},async t=>{
+  const {spawn}=await import('node:child_process');
+  const {once}=await import('node:events');
+  const {fileURLToPath}=await import('node:url');
+  const child=spawn(process.execPath,[fileURLToPath(new URL('./fixtures/studio-drain.mjs',import.meta.url)),path],
+   {env:{PATH:process.env.PATH},timeout:60000});
+  let log='';
+  child.stdout.on('data',chunk=>{log+=chunk;});
+  child.stderr.on('data',chunk=>{log+=chunk;});
+  const [code]=await once(child,'close');
+  const elapsed=Date.now()-Number(log.match(/signal (\d+)/)?.[1]);
+  t.diagnostic(path+' SIGTERM to exit '+elapsed+'ms');
+  assert.equal(code,0,log);
+  assert.match(log,/one committed receipt/);
+  assert.ok(elapsed>=0&&elapsed<20000,log);
+ });
+}

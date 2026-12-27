@@ -150,7 +150,13 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     if(!stopping&&!cleaning)cleaning=clean().finally(()=>{cleaning=undefined;});
   },3600_000);
   cleanup.unref();
-  app.addHook('onClose',async()=>{stopping=true;clearInterval(cleanup);await cleaning;});
+  app.addHook('preClose',async()=>{stopping=true;clearInterval(cleanup);});
+  // server.close() reaps connections already idle at shutdown. An active
+  // response can become keep-alive later, after that initial sweep.
+  app.addHook('onResponse',async()=>{
+    if(stopping)setImmediate(()=>app.server.closeIdleConnections());
+  });
+  app.addHook('onClose',async()=>{await cleaning;});
   function allowAuth(ip:string) {
     const now=Date.now();
     if(hashes>=2) return false;

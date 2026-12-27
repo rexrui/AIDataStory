@@ -30,13 +30,24 @@ const expiry=()=>Date.now()+30*60_000;
 export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
  const sessions=new Map<string,Conversation>(),rates=new Map<string,number[]>();
  const writes=new Map<Conversation,{signature:string;result:Promise<ReturnType<typeof view>&{receipt:{assetId:string;version:number}}>}>();
- let running=0;
+ let running=0,draining=false;
  const expire=()=>{
   for(const [id,c] of sessions)if(c.expires<=Date.now()&&!c.busy){c.run?.controller.abort();sessions.delete(id);}
   for(const [key,items] of rates)if((items.at(-1)??0)<Date.now()-60000)rates.delete(key);
  };
  const timer=setInterval(expire,60000).unref();
- app.addHook('onClose',async()=>{clearInterval(timer);for(const c of sessions.values())c.run?.controller.abort();sessions.clear();});
+ // onClose runs only after the HTTP streams finish. Cancel generation
+ // before waiting for sockets, but keep sessions and pending commits alive.
+ app.addHook('preClose',async()=>{
+  draining=true;
+  clearInterval(timer);
+  for(const c of sessions.values())c.run?.controller.abort();
+ });
+ app.addHook('onClose',async()=>{
+  // A client may have disconnected during COMMIT.
+  await Promise.allSettled([...writes.values()].map(w=>w.result));
+  sessions.clear();
+ });
  function rate(key:string,max:number){
   const now=Date.now(),items=(rates.get(key)??[]).filter(t=>t>now-60000);
   if(items.length>=max)throw new StudioError(429,'请求较多，请稍后再试。');
@@ -46,6 +57,7 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
   app.post('/workspace/assistant/studio/'+op,{bodyLimit:op==='turn'?28*1024*1024:256*1024},async(req,reply)=>{
    reply.header('Cache-Control','private, no-store, no-transform');
    try{
+    if(draining)throw new StudioError(503,'服务正在关闭。');
     const {actor,token,csrf}=await context(req),b=record(req.body);
     if(!actor||!token||!equalHex(field(b.csrf),csrf))throw denied();
     const owner=actor.id,session=digest(token);
@@ -97,6 +109,8 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
     if(op==='close'){c.run?.controller.abort();sessions.delete(c.id);return {closed:true};}
     if(c.run)throw stale();
     if(op==='turn'){
+     // Authentication may have yielded across preClose.
+     if(draining)throw new StudioError(503,'服务正在关闭。');
      if(b.seq!==c.seq)throw stale();
      if(running>=4)throw new StudioError(429,'正在处理其他材料，请稍后重试。');
      rate('turn:'+owner,30);
