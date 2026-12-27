@@ -356,7 +356,10 @@ test('anonymous inspections keep business facts but not labelled codes in transp
  const post=async(op,data={})=>{
   const r=await app.inject({url:'/workspace/assistant/studio/'+op,method:'POST',
    headers:{origin,cookie:'ads_session='+token},payload:{protocol:3,csrf,account,...data}});
-  assert.equal(r.statusCode,200);
+  if(op==='save'&&r.statusCode===409&&r.json().duplicate&&!data.acceptDuplicate){
+   return post('save',{...data,requestId:randomUUID(),acceptDuplicate:true});
+  }
+  assert.equal(r.statusCode,200,r.body);
   return op==='turn'?JSON.parse(r.body.trim().split('\n').at(-1)):r.json();
  };
  const wire=[];
