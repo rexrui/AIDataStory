@@ -48,3 +48,9 @@
  .account-sections a{padding-inline:8px}
  .account-grant{align-items:flex-start;flex-direction:column}
 }
+.ai-first-use,#assistant-settings{color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:clamp(16px,4vw,24px)}
+.ai-first-use{width:min(440px,calc(100vw - 24px));margin:auto}
+.ai-first-use::backdrop{background:#09182780}
+.ai-first-use p,#assistant-settings p{font-size:14px;color:var(--muted);margin:10px 0 16px}
+.ai-first-use .actions,#assistant-settings .actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.ai-first-use .actions{justify-content:flex-end}

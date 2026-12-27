@@ -90,7 +90,7 @@ function declaration(text:string){
  return value&&allowed.includes(value)?value:'unknown';
 }
 
-export async function readSource(input:Form){
+export async function readSource(input:Form,web=false){
  const {kind}=input;
  const common=['kind','filename','note','title'];
  const name=string(input.filename,100);
@@ -102,7 +102,7 @@ export async function readSource(input:Form){
  if(kind==='github'){
   only(input,[...common,'repo','directory','commit']);
   const repo=string(input.repo,140),commit=string(input.commit,40),dir=string(input.directory,120);
-  const dirs=dir.split('/');
+  const dirs=web&&!dir?[]:dir.split('/');
   if(!/^[a-z\d][a-z\d-]{0,38}\/[a-z\d_-][a-z\d._-]{0,99}$/i.test(repo)||!sha.test(commit)
    ||dirs.length>6||dirs.some(s=>!segment.test(s)||s!==s.trim()))invalid('请指定 GitHub 仓库、40 位提交 SHA 和一个子目录。');
   const path=[...dirs,name].map(encodeURIComponent).join('/');
@@ -137,4 +137,42 @@ export async function readSource(input:Form){
  const error=validate('skill',content,false);
  if(error)invalid(error);
  return {mode,content,origin:digest(JSON.stringify([origin,method,mode])),version:digest(version)};
+}
+
+// Resolve human-facing URLs once. Preview and save still re-read the pinned tree.
+export async function resolveLink(link:unknown){
+ const url=string(link,500);
+ const match=/^https:\/\/github\.com\/([a-z\d][a-z\d-]{0,38}\/[a-z\d_-][a-z\d._-]{0,99})(?:\/(blob|tree)\/([a-z\d_.-]{1,100})(?:\/([^?#]*))?)?\/?(?:[?#].*)?$/i.exec(url);
+ if(!match)invalid('请粘贴公开 GitHub 仓库、目录或 Markdown 文件链接。');
+ const [,repo,kind,ref='HEAD',path='']=match;
+ const parts=path.replace(/\/$/,'').split('/').filter(Boolean);
+ try{for(const [i,part] of parts.entries())parts[i]=decodeURIComponent(part);}
+ catch{invalid();}
+ if(!segment.test(ref)||parts.some(part=>!segment.test(part)))invalid();
+ const filename=kind==='blob'?parts.pop():'SKILL.md';
+ if(!filename||!filename.toLowerCase().endsWith('.md')||parts.length>6)invalid('请指定 Markdown 文件或包含 SKILL.md 的目录。');
+ let commit=ref;
+ if(!sha.test(ref)){
+  if(pendingReads>=4)throw new SourceError(503,'来源读取繁忙，请稍后重试。');
+  pendingReads++;
+  try{
+   const result=await fetch('https://api.github.com/repos/'+repo+'/commits/'+ref,{
+    credentials:'omit',redirect:'error',signal:AbortSignal.timeout(8000),
+    headers:{accept:'application/vnd.github.sha','user-agent':'AIDataStory-source-reader'}});
+   if(!result.ok||!result.body)return unavailable();
+   const reader=result.body.getReader();
+   try{
+    commit='';
+    while(commit.length<=42){
+     const next=await reader.read();
+     if(next.done)break;
+     commit+=Buffer.from(next.value).toString('ascii');
+    }
+    commit=commit.trim();
+    if(!sha.test(commit))return unavailable();
+   }finally{await reader.cancel().catch(()=>{});}
+  }catch{throw new SourceError(422,'找不到公开版本，请检查链接或使用固定提交的文件链接。');}
+  finally{pendingReads--;}
+ }
+ return {kind:'github',repo,commit,directory:parts.join('/'),filename};
 }

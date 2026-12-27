@@ -1,3 +1,4 @@
+import {preference} from '../assets/chat-consent.js';
 import {businessAvailable} from '../db.js';
 import {randomUUID} from 'node:crypto';
 import type {Db} from '../db.js';
@@ -40,8 +41,13 @@ export async function published(db:Db,ctx:Context,previous?:string|null){
     [owner,asset,row.revision,hash]);
    return;
   }
-  if(row.enabled)await enqueue(tx,ctx,'public',{revision:row.revision,hash,automatic:true});
+  if(row.enabled&&await authorized(tx,owner))await enqueue(tx,ctx,'public',{revision:row.revision,hash,automatic:true});
  });
+}
+
+async function authorized(db:Db,owner:string){
+ const user=await db.query('SELECT id FROM users WHERE id=$1 AND disabled_at IS NULL FOR SHARE',[owner]);
+ return !!user.rows.length&&(await preference(db,owner)).state==='allowed';
 }
 
 type Job=Context&{id:string;scope:string;revision:string;automatic:boolean;fingerprint:string};
@@ -81,12 +87,23 @@ export async function processRelationshipJob(db:Db,options:RelationshipAI,origin
  if(!job)return;
  job.origins=origins;
  try{
-  const view=await current(db,job);
-  if(!view)return await finish(db,job,'cancelled');
-  if(!view.pairs.length)return await finish(db,job,'skipped');
-  const output=await request(options,view.input,shutdown);
+  // Dispatch while holding the same user lock as revocation. Commit before
+  // awaiting the remote response so settings remain responsive.
+  const started=await exclusive(db,async tx=>{
+   const view=await authorized(tx,job.owner)?await current(tx,job):undefined;
+   if(!view||!view.pairs.length){
+    await finish(tx,job,view?'skipped':'cancelled');
+    return;
+   }
+   const pending=request(options,view.input,shutdown);
+   void pending.catch(()=>{});
+   return {view,pending};
+  });
+  if(!started)return;
+  const {view,pending}=started;
+  const output=await pending;
   await exclusive(db,async tx=>{
-   const fresh=await current(tx,job);
+   const fresh=await authorized(tx,job.owner)?await current(tx,job):undefined;
    if(!fresh||fresh.resultHash!==view.resultHash)return finish(tx,job,'cancelled');
    const seen=new Set<number>();
    for(const p of output){

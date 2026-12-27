@@ -28,6 +28,22 @@ test('assistant is lazy, public files revalidate and session responses stay priv
  const stale=await app.inject(path+'old');
  assert.doesNotMatch(stale.headers['cache-control'],/immutable/);
  assert.doesNotMatch(discover.body,/shell-chat|capture-chat\.css/);
+ for(const name of ['material-skill','extract-skill']){
+  const script=await app.inject('/'+name+'.mjs');
+  assert.equal(script.statusCode,200);
+  assert.equal((await app.inject('/'+name+'.css')).statusCode,200);
+  assert.match(script.body,/复制未保存的内容/);
+  assert.doesNotMatch(script.body,/fetch\(|location\.|replaceChildren|\.value\s*=/);
+  const button={disabled:false},input={value:'尚未保存'},notice={setAttribute(){}};
+  let submit;
+  const root={querySelectorAll:()=>[button],addEventListener:(_,fn)=>{submit=fn;},prepend:el=>assert.equal(el,notice),input};
+  Function('document',script.body)({getElementById:()=>root,createElement:()=>notice});
+  assert.ok(button.disabled);
+  assert.equal(input.value,'尚未保存');
+  let prevented=false;
+  submit({preventDefault(){prevented=true;}});
+  assert.ok(prevented);
+ }
  const session=await app.inject('/assistant/bootstrap');
  assert.equal(session.json().account,'guest');
  assert.equal(session.json().csrf,'');
@@ -50,7 +66,7 @@ test('product uses one movable launcher and links account settings to the same a
  assert.equal(html.match(/data-assistant-toggle/g)?.length,1);
  assert.doesNotMatch(html.match(/<header[\s\S]*?<\/header>/)[0],/data-assistant-toggle|brand-star/);
  assert.match(html,/<button type="button" data-assistant-toggle data-account="demo-user" aria-label="打开 AI 资产助手" aria-expanded="false" aria-controls="capture-chat"/);
- assert.match(form,/id="assistant-settings" href="#assistant-settings">AI 助手授权/);
+ assert.match(form,/id="assistant-settings".*远程 AI.*ai-consent.mjs/);
  assert.match(form,/action="\/settings"/);
  const mark='<i class="glass-mark" aria-hidden="true"></i>';
  assert.equal(html.split(mark).length-1,2);
@@ -79,4 +95,10 @@ test('narrow launcher clears full consent rows without overwriting the preferred
  assert.ok(avoid(248,455,bounds)+52<=490);
  doc.querySelector=()=>null;
  assert.equal(avoid(248,455,bounds),455);
+ // At 320px the only gap on the preferred edge is between scan positions.
+ doc.querySelectorAll=selector=>selector.includes('main input')?
+  [[0,141],[196,568]].map(([top,bottom])=>({getBoundingClientRect:()=>({top,bottom,left:240,right:310,height:bottom-top})})):[];
+ const y=avoid(248,338,{top:20,h:476});
+ assert.ok(y>=141&&y+52<=196);
+ assert.equal(avoid(20,338,{top:20,h:476}),338);
 });

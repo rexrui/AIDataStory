@@ -1,4 +1,3 @@
-import {prepareRollback} from './assets/chat-consent.js';
 import {withIdentity} from './identity/access.js';
 import {activate,appendEvent,unshared,seat,scopeStamp} from './assets/team-access.js';
 import {teamRoutes,myTeam,shared,teamDetail,publicationBar} from './identity/teams.js';
@@ -58,14 +57,6 @@ type Form=Record<string,string|string[]>;
 const field=(form:Form,key:string)=>typeof form[key]==='string'?form[key]:'';
 const send=(reply:FastifyReply,body:string,code=200)=>reply.code(code).type('text/html; charset=utf-8').send(body);
 const emailPattern=/^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-// This release cannot start a relationship worker or publish through either
-// enqueue path, even if the host still has model credentials configured.
-export async function createRollbackApp(db:Db,options:Parameters<typeof createApp>[1]){
-  await activate(db);
-  await prepareRollback(db);
-  return createApp(db,{...options,relationshipAI:undefined});
-}
-
 export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustProxy=false,attachmentDir,attachmentStorage,officePreviewDir,relationshipAI}:{origin:string;additionalOrigins?:readonly string[];marketingDir?:string;trustProxy?:string|false;attachmentDir?:string;attachmentStorage?:AttachmentStorage;officePreviewDir?:string;relationshipAI?:RelationshipAI}) {
   const app=Fastify({bodyLimit:8192,logger:false,trustProxy,requestTimeout:15000});
   const postOrigins=new Set([origin,...additionalOrigins]);
@@ -193,7 +184,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     reply.header('cache-control','private, no-store');
     return {types,subtypes,teamStamp:actor?await scopeStamp(db,actor.id):undefined,account:actor?.id??'guest',csrf:actor?csrf:'',topics:actor?Object.fromEntries(choices(await readTopics(db))):{}};
   });
-  for(const file of ['source-import.mjs','source-import.css','material-skill.mjs','material-skill.css','extract-skill.mjs','extract-skill.css','assistant.mjs','assistant-memory.mjs','duplicate-review.css','knowledge.css','knowledge.mjs','relationship-ai.mjs','atlas.css','atlas.mjs','capture-chat.mjs','capture-chat.css','catalog-columns.mjs','tag-library.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
+  for(const file of ['source-import.mjs','source-import.css','material-skill.mjs','material-skill.css','extract-skill.mjs','extract-skill.css','chat-material.mjs','material-policy.mjs','ai-consent.mjs','assistant.mjs','assistant-memory.mjs','duplicate-review.css','knowledge.css','knowledge.mjs','relationship-ai.mjs','atlas.css','atlas.mjs','capture-chat.mjs','capture-chat.css','catalog-columns.mjs','tag-library.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
   app.get('/document-editor.mjs',async(req,reply)=>{
     if(req.url===editorURL)reply.header('cache-control','public, max-age=31536000, immutable');
     return reply.type('text/javascript').send(editorBytes);
@@ -234,6 +225,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const sort=raw.sort&&raw.sort!=='relevance'?raw.sort:full?'updated':'recommended';
     const f=filters({mode:raw.mode,q:raw.q,type,subtype,tag:raw.tag,topic_id:all.find(t=>t.name===raw.topic)?.id,days:raw.days,status:raw.status,sort,cursor:raw.cursor,
       limit:focused||full?raw.limit:undefined},focused?50:full?100:300,focused?12:full?20:300);
+    f.blend=!f.mode&&!!f.q;
     if(following&&!actor||mine&&(!mixed||following))throw new BadQuery();
     const canRecover=mixed&&actor?.role==='admin',onlyDeleted=canRecover&&raw.deleted==='1';
     if(raw.saved&&!['star','favorite'].includes(raw.saved))throw new BadQuery();
@@ -558,7 +550,7 @@ ${esc(String(form[k]))}</textarea></label>`).join('');
         ...(status==='deleted'?{deleted:'1'}:{status})}))if(v)params.set(k,v);
       return reply.redirect('/discover?'+params,303);
     }
-    const getPage=(page:number)=>assets.owned(actor.id,undefined,{q,status,type,sort,tag,days,size,page,topic:topic_id,includeDeleted:status==='deleted'&&actor.role==='admin'});
+    const getPage=(page:number)=>assets.owned(actor.id,undefined,{blend:true,q,status,type,sort,tag,days,size,page,topic:topic_id,includeDeleted:status==='deleted'&&actor.role==='admin'});
     let list=await getPage(current);
     if(!list.length&&current>1)list=await getPage(current=1);
     return send(reply,page('我的资产',workspace(list,{q,status,type,sort,topic_id,tag,days,page:String(current),page_size:String(size)},actor.id,topics,statuses,csrf,extras.removed==='1',await draftLinks(db,actor.id)),actor,csrf,'<script type="module" src="/atlas.mjs"></script>','library'));
@@ -600,7 +592,7 @@ ${esc(String(form[k]))}</textarea></label>`).join('');
       return send(reply,page('新建资产',editor({type:d.kind,content:await hydrate(db,actor.id,d.content,true),docId:d.doc_id,seq:d.seq,returning:true,resumed:true,saveStatus:d.visibility,csrf,canUpload:!!files,available:choices(await readTopics(db))}),actor,csrf));
     }
     const assetType:AssetType=type&&isType(type)?type:'prompt';
-    return send(reply,page('新建资产','<nav><a href="/workspace/materials">从材料提炼 Skill</a> · <a href="/workspace/extract">复核提炼</a> · <a href="/workspace/import">导入来源</a></nav>'+editor({type:assetType,content:contentFrom(assetType,{}),csrf,canUpload:!!files,available:choices(await readTopics(db))}),actor,csrf));
+    return send(reply,page('新建资产',editor({type:assetType,content:contentFrom(assetType,{}),csrf,canUpload:!!files,available:choices(await readTopics(db))}),actor,csrf));
   });
   app.post('/workspace/new',{bodyLimit:768*1024},(req,reply)=>writeAsset(req,reply));
   historyRoutes(app,db,context,postOrigins,files);

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 export async function auditContrast(page){
  const result=await page.evaluate(()=>{
-  const rgb=s=>(s.match(/[\d.]+/g)||[]).map(Number);
+  const rgb=s=>(s.match(/-?[\d.]+(?:e[+-]?\d+)?/gi)||[]).map((n,i)=>
+   s.startsWith('color(srgb ')&&i<3?Number(n)*255:Number(n));
   const composite=(a,b)=>{const alpha=a[3]??1;return [0,1,2].map(i=>a[i]*alpha+b[i]*(1-alpha));};
   const luminance=c=>c.slice(0,3).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;}).reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0);
   const failures=[];

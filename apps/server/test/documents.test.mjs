@@ -383,7 +383,7 @@ test('assistant: result numbering, five then ten, no implicit result beyond disp
 const consentPath='/workspace/chats/consent';
 async function choose(client,enabled){
  const {account,revision}=(await client.get(consentPath)).json();
- const res=await client.post(consentPath,{protocol:2,scope:'account',account,revision,enabled});
+ const res=await client.post(consentPath,{protocol:2,scope:'account-ai',account,revision,enabled});
  assert.equal(res.statusCode,200,res.body);
  return res.json();
 }
@@ -829,7 +829,12 @@ test('text confirmation retains only the latest preview and cannot revive supers
 test('account consent isolates legacy grants, permits, concurrent settings, logins and conversation epochs',async t=>{
  const {db,owner,other,app,origin}=await session(t),{calls}=modelStub(t);
  const read=async client=>(await client.get(consentPath)).json();
+ const key='00000000-0000-0000-0000-000000000000';
+ await db.query(`INSERT INTO assistant_requests(owner_id,op,request_id,chat_id,digest,result,expires_at)
+   VALUES($1,'consent',$2,$2,'prior-chat','{"allowed":true}','infinity')`,[(await read(owner)).account,key]);
+ assert.equal((await read(owner)).state,'unset');
  const {account,revision}=await read(owner);
+ assert.equal((await owner.post(consentPath,{protocol:2,scope:'account',account,revision,enabled:true})).statusCode,400);
  const old=randomUUID(),permit=randomUUID(),text='给小书店写一段问候语';
  const legacy={grant:randomUUID(),protocol:2,turns:[]};
  await db.query(`INSERT INTO document_drafts(owner_id,doc_id,base_version,kind,content,visibility)
@@ -843,7 +848,7 @@ test('account consent isolates legacy grants, permits, concurrent settings, logi
  assert.equal((await me.post('turn',c,{text,permit,requestId:randomUUID()})).statusCode,403);
  assert.equal((await me.send({},'找公开库旧标题')).turns.length,1);
  assert.equal((await read(owner)).state,'unset');
- const input={account,revision,protocol:2,scope:'account',enabled:false};
+ const input={account,revision,protocol:2,scope:'account-ai',enabled:false};
  assert.equal((await other.post(consentPath,input)).statusCode,403);
  assert.equal((await owner.post(consentPath,{...input,csrf:'wrong'})).statusCode,403);
  const pair=await Promise.all([owner.post(consentPath,input),owner.post(consentPath,input)]);

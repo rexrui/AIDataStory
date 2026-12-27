@@ -11,14 +11,12 @@ test('semantic label requires a nonempty semantic query without literal matches'
  assert(!semanticMatch({matched_fields:['body']},'闭店巡查','semantic'));
  assert(!semanticMatch({},'闭店巡查','semantic'));
 });
-test('initial discovery exposes the actual mode and keeps legacy search available',()=>{
+test('initial discovery retains legacy metadata without mode controls',()=>{
  const search={requested_mode:'semantic',effective_mode:'fulltext',fallback_reason:'unavailable',pagination_reset:true};
  const html=discoveryView([],'',{topics:[],account:'guest',tabs:'',notice:'',search});
  const context=JSON.parse(html.match(/id="discover-context" type="application\/json">([^<]+)/)[1]);
  assert.deepEqual(context.search,search);
- assert.match(html,/value="" checked>综合/);
- assert.match(html,/重试语义/);
- assert.match(html,/试试全文检索/);
+ assert.doesNotMatch(html,/search-modes|mode-hint|重试语义|试试全文检索/);
 });
 
 test('focus fallback replaces a multi-page window before adding further fulltext pages',async()=>{

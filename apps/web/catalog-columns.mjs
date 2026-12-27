@@ -141,49 +141,9 @@ export function validSearch(input){
  return !bad;
 }
 
-export function savedFilters(host,input){
+export function setupSearch(input){
  input.removeAttribute('maxlength');
  input.addEventListener('input',()=>input.setCustomValidity(''));
- const key='aidatastory:queries:'+account+':'+location.pathname;
- const allowed=['mode','saved','limit','q','type','topic','topic_id','status','days','tag','view','sort','scope','feed','page_size'];
- const clean=value=>{
-  const params=new URLSearchParams(value);
-  return new URLSearchParams(allowed.filter(k=>params.get(k)).map(k=>[k,params.get(k)])).toString();
- };
- let saved=[];
- try{
-  const data=JSON.parse(localStorage.getItem(key));
-  if(Array.isArray(data))saved=data.filter(s=>typeof s==='string').slice(0,8).map(clean);
- }catch{}
- const box=document.createElement('span');
- box.className='saved-filters';
- const save=document.createElement('button'),menu=document.createElement('select');
- save.type='button';save.textContent='保存筛选';save.title='保存当前已应用的条件到此浏览器';
- menu.setAttribute('aria-label','常用筛选');
- function draw(){
-  menu.replaceChildren(new Option('常用筛选',''));
-  for(const item of saved){
-   const params=new URLSearchParams(item);
-   const label=[...params].filter(([k])=>k!=='view').map(([k,v])=>k==='days'?v+' 天':v).join(' · ');
-   menu.add(new Option(label||'默认条件',item));
-  }
-  if(saved.length)menu.add(new Option('清空常用筛选','clear'));
-  menu.hidden=!saved.length;
- }
- function persist(){
-  try{localStorage.setItem(key,JSON.stringify(saved));draw();save.textContent='已保存';}
-  catch{save.textContent='浏览器未允许保存';}
- }
- save.onclick=()=>{
-  const item=clean(location.search);
-  if(!item){save.textContent='请先应用筛选';return;}
-  saved=[item,...saved.filter(x=>x!==item)].slice(0,8);persist();
- };
- menu.onchange=()=>{
-  if(menu.value==='clear'){saved=[];persist();save.textContent='保存筛选';}
-  else if(menu.value)location.assign(location.pathname+'?'+clean(menu.value));
- };
- box.append(menu,save);host.append(box);draw();
 }
 
 export function mountColumns(root,scope){

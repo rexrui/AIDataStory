@@ -9,7 +9,7 @@ body:has(#discovery) .header a[aria-current]{background:#f19b8510;color:var(--d-
 #discovery .demo-footer a{color:var(--ui-accent)}
 #discovery :is(#search-form,.view-switch){background:var(--d-panel)!important;border-color:var(--d-line)!important;box-shadow:none}
 /* Shared catalog controls use the selected theme, not the legacy graphite palette. */
-#discovery :is(button,input,select,.compact-trigger):not(:where(.catalog-sort,.tag-more,.catalog-filter,.catalog-tools *,.saved-filters *)){color:var(--d-ink)!important;border-color:var(--d-line)!important;background:var(--d-panel)!important;font-family:inherit}
+#discovery :is(button,input,select,.compact-trigger):not(:where(.catalog-sort,.tag-more,.catalog-filter,.catalog-tools *)){color:var(--d-ink)!important;border-color:var(--d-line)!important;background:var(--d-panel)!important;font-family:inherit}
 #discovery input::placeholder{color:#9babae}
 #discovery .search-submit,#discovery .view-switch button[aria-pressed=true]{background:#ebc9b5!important;color:#211b18!important;border-color:#ebc9b5!important}
 #discovery .view-switch{padding:4px;border-radius:10px}

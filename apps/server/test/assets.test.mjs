@@ -96,7 +96,7 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
       const path='/workspace/chats/consent';
       const json=(url,payload)=>app.inject({url,method:'POST',headers:{origin,cookie:user},payload:{csrf:b.csrf,protocol:2,...payload}});
       let {account,revision,state}=(await get(path,user)).json();
-      if(state==='unset')revision=(await json(path,{scope:'account',account,revision,enabled:true})).json().revision;
+      if(state==='unset')revision=(await json(path,{scope:'account-ai',account,revision,enabled:true})).json().revision;
       const {permit}=(await json('/workspace/chats/permit',{text:b.text,account,revision})).json();
       return post('/studio/suggest',{...b,account,revision,permit},user);
     };

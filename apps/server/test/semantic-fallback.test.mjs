@@ -30,6 +30,10 @@ test('model exception restarts only valid semantic pages, including focus, witho
   const id=await create(title);
   await db.query("INSERT INTO asset_links(owner_id,src,dst,kind,shared) VALUES($1,$2,$3,'ref',true)",[owner,'a:'+center,'a:'+id]);
  }
+ const defaultWeb=async()=> (await app.inject('/discovery-data?q=合同')).json();
+ assert.equal((await defaultWeb()).total,4);
+ assert.equal((await app.inject('/api/v1/assets?q=合同')).json().total,3);
+ assert.equal((await store.owned(owner,undefined,{q:'合同',status:'',blend:true})).length,4);
  const routes=['/discovery-data','/api/v1/assets','/discovery-focus/'+center];
  const get=(path,cursor='',q='合同')=>app.inject(path+'?'+new URLSearchParams({q,mode:'semantic',limit:1,cursor}));
  const pages=[];
@@ -40,6 +44,8 @@ test('model exception restarts only valid semantic pages, including focus, witho
   pages.push(a);
  }
  globalThis.failConcepts=true;
+ assert.equal((await defaultWeb()).total,3);
+ assert.equal((await store.owned(owner,undefined,{q:'合同',status:'',blend:true})).length,3);
  for(const [i,route] of routes.entries()){
   const first=(await get(route)).json();
   assert.equal(first.effective_mode,'fulltext');

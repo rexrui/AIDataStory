@@ -46,8 +46,9 @@ test('source previews are read only, bound to the author and exact text, retries
  const {app,db,a,b}=await setup(t);
  const stats=async()=> (await db.query('SELECT (SELECT count(*)::int FROM assets) assets,(SELECT count(*)::int FROM document_drafts) drafts')).rows[0];
  const page=await app.inject({url:'/workspace/import',headers:{cookie:a.cookie}});
- assert.equal(page.statusCode,200);
- assert.match(page.body,/source-import\.mjs/);
+ assert.equal(page.statusCode,302);
+ assert.equal(page.headers.location,'/workspace?assistant=1');
+ assert.doesNotMatch(page.body,/data-source/);
  assert.equal((await app.inject('/workspace/import')).statusCode,302);
  const other=await b.asset('本地核对','绝密材料');
  const before=await stats();
@@ -123,7 +124,7 @@ test('fixed GitHub commit walks only the selected trees and file, unlicensed sou
   };
   return Response.json(objects[url.split('/git/')[1]]);
  });
- for(const bad of [{commit:'main'},{directory:''},{repo:'https://other.test/repo'},{directory:'skills/..'},{directory:'%2e%2e'},{filename:'setup.sh'},{license:'MIT'}]){
+ for(const bad of [{commit:'main'},{directory:'/'},{repo:'https://other.test/repo'},{directory:'skills/..'},{directory:'%2e%2e'},{filename:'setup.sh'},{license:'MIT'}]){
   await a.post('preview',{...input,...bad},400);
  }
  assert.equal(requests.length,0);
@@ -257,4 +258,26 @@ test('single-file CLI checks manage_assets, saves only reviewed input and separa
  assert.equal(history.rating_average,4);
  await db.query('UPDATE machine_tokens SET revoked_at=now() WHERE token_hash=$1',[digest(full)]);
  await cli(command,3);
+});
+
+test('chat accepts GitHub links, pins branches, rejects foreign hosts and preserves relationship view',async t=>{
+ const {app,a}=await setup(t);
+ const sha='d'.repeat(40);
+ const old=global.fetch;
+ let reads=0;
+ t.after(()=>{global.fetch=old;});
+ global.fetch=async(url,options)=>{
+  reads++;assert.equal(url,'https://api.github.com/repos/sample/lib/commits/main');
+  assert.equal(options.redirect,'error');
+  return new Response(sha+'\n');
+ };
+ const resolve=link=>a.post('resolve',{link});
+ assert.deepEqual(await resolve('https://github.com/sample/lib/tree/main/tools/x'),
+  {kind:'github',repo:'sample/lib',commit:sha,directory:'tools/x',filename:'SKILL.md'});
+ assert.equal((await resolve('https://github.com/sample/lib/blob/'+sha+'/README.md')).directory,'');
+ for(const link of ['https://example.com/sample/lib','https://github.com/sample/lib/blob/main/../SKILL.md','https://github.com/sample/lib/blob/main/a.js'])
+  await a.post('resolve',{link},400);
+ assert.equal(reads,1);
+ const page=await app.inject({url:'/workspace/import?asset='+randomUUID(),headers:{cookie:a.cookie}});
+ assert.match(page.body,/data-links/);assert.doesNotMatch(page.body,/data-source /);
 });

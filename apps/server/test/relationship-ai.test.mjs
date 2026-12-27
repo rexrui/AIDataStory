@@ -40,7 +40,7 @@ async function fixture(t,configured=true){
  const state={model:()=>[valid]};
  const app=createApp(db,{origin,relationshipAI:configured?options:undefined});
  t.after(async()=>{await app.close();await db.close();});
- async function account(nickname){
+ async function makeAccount(nickname){
   const result=await app.inject({url:'/register',method:'POST',headers:{origin,'content-type':'application/x-www-form-urlencoded'},
    payload:new URLSearchParams({user_code:'Test_'+nickname,email:nickname+'@example.test',password:randomUUID(),nickname}).toString()});
   const cookie=result.headers['set-cookie'].split(';')[0];
@@ -53,11 +53,14 @@ async function fixture(t,configured=true){
   },'private',publish);
   return {id,make,get,post};
  }
- const a=await account('owner'),b=await account('other');
+ const a=await makeAccount('owner'),b=await makeAccount('other');
  const target=await b.make('退款查询','候选正文不外发');
  const asset=await a.make('售后助手 | Support',evidence);
  const url='/workspace/'+asset,endpoint=url+'/relationship-ai';
- const call=(action,data={})=>a.post(endpoint,{action,...data});
+ const consent='/workspace/chats/consent';
+ const {account,revision:base}=(await a.get(consent)).json();
+ const {revision}=(await a.post(consent,{account,revision:base,scope:'account-ai',enabled:true,protocol:2})).json();
+ const call=(action,data={})=>a.post(endpoint,{action,account,revision,...data});
  const ok=async(action,data)=>{
   const response=await call(action,data);
   assert.equal(response.statusCode,200,response.body.slice(-180));
@@ -82,6 +85,19 @@ async function fixture(t,configured=true){
  const links=async()=>(await db.query('SELECT * FROM asset_links')).rows;
  return {a,b,app,db,asset,target,url,endpoint,call,ok,status,save,queue,work,links,requests,state,options};
 }
+
+test('account consent gates manual and automatic analysis and revocation cancels queued work',async t=>{
+ const {a,call,ok,queue,status,work,requests}=await fixture(t);
+ assert.equal((await call('enable',{revision:'old'})).statusCode,403);
+ await ok('enable');await queue();
+ const path='/workspace/chats/consent';
+ const {account,revision}=(await a.get(path)).json();
+ assert.equal((await a.post(path,{protocol:2,account,revision,scope:'account-ai',enabled:false})).statusCode,200);
+ assert.equal((await status()).enabled,false);
+ assert.equal((await call('enable')).statusCode,403);
+ assert.equal((await call('preview',{scope:'public'})).statusCode,403);
+ await work();assert.equal(requests.length,0);
+});
 
 test('no opt-in, no job; enable applies only to material public saves, even with an inline reference',async t=>{
  const {app,a,b,db,asset,target,url,endpoint,status,save,call,ok,work,requests,links}=await fixture(t);
@@ -451,4 +467,33 @@ test('ten public candidates, three results at most, no retries after an expired 
  await queue();await work();
  assert.equal(requests[0].candidates.length,10);
  assert.equal((await status()).pending.length,3);
+});
+
+test('upgrading a legacy preference requires a fresh automatic analysis opt-in',async t=>{
+ const {a,db,ok,status,save,work,requests}=await fixture(t);
+ const path='/workspace/chats/consent';
+ const read=async()=> (await a.get(path)).json();
+ const change=async enabled=>{
+  const {account,revision}=await read();
+  const result=await a.post(path,{account,revision,scope:'account-ai',enabled,protocol:2});
+  assert.equal(result.statusCode,200);
+  return result.json().revision;
+ };
+ await ok('enable');
+ await db.query("UPDATE assistant_requests SET result=result-'scope' WHERE owner_id=$1 AND op='consent'",[a.id]);
+ assert.equal((await read()).state,'unset');
+ await save('旧授权。'+evidence);await work();assert.equal(requests.length,0);
+ const revision=await change(true);
+ assert.equal((await status()).enabled,false);
+ await save('首次扩大授权。'+evidence);await work();assert.equal(requests.length,0);
+ await ok('enable',{revision});
+ await read();await read();
+ assert.equal((await status()).enabled,true);
+ await change(true);
+ assert.equal((await status()).enabled,true);
+ await save('主动开启。'+evidence);await work();assert.equal(requests.length,1);
+ await save('队列等待。'+evidence);
+ await change(false);await change(true);
+ await work();assert.equal(requests.length,1);
+ assert.equal((await status()).enabled,false);
 });

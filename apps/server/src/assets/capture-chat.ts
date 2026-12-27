@@ -264,7 +264,7 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
    if(op==='turn'||op==='permit')ensure(text.trim()&&text.length<=4000);
    if(op==='turn')ensure(!b.action||b.action==='message'||dialogue&&b.permit===undefined);
    if(op==='consent'){
-     ensure(b.scope==='account'&&typeof b.enabled==='boolean'&&b.id===undefined&&b.seq===undefined);
+     ensure((b.scope==='account-ai'||b.scope==='account'&&b.enabled===false)&&typeof b.enabled==='boolean'&&b.id===undefined&&b.seq===undefined);
      ensure(b.account===owner,403,'FORBIDDEN');
      return await tx(async conn=>{
        ensure((await preference(conn,owner)).revision===b.revision,409,'STALE_CONSENT');

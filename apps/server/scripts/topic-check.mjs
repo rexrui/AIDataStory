@@ -7,7 +7,6 @@ import {assetStore} from '../dist/assets/store.js';
 import {contentFrom} from '../dist/assets/model.js';
 import {openDb} from '../dist/db.js';
 import {auditContrast} from './contrast-audit.mjs';
-import {waitForDom} from './wait-for-dom.mjs';
 
 const {chromium}=await import(process.env.ADS_PLAYWRIGHT_MODULE?pathToFileURL(process.env.ADS_PLAYWRIGHT_MODULE).href:'playwright');
 const db=await openDb({dataDir:'memory://'}),origin='http://127.0.0.1';
@@ -66,7 +65,10 @@ try{
      const grips=p.locator('.column-grip');
      if(key!=='workspace'){
       const filters=p.locator('select.catalog-filter');
-      assert.equal(await filters.count(),2);
+      assert.equal(await filters.count(),3);
+      assert.ok(await filters.evaluateAll(nodes=>nodes.every(el=>
+       parseFloat(getComputedStyle(el).paddingRight)>=26&&getComputedStyle(el).backgroundImage!=='none'
+      )),theme+' inset filter arrows');
       assert.ok(await filters.evaluateAll(nodes=>nodes.every(el=>
        getComputedStyle(el).backgroundColor===getComputedStyle(document.querySelector('#asset-list .catalog-tools')).backgroundColor
       )),theme+' discovery filters match panel');
@@ -123,7 +125,7 @@ try{
       await drag(-96);
       assert.ok(Math.abs(await size()-initial+24)<=1);
       const gap=await p.locator('.catalog-track').evaluate(track=>
-       Math.max(...Array.from(track.children,el=>track.clientWidth-el.offsetWidth)));
+       Math.max(...Array.from(track.children).filter(el=>el.offsetWidth).map(el=>track.clientWidth-el.offsetWidth)));
       const tags=row.locator('.catalog-tags');
       await drag(320,3);
       const count=await tags.locator('span:visible').count();
@@ -203,44 +205,18 @@ try{
     await p.getByRole('button',{name:theme,exact:true}).click();
     await p.locator('.asset-topic').filter({hasText:name}).waitFor();
     if(key==='workspace'){
-     const capture=p.locator('.atlas-capture'),note=p.locator('#atlas-note');
-     const compact=await capture.boundingBox();
-     assert.equal(await capture.locator('select').count(),0);
+     assert.equal(await p.locator('.atlas-capture,.saved-filters').count(),0);
      const list=p.locator('.atlas-scroll');
-     const before=await list.boundingBox(),scroll=await list.evaluate(el=>el.scrollTop);
-     assert.ok(compact.height<=64,'compact capture');
-     await note.fill('测试笔记\n'.repeat(10));
-     assert.ok((await capture.boundingBox()).height>compact.height+40);
+     const before=await list.boundingBox();
+     await p.locator('[data-assistant-toggle]').click();
+     await p.locator('#capture-chat[open]').waitFor();
+     const note=p.locator('.chat-compose textarea');
+     await note.fill('测试笔记');
+     await p.locator('.material-picker').setInputFiles({name:'example.txt',mimeType:'text/plain',buffer:Buffer.from('测试笔记')});
+     await p.locator('.material-file button').click();
+     assert.equal(await note.inputValue(),'测试笔记');
+     await p.locator('.chat-close').click();
      assert.deepEqual(await list.boundingBox(),before);
-     assert.equal(await list.evaluate(el=>el.scrollTop),scroll);
-     if(process.env.ADS_STUDIO_EVIDENCE)await p.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/capture-'+width+'-'+theme+'.png'});
-     await note.blur();
-     assert.equal((await capture.boundingBox()).height,compact.height);
-     const preview=capture.locator('.capture-preview');
-     assert.equal(await preview.isVisible(),true);
-     assert.equal(await preview.textContent(),Array(10).fill('测试笔记').join(' '));
-     assert.equal(await preview.evaluate(el=>getComputedStyle(el).whiteSpace),'nowrap');
-     assert.equal(await note.inputValue(),'测试笔记\n'.repeat(10));
-     await p.emulateMedia({reducedMotion:'no-preference'});
-     const motion=await note.evaluate(async el=>{
-       const measure=()=>el.getBoundingClientRect().height;
-       const a=measure();
-       el.focus();
-       const transition=el.getAnimations().find(t=>t.transitionProperty==='height');
-       if(!transition)return false;
-       transition.pause();
-       transition.currentTime=transition.effect.getTiming().duration/2;
-       const mid=measure();
-       transition.finish();
-       return a<mid&&mid<measure();
-     });
-     assert.ok(motion,'should animate through intermediate heights');
-     assert.equal(await preview.isVisible(),false);
-     await p.mouse.move(2,2);
-     assert.ok(await note.evaluate(el=>el.matches(':focus')));
-     await note.press('Escape');
-     await waitForDom(p,h=>document.querySelector('.atlas-capture').offsetHeight===h,Math.round(compact.height));
-     await p.emulateMedia({reducedMotion:'reduce'});
      const edit=p.locator('.atlas-edit').last();
      await edit.evaluate(el=>el.scrollIntoView({block:'nearest'}));
      assert.ok(await edit.evaluate(el=>{
@@ -286,7 +262,7 @@ try{
   await p.waitForURL(url+'/workspace');
   if(width===1440){
    await p.goto(url+'/workspace?tag=调研&days=30&status=public&page_size=50');
-   await p.locator('.saved-filters button').click();
+   assert.equal(await p.locator('.saved-filters').count(),0);
    await p.locator('.catalog-sort').first().click();
    await p.waitForURL(/sort=name/);
    await p.locator('.catalog-sort[data-order="asc"]').first().waitFor();
@@ -295,15 +271,11 @@ try{
    await p.locator('.editor-back').first().click();
    await p.waitForURL(filtered);
    await p.locator('.catalog-entry.returned').waitFor();
-   await p.context().addCookies([reader]);
-   await p.goto(url+'/workspace');
-   assert.equal(await p.locator('.saved-filters select').isVisible(),false);
-   await p.context().addCookies([author]);
-   await p.reload();
-   await p.locator('.saved-filters select').selectOption({index:1});
-   await p.waitForURL(/days=30/);
    assert.equal(await p.locator('.catalog-entry').count(),1);
+   await p.locator('.atlas-filter a[href="/workspace"]').click();
+   await p.waitForURL(url+'/workspace');
    await p.goto(url+'/discover?view=list');
+   assert.equal(await p.locator('#search-modes,.saved-filters').count(),0);
    const input=p.locator('#search-input');
    await input.fill('a '.repeat(13));
    await input.press('Enter');

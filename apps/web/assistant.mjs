@@ -87,7 +87,7 @@ function loadStyles(){
   document.head.append(link);
  });
 }
-const settingsLink=document.getElementById('assistant-settings');
+
 let wantsSettings=false;
 async function toggle(settings=false){
  if(settings)wantsSettings=true;
@@ -134,15 +134,6 @@ if(account){
   if(!matchMedia('(pointer:coarse)').matches)setTimeout(()=>trigger.classList.remove('intro'),4000);
  }
  movable(trigger,trigger,'ball');
- settingsLink?.addEventListener('click',e=>{
-  if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
-  e.preventDefault();void toggle(true);
- });
- function deepLink(){
-  if(!settingsLink||location.hash!=='#assistant-settings')return false;
-  void toggle(true);return true;
- }
- window.addEventListener('hashchange',deepLink);
  trigger.onclick=e=>{e.preventDefault();void toggle();};
  channel?.postMessage(account);
  if(state.assetKey===null){
@@ -152,7 +143,13 @@ if(account){
   if(key&&key===state.assetKey){state.open=false;write(state);}
   else if(key&&key===state.returnKey)state.open=true;
  }
- if(!deepLink()&&(location.hash==='#assistant'||state.open))toggle();
+ const launch=new URL(location.href);
+ const capture=launch.searchParams.get('assistant')==='1'||location.hash==='#assistant';
+ if(capture){
+   launch.searchParams.delete('assistant');launch.hash='';
+   history.replaceState(history.state,'',launch);
+ }
+ if(capture||state.open&&location.hash!=='#assistant-settings')toggle();
  channel?.addEventListener('message',e=>{if(e.data!==account)void recheck();});
  window.addEventListener('storage',e=>{if(e.key===changeKey)void recheck();});
  document.addEventListener('submit',e=>{
@@ -232,20 +229,28 @@ function movable(node,handle,kind){
   const protectedRows=narrow?[...document.querySelectorAll('.team-space label'),document.querySelector('[data-copy-status]'),
    document.getElementById('assistant-settings')?.parentElement].filter(Boolean)
    .map(el=>el.getBoundingClientRect()).filter(r=>r.right>x&&r.left<x+52&&r.height):[];
+  const obstacles=narrow?[...document.querySelectorAll('main input,main textarea,main select,main button,main summary,main a')]
+   .map(el=>el.getBoundingClientRect()).filter(r=>r.right>x&&r.left<x+52&&r.height&&r.bottom>b.top&&r.top<b.top+b.h+52):[];
   let fallback;
   function free(top){
+   if(obstacles.some(r=>r.bottom>top&&r.top<top+52))return false;
    if(samples.some(dx=>[26,8,44].some(dy=>
     document.elementsFromPoint(x+dx,top+dy).some(el=>!node.contains(el)&&el.closest(controls)))))return false;
    fallback??=top;
    return !protectedRows.some(r=>r.bottom>top&&r.top<top+52);
   }
   if(free(y))return y;
+  // A usable gap can be narrower than the scan stride.
+  const edges=[b.top,b.top+b.h,...[...obstacles,...protectedRows].flatMap(r=>[Math.floor(r.top)-53,Math.ceil(r.bottom)+1])];
+  if(narrow)for(const top of edges.sort((a,c)=>Math.abs(a-y)-Math.abs(c-y))){
+   if(top>=b.top&&top<=b.top+b.h&&free(top))return top;
+  }
   const step=protectedRows.length?12:56;
   for(let offset=step;offset<=b.h;offset+=step){
    if(y-offset>=b.top&&free(y-offset))return y-offset;
    if(y+offset<=b.top+b.h&&free(y+offset))return y+offset;
   }
-  return fallback??y;
+  return fallback;
  }
  function enabled(){return ball?trigger.getAttribute('aria-expanded')!=='true':node.open&&node.classList.contains('floating')&&innerWidth>720;}
  function place(){
@@ -256,8 +261,13 @@ function movable(node,handle,kind){
   }
   const b=bounds(),x=b.left+b.w*(saved?.x??1);
   const y=b.top+(saved?b.h*saved.y:Math.min(b.h,(b.h+node.offsetHeight)*.64));
-  if(ball)node.classList.toggle('at-left',saved?.x===0);
-  put(x,ball?avoid(x,y,b):y);
+  if(!ball)return put(x,y);
+  const preferred=avoid(x,y,b);
+  const opposite=x===b.left?b.left+b.w:b.left;
+  const alternate=preferred===undefined&&innerWidth<=480?avoid(opposite,y,b):undefined;
+  const side=alternate===undefined?x:opposite;
+  node.classList.toggle('at-left',side===b.left);
+  put(side,preferred??alternate??y);
  }
  function schedule(){
   if(!pending)pending=requestAnimationFrame(()=>{pending=0;place();});

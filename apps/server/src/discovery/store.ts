@@ -2,7 +2,7 @@ import {protectedAsset,teamRevision,teamGrant} from '../assets/team-access.js';
 import {concepts,modelVersion} from './concepts.js';
 import {publishedTagsSql as published} from '../assets/catalog.js';
 import {tooLong,queryHint,recent,periods,sortKey,sorts,stateSql,tagSql} from '../assets/catalog.js';
-import {assetMatches} from '../knowledge/search.js';
+import {assetMatches,catalogConcepts,conceptMatch,titleBodyMatches} from '../knowledge/search.js';
 import {legacyHits,prepareBody} from '../knowledge/store.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Db } from '../db.js';
@@ -21,7 +21,7 @@ export async function changeTopic(db:Db,action:string,id:string,name:string){
  return false;
 }
 export type Item={matched_fields?:('title'|'body')[];snippet?:string;id:string;revision:string;owner:string;type:AssetType;content:Content;author:string;updated:string;topic_name:string|null;key:string;total:number;team_grant?:string;team_revision?:string;visibility?:'team'|'public'|'private'|'draft'|'hidden'|'deleted';mine?:boolean;modified?:boolean;version?:number};
-type Filters={mode?:string;days:string;status:string;q:string;type:string;subtype:string;topic:string;tag:string;sort:string;limit:number;cursor:string};
+type Filters={blend?:boolean;mode?:string;days:string;status:string;q:string;type:string;subtype:string;topic:string;tag:string;sort:string;limit:number;cursor:string};
 export class BadQuery extends Error{}
 export function filters(raw:unknown,max=100,defaultLimit=20):Filters{
  const r=(raw??{}) as Record<string,unknown>;
@@ -61,7 +61,7 @@ export async function readItem(db:Db,id:string,access:Access={}){
 // pages a client has already loaded.
 export function planSearch(f:Filters,pinned=false){
  const semantic=f.mode==='semantic';
- let groups:string[][]=[];
+ let groups:string[][]=f.blend?catalogConcepts(f.q):[];
  let fallback=semantic&&(pinned||process.env.ADS_SEMANTIC==='off');
  if(semantic&&!fallback){
   // Keep the exception boundary around the offline model alone. Permission,
@@ -108,10 +108,8 @@ export async function discoveryScope(db:Db,f:Filters,access:Access,origins?:Read
  if(!groups.length)return {source:where+' AND '+literal,args:[...scopeArgs,words,hits],projection,labels,literal};
  // One binary dimension per query concept. Every dimension must be
  // represented in the visible title/body; aliases never relax other terms.
- const dimensions="jsonb_array_elements($7::jsonb->'concepts') AS features(aliases)";
- const aliases="jsonb_array_elements_text(aliases) AS terms(word)";
- const expanded=`NOT EXISTS(SELECT 1 FROM ${dimensions} WHERE NOT EXISTS(
-   SELECT 1 FROM ${aliases} WHERE ${matches}))`;
+ const {dimensions,aliases,expanded}=conceptMatch('$7',f.blend?
+   titleBodyMatches('$7'):matches);
  return {source:where+' AND ('+literal+' OR '+expanded+')',args:[...scopeArgs,words,JSON.stringify({...JSON.parse(hits),concepts:groups})],
    projection,labels,literal,dimensions,aliases,terms};
 }
@@ -119,7 +117,7 @@ export async function discover(db:Db,f:Filters,access:Access={},origins?:Readonl
  const scope=f.mode&&!access.viewer&&!access.owner&&!access.following?{}:access;
  const semantic=f.mode==='semantic';
  const bind=(actual?:string)=>createHash('sha256').update(JSON.stringify([f.q,f.type,f.subtype,f.topic,f.tag,f.sort,f.days,f.status,scope,
-   ...(f.mode?[f.mode]:[]),...(semantic?[modelVersion,actual]:[])])).digest('hex');
+   ...(f.blend?['blend',modelVersion,process.env.ADS_SEMANTIC==='off']:[]),...(f.mode?[f.mode]:[]),...(semantic?[modelVersion,actual]:[])])).digest('hex');
  let after:string|null=null,id:string|null=null;
  let pinned=false;
  if(f.cursor){
@@ -138,7 +136,7 @@ export async function discover(db:Db,f:Filters,access:Access={},origins?:Readonl
  const {source,args:scopeArgs,projection,literal,dimensions,aliases,terms}=await discoveryScope(db,f,access,origins,groups);
  const order=sortKey(f.sort);
  if(access.viewer&&order.key===stateSql)order.key=viewerState;
- const rank=f.mode&&f.q&&['updated','recommended'].includes(f.sort);
+ const rank=(f.mode||f.blend&&f.sort==='recommended')&&f.q&&['updated','recommended'].includes(f.sort);
  const recommended=f.sort==='recommended'&&!rank;
  const title="lower(coalesce(r.content->>'title',''))";
  // Preserve the full-text top results exactly. In the expansion tier,

@@ -8,7 +8,7 @@ import {checkSubmission} from './assist.js';
 import {lockEvidence} from './duplicates.js';
 import {similar} from './extract-match.js';
 import type {Content,Form} from './model.js';
-import {invalid,readSource,SourceError} from './source-reader.js';
+import {invalid,readSource,resolveLink,SourceError} from './source-reader.js';
 import {reviewRelations} from './source-relations.js';
 import {importView} from './source-import-view.js';
 
@@ -90,7 +90,7 @@ async function run(db:Db,auth:Identity,operation:Operation,input:Form){
    source=rest;
   }
   // Remote reads finish before entering the account change lock.
-  candidate=await readSource(source);
+  candidate=await readSource(source,!auth.machine);
  }
  if(!db.serialized)throw new SourceError(503,'暂时无法核对账号，请稍后再试。');
  return db.serialized('identity:active-admins',async tx=>{
@@ -115,7 +115,14 @@ async function handle(req:FastifyRequest,reply:FastifyReply,work:()=>Promise<unk
 }
 
 export function register(app:FastifyInstance,db:Db,context:Context){
+ app.post('/workspace/import/resolve',limit,async(req,reply)=>handle(req,reply,async()=>{
+  const {actor,csrf}=await context(req);
+  const input=req.body as Form;
+  if(!actor||typeof input.csrf!=='string'||!equalHex(input.csrf,csrf))return denied();
+  return resolveLink(input.link);
+ }));
  app.get('/workspace/import',async(req,reply)=>{
+  if(!(req.query as Form).asset)return reply.redirect('/workspace?assistant=1');
   const {actor,csrf}=await context(req);
   if(!actor)return reply.redirect('/login');
   const {rows}=await db.query<{id:string;title:string}>(`SELECT a.id,r.content->>'title' title
