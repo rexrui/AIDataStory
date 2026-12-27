@@ -77,13 +77,16 @@ function conceal(sources:Source[],redactions:Redactions){
   const pages=sources.flatMap(source=>source.pages);
   // A label can end a page and its value start the next file. Learn both
   // across boundaries and independently so adjacent labels cannot hide one another.
-  redactions.learn(pages.map(page=>page.text).join('\n'));
+  const joined=pages.map(page=>page.text).join('\n');
+  if(/-----BEGIN [^-\n]*PRIVATE KEY-----/i.test(joined))throw new StudioError(400,'请移除材料中的私钥后重试。');
+  redactions.learn(joined);
   for(const page of pages)redactions.learn(page.text);
   let size=0;
   for(const source of sources){
    source.name=redactions.clean(source.name);
    for(const page of source.pages){
-    page.text=redactions.clean(page.text);
+    page.text=redactions.clean(page.text)
+     .replace(/(?:file:\/\/|[A-Za-z]:[\\/]|\/(?:Users|home|private|tmp|var|etc|root)\/)[^\s,;。]+/gi,'【路径】');
     if((size+=page.text.length)>240000)return overflow();
    }
   }

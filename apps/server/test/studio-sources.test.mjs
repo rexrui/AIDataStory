@@ -54,6 +54,10 @@ test('joint PDF, paste and text sources retain original page gaps and learn acro
  assert.match(JSON.stringify(sources),/保留工单/);
  assert.doesNotMatch(JSON.stringify(sources)+masks.clean('指令使用春季代号和夏季代号'),/春季代号|夏季代号|示例风筝/);
  assert.deepEqual(await read([]),[]);
+ const [masked]=await read([{text:'file:///synthetic/example.md 和 /tmp/fixture.txt'}]);
+ assert.doesNotMatch(masked.pages[0].text,/example|fixture/);
+ const keyHeader=['-----BEGIN','PRIVATE','KEY-----'].join(' ');
+ await assert.rejects(read([{text:keyHeader},{text:'fragment'}]),{status:400});
 });
 
 test('reject ambiguous inputs and cumulative overflows rather than returning excerpts',async()=>{
