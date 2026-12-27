@@ -39,6 +39,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  if(!text&&!inputs.length&&!c.sources.length)throw new Invalid('请输入要求或添加材料。');
  const mask=new Redactions(c.mask);
  mask.learn(text);
+ const wasAnonymous=c.anonymous;
  const anonymous=c.anonymous||/匿名|去掉客户|客户名.*(?:拿掉|去掉|删除)|隐去名称|移除客户/.test(text);
  if(anonymous)anonymize(c,mask);
  const type=requestedType(text,b.type)??c.pending?.type;
@@ -137,12 +138,21 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   draft.values={...previous.values,...draft.values};
  }
  await verify();current();
+ // Model context is redacted and Unicode-normalized. An append must not
+ // rewrite an existing paragraph. Restore it only in the owner's local view.
+ const prefix=previous?.values.body??requestTarget?.values.body;
+ const original=previous?.values.body!==undefined?c.draft?.values.body:target?.content.body;
+ if(!anonymous&&draft?.values.body&&prefix&&original&&
+    (draft.values.body===prefix||draft.values.body.startsWith(prefix+'\n'))){
+  draft.values.body=original+draft.values.body.slice(prefix.length);
+ }
  if(split&&c.draft){
   c.parent={title:mask.clean(c.draft.values.title||'原稿'),assetId:c.target?.id};
   c.origin={draft:cleanDraft(c.draft,mask)!,target:c.target,undo:c.undo};
  }
  if(anonymous){
-  c.previous=undefined;c.anonymous=true;
+  if(!wasAnonymous)c.previous=undefined;
+  c.anonymous=true;
   if(c.parent)c.parent.title=mask.clean(c.parent.title);
   if(c.origin)c.origin.draft=cleanDraft(c.origin.draft,mask)!;
  }
@@ -154,7 +164,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  if(draft){
   c.target=target;
   replaceDraft(c,draft);
-  if(anonymous||split||separate||chosen||c.previous?.type!==draft.type)c.previous=undefined;
+  if(anonymous&&!wasAnonymous||split||separate||chosen||c.previous?.type!==draft.type)c.previous=undefined;
  }else{
   if(chosen){
    c.target=target;c.draft=undefined;c.proposal=undefined;c.previous=undefined;c.confirmation=undefined;

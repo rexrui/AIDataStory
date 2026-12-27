@@ -628,7 +628,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
      if(closed||id!==consentRead)return false;
      if(data.account!==account){invalidate();return false;}
      choice=preference(data,account);
-     if(choice.state==='denied')blocked=false;
+     if(choice.state==='denied'){blocked=false;studio?.forgetSuggestions();}
      return true;
    }catch(error){
      if(id===consentRead){notice.textContent=message(error);reread.hidden=false;}
@@ -639,7 +639,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
    if(guest||!choice||closed||waiting&&(!sending||enabled))return;
    const pending=fromPrompt&&!consent.hidden&&promptText===entry.value?promptText:null;
    if(fromPrompt&&pending===null)return;
-   if(!enabled)studio?.stop();
+   if(!enabled){studio?.stop();studio?.forgetSuggestions();}
    const token=++generation;
    ++consentRead;
    const revision=choice.revision;

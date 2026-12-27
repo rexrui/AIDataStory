@@ -67,10 +67,11 @@ export function editDraft(c:Conversation,data:Record<string,unknown>){
  }else{
   const patch=valuesFor(c.draft.type,data.values);
   if(!Object.keys(patch).length)throw new Invalid('没有可修改的字段。');
-  const evidence=c.draft.evidence.filter(e=>!Object.hasOwn(patch,e.field)||patch[e.field]===c.draft!.values[e.field]);
+  const previous=c.draft;
+  const evidence=previous.evidence.filter(e=>!Object.hasOwn(patch,e.field)||patch[e.field]===previous.values[e.field]);
   const manual=[...new Set([...c.draft.manual??[],...Object.keys(patch).filter(k=>{
    const key=k as keyof Values;
-   return patch[key]!== (c.draft!.values[key]??c.target?.content[key]??'');
+   return patch[key]!== (previous.values[key]??c.target?.content[key]??'');
   })])];
   replaceDraft(c,{...c.draft,manual,values:{...c.draft.values,...patch},evidence});
  }

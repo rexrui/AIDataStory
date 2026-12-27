@@ -198,7 +198,11 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   if(next.parent&&!next.proposalId)actions.append(btn('返回原稿',()=>act('parent')));
   for(const item of next.matches||[])actions.append(candidate(item,false));
   if(!next.selectTarget)actions.append(btn('重新生成',()=>ask('重新生成',{regenerate:true})));
-  for(const s of next.suggestions||[])actions.append(btn(s,()=>{entry.setRangeText(s,entry.selectionStart,entry.selectionEnd,'end');entry.focus();ready();}));
+  for(const s of next.suggestions||[]){
+   const suggestion=btn(s,()=>{entry.setRangeText(s,entry.selectionStart,entry.selectionEnd,'end');entry.focus();ready();});
+   suggestion.className='studio-suggestion';
+   actions.append(suggestion);
+  }
   if(next.sources?.length){
    const details=el('details');details.append(el('summary','本轮材料 · '+next.sources.length));
    for(const s of next.sources){
@@ -236,7 +240,11 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    if(write&&e.name!=='Error')actions.prepend(btn('重试保存',()=>state===previous&&act(op,extra,requestId)));
   }finally{locked=false;}
  }
+ function forgetSuggestions(){
+  actions.querySelectorAll('.studio-suggestion').forEach(item=>item.remove());
+ }
  async function restrict(){
+  forgetSuggestions();
   restricted=true;
   try{await post('local',{chatId:state.chatId});}
   catch{notice('未能确认限制。当前页已暂停外发，请重试。');return false;}
@@ -340,5 +348,5 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    send.type='submit';send.onclick=null;send.textContent='↑';send.setAttribute('aria-label','发送消息');
   }
  }
- return {hasFile,active,intent,execute,clear,show,stop,place,running:()=>!!flight};
+ return {hasFile,active,intent,execute,forgetSuggestions,clear,show,stop,place,running:()=>!!flight};
 }

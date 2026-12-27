@@ -74,6 +74,38 @@ test('studio HTTP isolates context, local veto and confirmed working revisions',
  await app.close();app=createApp(db,{origin});
  assert.equal((await post('save',save)).statusCode,409);
  assert.equal((await db.query('SELECT id FROM assets')).rows.length,1);
+ const {assetStore}=await import('../dist/assets/store.js');
+ const {contentFrom}=await import('../dist/assets/model.js');
+ const original=contentFrom('ai_app',{title:'周排班',summary:'排班记录',topic:'office',audience:'排班员',body:'1. 排班管理\n保留原文，确认时间：10:30。'});
+ const id=await assetStore(db).create(account,'ai_app',original,'private',true,randomUUID(),[],true);
+ const read=async()=>(await db.query(`SELECT a.version,a.published_revision_id,r.content,p.content AS published
+  FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id
+  JOIN asset_revisions p ON p.id=a.published_revision_id WHERE a.id=$1`,[id])).rows[0];
+ const base=await read();
+ for(const veto of ['禁止外发。','']){
+  calls.length=0;
+  const {chatId}=await request('open');
+  const data=Buffer.from('01 应用概况\n周排班\f02 排班管理\n编制值班表。\f03 效果复盘\n按班组整理出勤情况。生成周报。').toString('base64');
+  const locate=await turn(0,'帮我更新之前那个 App，只补上效果复盘，其他不动。'+veto,{chatId,inputs:[{filename:'guide.txt',data}]});
+  assert.equal(locate.targets.find(t=>t.id===id).version,1);
+  assert.equal(locate.proposalId,undefined);
+  assert.equal(calls.length,0);
+  const preview=await turn(locate.seq,'更新所选工作版',{chatId,target:{id,version:1}});
+  assert.equal(preview.local,!!veto);
+  assert.equal(calls.length===0,!!veto);
+  assert.deepEqual(Object.keys(preview.draft.values),['body']);
+  const body=preview.draft.values.body;
+  assert.ok(body.startsWith(base.content.body));
+  assert.match(body.slice(base.content.body.length),/效果复盘/);
+  assert.deepEqual(await read(),base);
+  if(!veto){
+   const result=await request('save',{...key(preview),chatId,confirmed:true,requestId:randomUUID()});
+   assert.equal(result.receipt.assetId,id);
+   assert.deepEqual(await read(),{...base,version:2,content:{...base.content,body}});
+   assert.equal((await db.query('SELECT id FROM assets')).rows.length,2);
+  }
+ }
+ await app.close();app=createApp(db,{origin});
  const picture={filename:'chart.png',data:'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAGHRFWHRDb21tZW50AHByaXZhdGUtbWV0YWRhdGFvg3uxAAAAEUlEQVR4nGPgUbJg4BKR+w8ABEYBorV/NcUAAAAASUVORK5CYII='};
  for(const phrase of ['停止外发','禁用外部模型','关掉外发','关闭远程处理','停止发送给模型','不要外发','不对，我要沉淀为AI App资产']){
   const {chatId}=await request('open');
