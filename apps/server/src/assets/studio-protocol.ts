@@ -5,7 +5,7 @@ export type Source={id:string;name:string;pages:{page:number;text:string}[];warn
 export type Input={filename:string;data:string}|{text:string}|{assetId:string;version:number};
 export type Target={id:string;title:string;type:AssetType;version:number};
 export type Snapshot=Target&{content:Content;files?:number;status?:'draft'|'private'};
-export type Draft={type:AssetType;values:Values;evidence:Evidence[]};
+export type Draft={manual?:string[];type:AssetType;values:Values;evidence:Evidence[]};
 export type Plan={action:'create'|'update'|'edit'|'answer'|'search'|'clarify';type?:AssetType;query?:string;message?:string};
 export type Result={plan:Plan;draft?:Draft;message:string;suggestions:string[];local:boolean};
 export type Remote={imageAllowed?:boolean;signal:AbortSignal;send?:(body:unknown)=>Promise<Response>;delta:(text:string)=>Promise<void>};

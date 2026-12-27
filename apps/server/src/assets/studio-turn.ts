@@ -124,6 +124,12 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const draft=result.draft&&checkedDraft(result.draft,sources,mask);
  if(draft&&((type&&type!==draft.type)||(target&&target.type!==draft.type)))throw new Invalid('资产类型不一致，请核对目标。');
  if(draft&&previous?.type===draft.type&&!drop&&!split&&!separate){
+  draft.manual=previous.manual?.filter(k=>!(k in draft.values)||draft.values[k as keyof Draft['values']]===previous.values[k as keyof Draft['values']]);
+  for(const key of draft.manual??[]){
+   const k=key as keyof Draft['values'];
+   if(!anonymous&&c.draft?.values[k]!==undefined)draft.values[k]=c.draft.values[k];
+   draft.evidence=draft.evidence.filter(e=>e.field!==k);
+  }
   draft.evidence.push(...previous.evidence.filter(e=>!Object.hasOwn(draft.values,e.field)));
   draft.values={...previous.values,...draft.values};
  }
@@ -145,7 +151,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  if(draft){
   c.target=target;
   replaceDraft(c,draft);
-  if(anonymous||split||separate||chosen)c.previous=undefined;
+  if(anonymous||split||separate||chosen||c.previous?.type!==draft.type)c.previous=undefined;
  }else c.seq++;
  return {...view(c),message,matches,localResult:result.local,suggestions:result.suggestions.map(s=>mask.clean(s)).slice(0,3)};
 }

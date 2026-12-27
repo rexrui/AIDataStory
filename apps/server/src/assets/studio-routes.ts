@@ -29,6 +29,7 @@ function failure(error:unknown){
 const expiry=()=>Date.now()+30*60_000;
 export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
  const sessions=new Map<string,Conversation>(),rates=new Map<string,number[]>();
+ const writes=new Map<Conversation,{signature:string;result:Promise<ReturnType<typeof view>&{receipt:{assetId:string;version:number}}>}>();
  let running=0;
  const expire=()=>{
   for(const [id,c] of sessions)if(c.expires<=Date.now()&&!c.busy){c.run?.controller.abort();sessions.delete(id);}
@@ -79,7 +80,20 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
      if(c.run?.id===id){c.run.controller.abort();c.run=undefined;}
      return {stopped:true,seq:c.seq};
     }
-    if(c.busy)throw stale();
+    const writing=op==='save'||op==='undo';
+    const signature=writing?digest(JSON.stringify([op,...allowed[op].map(k=>[Object.hasOwn(b,k),b[k]])])):'';
+    if(c.busy){
+     const same=writes.get(c);
+     if(!same||same.signature!==signature)throw stale();
+     const result=await same.result;
+     // A waiter may outlive the login, a source grant or the working version.
+     await db.serialized!('capture:'+owner,async tx=>{
+      if(!await active(tx,owner,req.headers.cookie)||sessions.get(c.id)!==c)throw denied();
+      await recheckSources(tx,owner,c.sources);
+      await readTarget(tx,owner,result.receipt.assetId,result.receipt.version);
+     });
+     return result;
+    }
     if(op==='close'){c.run?.controller.abort();sessions.delete(c.id);return {closed:true};}
     if(c.run)throw stale();
     if(op==='turn'){
@@ -107,20 +121,31 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
     }
     c.busy=true;
     try{
-     const result=await db.serialized!('capture:'+owner,async tx=>{
+     const authorize=async(tx:Db)=>{
       if(!await active(tx,owner,req.headers.cookie))throw denied();
       await recheckSources(tx,owner,c.sources);
-      if(op==='save'||op==='undo')return confirm(tx,c,b,op==='undo');
+     };
+     if(writing){
+      const write=async()=>{
+       const result=await db.serialized!('capture:'+owner,async tx=>{
+        await authorize(tx);
+        return confirm(tx,c,b,op==='undo');
+       });
+       if(result.saved){
+        c.undo=c.target;c.target=result.saved;c.previous=undefined;c.confirmation=undefined;
+        c.seq++;c.proposal=randomUUID();
+        if(op==='undo')c.draft=fromTarget(c.target);
+       }
+       return {...view(c),receipt:result.receipt};
+      };
+      const result=write();
+      writes.set(c,{signature,result});
+      return await result;
+     }
+     await db.serialized!('capture:'+owner,async tx=>{
+      await authorize(tx);
       if(c.target)await readTarget(tx,owner,c.target.id,c.target.version);
      });
-     if(result){
-      if(result.saved){
-       c.undo=c.target;c.target=result.saved;c.previous=undefined;c.confirmation=undefined;
-       c.seq++;c.proposal=randomUUID();
-       if(op==='undo')c.draft=fromTarget(c.target);
-      }
-      return {...view(c),receipt:result.receipt};
-     }
      if(op==='edit')return editDraft(c,b);
      if(op==='parent'){
       if(!c.origin||b.seq!==c.seq||b.proposalId!==c.proposal)throw stale();
@@ -132,7 +157,7 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
     }catch(error){
      if(error instanceof StudioError&&error.confirmation)c.confirmation=error.confirmation;
      throw error;
-    }finally{c.busy=false;}
+    }finally{writes.delete(c);c.busy=false;}
    }catch(error){
     const result=failure(error);
     return reply.code(result.status).send(result);

@@ -435,7 +435,7 @@ function extract(type:AssetType,pages:Page[],ctx:Ready,subject?:string){
   const summary=rows.find(r=>r.text.length>=6&&r.text!==v.title&&
    !/资料|研究室|清单|^(?:适用|受众|入口|应用入口|网址|客户|【)|待定|尚未确定/.test(r.text)&&/[，,。:]|生成|处理|核对|查看|用于|导出/.test(r.text));
   if(summary){
-   v.summary=summary.text.slice(0,240);
+   v.summary=summary.text.match(/^.{5,239}?[。！？]/)?.[0]??summary.text.slice(0,240);
    cite('summary',summary.page,v.summary);
   }
  }
@@ -600,7 +600,7 @@ function revise(input:Planning,ctx:Ready,plan:Plan,draft:Draft,generated:Draft,f
 function recommendations(plan:Plan,ctx:Ready,draft?:Draft){
  const suggested:string[]=[];
  if(ctx.sources.some(s=>s.kind==='image'&&(!s.pages.length||s.warnings.length)))suggested.push('补一张清晰截图');
- if(ctx.sources.some(s=>s.kind!=='image'&&(!s.pages.length||s.kind!=='asset'&&s.warnings.length)))suggested.push('补充未识别页的文字');
+ if(ctx.sources.some(s=>s.kind!=='image'&&(!s.pages.length||s.kind!=='asset'&&s.warnings.some(w=>!w.startsWith('仅解析文字')))))suggested.push('补充未识别页的文字');
  if(plan.type==='ai_app'&&!draft?.values.url&&!ctx.data.target?.values.url&&!/入口.*(?:空着|留空)/.test(ctx.data.text))suggested.push('补充使用入口');
  if(!draft)return plan.action==='update'?['按完整名称查找','改为新建预览']:[...suggested,'介绍为一个 AI App','整理成可执行的 Skill'].slice(0,3);
  const prompts={
@@ -737,7 +737,8 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
  if(input.target)message='请核对 '+types[type]+' 的修改，确认后才会更新工作版。';
  if(subject)message+='本次只处理“'+subject+'”。';
  if(!input.target&&type==='ai_app'&&!draft.values.url)message+='使用入口待补充。';
- if(ctx.sources.some(s=>s.kind!=='asset'&&s.warnings.length||!s.pages.length))message+='部分内容无法读取，请核对原件。';
+ if(ctx.sources.some(s=>s.warnings.some(w=>w.startsWith('仅解析文字'))))message+='仅解析文字，嵌图可另附截图。';
+ if(ctx.sources.some(s=>s.kind!=='asset'&&s.warnings.some(w=>!w.startsWith('仅解析文字'))||!s.pages.length))message+='部分内容无法读取，请核对原件。';
  if(ctx.sources.length>1&&pages.some(p=>/冲突|不确定|矛盾|待核|未签字|有出入|需.{0,8}复核/.test(p.text)))
   message+='不同材料的口径可能有冲突，请核对各来源后再采用。';
  if(pages.some(p=>p.text.length>Math.min(4000,32000/pages.length))&&!generated.values.body)

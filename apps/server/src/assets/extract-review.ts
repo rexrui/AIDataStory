@@ -13,7 +13,7 @@ export function field(v:unknown,max=800){
 // Conservatively hide labelled values up to the next field boundary, including
 // free-form customer names. The author also sees and approves the exact result.
 const labelled=/(?:客户(?:名称|名)?|甲方|乙方|公司名称|项目代号|报价|含税价|合同额|金额|预算|人员|姓名|联系人|负责人|经办人|顾问|员工|电话|邮箱|密码|密钥|凭证|口令|令牌|customer|client|contact|owner|price|budget|bearer|password|authorization|api[ _-]?key|secret|token)(?:\s*(?:是|为|[:=])\s*|[ \t]*[\n\r\f\u2028\u2029]\s*)([^,;。\r\n\f\u2028\u2029]+)/gi;
-const normalize=(value:string)=>value.normalize('NFKC').replace(/\p{Cf}/gu,'');
+const normalize=(value:string)=>value.normalize('NFKC').replace(/\p{Cf}/gu,'').replaceAll('⻔','门').replaceAll('⻅','见');
 export function mask(value:string){
  return normalize(value)
   .replace(/-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)/gi,'【凭证】')

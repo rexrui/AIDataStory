@@ -50,9 +50,10 @@ export function checkedDraft(draft:Draft,sources:Source[],mask:Redactions){
  return cleanDraft({type:draft.type,values,evidence},mask)!;
 }
 export function view(c:Conversation){
+ const display=(s:Snapshot)=>c.anonymous?cleanDraft(fromTarget(s),c.mask)!.values:fromTarget(s).values;
  return {chatId:c.id,seq:c.seq,proposalId:c.proposal,local:c.local,draft:c.draft,parent:c.parent,
-  target:c.target&&project(c.target),before:c.target?fromTarget(c.target).values:c.previous?.values,
-  status:c.target?.status,files:c.target?.files??0,undoValues:c.undo&&fromTarget(c.undo).values,canUndo:!!c.undo,canRevert:!!c.previous,selectTarget:!!c.pending,
+  target:c.target&&{...project(c.target),title:display(c.target).title},before:c.target?display(c.target):c.previous?.values,
+  status:c.target?.status,files:c.target?.files??0,undoValues:!c.anonymous&&c.undo?display(c.undo):undefined,canUndo:!!c.undo&&!c.anonymous,canRevert:!!c.previous,selectTarget:!!c.pending,
   sources:c.sources.map(({id,name,kind,pages,warnings})=>({id,name,kind,count:pages.length,warnings}))};
 }
 export function replaceDraft(c:Conversation,draft:Draft){
@@ -67,7 +68,11 @@ export function editDraft(c:Conversation,data:Record<string,unknown>){
   const patch=valuesFor(c.draft.type,data.values);
   if(!Object.keys(patch).length)throw new Invalid('没有可修改的字段。');
   const evidence=c.draft.evidence.filter(e=>!Object.hasOwn(patch,e.field)||patch[e.field]===c.draft!.values[e.field]);
-  replaceDraft(c,{...c.draft,values:{...c.draft.values,...patch},evidence});
+  const manual=[...new Set([...c.draft.manual??[],...Object.keys(patch).filter(k=>{
+   const key=k as keyof Values;
+   return patch[key]!== (c.draft!.values[key]??c.target?.content[key]??'');
+  })])];
+  replaceDraft(c,{...c.draft,manual,values:{...c.draft.values,...patch},evidence});
  }
  return view(c);
 }
@@ -77,7 +82,8 @@ export function editDraft(c:Conversation,data:Record<string,unknown>){
 export async function confirm(tx:Db,c:Conversation,b:Record<string,unknown>,undo:boolean){
  if(b.confirmed!==true)throw new Invalid('请先确认保存目标和差异。');
  const request=idOf(b.requestId),proposal=idOf(b.proposalId);
- const hash=digest(JSON.stringify(['studio-v3',c.id,c.session,request,proposal,b.seq,undo,b.acceptDuplicate===true]));
+ if(Object.hasOwn(b,'acceptDuplicate')&&typeof b.acceptDuplicate!=='boolean')throw stale();
+ const hash=digest(JSON.stringify(['studio-v3',c.id,c.session,request,proposal,b.seq,undo,b.acceptDuplicate]));
  const existing=(await tx.query<{digest:string;result:{assetId:string;version:number}}>(
   "SELECT digest,result FROM assistant_requests WHERE owner_id=$1 AND op='save-draft' AND request_id=$2 AND expires_at>now()",[c.owner,request])).rows[0];
  if(existing){
@@ -86,7 +92,7 @@ export async function confirm(tx:Db,c:Conversation,b:Record<string,unknown>,undo
   return {receipt:existing.result};
  }
  if(c.pending||!c.draft||proposal!==c.proposal||b.seq!==c.seq)throw stale();
- if(undo&&(!c.undo||!c.target||c.undo.id!==c.target.id))throw stale();
+ if(undo&&(c.anonymous||!c.undo||!c.target||c.undo.id!==c.target.id))throw stale();
  const draft=undo?fromTarget(c.undo!):c.draft;
  const saved=await saveDraft(tx,c.owner,draft,c.target,b.acceptDuplicate===true?c.confirmation:undefined);
  const receipt={assetId:saved.id,version:saved.version};
