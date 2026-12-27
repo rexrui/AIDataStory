@@ -76,7 +76,7 @@ test('studio HTTP isolates context, local veto and confirmed working revisions',
  assert.equal((await db.query('SELECT id FROM assets')).rows.length,1);
  const {assetStore}=await import('../dist/assets/store.js');
  const {contentFrom}=await import('../dist/assets/model.js');
- const original=contentFrom('ai_app',{title:'周排班',summary:'排班记录',topic:'office',audience:'排班员',body:'1. 排班管理\n保留原文，确认时间：10:30。'});
+ const original=contentFrom('ai_app',{title:'周排班 | Weekly Schedule',summary:'排班记录',topic:'office',audience:'排班员',body:'1. 排班管理\n保留原文，确认时间：10:30。'});
  const id=await assetStore(db).create(account,'ai_app',original,'private',true,randomUUID(),[],true);
  const read=async()=>(await db.query(`SELECT a.version,a.published_revision_id,r.content,p.content AS published
   FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id
