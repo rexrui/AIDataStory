@@ -497,3 +497,128 @@ test('a valid old citation cannot overwrite unrelated latest edits',async()=>{
  assert.deepEqual(out.draft.values,{...latest.values,summary:'规划周值班并查看汇总'});
  assert.deepEqual(out.draft.evidence.map(e=>e.field),['summary']);
 });
+
+test('the first local preview keeps paragraph boundaries so deleting examples preserves independent dates and evidence',async()=>{
+ for(const [command,separator,schedule] of [
+  ['仅删掉算例','\n\n','交付安排\n每周二 16 点发布简报。\n下一次复核在 9 月 18 日。'],
+  ['请移除示例，保留后续安排','\n  \n','校验频率\n周五 09:30 开始复查。\n截止时间是 12 月 2 日。'],
+  ['把演示去掉','\n\n','每月 15 日汇总。\n归档数量上限为 300 件。']
+ ]){
+  const material=sourceOf('巡检台\n用途:查看巡检任务\n适用人群:值班组\n示例\n本期共 42 组。\n上期为 13%。'+separator+schedule);
+  const run=(text,previous)=>planTurn(input(text,{sources:[material],previous}),unavailable());
+  const first=(await run('整理为 AI App')).draft;
+  assert.ok(first.values.body.includes('\n\n'+schedule));
+  const next=(await run(command,first)).draft;
+  assert.deepEqual(next.values,{...first.values,body:'用途:查看巡检任务\n适用人群:值班组\n\n'+schedule});
+  assert.doesNotMatch(JSON.stringify(next),/示例|42 组|13%/);
+  assert.ok(next.evidence.some(e=>e.field==='body'&&schedule.includes(e.quote)&&/\d/.test(e.quote)));
+  assert.deepEqual((await run(command,next)).draft,next);
+ }
+});
+
+const desk={...sourceOf('巡检台\n用途:核对工单\n适用人群:稽核员\n每月汇总异常清单。'),kind:'text'};
+const unread={id:'skipped-image',kind:'image',name:'skipped.png',pages:[],warnings:['未识别']};
+const picture=text=>({...unread,id:'fresh-image',name:'incoming.png',pages:[{page:1,text:'图1(机器识别,待核对):'+text+'\n单位:组;范围:本月;不确定处:页脚模糊'}],warnings:['请核对原图']});
+const citedPreview=(values,evidence)=>remote(async b=>{
+ assert.doesNotMatch(JSON.stringify(b),/fresh-image|skipped-image|incoming\.png|private-id|addedSourceIds/);
+ return response(payload(b).stage==='plan'?{action:'create',type:'ai_app'}:{values,evidence});
+});
+const firstPreview=async(source=desk)=>(await planTurn(input('整理为 AI App',{sources:[source,unread]}),
+ citedPreview({summary:'核对工单'},[ref('summary','核对工单','S1',8)]))).draft;
+
+test('a second same-type request uses the newly cited image once and preserves prior evidence',async()=>{
+ const first=await firstPreview(),observation='待处理工单持续减少',image=picture(observation);
+ const run=previous=>planTurn(input('整理为 AI App',{sources:[desk,unread,image],previous,addedSourceIds:[image.id]}),
+  citedPreview({summary:observation,title:'巡检台'},[ref('summary',observation,'S3',1),ref('title','巡检台','S1',8)]));
+ const {draft,message,local}=await run(first);
+ assert.equal(local,false);
+ assert.equal(draft.values.body,first.values.body);
+ assert.ok(draft.values.summary.includes(first.values.summary)&&draft.values.summary.includes(observation));
+ assert.ok(draft.evidence.some(e=>e.source===image.id&&e.page===1&&e.field==='summary'&&e.quote===observation));
+ assert.ok(first.evidence.every(e=>draft.evidence.some(r=>r.field===e.field&&r.source===e.source&&r.quote===e.quote)));
+ assert.doesNotMatch(message,/冲突/);
+ assert.deepEqual((await run(draft)).draft,draft);
+});
+
+test('conflicting or unverifiable images and manual edits require an explicit choice before changing a field',async()=>{
+ const sources=[desk,unread,picture('待处理工单下降')],original=await firstPreview();
+ for(const [values,manual,source] of [
+  [{summary:'待处理工单上升'},[],'S3'],
+  [{summary:'人工校订的说明'},['summary'],'S3'],
+  [{},[],'S2']
+ ]){
+  const previous={...original,manual,values:{...original.values,...values},evidence:original.evidence.filter(e=>!(e.field in values))};
+  const out=await planTurn(input('把图也整理成 AI App',{sources,previous,addedSourceIds:[sources[2].id]}),
+   citedPreview({summary:'待处理工单下降'},[ref('summary','待处理工单下降',source,1)]));
+  assert.deepEqual(out.draft?.values??previous.values,previous.values);
+  assert.ok(!out.draft?.evidence.some(e=>e.source===sources[2].id));
+  assert.match(out.message,/新图/);
+  assert.match(out.message,/保留|原稿/);
+  assert.match(out.message,/？/);
+ }
+});
+
+test('a local regeneration uses both old and added materials once while retaining hand-edited fields',async()=>{
+ const extra={...sourceOf('审核清单\n用途:复查退件\n适用人群:审计员\n逐笔核实退件凭证。'),id:'new-document'};
+ const sources=[desk,extra],initial=(await planTurn(input('不是 Skill，改成 AI App',{sources:[desk]}),unavailable())).draft;
+ for(const text of ['追加这份附件，重新生成全部字段','把新文档也合进来，整份重新整理']){
+  const run=previous=>planTurn(input(text,{previous,sources,addedSourceIds:[extra.id]}),unavailable());
+  const {draft}=await run(initial);
+  for(const [i,fact] of ['每月汇总异常清单。','逐笔核实退件凭证。'].entries()){
+   assert.equal(draft.values.body.split(fact).length,2);
+   assert.ok(draft.evidence.some(e=>e.field==='body'&&e.source===sources[i].id&&e.quote.includes(fact)));
+  }
+  assert.deepEqual((await run(draft)).draft,draft);
+  const manual={...initial,manual:['title','body'],values:{...initial.values,title:'人工标题',body:'核准的正文'},evidence:initial.evidence.filter(e=>!['title','body'].includes(e.field))};
+  const protectedDraft=(await run(manual)).draft;
+  assert.equal(protectedDraft.values.title,manual.values.title);
+  assert.equal(protectedDraft.values.body,manual.values.body);
+  assert.ok(!protectedDraft.evidence.some(e=>manual.manual.includes(e.field)));
+ }
+});
+
+
+test('a focused image edit can use a partial body without replacing the existing text or other fields',async()=>{
+ const original=await firstPreview(),fact='送审数为 72 件。',image=picture(fact);
+ const request={sources:[desk,unread,image],addedSourceIds:[image.id]};
+ const add=previous=>planTurn(input('只补充正文，其他不动',{...request,previous}),
+  citedPreview({body:fact,summary:fact},[ref('body',fact,'S3',1),ref('summary',fact,'S3',1)]));
+ const next=await add(original);
+ assert.equal(next.draft.values.body,original.values.body+'\n\n'+fact);
+ assert.equal(next.draft.values.summary,original.values.summary);
+ assert.deepEqual(next.draft.evidence.filter(e=>e.source===image.id).map(e=>e.field),['body']);
+ const conflicting={...original,values:{...original.values,body:'送审数为 28 件。'}};
+ const kept=await add(conflicting);
+ assert.equal(kept.draft.values.body,conflicting.values.body);
+ assert.match(kept.message,/新图.*72 件.*？/);
+});
+
+test('new source selection never overrides local-only processing or converts authorization loss to a fallback',async()=>{
+ const extra={...sourceOf('统计每日出库记录。'),id:'fresh-note'};
+ const base={previous:await firstPreview(),sources:[desk,extra],addedSourceIds:[extra.id]};
+ const request='追加这份材料，重新生成全部字段';
+ let calls=0;
+ const api=remote(async b=>{
+  calls++;
+  if(payload(b).stage==='plan')return response({action:'edit',type:'ai_app'});
+  return new Response('',{status:403});
+ });
+ const local=await planTurn(input(request,{...base,history:[{user:'不要外发',assistant:'仅在站内处理。'}]}),api);
+ assert.ok(local.local);
+ assert.match(local.draft.values.body,/每日出库记录/);
+ assert.equal(calls,0);
+ await assert.rejects(planTurn(input(request,base),api),e=>e instanceof StudioError&&e.status===403);
+ assert.equal(calls,2);
+});
+
+test('a long first file cannot crowd the next source out of the citation limit',async()=>{
+ const long={...file,pages:Array.from({length:70},(_,i)=>({page:i+1,text:'第 '+(i+1)+' 页记录。\n核对单据 '+(i+1)+'。'}))};
+ const extra={...sourceOf('单独列出本月异常。'),id:'last-file'};
+ const first=await planTurn(input('整理为 AI App',{sources:[long]}),unavailable());
+ const data=input('合并后重新生成所有字段',{sources:[long,extra],previous:first.draft,addedSourceIds:[extra.id]});
+ const {draft}=await planTurn(data,unavailable());
+ assert.ok(draft.evidence.length<=60);
+ assert.ok(draft.evidence.some(e=>e.field==='body'&&e.source===long.id));
+ assert.ok(draft.evidence.some(e=>e.field==='body'&&e.source===extra.id&&e.page===8&&e.quote==='单独列出本月异常。'));
+ assert.equal(draft.values.body.split('单独列出本月异常。').length,2);
+});
