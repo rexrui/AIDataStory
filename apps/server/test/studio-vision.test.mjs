@@ -98,3 +98,14 @@ test('unreadable output gives no evidence, cancellation and revocation stop subs
  await assert.rejects(read([image,image],async()=>{calls++;throw new StudioError(403,'授权变化');}),{status:403});
  assert.equal(calls,2);
 });
+
+test('prior blank pages still count before dispatch on an appended batch',async()=>{
+ const masks=new Redactions();
+ let calls=0;
+ const remote={imageAllowed:true,signal:new AbortController().signal,send:async()=>{calls++;return response({text:'unexpected'});}};
+ const prior=await readSources(null,'',[{filename:'gaps.txt',data:Buffer.from('visible'+'\f'.repeat(499)).toString('base64')}],masks,remote);
+ assert.equal(prior[0].pages.length,1);
+ await assert.rejects(readSources(null,'',[image],masks,remote,prior.map(s=>({...s}))),{status:413});
+ assert.equal(calls,0);
+ assert.equal(prior[0].pages[0].text,'visible');
+});

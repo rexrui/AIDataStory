@@ -47,10 +47,14 @@ export async function recheckSources(db:Db,owner:string,sources:Source[]){
  for(const source of sources)if(source.kind==='asset')await reference(db,owner,source.assetId,source.version);
 }
 
-function prepare(inputs:Input[]){
+// Object spread in the conversation copies this accounting, but JSON and
+// the model projection never receive it. Count blank pages and original bytes.
+const usage=Symbol('source usage');
+type Measured=Source&{[usage]?:{pages:number;bytes:number}};
+
+function prepare(inputs:Input[],total:number){
  if(!Array.isArray(inputs))return invalid();
  if(inputs.length>5)return overflow();
- let total=0;
  return inputs.map(item=>{
   if(!item||typeof item!=='object'||Array.isArray(item))return invalid();
   const keys=Object.keys(item).sort().join(',');
@@ -96,14 +100,23 @@ function conceal(sources:Source[],redactions:Redactions){
  }
 }
 
-export async function readSources(db:Db,owner:string,inputs:Input[],redactions:Redactions,remote:Remote):Promise<Source[]>{
+export async function readSources(db:Db,owner:string,inputs:Input[],redactions:Redactions,remote:Remote,existing:Measured[]=[]):Promise<Source[]>{
  const sources:Source[]=[],images:{source:Source;png:Buffer}[]=[];
  let count=0,chars=0,imageBytes=0;
  remote.signal.throwIfAborted();
- for(const item of prepare(inputs)){
+ if(!Array.isArray(inputs))return invalid();
+ if(existing.length+inputs.length>5)return overflow();
+ let bytes=0;
+ for(const source of existing){
+  count+=source[usage]?.pages??source.pages.length;
+  bytes+=source[usage]?.bytes??0;
+  for(const page of source.pages)chars+=page.text.length;
+ }
+ if(count>500||bytes>limit||chars>240000)return overflow();
+ for(const item of prepare(inputs,bytes)){
   remote.signal.throwIfAborted();
   const id=randomUUID();
-  let source:Source,pages=1;
+  let source:Measured,pages=1;
   if('assetId' in item){
    const {assetId,version}=item;
    const {title,summary,body,working,grant_id}=await reference(db,owner,assetId,version);
@@ -124,12 +137,15 @@ export async function readSources(db:Db,owner:string,inputs:Input[],redactions:R
   }
   if((count+=pages)>500)return overflow();
   for(const page of source.pages)if((chars+=page.text.length)>240000)return overflow();
+  source[usage]={pages,bytes:'bytes' in item?item.bytes.length:'text' in item?Buffer.byteLength(item.text):0};
   sources.push(source);
  }
  // No outbound work until the entire batch passes, including later entries.
- conceal(sources,redactions);
- await recheckSources(db,owner,sources);
- const local=sources.some(s=>s.kind==='asset');
+ // Work on copies so a failed turn cannot edit an accepted earlier draft.
+ const batch=[...existing.map(s=>({...s,pages:s.pages.map(page=>({...page}))})),...sources];
+ conceal(batch,redactions);
+ await recheckSources(db,owner,batch);
+ const local=batch.some(s=>s.kind==='asset');
  for(const [i,{source,png}] of images.entries()){
   remote.signal.throwIfAborted();
   if(local||!remote.send||remote.imageAllowed!==true){
@@ -143,6 +159,6 @@ export async function readSources(db:Db,owner:string,inputs:Input[],redactions:R
   }else source.warnings.push('未能可靠识别图片，请补充文字或数据。');
  }
  remote.signal.throwIfAborted();
- if(images.some(i=>i.source.pages.length))conceal(sources,redactions);
+ if(images.some(i=>i.source.pages.length))conceal(batch,redactions);
  return sources;
 }
