@@ -15,6 +15,7 @@ test('guest search keeps public order, verifies displayed versions and never rep
  for(let i=1;i<=6;i++)await make('PPT 练习 '+i);
  await make('PPT 排版','prompt');
  await make('PPT 私稿','skill',false,'秘密步骤');
+ await make('用途示例','prompt',true,'适用于产品汇报。');
  await make('预算模板');
  await make('制作预算模板');
  await make('无说明示例','ai_app',true,'');
@@ -49,6 +50,8 @@ test('guest search keeps public order, verifies displayed versions and never rep
  assert.doesNotMatch(JSON.stringify(restored),/私稿|秘密步骤|先选模板/);
  assert.match((await send('第六个怎么用',restored.context)).reply,/已显示/);
  assert.match((await send('第二个怎么用')).reply,/重新查询/);
+ const descriptive=await send('找用途示例');
+ assert.match((await send('第一个怎么用',descriptive.context)).reply,/未识别到明确操作步骤/);
  const missing=await send('找无说明示例');
  assert.match((await send('第一个怎么用',missing.context)).reply,/没有公开使用说明/);
  assert.deepEqual(await snapshot(),before);

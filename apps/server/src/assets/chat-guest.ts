@@ -46,8 +46,12 @@ export function guestChat(app:FastifyInstance,db:Db){
   const results=visible(get,search);
   if(stale(search))return {invalidated,reply:'来源已变更或不可用，请重新查询。',results,more:false};
   if(usage){
-   const body=get(usage)?.body?.trim();
-   reply=body?'第'+n+'条的公开说明节选：\n'+body:'第'+n+'条没有公开使用说明，请打开详情核对。';
+   const row=get(usage),body=row?.body?.trim();
+   const label='第'+n+'条';
+   if(!body||body===row?.summary?.trim())reply=label+'没有公开使用说明，请打开详情核对。';
+   else if(/步骤|第[一二三1-9]步|(?:^|\n)\s*(?:[-*]|\d+[.)、])|先.+再|打开|点击|输入|选择|上传|运行|执行|导入|粘贴|调用|\bstep\s*\d/is.test(body))
+    reply=label+'的公开说明节选：\n'+body;
+   else reply=label+'的公开正文中未识别到明确操作步骤，请打开详情核对。正文节选：\n'+body;
   }
   const data=Buffer.from(JSON.stringify({expires:now+600000,search})).toString('base64url');
   return {invalidated,reply:resultReply(get,search,reply),results,more:!search.focus&&search.shown<search.items.length,context:restore?b.context:data+'.'+sign(data)};
