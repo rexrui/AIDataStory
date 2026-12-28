@@ -204,7 +204,8 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   if(refusesRemote(text)&&!batch.length&&dialogIntent(text)==='search'&&!/本机|本地|离线|不上传|不提交|设备端/.test(text))return {kind:'studio',site:'search',skip:true,local:true};
   if(refusesRemote(text)||batch.length&&route?.kind==='hold')return {kind:'studio',hold:true,bind:!batch.length&&route.restrictActive};
   if(batch.length===1&&route?.kind==='markdown'&&!/(?:维护|创建|沉淀|整理成).*(?:app|应用|智能体|工具|提示词|skill)/i.test(text))return {kind:'studio',markdown:true};
-  const site=!batch.length&&dialogIntent(text);
+  const site=!batch.length&&(dialogIntent(text)||state?.matches?.some(item=>
+   item.title?.normalize('NFKC').split('|').some(name=>name.trim()&&text.normalize('NFKC').toLowerCase().includes(name.trim().toLowerCase())))&&'follow');
   if(site)return {kind:'studio',site,skip:true};
   if(!batch.length&&!active()&&['github','note','owned','save','cancel'].includes(old?.kind))return old;
   if(!batch.length&&active()&&/^(?:帮我|请)?(?:确认)?(?:保存|保存吧|存为草稿|保存草稿)[。！!]?$/.test(text.trim()))return {kind:'studio',save:true};
@@ -430,5 +431,19 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    send.type='submit';send.onclick=null;send.textContent='↑';send.setAttribute('aria-label','发送消息');
   }
  }
- return {hasFile,active,intent,execute,forgetSuggestions,clear,show,stop,place,running:()=>!!flight};
+ // The tab remembers only an opaque conversation ID. Never hydrate
+ // cached content or replay a request after navigation.
+ function resumeId(){return state?.paused||state?.proposalId?state.chatId:undefined;}
+ async function restore(chatId){
+  const start=epoch;
+  try{
+   const next=await post('state',{chatId,restore:true});
+   if(epoch!==start||state||flight||!next.paused&&!next.proposalId)return;
+   say(next.paused?'已保留预览，请返回原稿核对。':'已恢复当前预览，请核对后再保存。');
+   display({...next,interlude:true,review:!!next.proposalId});
+  }catch{
+   if(epoch===start)notice('暂时无法恢复预览，请核对登录、权限和版本。');
+  }
+ }
+ return {hasFile,active,intent,execute,resumeId,restore,forgetSuggestions,clear,show,stop,place,running:()=>!!flight};
 }

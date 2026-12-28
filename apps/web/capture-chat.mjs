@@ -177,7 +177,7 @@ export function trackAssetExit(dialog,win){
  };
 }
 
-export function mountChat({trigger,data,state,remember,invalidate}){
+export function mountChat({trigger,data,state,resumeStudio,remember,invalidate}){
  const {csrf,account}=data,guest=account==='guest',labels=data;
  const dialog=node('dialog');
  dialog.id='capture-chat';
@@ -924,6 +924,8 @@ export function mountChat({trigger,data,state,remember,invalidate}){
     entry.value=previous?.text||'';
     inserted=previous?.inserted;
   }
+  if(studio&&resumeStudio)await studio.restore(resumeStudio);
+  if(closed)return;
   render();ready();
  }
  return {
@@ -953,9 +955,10 @@ export function mountChat({trigger,data,state,remember,invalidate}){
   hide(persisted){
    if(closed)return;
    const leaving=assetExit()&&dialog.open;
-   if(persisted&&!leaving)return;
+   // Never restore live Studio DOM from the browser's back-forward cache.
+   if(persisted){studio?.clear();if(!leaving)return;}
    if(!persisted)promptText=undefined;
-   remember({id:chat.id,top:dialog.open?log.scrollTop:state.top,...(leaving?{open:false,assetExit:true}:{})});
+   remember({id:chat.id,studioId:studio?.resumeId(),top:dialog.open?log.scrollTop:state.top,...(leaving?{open:false,assetExit:true}:{})});
    port?.postMessage({key:memoryKey,action:'save',value:{context:guest&&sending?undefined:context,id:chat.id,text:entry.value,inserted}});
    if(!persisted){dialog.close();dialog.hidden=true;}
   },

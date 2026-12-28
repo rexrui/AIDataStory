@@ -1,3 +1,4 @@
+import {digest} from '../identity/security.js';
 import type {Db} from '../db.js';
 import {concepts} from '../discovery/concepts.js';
 import {types,type AssetType} from './model.js';
@@ -7,10 +8,49 @@ import {requestedType} from './studio-intent.js';
 import {StudioError} from './studio-protocol.js';
 
 type Scope='我的'|'公开'|'团队'|'全部';
-type Ref={id:string;revision:string;grant:string|null;version:number|null};
+type Ref={id:string;revision:string;grant:string|null;version:number|null;names?:string[]};
 type Row=Ref&{type:AssetType;title:string;summary:string;body:string;mine:boolean};
 type Query={q:string;scope:Scope;type?:AssetType};
 export type Results=Query&{items:Ref[];shown:number;focus?:number;failed?:boolean};
+// Title fingerprints are only routing hints. They never authorize a read,
+// appear in a response or become model history. Keep the latest list for
+// explicit names after an interlude, never revive older result positions.
+const normalized=(text:string)=>text.normalize('NFKC').toLowerCase().replace(/[\s\p{Cf}]/gu,'');
+export class DisplayedTitles{
+ last?:Results;
+ private lengths=new Map<string,Set<number>>();
+ private seen=new Set<string>();
+ remember(list:Results){
+  this.last=list;
+  for(const row of list.items.slice(0,list.shown))for(const name of row.names??[]){
+   const [prefix,length]=name.split(':');
+   const sizes=this.lengths.get(prefix)??new Set<number>();
+   sizes.add(Number(length));
+   this.lengths.set(prefix,sizes);
+   this.seen.add(name);
+  }
+ }
+ match(text:string){
+  const value=normalized(text),hits=new Set<string>();
+  // Index by prefix so long material is not rescanned for each title.
+  const prefixes=new Map<string,string>();
+  for(let i=0;i<value.length;i++){
+   const first=value[i];
+   const prefix=prefixes.get(first)??digest(first);
+   prefixes.set(first,prefix);
+   for(const n of this.lengths.get(prefix)??[]){
+    if(i+n>value.length)continue;
+    const key=prefix+':'+n+':'+digest(value.slice(i,i+n));
+    if(this.seen.has(key))hits.add(key);
+   }
+  }
+  return hits;
+ }
+}
+function titleKeys(title:string){
+ const full=normalized(title);
+ return [...new Set([full,...full.split('|')])].filter(Boolean).map(v=>digest(v[0])+':'+v.length+':'+digest(v));
+}
 const ordinal='一二三四五六七八九十';
 const size=5;
 const aliases=(q:string)=>concepts(q.replace(/\bpowerpoint\b/ig,'ppt')).map(group=>group.includes('ppt')?[...group,'powerpoint']:group);
@@ -65,7 +105,7 @@ function card(row:Row,n:number,query:Query,detail:boolean){
   href:(scope==='我的'?'/workspace/':'/assets/')+id,
   excerpt:detail?body.slice(0,420):undefined};
 }
-export async function lookupStudio(db:Db,owner:string,text:string,mode:string,prior?:Results){
+export async function lookupStudio(db:Db,owner:string,text:string,mode:string,prior?:Results,hits=new Set<string>()){
  const fresh=mode==='search'||mode==='filter';
  const q=fresh?parse(text,mode==='filter'?prior:undefined):prior;
  if(!q||!fresh&&prior?.failed)return {message:'请先查找资产，再按当前列表的编号选择。'};
@@ -74,21 +114,20 @@ export async function lookupStudio(db:Db,owner:string,text:string,mode:string,pr
  catch{
   return {search:{...q,items:[],shown:0,failed:true},message:'这次没能完成查询，条件已保留。请重试。',failed:true};
  }
- const items=fresh?found.map(({id,revision,grant,version})=>({id,revision,grant,version})):prior!.items;
+ const items:Ref[]=fresh?found.map(({id,revision,grant,version})=>({id,revision,grant,version})):prior!.items.map(ref=>({...ref}));
  const shown=Math.min(items.length,fresh?size:prior!.shown+(mode==='more'?size:0));
  const search:Results={q:q.q,type:q.type,scope:q.scope,items,shown};
  const compare=/比较|对比|区别|差异|差在哪/.test(text);
  const numbers=[...text.normalize('NFKC').matchAll(/第?\s*(\d+|[一二两三四五六七八九十])(?=\s*(?:个|条|项|份|款|和|与|、|$))/g)].map(m=>Number(m[1])||ordinal.indexOf(m[1].replace('两','二'))+1);
  const current=items.slice(0,shown).map(ref=>found.find(r=>r.id===ref.id&&r.revision===ref.revision&&r.grant===ref.grant&&r.version===ref.version));
- // Resolve a repeated title only against revalidated, already displayed
- // rows. Never silently switch a stale selection to another same-name row.
- const normalize=(v:string)=>v.normalize('NFKC').toLowerCase().trim();
- const mentioned=normalize(text);
- const named=mode==='follow'&&!numbers.length&&!compare?current.flatMap((row,i)=>
-  row&&normalize(row.title)&&mentioned.includes(normalize(row.title))?[i+1]:[]):[];
- const staleFocus=prior?.focus&&!current[prior.focus-1];
- const ambiguous=named.length>1;
- if(named.length===1&&!staleFocus)numbers.push(named[0]);
+ // Bind names to the original positions, including unavailable slots.
+ // A revoked namesake must not silently redirect to a remaining result.
+ for(const [i,row] of current.entries())if(row)items[i].names=titleKeys(row.title);
+ const named=items.slice(0,shown).flatMap((ref,i)=>ref.names?.some(key=>hits.has(key))?[i+1]:[]);
+ if(mode==='follow'&&hits.size&&!named.length)return {search,message:'该来源不在当前列表或已不可用，请重新查找。'};
+ const ambiguous=mode==='follow'&&!compare&&named.length>1;
+ if(compare&&!numbers.length&&named.length===2)numbers.push(...named);
+ if(mode==='follow'&&named.length===1&&!compare)numbers.splice(0,numbers.length,named[0]);
  if(compare&&numbers.length===1&&prior?.focus)numbers.unshift(prior.focus);
  const focus=mode!=='follow'||ambiguous||/取消选择|取消来源/.test(text)?[]:compare&&/前[二两2]/.test(text)?[1,2]:
   numbers.length?numbers:prior?.focus?[prior.focus]:shown===1?[1]:[];

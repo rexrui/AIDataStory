@@ -8,6 +8,10 @@ let state=read(),instance,loading,expired=false;
 if(state.account!==account||window.opener&&performance.getEntriesByType('navigation')[0]?.type==='navigate'){
  state={account,tab:crypto.randomUUID()};write(state);
 }
+// Consume the hand-off once. A new page (including a cloned tab) may
+// inherit sessionStorage but must not inherit a Studio conversation.
+const resumeStudio=performance.getEntriesByType('navigation')[0]?.type==='reload'?state.studioId:undefined;
+if(state.studioId){delete state.studioId;write(state);}
 // Match history entries, not URLs: an asset can link to itself. Never store a link or draft here.
 function entryKey(){
  if(window.navigation?.currentEntry)return window.navigation.currentEntry.key;
@@ -102,7 +106,7 @@ async function toggle(settings=false){
   if(expired)return;
   const fresh=!instance;
   const sourceKey=entryKey();
-  instance??=mountChat({trigger,data,state,remember:({assetExit,...patch})=>{
+  instance??=mountChat({trigger,data,state,resumeStudio,remember:({assetExit,...patch})=>{
    if(expired)return;
    if(assetExit){
     // The destination assigns its own entry key before deciding whether to mount.

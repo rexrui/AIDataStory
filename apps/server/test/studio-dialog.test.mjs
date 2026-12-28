@@ -136,14 +136,19 @@ test('repeated site references stay local and attachment edits preserve protecte
  const q='帮我找一下制作PPT的资产';
  process.env.ARK_API_KEY='synthetic';
  await add(account,'制作PPT提纲');
- const id=await add(account,'幻灯片排版');
+ const random='Layout '+randomUUID();
+ const title='幻灯片排版 | '+random;
+ const id=await add(account,title);
  const turn=await session();
  const first=await turn(q);
- const n=first.matches.find(x=>x.title==='幻灯片排版').n;
+ const n=first.matches.find(x=>x.title===title).n;
  const repeat='请介绍刚才那条幻灯片排版怎么用？';
  await turn('第'+n+'个怎么用');
- for(const r of [await turn(repeat),await turn('',{regenerate:true})]){
-  assert.equal(r.matches[0].href,'/workspace/'+id);assert.match(r.matches[0].excerpt,/母版/);
+ for(const question of [repeat,'请介绍刚才选的幻灯片排版怎么用？','刚才提到的幻灯片排版怎么用？',
+   '请解释《幻灯片排版》的使用方法','讲讲'+random.toUpperCase(),'能讲一下'+title+'吗？','刚才选的怎么用？']){
+  for(const r of [await turn(question),await turn('',{regenerate:true})]){
+   assert.equal(r.matches[0].href,'/workspace/'+id);assert.match(r.matches[0].excerpt,/母版/);
+  }
  }
  const edit=await session();await edit(q);
  const original=await edit('把第一个的简介改短，正文别动');
@@ -154,7 +159,7 @@ test('repeated site references stay local and attachment edits preserve protecte
  const res=await post('turn',{chatId:update.chatId,seq:patch.seq,text:'把摘要改成 新提纲，正文不要修改',inputs:[{text:'第二份材料。'}],requestId:randomUUID()});
  const revised=JSON.parse(res.body.trim().split('\n').at(-1));
  assert.equal(revised.draft.values.body,'手改正文');assert.equal(revised.draft.values.summary,'新提纲');
- await add(other,'幻灯片排版',true);
+ await add(other,title,true);
  const dup=await session();await dup(q);await dup('第'+n+'个怎么用');
  assert.match((await dup(repeat)).message,/编号/);
  await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[id]);
@@ -163,7 +168,11 @@ test('repeated site references stay local and attachment edits preserve protecte
  }
  assert.equal(wire.length,0);
  assert.match((await turn('怎样做一页汇报 PPT？')).message,/结论/);
- assert.equal(wire.length,1);assert.doesNotMatch(JSON.stringify(wire),/排版|母版|刚才那条|帮我找/);
+ assert.equal(wire.length,1);assert.doesNotMatch(JSON.stringify(wire),/排版|母版|刚才那条|帮我找|Layout/);
+ assert.equal((await turn('请解释《'+random+'》')).matches[0].unavailable,true);
+ await turn('找库存查询');
+ assert.match((await turn('请解释《'+random+'》')).message,/重新查找/);
+ assert.equal(wire.length,1);
 });
 
 test('a standalone existing App update still goes through target selection',async()=>{
@@ -171,4 +180,45 @@ test('a standalone existing App update still goes through target selection',asyn
  assert.equal(dialogIntent('帮我更新之前那个 App，只补上效果复盘，其他不动。'),undefined);
  for(const s of ['请介绍刚才那条幻灯片排版怎么用？','讲讲上面那项资产','刚选中的那条怎么用？'])
   assert.equal(dialogIntent(s),'follow');
+});
+
+test('draft usage, ambiguous update and reloading cannot discard edits or reuse confirmation',async t=>{
+ const db=await openDb({dataDir:'memory://'}),origin='https://dialog.test',app=createApp(db,{origin});
+ t.after(async()=>{await app.close();await db.close();});
+ const auth=identityStore(db),token=await auth.register('resume@example.test','resume','fixture','resume');
+ const account=(await auth.actor(token)).id;
+ const post=(op,data={})=>app.inject({url:'/workspace/assistant/studio/'+op,method:'POST',
+  headers:{origin,cookie:'ads_session='+token},payload:{protocol:3,csrf:csrfFor(token),account,...data}});
+ for(const ask of [true,false]){
+  const {chatId}= (await post('open')).json();
+  const turn=async(seq,text,extra={})=>{
+   const reply=await post('turn',{chatId,seq,text,requestId:randomUUID(),...extra});
+   const last=JSON.parse(reply.body.trim().split('\n').at(-1));
+   assert.equal(last.event,'done',reply.body);return last;
+  };
+  const card=await turn(0,'整理成 AI App',{inputs:[{text:'巡检台。先检查阀门，再提交台账。'}]});
+  const values={title:'巡检台'+Number(ask)+' | Inspection '+Number(ask),summary:'核对巡检',audience:'巡检员',body:'先检查阀门，再提交台账。',topic:'office'};
+  const edit=(await post('edit',{chatId,seq:card.seq,proposalId:card.proposalId,values})).json();
+  const save={chatId,seq:edit.seq,proposalId:edit.proposalId,confirmed:true,requestId:randomUUID()};
+  let seq=edit.seq;
+  if(ask){
+   const answer=await turn(seq,'刚才那个怎么用');
+   assert.match(answer.message,/检查阀门/);seq=answer.seq;
+  }
+  const switcher=await turn(seq,'帮我更新之前那个 App');
+  assert.equal(switcher.paused,true);assert.ok(!switcher.targets);
+  const state=(await post('state',{chatId,restore:true})).json();
+  assert.equal(state.paused,true);assert.ok(!state.draft);
+  const resume=await turn(state.seq,ask?'返回原稿':'继续编辑原稿');
+  assert.deepEqual(resume.draft,edit.draft);assert.deepEqual(resume.sources,edit.sources);
+  assert.notEqual(resume.proposalId,edit.proposalId);
+  assert.equal((await post('save',save)).statusCode,409);
+  const changed=(await post('edit',{chatId,seq:resume.seq,proposalId:resume.proposalId,values:{summary:'复核台账'+Number(ask)}})).json();
+  assert.equal(changed.draft.values.audience,'巡检员');
+  const commit={...save,requestId:randomUUID(),seq:changed.seq,proposalId:changed.proposalId};
+  const saved=(await post('save',commit)).json();
+  assert.ok(saved.receipt,JSON.stringify(saved));assert.deepEqual((await post('save',commit)).json().receipt,saved.receipt);
+  await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[saved.receipt.assetId]);
+  assert.notEqual((await post('state',{chatId,restore:true})).statusCode,200);
+ }
 });

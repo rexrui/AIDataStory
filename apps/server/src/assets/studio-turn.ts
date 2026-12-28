@@ -1,5 +1,5 @@
 import {dialogIntent} from '../../../web/studio-dialog.mjs';
-import {lookupStudio} from './studio-search.js';
+import {lookupStudio,DisplayedTitles} from './studio-search.js';
 import type {Db} from '../db.js';
 import {active,dispatch,preference} from './chat-consent.js';
 import {arkEndpoint} from './assist.js';
@@ -39,10 +39,15 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  if(retry&&(!(c.aside||c.last)||inputs.length))throw stale();
  const instruction=retry?(c.aside||c.last!):field(b.text,40000);
  // Local interludes never become planner history or consume the draft.
- const intent=dialogIntent(instruction)??(c.search?.focus&&/^(?:只|把|将|帮我|请|修改|编辑|改短|精简|更新|用途|摘要|简介|标题)/.test(instruction)&&/编辑|修改|改为|改成|精简|改短|缩短/.test(instruction)?'follow':undefined);
- const follow=intent==='follow'&&(!!c.search||!c.draft&&!c.sources.length)&&!/拆|第.+功能|第.+页/.test(instruction);
- const mode=(intent==='follow'&&!follow)||(intent==='source'&&(c.sources.length||c.draft)&&!c.search)?undefined:intent;
  const plain=!inputs.length&&!b.target&&!b.type&&!b.create&&!b.removeSource;
+ const direct=dialogIntent(instruction);
+ const hits=c.displayed?.match(instruction);
+ const named=!!hits?.size;
+ const prior=c.search??(named?c.displayed?.last:undefined);
+ const reference=named||!!c.search&&/(?:刚才|刚刚|上面|先前|刚|之前)(?:所)?(?:选|提到|说|展示|列出|推荐|查到|找到|搜到)/.test(instruction);
+ const intent=direct??(reference||c.search?.focus&&/^(?:只|把|将|帮我|请|修改|编辑|改短|精简|更新|用途|摘要|简介|标题)/.test(instruction)&&/编辑|修改|改为|改成|精简|改短|缩短/.test(instruction)?'follow':undefined);
+ const follow=intent==='follow'&&(reference||(!!c.search||!c.draft&&!c.sources.length)&&!/拆|第.+功能|第.+页/.test(instruction));
+ const mode=(intent==='follow'&&!follow)||(intent==='source'&&(c.sources.length||c.draft)&&!c.search)?undefined:intent;
  if(inputs.length&&mode&&['search','filter','more','follow'].includes(mode)&&!/材料|文件|附件|文中|图片|图中|文档|这份|PDF|整理成|提炼|沉淀/i.test(instruction)){
   throw new Invalid('请先单独查找资产，或说明如何处理附件。附件仍在输入区。');
  }
@@ -57,6 +62,20 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   c.paused=!!(c.proposal||c.pending||c.target);
   c.aside=instruction;
   return {...view(c),message,interlude:true,localResult:true,...extra};
+ }
+ const protectProposal=()=>interrupt('当前预览仍在。请返回原稿继续编辑，或另开对话选择要更新的工作版。本轮未保存。');
+ if(c.proposal&&(existingRequest(instruction)||b.target&&!c.pending)){
+  await guard();
+  if(inputs.length)throw new Invalid('请先处理当前预览，再带附件选择其他工作版。');
+  return protectProposal();
+ }
+ if(plain&&c.proposal&&c.draft&&!prior&&intent==='follow'&&/怎么用|如何使用|用法|使用方法/.test(instruction)){
+  await guard();await recheckSources(db,owner,c.sources);
+  if(c.target)await readTarget(db,owner,c.target.id,c.target.version);
+  current();
+  const body=c.draft.values.body??c.target?.content.body;
+  return interrupt(body?.trim()?'当前预览中的使用说明：\n'+c.mask.clean(body).slice(0,600):
+   '当前预览没有说明具体用法。你指的是这份预览，还是已有工作版？');
  }
  if(plain&&c.paused&&/^(?:确认)?保存(?:吧|草稿)?[。！! ]*$/.test(instruction)){
   await guard();return interrupt('尚未保存，请先返回原稿核对差异。');
@@ -80,9 +99,10 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  }
  if(aside){
   emit({event:'phase',message:'正在查找可见资产…'});
-  const result=await lookupStudio(db,owner,instruction,aside,c.search);
+  const result=await lookupStudio(db,owner,instruction,aside,prior,hits);
   await guard();
   const {search,edit,copy,message,...extra}=result;
+  if(search&&!search.failed)(c.displayed??=new DisplayedTitles()).remember(search);
   c.search=search;c.talk=undefined;
   if(copy&&!c.proposal&&!c.pending&&!c.sources.length){
    inputs=[{assetId:copy.id,version:copy.version}];
@@ -141,10 +161,10 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  }
  const privateReference=sources.some(s=>s.kind==='asset')||inputs.some(x=>'assetId' in x);
  // A reference may also survive in an earlier proposal or undo record.
- if(privateReference)c.local=true;
+ if(privateReference||reference&&!plain)c.local=true;
  const revision=field(b.revision);
  const key=process.env.ARK_API_KEY?.trim();
- const remoteAllowed=!selected&&!mode&&!!key&&!locating&&!c.local&&!privateReference&&b.remote===true;
+ const remoteAllowed=!reference&&!selected&&!mode&&!!key&&!locating&&!c.local&&!privateReference&&b.remote===true;
  let sent=false;
  const check=async(conn:Db)=>{
   current();
@@ -214,6 +234,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   missing.length?'未能可靠识别图片，请补充文字或数据。':'';
  const prefixNotice=withheld?'图片未发送，本次未读取图片。仅使用可读内容。':imageNotice;
  const locate=async(query:string)=>{
+  if(c.proposal){await verify();return protectProposal();}
   const items=await findTargets(db,owner,query.slice(0,240),type);
   await verify();current();
   c.pending={text:clean,type,addedSourceIds};c.sources=sources;c.mask=mask;c.seq++;c.proposal=undefined;

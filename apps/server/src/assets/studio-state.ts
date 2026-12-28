@@ -1,4 +1,4 @@
-import type {Results} from './studio-search.js';
+import type {Results,DisplayedTitles} from './studio-search.js';
 import {randomUUID} from 'node:crypto';
 import {digest} from '../identity/security.js';
 import type {Db} from '../db.js';
@@ -11,7 +11,7 @@ export type Run={id:string;controller:AbortController};
 export type Conversation={
  id:string;owner:string;session:string;expires:number;seq:number;
  local:boolean;sources:Source[];history:{user:string;assistant:string}[];mask:Redactions;
- talk?:{user:string;assistant:string};search?:Results;paused?:boolean;aside?:string;
+ talk?:{user:string;assistant:string};search?:Results;displayed?:DisplayedTitles;paused?:boolean;aside?:string;
  run?:Run;busy?:boolean;draft?:Draft;proposal?:string;target?:Snapshot;
  previous?:Draft;undo?:Snapshot;confirmation?:string;last?:string;lastAdded?:string[];
  anonymous?:boolean;origin?:{draft:Draft;target?:Snapshot;undo?:Snapshot};parent?:{title:string;assetId?:string};pending?:{addedSourceIds:string[];text:string;type?:AssetType};
