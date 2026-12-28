@@ -15,7 +15,7 @@ import {confirm,denied,editDraft,fromTarget,idOf,replaceDraft,stale,view,type Co
 
 type Context=(r:FastifyRequest)=>Promise<{actor?:{id:string};token:string;csrf:string}>;
 const allowed={
- open:[],close:[],state:[],targets:['query','type'],references:['query'],local:[],stop:['requestId'],
+ open:[],close:[],state:['restore'],targets:['query','type'],references:['query'],local:[],stop:['requestId'],
  turn:['seq','requestId','text','inputs','remote','revision','imageAllowed','local','regenerate','type','target','create','removeSource'],
  edit:['seq','proposalId','values','revert'],parent:['seq','proposalId'],
  save:['seq','proposalId','requestId','confirmed','acceptDuplicate'],undo:['seq','proposalId','requestId','confirmed','acceptDuplicate']
@@ -160,6 +160,11 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
       await authorize(tx);
       if(c.target)await readTarget(tx,owner,c.target.id,c.target.version);
      });
+     if(op==='state'&&b.restore===true){
+      if(sessions.get(c.id)!==c)throw stale();
+      c.seq++;c.confirmation=undefined;
+      if(c.proposal)c.proposal=randomUUID();
+     }
      if(op==='edit')return editDraft(c,b);
      if(op==='parent'){
       if(!c.origin||b.seq!==c.seq||b.proposalId!==c.proposal)throw stale();

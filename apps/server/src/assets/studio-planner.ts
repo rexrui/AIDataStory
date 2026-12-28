@@ -723,10 +723,13 @@ function revise(input:Planning,ctx:Ready,plan:Plan,draft:Draft,generated:Draft,r
  ];
  for(const [field,pattern] of changes){
   const match=text.match(pattern);
-  if(match){set(field,match[1].trim());return result;}
+  if(match){
+   const value=match[1].trim().replace(/[,，]\s*(?:其余|其他|正文|标题|名称|摘要|简介|用途|受众)\s*(?:保持原样|保持不变|别动|别改|不要动|不要改|不要修改|不动|不变|不改动?)[。.]?$/,'');
+   set(field,value.replace(/^[「“‘"'](.+)[」”’"']$/,'$1'));return result;
+  }
  }
  if(/(?:主要给|主要面向|面向).{1,100}(?:用|看|服务)/.test(text)){set('audience',text);return result;}
- if(/(?:摘要|开头|简介|用途)?.{0,6}(?:短一点|更短|缩短|简短|精简|一句话)/.test(text)&&old.summary){
+ if(/(?:摘要|开头|简介|用途)?.{0,6}(?:短一点|更短|改短|缩短|简短|精简|一句话)/.test(text)&&old.summary){
   const short=generated.values.summary;
   set('summary',short&&short.length<old.summary.length?short:old.summary.split(/[。；;\n]/)[0].slice(0,80));return result;
  }
@@ -859,7 +862,7 @@ function recommendations(plan:Plan,ctx:Ready,draft?:Draft){
  if(ctx.sources.some(s=>s.kind==='image'&&!s.withheld&&!s.pages.length))suggested.push('补一张清晰截图');
  if(ctx.sources.some(s=>s.kind!=='image'&&(!s.pages.length||s.kind!=='asset'&&s.warnings.some(w=>!w.startsWith('仅解析文字')))))suggested.push('补充未识别页的文字');
  if(plan.type==='ai_app'&&!draft?.values.url&&!ctx.data.target?.values.url&&!/入口.*(?:空着|留空)/.test(ctx.data.text))suggested.push('补充使用入口');
- if(!draft)return plan.action==='update'?['按完整名称查找','改为新建预览']:[...suggested,'介绍为一个 AI App','整理成可执行的 Skill'].slice(0,3);
+ if(!draft)return ctx.pages.length?suggested:[];
  const prompts={
   ai_app:[draft.values.audience?'把开头缩短为一句话':'补充适用人群','按功能列出输入和产出'],
   prompt:['列出需要替换的变量','明确输出格式'],
@@ -926,7 +929,7 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
  const blocked=refuses(input.text)||input.history.some(t=>refuses(t.user));
  let local=blocked||!remote.send||ctx.sources.some(s=>s.kind==='asset');
  let model:Record<string,unknown>={};
- if(!local){
+ if(!local&&input.action!=='answer'){
   try{
    const pages=ctx.pages.slice(0,20).map(p=>({...p,text:p.text.slice(0,320)}));
    model=parse(await request(remote,'plan',planPrompt,{...ctx.data,pages}));
@@ -939,11 +942,16 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
  check(remote);
  const plan=intent(input,model);
  const respond=(message:string,draft?:Draft):Result=>({plan,message,local,suggestions:recommendations(plan,ctx,draft),...(draft?{draft}:{})});
- if(plan.action==='search'||plan.action==='update'&&!input.target)return respond('请先定位要查看或更新的资产。');
+ if(plan.action==='search')return respond('正在查找可见资产。');
+ if(plan.action==='update'&&!input.target)return respond('请选择要更新的工作版。');
  if(plan.action==='answer'){
   if(!local)try{return await answer(remote,ctx,plan);}
   catch(error){if(!(error instanceof Unavailable))throw error;local=true;}
-  return respond(blocked?'已按要求仅在站内处理，可以继续编辑当前预览。':'当前无法调用模型。可以直接说明要整理的资产类型或需要修改的字段。');
+  if(ctx.pages.length){
+   const lines=ctx.pages.slice(0,8).map(p=>p.source+' 第 '+p.page+' 页 · '+p.text.slice(0,260));
+   return respond('以下为可核对的材料节选：\n'+lines.join('\n'));
+  }
+  return respond(blocked?'已按要求仅在站内处理。':'当前无法使用模型回答这个问题。我仍能帮你查找站内资产、整理已有材料。');
  }
  if(!plan.type||plan.action==='clarify')return respond('想介绍一个应用，还是将操作整理成可以照做的步骤？');
  const type=plan.type;

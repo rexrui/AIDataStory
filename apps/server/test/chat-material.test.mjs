@@ -167,3 +167,13 @@ test('an explicit same-source correction can request deduplication without remov
   assert.equal(intent(line+'，'+veto,file,'skill').kind,'hold');
  }
 });
+
+test('attachment edit guards only exempt a standalone field preservation clause',()=>{
+ const route=text=>intent(text,{name:'三页提纲.txt'}).kind;
+ for(const guard of ['正文别动','标题不改','受众保持不变','正文不要修改','正文别改']){
+  const text='把摘要改为 核对受众再整理三页，'+guard;
+  assert.equal(route(text),'file');
+  for(const deny of ['不读取附件','禁止外发','不要再用原材料'])assert.equal(route(text+'，'+deny),'hold');
+ }
+ assert.equal(route('把摘要改为新摘要，正文别动附件内容'),'hold');
+});

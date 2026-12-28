@@ -29,7 +29,7 @@ const material=read('chat-material.mjs')
  .replace("import {refusesRemote} from './material-policy.mjs';",()=>read('material-policy.mjs'))
  .replace(/^export /gm,'');
 const paper=read('studio-document.mjs').replace(/^export /gm,'');
-const studio=read('chat-studio.mjs').replace(/^import .*$/gm,'').replace(/^export /gm,'');
+const studio=read('studio-dialog.mjs').replace(/^export /gm,'')+'\n'+read('chat-studio.mjs').replace(/^import .*$/gm,'').replace(/^export /gm,'');
 const dialog=read('capture-chat.mjs')
  .replace("import {materialChat} from './chat-material.mjs';",()=>"const {materialChat,materialIntent,refusesRemote}=(()=>{\n"+material+"\nreturn {materialChat,materialIntent,refusesRemote};})();")
  .replace("import {mountStudio} from './chat-studio.mjs';",()=>"const documentCard=(()=>{\n"+paper+"\nreturn documentCard;})();\n"+

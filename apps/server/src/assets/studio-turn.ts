@@ -1,9 +1,11 @@
+import {dialogIntent} from '../../../web/studio-dialog.mjs';
+import {lookupStudio,DisplayedTitles} from './studio-search.js';
 import type {Db} from '../db.js';
 import {active,dispatch,preference} from './chat-consent.js';
 import {arkEndpoint} from './assist.js';
 import {field,Invalid,record,Redactions} from './extract-review.js';
 import {requestedType,existingRequest} from './studio-intent.js';
-import {readSources,recheckSources,searchReferences} from './studio-sources.js';
+import {readSources,recheckSources} from './studio-sources.js';
 import {findTargets,readTarget} from './studio-storage.js';
 import {planTurn} from './studio-planner.js';
 import {checkedDraft,cleanDraft,denied,fromTarget,idOf,replaceDraft,stale,view,type Conversation,type Run} from './studio-state.js';
@@ -34,10 +36,91 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  if(!Array.isArray(submitted)||submitted.length>5||submitted.some(x=>!x||typeof x!=='object'))throw new Invalid('请一次选择最多五份材料。');
  let inputs=submitted;
  const retry=b.regenerate===true;
- if(retry&&(!c.last||inputs.length))throw stale();
- const instruction=retry?c.last!:field(b.text,40000);
+ if(retry&&(!(c.aside||c.last)||inputs.length))throw stale();
+ const instruction=retry?(c.aside||c.last!):field(b.text,40000);
+ // Local interludes never become planner history or consume the draft.
+ const plain=!inputs.length&&!b.target&&!b.type&&!b.create&&!b.removeSource;
+ const direct=dialogIntent(instruction);
+ const hits=c.displayed?.match(instruction);
+ const named=!!hits?.size;
+ const prior=c.search??(named?c.displayed?.last:undefined);
+ const reference=named||!!c.search&&/(?:刚才|刚刚|上面|先前|刚|之前)(?:所)?(?:选|提到|说|展示|列出|推荐|查到|找到|搜到)/.test(instruction);
+ const intent=direct??(reference||c.search?.focus&&/^(?:只|把|将|帮我|请|修改|编辑|改短|精简|更新|用途|摘要|简介|标题)/.test(instruction)&&/编辑|修改|改为|改成|精简|改短|缩短/.test(instruction)?'follow':undefined);
+ const follow=intent==='follow'&&(reference||(!!c.search||!c.draft&&!c.sources.length)&&!/拆|第.+功能|第.+页/.test(instruction));
+ const mode=(intent==='follow'&&!follow)||(intent==='source'&&(c.sources.length||c.draft)&&!c.search)?undefined:intent;
+ if(inputs.length&&mode&&['search','filter','more','follow'].includes(mode)&&!/材料|文件|附件|文中|图片|图中|文档|这份|PDF|整理成|提炼|沉淀/i.test(instruction)){
+  throw new Invalid('请先单独查找资产，或说明如何处理附件。附件仍在输入区。');
+ }
+ const aside=plain&&mode;
+ let selected:{id:string;version:number}|undefined;
+ async function guard(){
+  if(!await active(db,owner,cookie))throw denied();
+  current();
+ }
+ function interrupt(message:string,extra:object={}){
+  c.seq++;
+  c.paused=!!(c.proposal||c.pending||c.target);
+  c.aside=instruction;
+  return {...view(c),message,interlude:true,localResult:true,...extra};
+ }
+ const protectProposal=()=>interrupt('当前预览仍在。请返回原稿继续编辑，或另开对话选择要更新的工作版。本轮未保存。');
+ if(c.proposal&&(existingRequest(instruction)||b.target&&!c.pending)){
+  await guard();
+  if(inputs.length)throw new Invalid('请先处理当前预览，再带附件选择其他工作版。');
+  return protectProposal();
+ }
+ if(plain&&c.proposal&&c.draft&&!prior&&intent==='follow'&&/怎么用|如何使用|用法|使用方法/.test(instruction)){
+  await guard();await recheckSources(db,owner,c.sources);
+  if(c.target)await readTarget(db,owner,c.target.id,c.target.version);
+  current();
+  const body=c.draft.values.body??c.target?.content.body;
+  return interrupt(body?.trim()?'当前预览中的使用说明：\n'+c.mask.clean(body).slice(0,600):
+   '当前预览没有说明具体用法。你指的是这份预览，还是已有工作版？');
+ }
+ if(plain&&c.paused&&/^(?:确认)?保存(?:吧|草稿)?[。！! ]*$/.test(instruction)){
+  await guard();return interrupt('尚未保存，请先返回原稿核对差异。');
+ }
+ if(aside==='pause'||aside==='source'){
+  await guard();
+  return interrupt(aside==='pause'?'已暂停，本轮没有保存或删除内容。':'请先用 @ 选择一项资产，或粘贴、上传要介绍的材料。');
+ }
+ if(aside==='resume'){
+  await guard();
+  await recheckSources(db,owner,c.sources);
+  if(c.target)await readTarget(db,owner,c.target.id,c.target.version);
+  current();
+  c.seq++;c.paused=false;c.aside=undefined;c.search=undefined;
+  return {...view(c),review:!!c.proposal,message:c.proposal?'已返回原稿，请核对后再保存。':'当前没有可恢复的预览。'};
+ }
+ if(aside==='hello'||aside==='identity'){
+  await guard();
+  return interrupt(aside==='identity'?'我是 AIDataStory 助手，可以帮你查资产、解答问题，也能把材料整理成草稿。保存前会请你确认。':
+   /谢/.test(instruction)?'不客气！':'你好，有什么想了解的？');
+ }
+ if(aside){
+  emit({event:'phase',message:'正在查找可见资产…'});
+  const result=await lookupStudio(db,owner,instruction,aside,prior,hits);
+  await guard();
+  const {search,edit,copy,message,...extra}=result;
+  if(search&&!search.failed)(c.displayed??=new DisplayedTitles()).remember(search);
+  c.search=search;c.talk=undefined;
+  if(copy&&!c.proposal&&!c.pending&&!c.sources.length){
+   inputs=[{assetId:copy.id,version:copy.version}];
+   b={...b,type:copy.type,create:true};
+  }else{
+   if(!edit)return interrupt(message,{...extra,listing:true,scope:search?.scope,filterType:search?.type});
+   if(c.proposal||c.pending||c.sources.length)return interrupt('当前还有材料或预览，请先返回原稿处理，或新建对话再编辑。');
+   selected={id:edit.id,version:edit.version!};
+  }
+ }
+ const continuing=!!c.talk&&/^(?:再短点|简短些|换个例子解释|用一句话概括|继续解释|再详细点)[。！! ]*$/.test(instruction);
+ const question=/^(?:请问|如何|怎么|怎样|什么是|为什么|解释|请解释|能否|哪个|哪两|what |how |why )|[?？]$/.test(instruction.trim());
+ const independent=plain&&(continuing||question&&!/这[个份张项]|上面|刚才|文中|附件|材料|里面|预览|原文|第.+页|文档|图中|它|当前|文件|正文/i.test(instruction));
+ if(c.paused&&!independent){
+  await guard();return interrupt('原稿仍在，请先返回原稿核对。');
+ }
  const replace=inputs.length>0&&/(?:换用|改用|只用|仅用|换成|替换为)(?:这(?:次|份|个|张)?|刚|新|上传的|附上的|选择的|当前|本轮)*(?:附件|文件|文档|材料|PDF|图片)(?:为准)?/i.test(instruction.replace(/\s/g,''));
- const text=(!replace&&c.pending?.text)||instruction;
+ const text=(!independent&&!replace&&c.pending?.text)||instruction;
  if(!text&&!inputs.length&&!c.sources.length)throw new Invalid('请输入要求或添加材料。');
  const mask=new Redactions(c.mask);
  mask.learn(text);
@@ -52,7 +135,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const type=requestedType(command,b.type)??(replace?c.draft?.type:c.pending?.type);
  if(transcription&&type&&!retry)inputs=[{text:transcription[1]}];
  const split=!replace&&!!c.draft&&type==='skill'&&/拆|单独|另存/.test(text);
- const chosen=b.target===undefined?undefined:record(b.target);
+ const chosen=b.target===undefined?selected:record(b.target);
  const separate=split||b.create===true||!!(c.target&&type&&type!==c.target.type);
  let target=separate?undefined:c.target;
  if(chosen){
@@ -78,10 +161,10 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  }
  const privateReference=sources.some(s=>s.kind==='asset')||inputs.some(x=>'assetId' in x);
  // A reference may also survive in an earlier proposal or undo record.
- if(privateReference)c.local=true;
+ if(privateReference||reference&&!plain)c.local=true;
  const revision=field(b.revision);
  const key=process.env.ARK_API_KEY?.trim();
- const remoteAllowed=!!key&&!locating&&!c.local&&!privateReference&&b.remote===true;
+ const remoteAllowed=!reference&&!selected&&!mode&&!!key&&!locating&&!c.local&&!privateReference&&b.remote===true;
  let sent=false;
  const check=async(conn:Db)=>{
   current();
@@ -119,6 +202,12 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   if(response.status===403)throw denied();
   return response;
  };
+ if(independent){
+  const reply=await planTurn({text:mask.clean(instruction),sources:[],history:continuing?[c.talk!]:[],action:'answer'},remote);
+  await verify();current();
+  c.search=undefined;c.talk={user:mask.clean(instruction),assistant:mask.clean(reply.message)};
+  return interrupt(mask.clean(reply.message),{localResult:reply.local,suggestions:reply.suggestions});
+ }
  // Retry uses the previous turn's extracted text, never the image pixels.
  const inherited=retry?c.lastAdded:!reset?c.pending?.addedSourceIds:undefined;
  const addedSourceIds=(inherited??[]).filter(id=>sources.some(s=>s.id===id));
@@ -145,21 +234,25 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   missing.length?'未能可靠识别图片，请补充文字或数据。':'';
  const prefixNotice=withheld?'图片未发送，本次未读取图片。仅使用可读内容。':imageNotice;
  const locate=async(query:string)=>{
+  if(c.proposal){await verify();return protectProposal();}
   const items=await findTargets(db,owner,query.slice(0,240),type);
   await verify();current();
   c.pending={text:clean,type,addedSourceIds};c.sources=sources;c.mask=mask;c.seq++;c.proposal=undefined;
   return {...view(c),targets:items,imageNotice:!!imageNotice,message:prefixNotice+(items.length?'请选择要更新的工作版。':'没有找到可编辑的工作版。请换个名称，或选择新建。')};
  };
- if(locating)return locate(text.match(/[《「“"]([^》」”"]+)[》」”"]/)?.[1]??'');
+ if(locating&&!question)return locate(text.match(/[《「“"]([^》」”"]+)[》」”"]/)?.[1]??'');
  emit({event:'phase',message:remoteAllowed?'正在整理…':'正在站内整理…'});
  // A request to inspect only missing images has no observations to plan from.
  const imageOnly=missing.length>0&&missing.length===added.length&&
   (!clean||(/图|照片|识别|OCR/i.test(clean)&&!/[：:\n]|整理|生成|修改|提炼|创建|补充|追加|改为|更新/.test(clean)));
  const result=imageOnly?{plan:{action:'clarify' as const},message:'',local:true,suggestions:[],draft:undefined}:await planTurn({text:transcription&&type?mask.clean(command):clean,sources,addedSourceIds,previous,target:requestTarget,type:type??target?.type,history,
-  action:target?'update':separate?'create':undefined},remote);
+  action:question&&!existingRequest(command)?'answer':target?'update':separate?'create':undefined},remote);
  await verify();current();
  if(result.plan.action==='update'&&!target&&!separate)return locate(result.plan.query??'');
- const matches=result.plan.action==='search'?await searchReferences(db,owner,field(result.plan.query,240)):undefined;
+ if(result.plan.action==='search'){
+  if(inputs.length){c.sources=sources;c.mask=mask;}
+  return interrupt('请告诉我想找的资产关键词。');
+ }
  const draft=result.draft&&checkedDraft(result.draft,sources,mask);
  if(draft&&((type&&type!==draft.type)||(target&&target.type!==draft.type)))throw new Invalid('资产类型不一致，请核对目标。');
  if(draft&&previous?.type===draft.type&&!drop&&!split&&!separate){
@@ -183,6 +276,8 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   draft.values={...previous.values,...draft.values};
  }
  await verify();current();
+ c.aside=undefined;c.paused=false;c.search=undefined;c.talk=undefined;
+ if(selected)c.local=true;
  // Model context is redacted and Unicode-normalized. An append must not
  // rewrite an existing paragraph. Restore it only in the owner's local view.
  const prefix=previous?.values.body??requestTarget?.values.body;
@@ -204,7 +299,9 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  if(reset){c.draft=undefined;c.previous=undefined;c.origin=undefined;c.parent=undefined;c.proposal=undefined;}
  if(target?.id!==c.target?.id)c.undo=undefined;
  c.sources=sources;c.mask=mask;c.last=clean;c.lastAdded=addedSourceIds;c.pending=undefined;
- const message=(imageOnly?imageNotice:prefixNotice)+mask.clean(result.message);
+ const citedPages=result.plan.action==='answer'&&!result.local&&sources.length&&!missing.length?
+  sources.flatMap((s,i)=>s.pages.slice(0,8).map(p=>'材料 '+(i+1)+' 第 '+p.page+' 页 · '+p.text.slice(0,100))).slice(0,8):[];
+ const message=(imageOnly?imageNotice:prefixNotice)+mask.clean(result.message)+(citedPages.length?'\n可核对的原文\n'+citedPages.join('\n'):'');
  c.history=[...history,{user:clean,assistant:message}].slice(-12);
  if(draft){
   c.target=target;
@@ -216,5 +313,5 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   }
   c.seq++;
  }
- return {...view(c),message,imageNotice:!!imageNotice,matches,localResult:result.local,suggestions:result.suggestions.map(s=>mask.clean(s)).slice(0,3)};
+ return {...view(c),review:!!selected&&!!draft,message,imageNotice:!!imageNotice,localResult:result.local,suggestions:result.suggestions.map(s=>mask.clean(s)).slice(0,3)};
 }
