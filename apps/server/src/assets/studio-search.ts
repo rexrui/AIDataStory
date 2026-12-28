@@ -79,19 +79,29 @@ export async function lookupStudio(db:Db,owner:string,text:string,mode:string,pr
  const search:Results={q:q.q,type:q.type,scope:q.scope,items,shown};
  const compare=/比较|对比|区别|差异|差在哪/.test(text);
  const numbers=[...text.normalize('NFKC').matchAll(/第?\s*(\d+|[一二两三四五六七八九十])(?=\s*(?:个|条|项|份|款|和|与|、|$))/g)].map(m=>Number(m[1])||ordinal.indexOf(m[1].replace('两','二'))+1);
+ const current=items.slice(0,shown).map(ref=>found.find(r=>r.id===ref.id&&r.revision===ref.revision&&r.grant===ref.grant&&r.version===ref.version));
+ // Resolve a repeated title only against revalidated, already displayed
+ // rows. Never silently switch a stale selection to another same-name row.
+ const normalize=(v:string)=>v.normalize('NFKC').toLowerCase().trim();
+ const mentioned=normalize(text);
+ const named=mode==='follow'&&!numbers.length&&!compare?current.flatMap((row,i)=>
+  row&&normalize(row.title)&&mentioned.includes(normalize(row.title))?[i+1]:[]):[];
+ const staleFocus=prior?.focus&&!current[prior.focus-1];
+ const ambiguous=named.length>1;
+ if(named.length===1&&!staleFocus)numbers.push(named[0]);
  if(compare&&numbers.length===1&&prior?.focus)numbers.unshift(prior.focus);
- const focus=mode!=='follow'||/取消选择|取消来源/.test(text)?[]:compare&&/前[二两2]/.test(text)?[1,2]:
+ const focus=mode!=='follow'||ambiguous||/取消选择|取消来源/.test(text)?[]:compare&&/前[二两2]/.test(text)?[1,2]:
   numbers.length?numbers:prior?.focus?[prior.focus]:shown===1?[1]:[];
  const valid=focus.length===(compare?2:1)&&new Set(focus).size===focus.length&&focus.every(n=>n>=1&&n<=shown);
- const current=items.slice(0,shown).map(ref=>found.find(r=>r.id===ref.id&&r.revision===ref.revision&&r.grant===ref.grant&&r.version===ref.version));
  const matches=current.map((row,i)=>row?card(row,i+1,q,valid&&focus.includes(i+1)):{n:i+1,unavailable:true});
  const label=[q.scope,q.type&&types[q.type],q.q&&'「'+q.q+'」'].filter(Boolean).join(' · ');
  let message=label+(shown?'，已显示 '+shown+' 项。':'，没有找到匹配资产。可以换个关键词或放宽筛选。');
  if(shown===30)message+='最多展示 30 项，请缩小范围查找更多。';
  let edit:Ref|undefined,copy:{id:string;version:number;type:AssetType}|undefined;
  if(mode==='follow'){
-  if(!valid)message='请按当前列表的编号选择'+(compare?'两个不同的结果。':'一项。');
-  else if(focus.some(n=>!current[n-1]))message='所选来源已变更或不可用，请重新查找。';
+  if(ambiguous)message='标题匹配多项，请按当前列表的编号选择一项。';
+  else if(!valid)message='请按当前列表的编号选择'+(compare?'两个不同的结果。':'一项。');
+  else if(focus.some(n=>!current[n-1])){search.focus=prior?.focus;message='所选来源已变更或不可用，请重新查找。';}
   else if(compare){
    message='对比第 '+focus.join(' 和第 ')+' 项，以下分别列出用途与正文节选。';
    const need=text.match(/(?:只有|手上有|手头有|适合有)([^，。？?的]{2,20})/)?.[1];

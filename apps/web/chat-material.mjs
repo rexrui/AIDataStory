@@ -39,7 +39,11 @@ export function materialIntent(text,file,active){
  const reuse=file&&/沿用|复用|同一份/.test(line)?line.replace(/不要重复取材(?=[，,。；;！!\s]|$)/g,''):line;
  const routed=file&&/生成|整理|提炼|创建|维护/.test(line)?
   reuse.replace(/不要编造(?:网址|页号|页码|链接)(?:(?:或|和|、)(?:网址|页号|页码|链接))*(?=[，,。；;！!\s]|$)/g,''):reuse;
- const negative=/(?:不|禁止|严禁|拒绝|取消|别|勿|无需|避免|do not)/i.test((file?routed.replace(/识别/g,''):line)
+ // Ignore only complete field-preservation clauses in an edit. The original
+ // instruction and any separate refusal still reach their respective guards.
+ const editRoute=file&&/(?:标题|名称|摘要|简介|用途|受众|正文)\s*(?:改为|改成|换成|设为|改短|精简|缩短)/.test(line)?
+  routed.replace(/(^|[，,。；;！!\n])\s*(?:正文|标题|名称|摘要|简介|用途|受众)\s*(?:保持原样|保持不变|别动|别改|不要动|不要改|不要修改|不动|不变|不改动?)(?=\s*(?:[，,。；;！!\n]|$))/g,'$1'):routed;
+ const negative=/(?:不|禁止|严禁|拒绝|取消|别|勿|无需|避免|do not)/i.test((file?editRoute.replace(/识别/g,''):line)
   .replace(/^(?:不对|不正确|不是这个意思|理解错了|错了)[，,。!！、\s]*/,'')
   .replace(/^不是\s*(?:AI\s*App|Skill|Agent|Prompt|Tool|智能体|工具|提示词|应用)[，,。\s]+(?=是|我要|改成)/i,'')
   .replace(/(?:其[他它余]|剩下)(?:部分|字段|内容)?(?:保持)?(?:不动|不变|不改动?|不要动|不要改)/g,''));

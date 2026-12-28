@@ -107,3 +107,68 @@ test('search outage is distinct from no matches and never reuses old results',as
  const empty=await lookupStudio({query:async()=>({rows:[]})},owner,'找设备','search',prior);
  assert.match(empty.message,/没有找到/);assert.deepEqual(empty.matches,[]);
 });
+
+test('repeated site references stay local and attachment edits preserve protected fields',async t=>{
+ const db=await openDb({dataDir:'memory://'}),origin='https://dialog.test',app=createApp(db,{origin});
+ const old=process.env.ARK_API_KEY;
+ t.after(async()=>{if(old===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=old;await app.close();await db.close();});
+ const auth=identityStore(db),store=assetStore(db);
+ const user=async name=>{const token=await auth.register(name+'@example.test',name,'fixture',name);return {token,id:(await auth.actor(token)).id};};
+ const {token,id:account}=await user('reader'),other=(await user('author')).id;
+ const content=title=>contentFrom('skill',{title,summary:'第一句。第二句。',body:'先选母版。',topic:'office'});
+ const add=(owner,title,publish=false)=>store.create(owner,'skill',content(title),'draft',publish);
+ const {revision:permit}=await choose(db,account,true);
+ const wire=[];
+ t.mock.method(globalThis,'fetch',async(_,init)=>{
+  wire.push(JSON.parse(init.body).input[1].content);
+  return Response.json({output:[{content:[{type:'output_text',text:'先列出结论和证据。'}]}]});
+ });
+ const post=(op,data={})=>app.inject({url:'/workspace/assistant/studio/'+op,method:'POST',
+  headers:{origin,cookie:'ads_session='+token},payload:{protocol:3,csrf:csrfFor(token),account,...data}});
+ const session=async()=>{
+  let {chatId,seq}=(await post('open')).json();
+  return async(text,extra={})=>{
+   const response=await post('turn',{chatId,seq,text,requestId:randomUUID(),remote:true,revision:permit,...extra});
+   const last=JSON.parse(response.body.trim().split('\n').at(-1));
+   assert.equal(last.event,'done',response.body);seq=last.seq;return last;
+  };
+ };
+ const q='帮我找一下制作PPT的资产';
+ process.env.ARK_API_KEY='synthetic';
+ await add(account,'制作PPT提纲');
+ const id=await add(account,'幻灯片排版');
+ const turn=await session();
+ const first=await turn(q);
+ const n=first.matches.find(x=>x.title==='幻灯片排版').n;
+ const repeat='请介绍刚才那条幻灯片排版怎么用？';
+ await turn('第'+n+'个怎么用');
+ for(const r of [await turn(repeat),await turn('',{regenerate:true})]){
+  assert.equal(r.matches[0].href,'/workspace/'+id);assert.match(r.matches[0].excerpt,/母版/);
+ }
+ const edit=await session();await edit(q);
+ const original=await edit('把第一个的简介改短，正文别动');
+ const update=await edit('把摘要改为 核对受众再整理三页，正文别动',{inputs:[{text:'核对受众，再按三页组织。'}]});
+ assert.equal(update.target.id,original.target.id);
+ assert.deepEqual(update.draft.values,{summary:'核对受众再整理三页'});
+ const patch=(await post('edit',{chatId:update.chatId,seq:update.seq,proposalId:update.proposalId,values:{body:'手改正文'}})).json();
+ const res=await post('turn',{chatId:update.chatId,seq:patch.seq,text:'把摘要改成 新提纲，正文不要修改',inputs:[{text:'第二份材料。'}],requestId:randomUUID()});
+ const revised=JSON.parse(res.body.trim().split('\n').at(-1));
+ assert.equal(revised.draft.values.body,'手改正文');assert.equal(revised.draft.values.summary,'新提纲');
+ await add(other,'幻灯片排版',true);
+ const dup=await session();await dup(q);await dup('第'+n+'个怎么用');
+ assert.match((await dup(repeat)).message,/编号/);
+ await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[id]);
+ for(const r of [await turn(repeat),await turn('',{regenerate:true})]){
+  assert.equal(r.matches[0].unavailable,true);assert.doesNotMatch(JSON.stringify(r.matches),/排版|母版/);
+ }
+ assert.equal(wire.length,0);
+ assert.match((await turn('怎样做一页汇报 PPT？')).message,/结论/);
+ assert.equal(wire.length,1);assert.doesNotMatch(JSON.stringify(wire),/排版|母版|刚才那条|帮我找/);
+});
+
+test('a standalone existing App update still goes through target selection',async()=>{
+ const {dialogIntent}=await import('../../web/studio-dialog.mjs');
+ assert.equal(dialogIntent('帮我更新之前那个 App，只补上效果复盘，其他不动。'),undefined);
+ for(const s of ['请介绍刚才那条幻灯片排版怎么用？','讲讲上面那项资产','刚选中的那条怎么用？'])
+  assert.equal(dialogIntent(s),'follow');
+});

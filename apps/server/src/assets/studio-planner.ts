@@ -724,7 +724,7 @@ function revise(input:Planning,ctx:Ready,plan:Plan,draft:Draft,generated:Draft,r
  for(const [field,pattern] of changes){
   const match=text.match(pattern);
   if(match){
-   const value=match[1].trim().replace(/[,，]\s*(?:其余|其他|正文)(?:别动|不动|不变|保持原样)[。.]?$/,'');
+   const value=match[1].trim().replace(/[,，]\s*(?:其余|其他|正文|标题|名称|摘要|简介|用途|受众)\s*(?:保持原样|保持不变|别动|别改|不要动|不要改|不要修改|不动|不变|不改动?)[。.]?$/,'');
    set(field,value.replace(/^[「“‘"'](.+)[」”’"']$/,'$1'));return result;
   }
  }
