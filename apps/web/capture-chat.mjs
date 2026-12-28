@@ -151,16 +151,17 @@ export function composerKey(event,composing,locked){
  if(!event.shiftKey||event.ctrlKey||event.metaKey)return 'send';
 }
 
-// Only a committed, same-tab asset hand-off changes the next page's launch state.
+// Only a committed, same-tab asset or account hand-off changes the next page's launch state.
 export function trackAssetExit(dialog,win){
  let pending;
- function asset(link){
+ function destination(link){
   return link&&dialog.contains(link)&&(!link.target||link.target.toLowerCase()==='_self')&&
-   !link.hasAttribute('download')&&link.origin===win.location.origin&&/^\/(assets|workspace)\/[^/]+$/.test(link.pathname);
+   !link.hasAttribute('download')&&link.origin===win.location.origin&&
+   /^\/(?:(?:assets|workspace)\/[^/]+|login|register|recover)$/.test(link.pathname);
  }
  if(win.navigation&&win.NavigateEvent&&'sourceElement' in win.NavigateEvent.prototype){
   win.navigation.addEventListener('navigate',event=>{
-   pending=!event.hashChange&&asset(event.sourceElement?.closest('a[href]'))?event:null;
+   pending=!event.hashChange&&destination(event.sourceElement?.closest('a[href]'))?event:null;
   });
  }else{
   // Older browsers lack NavigateEvent. Discard a cancelled attempt on the next interaction.
@@ -168,7 +169,7 @@ export function trackAssetExit(dialog,win){
   for(const type of ['click','keydown','submit','pageshow'])win.addEventListener(type,reset,true);
   dialog.addEventListener('click',event=>{
    if(event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey&&
-      asset(event.target.closest('a[href]')))pending=event;
+      destination(event.target.closest('a[href]')))pending=event;
   });
  }
  return ()=>{
@@ -177,7 +178,7 @@ export function trackAssetExit(dialog,win){
  };
 }
 
-export function mountChat({trigger,data,state,resumeStudio,remember,invalidate}){
+export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,invalidate}){
  const {csrf,account}=data,guest=account==='guest',labels=data;
  const dialog=node('dialog');
  dialog.id='capture-chat';
@@ -235,7 +236,8 @@ export function mountChat({trigger,data,state,resumeStudio,remember,invalidate})
  let closed=false,context,blocked=false;
  const memoryKey=account+':'+state.tab;
  let port;
- try{port=new SharedWorker('/assistant-memory.mjs',{extendedLifetime:true}).port;}catch{}
+ // Account pages neither consume nor replace the previous guest draft.
+ if(!accountForm)try{port=new SharedWorker('/assistant-memory.mjs',{extendedLifetime:true}).port;}catch{}
  const restoreMemory=port?new Promise(resolve=>{
   port.onmessage=e=>resolve(e.data);port.postMessage({key:memoryKey,action:'read'});
   setTimeout(resolve,500);

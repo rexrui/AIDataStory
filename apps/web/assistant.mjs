@@ -1,6 +1,10 @@
 // The launcher loads independently of chat history and the conversation renderer.
 const trigger=document.querySelector('[data-assistant-toggle]');
 const account=trigger.dataset.account;
+// Account forms must stay usable even with a stale tab or a launch URL.
+// Explicit clicks on the launcher still work.
+const accountForm=/^\/(?:login|register|recover)$/.test(location.pathname)||
+ !!document.querySelector('form[action^="/login"],form[action="/register"],form[action="/recover"]');
 const key='assistant:tab';
 const read=()=>{try{return JSON.parse(sessionStorage.getItem(key))||{};}catch{return {};}};
 const write=value=>{try{sessionStorage.setItem(key,JSON.stringify(value));}catch{}};
@@ -106,13 +110,13 @@ async function toggle(settings=false){
   if(expired)return;
   const fresh=!instance;
   const sourceKey=entryKey();
-  instance??=mountChat({trigger,data,state,resumeStudio,remember:({assetExit,...patch})=>{
+  instance??=mountChat({trigger,data,state,resumeStudio,accountForm,remember:({assetExit,...patch})=>{
    if(expired)return;
    if(assetExit){
     // The destination assigns its own entry key before deciding whether to mount.
     state.returnKey=window.navigation?.currentEntry?.key??sourceKey;state.assetKey=null;
-   }else if(patch.open===false)delete state.returnKey;
-   else if(patch.open&&state.assetKey&&state.assetKey===entryKey())delete state.assetKey;
+   }else if(!accountForm&&patch.open===false)delete state.returnKey;
+   else if(!accountForm&&patch.open&&state.assetKey&&state.assetKey===entryKey())delete state.assetKey;
    write(Object.assign(state,patch));
   },invalidate});
   if(fresh)movable(document.getElementById('capture-chat'),document.querySelector('#capture-chat .chat-top'),'panel');
@@ -153,13 +157,17 @@ if(account){
    launch.searchParams.delete('assistant');launch.hash='';
    history.replaceState(history.state,'',launch);
  }
- if(capture||state.open&&location.hash!=='#assistant-settings')toggle();
+ if(accountForm){
+  state.open=false;
+  write(state);
+ }else if(capture||state.open&&location.hash!=='#assistant-settings')toggle();
  channel?.addEventListener('message',e=>{if(e.data!==account)void recheck();});
  window.addEventListener('storage',e=>{if(e.key===changeKey)void recheck();});
  document.addEventListener('submit',e=>{
   changing=e.target.matches('form[action="/logout"],form[action="/login"],form[action="/register"]');
  });
  window.addEventListener('pagehide',e=>{
+  if(accountForm&&instance?.opened())instance.close();
   if(changing){
    try{localStorage.setItem(changeKey,crypto.randomUUID());}catch{}
    if(logout){instance?.clear();write({});}
