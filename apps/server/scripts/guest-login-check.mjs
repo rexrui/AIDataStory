@@ -55,6 +55,7 @@ try{
   await page.reload();await check('/login');
   await page.goBack();
   await input.waitFor();
+  assert.equal(await input.inputValue(),'尚未提交的合成标记');
   console.log('back',await inspect(),(await input.inputValue()).length);
   assert.deepEqual(posts,['/workspace/chats/guest']);
   await page.goForward();await check('/login');
