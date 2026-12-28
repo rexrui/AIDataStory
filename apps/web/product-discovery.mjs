@@ -346,6 +346,17 @@ document.addEventListener('keydown',e=>{
 window.addEventListener('pageshow',e=>{if(e.persisted)void load(false,true);});
 let hidden=false;document.addEventListener('visibilitychange',()=>{if(document.hidden)hidden=true;else if(hidden){hidden=false;void load(false,true);}});
 const returnKey='catalog:discover:'+bar.dataset.account;
+// The assistant sits outside the catalog. Restore loaded pages without
+// moving selection to a result that may not belong to the current filter.
+document.addEventListener('click',e=>{
+ const link=e.target.closest('#capture-chat .chat-result a[href^="/assets/"]');
+ if(!link||link.target||e.defaultPrevented||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey)return;
+ const from=new URL(link.href).searchParams.get('from');
+ if(!from||!from.startsWith('/discover?'))return;
+ try{sessionStorage.setItem(returnKey,JSON.stringify({
+  url:from.slice('/discover'.length),assistant:true,limit,actual,pages:loadedPages,top:window.scrollY
+ }));}catch{}
+});
 resultsPanel.addEventListener('click',e=>{
  const el=e.target.closest('[data-detail],a[href]');
  if(!el)return;
@@ -362,7 +373,7 @@ async function restore(){
  try{
   last=JSON.parse(sessionStorage.getItem(returnKey));sessionStorage.removeItem(returnKey);
  }catch{}
- if(last?.url!==location.search||typeof last.id!=='string')return;
+ if(last?.url!==location.search||(!last.assistant&&typeof last.id!=='string'))return;
  const query=location.search;
  if(mode==='semantic'&&last.actual==='fulltext'&&actual!=='fulltext'){
   await load(false,false,true);
@@ -372,6 +383,12 @@ async function restore(){
   const loaded=await load(true);
   if(!loaded||location.search!==query)return;
   if(last.actual!==actual){render();return;}
+ }
+ if(last.assistant){
+  limit=Math.max(limit,Math.min(Number(last.limit)||24,assets.length));
+  render();
+  if(Number.isFinite(last.top))window.scrollTo({top:last.top,behavior:'instant'});
+  return;
  }
  if(state.view==='graph'){
   if(last.camera&&['rx','ry','roll','zoom'].every(k=>Number.isFinite(last.camera[k]))){

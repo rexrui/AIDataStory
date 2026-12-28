@@ -107,6 +107,18 @@ export function proposalState(turn,latest,now=Date.now()){
  return 'active';
 }
 
+export function publicResultLink(href,page){
+ if(page.pathname!=='/discover'||!/^\/assets\/[a-f0-9-]{36}$/.test(href))return href;
+ const safe=new URLSearchParams();
+ for(const [key,value] of new URLSearchParams(page.search)){
+  if(!/^(?:view|mode|q|tag|type|topic|sort|status|saved|days|scope|feed|deleted|limit)$/.test(key))continue;
+  if(/(?:[a-z]+:\/\/|\/\/|(?:^|[?&])from=|[\r\n])/i.test(value))continue;
+  safe.set(key,value);
+ }
+ const from='/discover'+(safe.size?'?'+safe:'');
+ return from.length<=1010?href+'?from='+encodeURIComponent(from):href;
+}
+
 export function guestReply({context,invalidated,...turn}){
  // A single missing source invalidates comparisons across the whole guest transcript.
  if(turn.results?.some(item=>item.unavailable)||invalidated===true&&!context&&turn.results){
@@ -493,7 +505,8 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
          else{
            const link=node('a','',item.title);
            link.title=item.version?'打开来源 · 修订 '+item.version:'打开来源';
-           link.href=item.href;
+           link.href=publicResultLink(item.href,location);
+           link.addEventListener('click',()=>{link.href=publicResultLink(item.href,location);});
            const meta=node('div','result-meta');
            meta.append(node('span','',String(item.n).padStart(2,'0')),node('small','',item.type+' · '+(item.href.startsWith('/workspace/')?'我的资产':'公开')));
            box.append(meta,link,node('p','',item.summary||'暂无摘要'));
