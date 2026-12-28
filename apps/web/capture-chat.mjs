@@ -233,7 +233,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
  document.body.append(dialog);
  const get=s=>dialog.querySelector(s);
  const settings=get('.chat-options'),menu=get('.chat-menu'),room=get('.chat-room'),latest=get('.chat-latest');
- let closed=false,context,blocked=false;
+ let closed=false,context,pendingResults,blocked=false;
  const memoryKey=account+':'+state.tab;
  let port;
  // Account pages neither consume nor replace the previous guest draft.
@@ -263,7 +263,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
  }
  function forgetGuestResults(){
    chat={turns:[]};
-   context=undefined;
+   context=pendingResults=undefined;
    port?.postMessage({key:memoryKey,action:'clear'});
  }
  async function request(path,data){
@@ -522,7 +522,8 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
        }
      }
      if(turn.card)response.append(proposal(turn,latestCard));
-     log.append(node('div','chat-user',turn.text),response);
+     if(turn.text)log.append(node('div','chat-user',turn.text));
+     log.append(response);
    }
    material?.show();studio?.show();
    const last=log.lastElementChild;
@@ -913,12 +914,27 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
  };
  toggle.hidden=guest;entry.maxLength=guest?2000:40000;
  toggle.onclick=()=>{showMenu(false);showHistory(side.hidden);if(side.hidden)entry.focus();};
+ // Restore only the signed selection. Never replay a question or cache result text.
+ async function restoreResults(saved){
+   const token=generation;
+   try{
+     const {context:next,turn}=guestReply(await request('/guest',{restore:true,context:saved}));
+     if(closed||generation!==token)return;
+     context=next;
+     chat={turns:[turn]};
+   }catch{
+     if(closed||generation!==token)return;
+     forgetGuestResults();
+     chat={turns:[{reply:'无法核对上次的公开结果，请重新查询。'}]};
+   }
+ }
  async function restore(){
   if(initialized)return;
   initialized=true;
   const previous=await restoreMemory;
   if(closed)return;
-  context=previous?.context;
+  if(guest&&previous?.context)await restoreResults(previous.context);
+  if(closed)return;
   if(!guest&&/^[a-f0-9-]{36}$/.test(state.id)){
    chat.id=state.id;await reloadChat();
   }
@@ -944,6 +960,12 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
    if(visible&&!side.hidden)refresh();
   },
   async refresh(){
+   if(guest&&pendingResults){
+    const saved=pendingResults;pendingResults=undefined;
+    waiting=true;ready();
+    try{await restoreResults(saved);}
+    finally{waiting=false;if(!closed){render();ready();}}
+   }
    if(!dialog.open)return;
    if(!guest&&!waiting){
      await readChoice();
@@ -958,10 +980,17 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
    if(closed)return;
    const leaving=assetExit()&&dialog.open;
    // Never restore live Studio DOM from the browser's back-forward cache.
-   if(persisted){studio?.clear();if(!leaving)return;}
+   if(persisted){
+    studio?.clear();
+    if(guest){
+     pendingResults=sending?undefined:context;
+     context=undefined;chat={turns:[]};log.replaceChildren();
+    }
+    if(!leaving)return;
+   }
    if(!persisted)promptText=undefined;
    remember({id:chat.id,studioId:studio?.resumeId(),top:dialog.open?log.scrollTop:state.top,...(leaving?{open:false,assetExit:true}:{})});
-   port?.postMessage({key:memoryKey,action:'save',value:{context:guest&&sending?undefined:context,id:chat.id,text:entry.value,inserted}});
+   port?.postMessage({key:memoryKey,action:'save',value:{context:guest&&sending?undefined:context??pendingResults,id:chat.id,text:entry.value,inserted}});
    if(!persisted){dialog.close();dialog.hidden=true;}
   },
   clear(){

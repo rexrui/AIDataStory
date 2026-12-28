@@ -86,6 +86,7 @@ export async function localIntent(db:Db,owner:string,text:string,prior?:Search,g
  const copy=saveCopy.test(s);
  const refs=numbers(s);
  const pointing=reference.test(s)||/^\d+[条个号]?$/.test(s);
+ if(guest&&!prior&&pointing&&refs.length)return {reply:'请先重新查询公开资产，再按已显示的编号追问。'};
  if(!prior&&(copy&&!/^从我的/.test(s)||compare&&pointing&&!editing||/^(?:打开|选中|查看|展开)?第[一二三四五六七八九十0-9]+(?:条|项|份|个|篇)?[呢。？? ]*$/.test(s)))return {reply:'请先查找资产，再指定已显示的编号。'};
  if(prior&&(compare||copy||pointing)&&(!editing||copy)&&!/^从我的/.test(s)&&
     !(query.test(s)&&!pointing&&!compare)){
@@ -137,7 +138,9 @@ export async function localIntent(db:Db,owner:string,text:string,prior?:Search,g
   .replace(/(?:切换到|切到|换成|只看|想看|给我看|我存过|我写过|我做过|我之前|翻翻|调一下|能看到|在哪里|在哪儿|在哪|还有没有|有无|看一看|看看|看下|看|找一找|找找|检索|翻翻|查询下|查询|查找|搜索|搜搜|查一查|查查|查一下|找一下|搜一下|搜|找|(?<!检|巡|核|复|调)查|列出|列一下|翻出|调出|筛选|在我的|我的资产|我(?:以前|之前|上次|最近)?(?:写|存|建|做|保存|创建)(?:过|了)?的?|我的|我有|公开库|公开资产|公开的?|公共库|站内|资产库|资料库|知识库|库里|里边|里面|还有没有|有没有|有无|有没|有哪些|哪几条|在哪里|在哪儿|在哪|关于|有关|相关|标题包含|标题含|包含|关键词|一下|草稿|资产|记录|[《》“”「」"：:，,？?。！!])/g,' ')
   .trim().replace(/^(?:在|从|里|中|我|和|与|跟|有|的|做|讲|能做|有关|适合|用于|那份|那些|所有|都|哪条|一条|一个|之前|之前的|给我|一份|一些|所有|全部|\s)+|(?:的|资料|东西|吗|呢|吧|呀|啊|嘛|么|呗|有|都|相关的|\s)+$/g,'').replace(/\s+/g,' ');
  if(!term&&!match&&!shared.test(s)&&!own.test(s)&&!noun.test(s))return {search:prior,reply:'想查找什么？请告诉我标题、类型或关键词。'};
- const q=term||prior?.q||'';
+ // Keep quoted titles literal. Action prefixes describe the request, not its topic.
+ const topic=guest&&!quoted?term.replace(/^(?:(?:可用于|用来|用于|可以|能够|能|适合)\s*)*(?:制作|生成|做)\s*(?=\S)/,''):term;
+ const q=topic||prior?.q||'';
  if(tooLong(q))return {reply:'请缩短查询条件，最多 200 字、12 个关键词。'};
  const type=match?typeNames[match.toLowerCase().replace(/[ _]|s$/g,'')]:term?undefined:prior?.type;
  const result=await discover(db,filters({q,type,mode:'semantic',limit:'10'}),pub?{}:own.test(s)?{owner,managementStatus:''}:{viewer:owner});
