@@ -1,0 +1,15 @@
+// Run the same preflight before the web consent prompt and before any server
+// transport. No model output or client-selected mode can grant access.
+export function dialogIntent(raw){
+ const s=raw.normalize('NFKC').trim().replace(/[。!?,~\s]+$/g,'');
+ if(/^(?:今天.{0,12})?(?:先不做了|先暂停|先放一放|先别保存|取消|取消编辑|不要保存|保存了吗|先不保存)$/.test(s))return 'pause';
+ if(/^(?:介绍为|介绍成)一?个?\s*AI\s*App$/i.test(s))return 'source';
+ if(/^(?:你好呀?|您好|嗨|哈喽|在吗|早上好|下午好|晚上好|hello|hi|hey|早安|晚安|谢谢|多谢)$/i.test(s))return 'hello';
+ if(/^(?:(?:你好|您好)[, ]*)?(?:请问)?(?:你是谁|你叫什么(?:名字)?|你是做什么的|你能保存吗|你能做什么|你能帮我做什么|介绍一下你自己|自我介绍|who are you)$/i.test(s))return 'identity';
+ if(/^(?:回到|返回|继续编辑)(?:刚才的?|之前的?)?(?:草稿|原稿|预览|编辑|当前稿)$/.test(s))return 'resume';
+ if(/^(?:请|帮我|请帮我)?(?:只看|再看公开|再看团队|清除筛选|筛选|切换到|换到|看全部|全部范围|所有类型|取消筛选|我的资产$|公开库$|团队库$)/.test(s))return 'filter';
+ if(/^(?:展开更多|更多|加载更多|下一页|继续显示|再看五条|显示更多)$/.test(s))return 'more';
+ if(/^(?:我(?:的|有)|团队|公开|库里|站内|平台上).*(?:找|搜|查|有哪些|有没|哪[条个些])|^(?:find|search|list|look up|show my)\b/i.test(s))return 'search';
+ if(/^(?:再|请问?|麻烦|能否?|帮我|给我|我想|想|看看|可以|你|在|从|全站|站内|库里|库中|我的|个人|团队|公开|资产库|里|中|\s)*(?:查找|检索|搜索|找|搜|查《|查一下|查询|查查|列出|有哪些资产|有没有)|(?:资产|技能|工具|提示词|智能体|skill|agent|app|prompt|tool).*(?:有哪些|有没有|在哪)|(?:有哪些|推荐|有没有|找一?下|搜一下).*(?:资产|技能|工具|提示词|智能体|skill|agent|app|prompt|tool)/i.test(s))return 'search';
+ if(/第\s*(?:\d+|[一二两三四五六七八九十])\s*(?:个|条|项|份|款|$)|前[两二2]|^(?:比较|对比|打开|选中|介绍一下这|改短它|另存我的草稿|取消选择|取消来源|它|这个|那个|刚才的|这些|上面|哪一|哪个|哪条)|(?:搜索|查询)结果/.test(s))return 'follow';
+}

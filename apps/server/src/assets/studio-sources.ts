@@ -13,17 +13,17 @@ function overflow():never{throw new StudioError(413,'每批最多 5 份、20 MiB
 
 // Match discovery's working / public / team precedence. Never expose the
 // working version of someone else's asset, even as a change counter.
-const visible=`FROM assets a
+export const visibleAssets=(revision:string)=>`FROM assets a
  JOIN users author_user ON author_user.id=a.owner_id AND author_user.disabled_at IS NULL
  JOIN users viewer ON viewer.id=$1 AND viewer.disabled_at IS NULL
- JOIN asset_revisions r ON r.asset_id=a.id AND r.id=CASE WHEN a.owner_id=$1 THEN a.working_revision_id
-   ELSE coalesce(a.published_revision_id,${teamRevision}) END
+ JOIN asset_revisions r ON r.asset_id=a.id AND r.id=${revision}
  WHERE a.hidden_at IS NULL AND a.deleted_at IS NULL`;
+const visible=visibleAssets('CASE WHEN a.owner_id=$1 THEN a.working_revision_id ELSE coalesce(a.published_revision_id,'+teamRevision+') END');
 const projection=`a.id,a.type,r.content->>'title' AS title,r.id AS revision,
  CASE WHEN a.owner_id=$1 THEN a.version END AS working,
  CASE WHEN a.owner_id<>$1 AND a.published_revision_id IS NULL THEN ${teamGrant} END AS grant_id`;
 type Visible=Omit<Target,'version'>&{working:number|null;revision:string;grant_id:string|null};
-function stamp(row:Visible){
+export function stamp(row:Pick<Visible,'working'|'revision'|'grant_id'>){
  return row.working??(1+createHash('sha256').update(row.revision+':'+(row.grant_id??'public')).digest().readUIntBE(0,6));
 }
 export async function searchReferences(db:Db,owner:string,query:string):Promise<Target[]>{

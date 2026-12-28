@@ -1,3 +1,4 @@
+import type {Results} from './studio-search.js';
 import {randomUUID} from 'node:crypto';
 import {digest} from '../identity/security.js';
 import type {Db} from '../db.js';
@@ -10,6 +11,7 @@ export type Run={id:string;controller:AbortController};
 export type Conversation={
  id:string;owner:string;session:string;expires:number;seq:number;
  local:boolean;sources:Source[];history:{user:string;assistant:string}[];mask:Redactions;
+ talk?:{user:string;assistant:string};search?:Results;paused?:boolean;aside?:string;
  run?:Run;busy?:boolean;draft?:Draft;proposal?:string;target?:Snapshot;
  previous?:Draft;undo?:Snapshot;confirmation?:string;last?:string;lastAdded?:string[];
  anonymous?:boolean;origin?:{draft:Draft;target?:Snapshot;undo?:Snapshot};parent?:{title:string;assetId?:string};pending?:{addedSourceIds:string[];text:string;type?:AssetType};
@@ -50,6 +52,7 @@ export function checkedDraft(draft:Draft,sources:Source[],mask:Redactions){
  return cleanDraft({type:draft.type,values,evidence},mask)!;
 }
 export function view(c:Conversation){
+ if(c.paused)return {chatId:c.id,seq:c.seq,local:c.local,paused:true,sources:[]};
  const display=(s:Snapshot)=>c.anonymous?cleanDraft(fromTarget(s),c.mask)!.values:fromTarget(s).values;
  return {chatId:c.id,seq:c.seq,proposalId:c.proposal,local:c.local,draft:c.draft,parent:c.parent,
   target:c.target&&{...project(c.target),title:display(c.target).title},before:c.target?display(c.target):c.previous?.values,
@@ -60,7 +63,7 @@ export function replaceDraft(c:Conversation,draft:Draft){
  c.previous=c.draft;c.draft=draft;c.proposal=randomUUID();c.confirmation=undefined;c.seq++;
 }
 export function editDraft(c:Conversation,data:Record<string,unknown>){
- if(!c.draft||!c.proposal||data.proposalId!==c.proposal||data.seq!==c.seq)throw stale();
+ if(c.paused||!c.draft||!c.proposal||data.proposalId!==c.proposal||data.seq!==c.seq)throw stale();
  if(data.revert===true){
   if(!c.previous||c.previous.type!==c.draft.type)throw stale();
   replaceDraft(c,c.previous);
@@ -92,7 +95,7 @@ export async function confirm(tx:Db,c:Conversation,b:Record<string,unknown>,undo
   await readTarget(tx,c.owner,existing.result.assetId,existing.result.version);
   return {receipt:existing.result};
  }
- if(c.pending||!c.draft||proposal!==c.proposal||b.seq!==c.seq)throw stale();
+ if(c.paused||c.pending||!c.draft||proposal!==c.proposal||b.seq!==c.seq)throw stale();
  if(undo&&(c.anonymous||!c.undo||!c.target||c.undo.id!==c.target.id))throw stale();
  const draft=undo?fromTarget(c.undo!):c.draft;
  const saved=await saveDraft(tx,c.owner,draft,c.target,b.acceptDuplicate===true?c.confirmation:undefined);

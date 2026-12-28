@@ -189,7 +189,6 @@ export function mountChat({trigger,data,state,remember,invalidate}){
    <button class="chat-history" title="历史" aria-label="对话历史" aria-controls="chat-side" aria-expanded="false">☰</button>
    <strong><i class="glass-mark" aria-hidden="true"></i>AIDataStory</strong>
    <button class="chat-new" type="button" title="新对话" aria-label="新对话">✎</button>
-   <button class="studio-theme" type="button" title="切换主题" aria-label="切换主题">☾</button>
    <button class="chat-zoom" title="放大" aria-label="放大">⛶</button>
    <button class="chat-settings" aria-label="助手设置" title="助手设置">设置</button>
    <button class="chat-more" title="更多" aria-label="更多" aria-expanded="false">•••</button>
@@ -254,14 +253,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  let chat={turns:[]},base,waiting=false,listRequest=0;
  const material=guest?null:materialChat({dialog,entry,log,csrf,account,ready,managed:true,run:sendMaterial,notice:text=>status.textContent=text});
  const studio=guest?null:mountStudio({dialog,entry,log,csrf,account,ready,legacy:material,run:sendMaterial,notice:text=>status.textContent=text});
- get('.studio-theme').onclick=()=>{
-   const next=document.documentElement.dataset.theme==='dark'?'light':'dark';
-   const change=document.querySelector('[data-theme-choice="'+next+'"]');
-   if(change)change.click();else document.documentElement.dataset.theme=next;
- };
  get('.chat-menu').append(get('.chat-settings'));
- const themeAction=button('切换主题',()=>{get('.studio-theme').click();showMenu(false);},'studio-mobile-theme');
- get('.chat-menu').append(themeAction);
  if(material){
    composer.classList.add('with-material');
    get('.material-attach').hidden=false;
@@ -717,7 +709,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  async function sendTurn(){
    const text=entry.value;
    const intent=studio?.intent(text);
-   if(blocked&&!intent?.hold){status.replaceChildren(button('请先在设置中核对授权',openSettings));return;}
+   if(blocked&&!intent?.hold&&!intent?.site){status.replaceChildren(button('请先在设置中核对授权',openSettings));return;}
    if(intent)return sendMaterial(intent);
    if(waiting||!text.trim())return;
    const token=++generation;
@@ -829,6 +821,18 @@ export function mountChat({trigger,data,state,remember,invalidate}){
  resize.onpointerdown=e=>{resizeStart=dialog.offsetWidth+e.clientX;resize.setPointerCapture(e.pointerId);resize.classList.add('dragging');};
  resize.onpointermove=e=>{if(resize.hasPointerCapture(e.pointerId))adjust(resizeStart-e.clientX);};
  resize.onlostpointercapture=()=>resize.classList.remove('dragging');
+ function compactHeader(){
+  const compact=dialog.clientWidth<450;
+  dialog.classList.toggle('compact',compact);
+  if(compact&&!mobile.matches){
+   if(zoom.parentNode!==menu)menu.prepend(zoom);
+   zoom.textContent=zoom.title;
+  }else{
+   if(zoom.parentNode===menu)more.before(zoom);
+   zoom.textContent=large?'⧉':'⛶';
+  }
+ }
+ new ResizeObserver(compactHeader).observe(dialog);
  function layout(){
   const top=log.scrollTop,focus=document.activeElement;
   const modal=mobile.matches||centered||large;
@@ -847,7 +851,7 @@ export function mountChat({trigger,data,state,remember,invalidate}){
   zoom.hidden=mobile.matches;studio?.place();
   if(mobile.matches)showMenu(false);
   zoom.title=large?'还原':'放大';zoom.setAttribute('aria-label',zoom.title);
-  zoom.textContent=large?'⧉':'⛶';
+  compactHeader();
   trigger.setAttribute('aria-expanded','true');
   remember({open:true,large});
   log.scrollTop=top;
