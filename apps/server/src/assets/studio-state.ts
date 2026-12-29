@@ -9,7 +9,7 @@ import {readTarget,saveDraft} from './studio-storage.js';
 
 export type Run={id:string;controller:AbortController};
 export type Conversation={
- id:string;owner:string;session:string;expires:number;seq:number;
+ id:string;owner:string;session:string;expires:number;seq:number;turnIds:Set<string>;
  local:boolean;sources:Source[];history:{user:string;assistant:string}[];mask:Redactions;
  groups?:Results[];lookupRetry?:{groupId:string;mode:string;focus?:number};
  talk?:{user:string;assistant:string};search?:Results;displayed?:DisplayedTitles;paused?:boolean;aside?:string;

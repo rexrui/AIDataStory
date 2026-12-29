@@ -43,6 +43,9 @@ function checkedListing(data:Record<string,unknown>,groups:Awaited<ReturnType<ty
  }
 }
 const expiry=()=>Date.now()+30*60_000;
+// Never evict a live chat's cancellation to admit a replay. IDs are released
+// with the chat on close/expiry. Saving uses its own durable receipt path.
+const maxTurnIds=2048;
 export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
  const sessions=new Map<string,Conversation>(),rates=new Map<string,number[]>();
  const writes=new Map<Conversation,{signature:string;result:Promise<ReturnType<typeof view>&{receipt:{assetId:string;version:number}}>}>();
@@ -84,7 +87,7 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
     if(op==='open'){
      rate('open:'+owner,24);
      if(sessions.size>=120)throw new StudioError(429,'会话较多，请稍后重试。');
-     const c:Conversation={id:randomUUID(),seq:0,owner,session,expires:expiry(),sources:[],local:false,mask:new Redactions(),history:[]};
+     const c:Conversation={id:randomUUID(),seq:0,turnIds:new Set(),owner,session,expires:expiry(),sources:[],local:false,mask:new Redactions(),history:[]};
      sessions.set(c.id,c);
      return {...view(c),groups:[]};
     }
@@ -105,6 +108,8 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
     }
     if(op==='stop'){
      const id=idOf(b.requestId);
+     // Stop can arrive before the original POST (or after its socket closed).
+     if(c.turnIds.size<maxTurnIds)c.turnIds.add(id);
      if(c.run?.id===id){c.run.controller.abort();c.run=undefined;}
      return {stopped:true,seq:c.seq};
     }
@@ -139,9 +144,14 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
      // Authentication may have yielded across preClose.
      if(draining)throw new StudioError(503,'服务正在关闭。');
      if(b.seq!==c.seq)throw stale();
+     const id=idOf(b.requestId);
+     if(c.turnIds.has(id))throw new StudioError(409,'本次请求已接收或已停止，请重新发起。');
+     if(c.turnIds.size>=maxTurnIds)throw new StudioError(429,'当前对话的请求已达上限，请新建对话。');
      if(running>=4)throw new StudioError(429,'正在处理其他材料，请稍后重试。');
      rate('turn:'+owner,30);
-     const run={id:idOf(b.requestId),controller:new AbortController()};
+     // Reserve synchronously, before the first asynchronous read or dispatch.
+     c.turnIds.add(id);
+     const run={id,controller:new AbortController()};
      c.run=run;running++;
      const stream=new PassThrough();
      const writeEvent=(data:object)=>{

@@ -461,6 +461,8 @@ test('studio NDJSON reports actual stages and stops an in-flight answer without 
  assert.deepEqual(restored.draft,draft.at(-1).draft);assert.deepEqual(restored.sources,draft.at(-1).sources);
  const earlyId=randomUUID(),early=turn(5,'怎么检查进展？',{requestId:earlyId}).then(events);
  const upstream=await started.promise;
+ const concurrent=await turn(5,'怎么检查进展？',{requestId:earlyId});
+ assert.equal(concurrent.statusCode,409);assert.equal(calls,3);
  assert.equal((await post('stop',{chatId,requestId:earlyId})).json().seq,5);
  assert.ok(upstream.aborted);
  release.resolve();
@@ -470,6 +472,22 @@ test('studio NDJSON reports actual stages and stops an in-flight answer without 
  assert.equal(afterStop.seq,5);assert.deepEqual(afterStop.draft,restored.draft);assert.equal(calls,3);
  assert.doesNotMatch(JSON.stringify([beforeFirst,afterStop]),/迟到的回答/);
  assert.deepEqual((await db.query('SELECT (SELECT count(*)::int FROM assets) AS assets,(SELECT count(*)::int FROM asset_revisions) AS revisions')).rows,[{assets:0,revisions:0}]);
+ // The browser or its proxy may repeat the POST when no headers arrived.
+ slow=false;
+ const repeat=await turn(5,'怎么检查进展？',{requestId:earlyId});
+ t.diagnostic(JSON.stringify({afterStopRetry:repeat.statusCode,callsBefore:3,callsAfter:calls}));
+ assert.equal(repeat.statusCode,409);assert.equal(calls,3);
+ assert.equal((await turn(5,'另一问题？',{requestId})).statusCode,409);
+ const prior=randomUUID();
+ for(let i=0;i<2;i++)assert.equal((await post('stop',{chatId,requestId:prior})).json().seq,5);
+ const late=await turn(5,'怎么验证新方案？',{requestId:prior});
+ assert.equal(late.statusCode,409);assert.equal(calls,3);
+ const fresh=events(await turn(5,'怎么验证新方案？'));
+ assert.equal(fresh.at(-1).event,'done');assert.equal(fresh.at(-1).seq,6);assert.equal(calls,4);
+ const separate=(await post('open')).json();
+ const independent=events(await turn(0,'怎么验证新方案？',{chatId:separate.chatId,requestId:prior}));
+ assert.equal(independent.at(-1).event,'done');assert.equal(calls,5);
+ t.diagnostic(JSON.stringify({concurrent:concurrent.statusCode,late:late.statusCode,newTurn:trace(fresh),separateChat:trace(independent)}));
  t.diagnostic(JSON.stringify({search:trace(search),draft:trace(draft),answer:trace(answer),stopped:trace(stopped),beforeFirst:trace(beforeFirst),seq:afterStop.seq,aborted,cancelled}));
 });
 
