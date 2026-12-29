@@ -63,6 +63,11 @@ export function stopActivation(stop){
 function refusesReading(line){
  return /(?:不|别|勿|禁止|拒绝|停止|无需|严禁|不得|禁)[^,。;!?]{0,12}(?:读(?:取|入|附件|文件|材料)|阅读|识别|查看附件|解析|提取|使用附件)/.test(line);
 }
+export function blocksSubmission(text){
+ const line=text.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'');
+ return /本机|本地|离线|不出端|当前设备|此设备|设备端|端侧|local(?:ly)?only|onlylocal|offline|ondevice|(?:don['’]?t|donot|never|stop|disable|block|cancel|prevent)upload/i.test(line)||
+  /(?:不|别|勿|禁|拒绝|停止|无需|避免|取消)[^,。;!?]{0,12}(?:上传|提交)/.test(line);
+}
 // Only classify an independent no-save clause. Permission and transport
 // still inspect the complete, unmodified request.
 export function attachmentQuestion(text){
@@ -296,11 +301,12 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
  let exitGroup;
  function intent(text){
   if(conflict)return {kind:'studio',skip:true};
+  if((batch.length||quickEntry(text))&&blocksSubmission(text))return {kind:'studio',hold:true,noRead:true};
   if((batch.length||state?.sources?.length)&&refusesReading(text.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'')))
    return {kind:'studio',hold:true,noRead:true,bind:!batch.length&&refusesRemote(text)};
   if(!batch.length&&quickEntry(text)){
    const line=text.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'');
-   if(refusesReading(line)||/本机|本地|离线|不上传|不提交|不出端|设备端/.test(line))return {kind:'studio',hold:true,noRead:true};
+   if(refusesReading(line))return {kind:'studio',hold:true,noRead:true};
    return {kind:'studio',skip:true,local:true};
   }
   if(batch.length&&attachmentQuestion(text))return {kind:'studio',skip:restricted||state?.local||batch.some(i=>i.ref)};

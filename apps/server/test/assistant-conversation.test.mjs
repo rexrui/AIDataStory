@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readEvents,workLabel,attachmentQuestion,followsSelection,quickEntry} from '../../web/chat-studio.mjs';
+import {readEvents,workLabel,attachmentQuestion,followsSelection,blocksSubmission,quickEntry} from '../../web/chat-studio.mjs';
 
 test('a complete final event can end at EOF, a partial one cannot complete a turn',async()=>{
  const partial='{"event":"delta","text":"已读"}\r\n';
@@ -39,4 +39,11 @@ test('quick entry needs an explicit new item and a body',()=>{
   assert.ok(quickEntry(q),q);
  for(const q of ['怎么记录一个 Prompt：给个例子','修改已有 Prompt：正文','先别保存','记录 Prompt：'])
   assert.ok(!quickEntry(q),q);
+});
+
+test('local processing never overrides an explicit upload veto',()=>{
+ for(const q of ['不要提交','只在站内，禁止上传','请勿上 传材料','录入 Prompt：仅本机处理','never upload'])
+  assert.ok(blocksSubmission(q),q);
+ for(const q of ['只在站内处理，帮我记下一份提示词：保留 0。','先别保存','不要外发'])
+  assert.ok(!blocksSubmission(q),q);
 });
