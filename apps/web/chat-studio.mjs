@@ -569,6 +569,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   if(!intent.hold&&batch.some(i=>i.preview&&!i.png)){notice('请等图片预览完成后再发送。');return {keep:true};}
   if(unapplied&&!intent.hold){notice('还有未应用的修改，请先继续编辑并应用或放弃暂存。');return {keep:true};}
   if(!intent.hold&&(locked||documentView?.editing())){notice('请先完成当前编辑。');return {keep:true};}
+  let localCaption;
   if(intent.hold){
    resetImagePermission();
    if(intent.bind&&state){
@@ -576,6 +577,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
     const type=localProposalType(text);
     if(type===null){notice('已限制外发，未继续处理材料。');return {keep:true};}
     if(type){
+     localCaption=text.length<=120&&!/[\r\n]/.test(text)?text:'仅在站内整理材料';
      text='转成 '+type;intent={extra:{type},skip:true};
     }else return;
    }else{
@@ -610,7 +612,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   const current=()=>valid()&&epoch===start;
   const controller=new AbortController(),requestId=uuid();
   flight={controller,requestId};scrolled=false;
-  const bubble=say([...batch.map(i=>i.name),text].filter(Boolean).join('\n'),'chat-user');
+  const bubble=say([...batch.map(i=>i.name),localCaption??text].filter(Boolean).join('\n'),'chat-user');
   const answer=say('','chat-response studio-answer');
   const progress=el('details','','studio-progress'),summary=el('summary','正在准备…'),steps=el('ol');
   const timing=el('time'),label=el('span','思考中…');

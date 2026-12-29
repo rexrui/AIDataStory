@@ -256,6 +256,8 @@ try{
   const answer=await ask('先说说回店率怎么算，别保存。');
   assert.equal(answer.sources.length,2);assert.ok(!answer.proposalId);assert.match(answer.message,/实际送达/);
   const created=await ask(verb+' App，不能外发。');
+  assert.equal((await p.locator('.chat-user').last().innerText()).trim(),verb+' App，不能外发。');
+  assert.match(await p.locator('#capture-chat').innerText(),/这组材料将仅在站内处理/);
   assert.equal(created.draft.type,'ai_app');assert.ok(created.local&&created.proposalId);
   const renamed=await ask('只把名称换成春季回访台');
   assert.match(renamed.draft.values.title,/春季回访台/);
