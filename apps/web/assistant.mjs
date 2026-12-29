@@ -120,6 +120,9 @@ async function toggle(settings=false){
    if(assetExit){
     // The destination assigns its own entry key before deciding whether to mount.
     state.returnKey=entryKey()??sourceKey;state.assetKey=null;delete state.saveHop;state.returnStudio=patch.studioId;
+   }else if(Object.hasOwn(patch,'studioId')&&state.returnKey&&state.returnKey===entryKey()){
+    // Forward traversal leaves the source again without another link click.
+    state.returnStudio=patch.studioId;
    }else if(!accountForm&&patch.open===false)delete state.returnKey;
    else if(!accountForm&&patch.open&&state.assetKey&&state.assetKey===entryKey())delete state.assetKey;
    write(Object.assign(state,patch));
@@ -149,12 +152,13 @@ if(account){
  movable(trigger,trigger,'ball');
  trigger.onclick=e=>{e.preventDefault();void toggle();};
  channel?.postMessage(account);
- if(state.assetKey===null){
-  state.assetKey=entryKey();write(state);
- }else if((state.assetKey||state.returnKey)&&performance.getEntriesByType('navigation')[0]?.type==='back_forward'){
-  const key=entryKey();
-  if(key&&key===state.assetKey){state.open=false;write(state);}
-  else if(key&&key===state.returnKey)state.open=true;
+ // Back can beat the destination's DOMContentLoaded listener. In that
+ // case the pending destination key must not be assigned to the source.
+ if(returning)state.open=true;
+ else if(state.assetKey===null&&state.returnKey!==entryKey()){
+  state.assetKey=entryKey();state.open=false;write(state);
+ }else if(state.assetKey&&navigationType==='back_forward'&&entryKey()===state.assetKey){
+  state.open=false;write(state);
  }
  // Never accept a return URL from the query string. Use the paired history entry only.
  const form=document.getElementById('studio-edit');

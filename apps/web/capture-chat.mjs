@@ -1046,7 +1046,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
   hide(persisted){
    if(closed)return;
    const leaving=assetExit()&&dialog.open;
-   const studioId=studio?.resumeId(),exitGroup=leaving?studio?.exitGroup():undefined;
+   const studioId=studio?.resumeId(),exitGroup=studio?.exitGroup(leaving);
    const saved=guest&&!sending?{refs:guestGroups(),selected:leaving&&exitContext||selectedGroup||context}:undefined;
    // Never restore live Studio DOM from the browser's back-forward cache.
    if(persisted){

@@ -23,6 +23,8 @@ try{
   const mobile=width<500;
   const p=await browser.newPage({viewport:{width,height:mobile?760:830},isMobile:mobile,hasTouch:mobile,reducedMotion:'reduce'});
   p.setDefaultTimeout(8000);
+  const early=width===1415||width===390,fallback=width===390;
+  if(fallback)await p.addInitScript(()=>Object.defineProperty(window,'navigation',{value:undefined}));
   await p.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort());
   if(member)await p.context().addCookies([{url:origin,name:'ads_session',value:token}]);
   await p.addInitScript(dark=>localStorage.setItem('aidatastory.manualTheme.v1',dark?'dark':'light'),width===390);
@@ -88,9 +90,27 @@ try{
   await click(follow);
   assert.match(await entry.inputValue(),/第[2二]/);
   await entry.fill('第二个怎么用？');
+  // The detail document can be left before its deferred launcher starts.
+  let blocked=0;
+  if(early)await p.route('**/shell-theme.js?*',route=>{blocked++;return route.abort();},{times:1});
   await click(link);await p.waitForURL(origin+href);
+  if(early){
+   assert.equal(blocked,1);
+   assert.equal(await p.evaluate(()=>JSON.parse(sessionStorage.getItem('assistant:tab')).assetKey),null);
+  }
+  assert.equal(await panel.isVisible(),false);
   await p.goBack();await links.nth(1).waitFor();
   assert.equal(await groups.count(),2);
+  if(early){
+   assert.equal(await entry.inputValue(),'第二个怎么用？');
+   assert.equal(await links.nth(1).textContent(),title);
+   await p.goForward();await p.waitForURL(origin+href);
+   assert.equal(await panel.isVisible(),false);
+   assert.equal(await p.evaluate(()=>JSON.parse(sessionStorage.getItem('assistant:tab')).open),false);
+   await p.goBack();await links.nth(1).waitFor();
+   assert.equal(await groups.count(),2);
+   console.log('early back, forward, back',{member,fallback});
+  }
   assert.equal(await groups.nth(1).locator('a').nth(1).textContent(),other);
   assert.equal(await links.nth(1).textContent(),title);
   assert.equal(await entry.inputValue(),'第二个怎么用？');

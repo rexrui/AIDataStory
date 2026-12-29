@@ -740,5 +740,5 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    if(epoch===start)notice('暂时无法恢复，请核对登录和权限后重新查询。');
   }
  }
- return {dismissPicker,hasConflict:()=>!!conflict,hasFile,active,intent,execute,recheck,exitGroup:()=>exitGroup,resumeId,restore,forgetSuggestions,clear,show,stop,place,running:()=>!!flight};
+ return {dismissPicker,hasConflict:()=>!!conflict,hasFile,active,intent,execute,recheck,exitGroup:leaving=>leaving?exitGroup:selection?.groupId,resumeId,restore,forgetSuggestions,clear,show,stop,place,running:()=>!!flight};
 }
