@@ -20,7 +20,7 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
   if(!e.repeat&&!e.isComposing&&e.keyCode!==229)sheet.close();
  };
  sheet.onclick=e=>{if(e.target===sheet)sheet.close();};
- rail.append(strip,preview);room.append(rail,sheet);
+ rail.append(strip,preview);log.before(rail);room.append(sheet);
  preview.hidden=rail.hidden=trigger.hidden=caption.hidden=true;
  function close(){
   clearTimeout(closing);hover=-1;preview.hidden=true;preview.replaceChildren();
@@ -74,7 +74,7 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
  }
  rail.onpointerleave=()=>{closing=setTimeout(()=>{if(!rail.contains(rail.getRootNode().activeElement))close();},120);};
  rail.onpointerenter=()=>clearTimeout(closing);
- rail.onfocusout=e=>{if(!rail.contains(e.relatedTarget))close();};
+ rail.addEventListener('focusout',e=>{if(!rail.contains(e.relatedTarget))close();});
  rail.onkeydown=e=>{
   if(e.isComposing||e.keyCode===229)return;
   const i=hover<0?active:hover;
@@ -118,7 +118,7 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
   if(index===active)return;
   active=index;
   items.forEach(({tick,el},i)=>{
-   tick.tabIndex=i===index?0:-1;
+   if(!rail.contains(rail.getRootNode().activeElement))tick.tabIndex=i===index?0:-1;
    if(i===index)tick.setAttribute('aria-current','true');else tick.removeAttribute('aria-current');
    el.classList.toggle('turn-current',i===index);
   });
@@ -156,7 +156,12 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
    const tick=button('turn-tick','',()=>jump(i));
    tick.setAttribute('aria-label',title);
    tick.classList.toggle('marked',bookmarks.has(id));
-   tick.onfocus=tick.onpointerenter=()=>peek(i);
+   tick.onfocus=()=>{
+    // The keyboard cursor and the visible reading position are independent.
+    for(const item of items)item.tick.tabIndex=item.tick===tick?0:-1;
+    peek(i);
+   };
+   tick.onpointerenter=()=>{if(!rail.contains(rail.getRootNode().activeElement))peek(i);};
    return {el,id,tick,title,brief};
   });
   strip.replaceChildren(...items.map(item=>item.tick));

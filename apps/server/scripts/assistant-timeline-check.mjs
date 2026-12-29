@@ -50,6 +50,14 @@ try{
    await p.waitForTimeout(250);
    assert.ok(await ticks.nth(total-2).evaluate(el=>el===document.activeElement));
    assert.equal(await log.evaluate(el=>el.scrollTop),y);
+   const focused=el=>el===el.getRootNode().activeElement;
+   const chosen=ticks.nth(total-2),mark=panel.locator('.turn-preview .turn-mark');
+   await p.keyboard.press('Tab');assert.ok(await panel.locator('.turn-preview .turn-target').evaluate(focused));
+   await p.keyboard.press('Tab');assert.ok(await mark.evaluate(focused));
+   await p.keyboard.press('Space');assert.ok(await chosen.evaluate(el=>el.classList.contains('marked')));
+   assert.equal(await ticks.last().getAttribute('aria-current'),'true');
+   await p.keyboard.press('Tab');assert.ok(await log.evaluate(focused));
+   await p.keyboard.press('Shift+Tab');assert.ok(await chosen.evaluate(focused));
    await p.keyboard.press('Escape');
    assert.ok(await panel.isVisible()&&!await panel.locator('.turn-preview').isVisible());
   }
