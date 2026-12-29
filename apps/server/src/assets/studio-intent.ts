@@ -59,3 +59,13 @@ export function materialTopic(text:string){
   .replace(/根据|按照|依据|结合|参考|这[些份个张]|那[些份个张]|附件|文档|材料|文件|原文|文中|里面|提到|提及|给出|请问|想知道|请教|帮我|给我|告诉我|简单|详细|说说|说一下|讲讲|讲一下|解释|说明|介绍|一下|如何|怎么|怎样|什么是|是什么|多少|哪[几个两些]项?|计算(?:方法|方式|公式)?|算出来|算出|算的|统计|口径|定义|公式|分母|分子|是指|[?。!,、;:“”「」]/g,'')
   .replace(/^(?:请|先|里|中的?|的|关于|按|问下|能否|能|可以|麻烦|我)+|(?:算|得出|来的|出来|是|为|用|取|指|有|的|呢|吗|什么|多少|可以吗)+$/g,'');
 }
+
+// A type name in a question, or a colon inside a request to edit an existing
+// asset, is not a request to create one. Only the leading command is parsed.
+export function inlineRecord(text:string){
+ const match=text.trim().match(/^(?:(?:只在站内处理|不要外发|不能外发|禁止外发)[，,。 ]*)?(?:请(?:你)?\s*)?(?:帮我\s*)?(?:记录|记下|新建|创建|录入|整理成|整理为)\s*(?:一个|一条|一份)?\s*(AI\s*App|App|AI\s*应用|应用|Prompt|提示词|Skill|技能|Tool|工具|Agent|智能体)(?:资产)?[ \t]*[:：\n]\s*([\s\S]+)$/i);
+ if(!match||refusesReading(text)||/(?:先别|先不|不要|禁止|无需)(?:保存|建稿|创建|记录)/.test(text))return;
+ const type=match[1]==='应用'?'ai_app':requestedType(match[1]);
+ const body=match[2].trim();
+ if(type&&body&&!existingRequest(body))return {type,body};
+}

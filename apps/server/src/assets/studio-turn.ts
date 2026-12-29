@@ -1,3 +1,4 @@
+import {refersToMaterial} from './studio-material.js';
 import {pageList,resultWork} from './studio-work.js';
 import {dialogIntent} from '../../../web/studio-dialog.mjs';
 import {lookupStudio,mentionedGroup} from './studio-search.js';
@@ -5,7 +6,7 @@ import type {Db} from '../db.js';
 import {active,dispatch,preference} from './chat-consent.js';
 import {arkEndpoint} from './assist.js';
 import {field,Invalid,record,Redactions} from './extract-review.js';
-import {intake,restyle,requestedType,existingRequest,materialQuestion,materialTopic,refusesReading} from './studio-intent.js';
+import {inlineRecord,intake,restyle,requestedType,existingRequest,materialQuestion,materialTopic,refusesReading} from './studio-intent.js';
 import {readSources,recheckSources} from './studio-sources.js';
 import {findTargets,readTarget} from './studio-storage.js';
 import {planTurn} from './studio-planner.js';
@@ -55,9 +56,13 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   throw new Invalid('按要求未读取材料。请移除附件，或新建对话单独提问。');
  // Local interludes never become planner history or consume the draft.
  const plain=!inputs.length&&!b.target&&!b.type&&!b.create&&!b.removeSource;
+ const inline=plain&&!b.groupId&&!c.pending&&!c.target&&!c.sources.length&&
+  (!c.draft||retry&&!c.aside&&!c.saved&&!c.draft.manual?.length)?inlineRecord(instruction):undefined;
+ const materialFollow=!b.groupId&&!b.type&&!c.paused&&(inputs.length||c.sources.length)&&refersToMaterial(instruction);
+ const implicit=materialFollow&&plain&&!(retry&&c.lastAdded?.length);
  const rest=instruction.replace(/^(?:你好呀?|您好|嗨)[，,！!。\s]*/,'');
  const intakeRequest=intake(instruction)&&!b.groupId&&!b.target;
- const direct=intakeRequest&&(inputs.length||c.sources.length||!c.search)?undefined:rest!==instruction&&dialogIntent(rest)==='search'?'search':dialogIntent(instruction)??
+ const direct=inline||materialFollow?undefined:intakeRequest&&(inputs.length||c.sources.length||!c.search)?undefined:rest!==instruction&&dialogIntent(rest)==='search'?'search':dialogIntent(instruction)??
   (/第\s*[一二两三四五六七八九十]{2,3}\s*[个条项份款]/.test(instruction)?'follow':undefined);
  const hits=c.displayed?.match(instruction)??new Set<string>();
  const named=hits.size>0;
@@ -69,13 +74,13 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  if(groupId&&!pinned)throw stale();
  if(groupId&&!plain)throw new Invalid('请单独选择查询结果。');
  const numbered=/第\s*(?:\d+|[一二两三四五六七八九十])|前[两二2]/.test(instruction);
- const mentioned=!pinned&&plain&&(direct==='follow'||named||numbered)&&direct!=='search'?
+ const mentioned=!pinned&&!materialFollow&&plain&&(direct==='follow'||named||numbered)&&direct!=='search'?
   mentionedGroup(groups,instruction,hits):undefined;
  const prior=pinned??mentioned??c.search??(named?c.displayed?.last:undefined);
  const reference=!!pinned||mentioned!==undefined||named||!!c.search&&/(?:刚才|刚刚|上面|先前|刚|之前)(?:所)?(?:选|提到|说|展示|列出|推荐|查到|找到|搜到)/.test(instruction);
  const intent=previousLookup?.mode??(pinned&&direct!=='more'&&direct!=='filter'?'follow':direct)??(reference||c.search?.focus&&/^(?:只|把|将|帮我|请|修改|编辑|改短|精简|更新|用途|摘要|简介|标题)/.test(instruction)&&/编辑|修改|改为|改成|精简|改短|缩短/.test(instruction)?'follow':undefined);
  const follow=intent==='follow'&&(reference||(!!c.search||!c.draft&&!c.sources.length)&&!/拆|第.+功能|第.+页/.test(instruction));
- const mode=(intent==='follow'&&!follow)||(intent==='source'&&(c.sources.length||c.draft)&&!c.search)?undefined:intent;
+ const mode=inline||materialFollow||(intent==='follow'&&!follow)||(intent==='source'&&(c.sources.length||c.draft)&&!c.search)?undefined:intent;
  if(inputs.length&&mode&&['search','filter','more','follow'].includes(mode)&&!/材料|文件|附件|文中|图片|图中|文档|这份|PDF|整理成|提炼|沉淀/i.test(instruction)){
   throw new Invalid('请先单独查找资产，或说明如何处理附件。附件仍在输入区。');
  }
@@ -114,6 +119,25 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   const body=c.draft.values.body??c.target?.content.body;
   return interrupt(body?.trim()?'当前预览中的使用说明：\n'+c.mask.clean(body).slice(0,600):
    '当前预览没有说明具体用法。你指的是这份预览，还是已有工作版？');
+ }
+ if(inline){
+  await guard();
+  phase('plan','已识别明确类型与随附正文，本轮仅在站内整理。');
+  const mask=new Redactions(c.mask);
+  mask.learn(inline.body);
+  const clean=mask.clean(inline.body).replace(/(?:file:\/\/|[A-Za-z]:[\\/]|\/(?:Users|home|private|tmp|var|etc|root)\/)[^\s,;。]+/gi,'【路径】');
+  const first=clean.split(/[。!?,;:\n]/)[0].replace(/^(?:请|麻烦)(?:你)?/,'').trim();
+  const title=first.length>=2&&!first.includes('【')?Array.from(first).slice(0,40).join(''):'';
+  phase('draft','已按指定类型保留正文，正在核对预览字段。');
+  const draft=checkedDraft({type:inline.type,values:{title,summary:Array.from(clean).slice(0,180).join(''),body:clean},evidence:[]},[],mask);
+  // Restore punctuation only if sanitizing the entire body changed nothing else.
+  if(draft.values.body===inline.body.normalize('NFKC'))draft.values.body=inline.body;
+  const message=title?'已整理为未保存的预览。名称根据正文首句建议，请核对。':'已整理为未保存的预览，请补充名称。';
+  phase('verify');await guard();
+  c.mask=mask;c.last=instruction.slice(0,instruction.length-inline.body.length)+draft.values.body;
+  c.history=[];c.lastAdded=[];c.search=undefined;c.aside=undefined;c.lookupRetry=undefined;c.paused=false;c.talk=undefined;c.talkContext=undefined;
+  replaceDraft(c,draft);
+  return {...view(c),message,workSummary:'已在站内按指定类型整理输入正文。'+message,localResult:true,suggestions:[]};
  }
  if(plain&&intakeRequest&&!c.sources.length&&!c.draft&&!c.search&&!c.pending){
   await guard();
@@ -176,13 +200,13 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const continuing=!!talk&&plain&&restyle(instruction);
  const attachedQuestion=!b.type&&(inputs.length>0||c.sources.length>0)&&materialQuestion(instruction);
  const directQuestion=/^(?:请问|如何|怎么|怎样|什么是|为什么|解释|请解释|能否|哪个|哪两|what |how |why )|(?:怎么写|如何写|[?？])[。！! ]*$/.test(instruction.trim());
- const question=directQuestion||attachedQuestion;
+ const question=!!materialFollow||directQuestion||attachedQuestion;
  const topic=plain&&attachedQuestion&&materialTopic(instruction);
  // A retry of an independent aside must never acquire the previous attachments.
  // Implicit topic matches can help local retrieval, but cannot expand a model request.
  const related=retry?!c.aside&&!!c.lastAdded?.length:(c.local||b.remote!==true)&&topic&&topic.length>=2&&!c.paused&&
   c.sources.some(s=>s.pages.some(p=>p.text.normalize('NFKC').toLowerCase().replace(/\s/g,'').includes(topic)));
- const independent=plain&&(continuing||question&&!related&&!/这[个份张项]|上面|刚才|文中|附件|材料|里面|预览|原文|第.+页|文档|图中|它|当前|文件|正文/i.test(instruction));
+ const independent=plain&&!materialFollow&&(continuing||question&&!related&&!/这[个份张项]|上面|刚才|文中|附件|材料|里面|预览|原文|第.+页|文档|图中|它|当前|文件|正文/i.test(instruction));
  if(c.paused&&!independent){
   await guard();return interrupt('原稿仍在，请先返回原稿核对。');
  }
@@ -231,7 +255,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  if(privateReference||reference&&!plain)c.local=true;
  const revision=field(b.revision);
  const key=process.env.ARK_API_KEY?.trim();
- const remoteAllowed=!reference&&!selected&&!mode&&!!key&&!locating&&!c.local&&!privateReference&&b.remote===true;
+ const remoteAllowed=!implicit&&!reference&&!selected&&!mode&&!!key&&!locating&&!c.local&&!privateReference&&b.remote===true;
  let sent=false;
  const check=async(conn:Db)=>{
   current();
@@ -321,7 +345,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   (!clean||(/图|照片|识别|OCR/i.test(clean)&&!/[：:\n]|整理|生成|修改|提炼|创建|补充|追加|改为|更新/.test(clean)));
  // Keep the direct answer path for explicit questions and typed contexts.
  // Otherwise let the planner resolve the material question after authorization.
- const questionAction=directQuestion||type||target?'answer':undefined;
+ const questionAction=implicit||directQuestion||type||target?'answer':undefined;
  const result=imageOnly?{plan:{action:'clarify' as const},message:'',local:true,suggestions:[],draft:undefined}:await planTurn({text:transcription&&type?mask.clean(command):clean,sources,addedSourceIds,previous,target:requestTarget,type:type??target?.type,history,
   action:question&&!existingRequest(command)?questionAction:target?'update':separate?'create':undefined},remote);
  if(result.draft)phase('verify');

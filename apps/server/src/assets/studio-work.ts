@@ -1,5 +1,5 @@
 import {types} from './model.js';
-import {appHeading,hiddenEntry} from './studio-material.js';
+import {appHeading,hiddenEntry,projectedPages} from './studio-material.js';
 import type {Draft,Result,Source} from './studio-protocol.js';
 import type {Conversation} from './studio-state.js';
 import type {groupViews} from './studio-search.js';
@@ -49,9 +49,10 @@ export function resultWork(sources:Source[],result:Result,draft:Draft|undefined,
  const read=pages?(result.partial?'回答仅使用首批片段，涉及':result.answerPages?'已向模型提供':'可读范围为')+pages+'。':'';
  const missing=sources.some(s=>!s.pages.length)?'有材料没有可读内容，可补充文字。':'';
  if(draft){
-  const hidden=draft.type==='ai_app'&&!draft.values.url&&sources.some(s=>s.pages.some(p=>hiddenEntry.test(p.text)));
+  const hidden=draft.type==='ai_app'&&!draft.values.url&&sources.flatMap((s,i)=>
+   projectedPages(s).filter(p=>hiddenEntry.test(p.text)).map(p=>'材料 '+(i+1)+' 第 '+p.page+' 页'))[0];
   return limit+read+basis(sources,draft)+changes(previous,draft)+missing+'已整理一张 '+types[draft.type]+' 预览，尚未保存。'+
-   (hidden?'入口已按脱敏规则隐藏，请在正式编辑页核对后补入。':'请在正式编辑页核对内容。');
+   (hidden?hidden+'的入口已按脱敏规则隐藏，请在正式编辑页核对后补入。':'请在正式编辑页核对内容。');
  }
  if(result.plan.action==='answer'){
   if(!pages)return limit+missing+(result.local?'当前无法使用模型回答，可改为查找资产或补充材料。':'本轮采用问答模式，未生成资产预览。');
@@ -83,7 +84,7 @@ function snippet(c:Conversation,raw:string,fallback:string){
  const text=c.mask.clean(raw);
  if(/【[^】]+】|(?:file:|\/(?:Users|home|private|tmp|var|root)\/)|[a-z]:[\\/]|[<>]/i.test(text)||
     c.displayed?.match(text).size||c.sources.some(s=>(s.kind==='file'||s.kind==='image'||s.kind==='asset')&&text.includes(s.name)))return fallback;
- return text;
+ return text===raw.normalize('NFKC')?raw:text;
 }
 export function rememberTurn(before:Conversation,c:Conversation,body:Record<string,unknown>,data:Record<string,unknown>,elapsedMs:number){
  const turns=c.turns??[];

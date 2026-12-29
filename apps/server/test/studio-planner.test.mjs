@@ -724,3 +724,34 @@ test('answer SSE accepts a complete final record without newline and rejects a t
  const refused=remote(async()=>new Response('unpublished',{status:403}));
  await assert.rejects(planTurn(question,refused),e=>e.status===403&&!e.message.includes('unpublished'));
 });
+
+test('repeated PDF margins, ordered instructions and quantitative rules retain evidence and units',async()=>{
+ const pages=[
+  '松风质检板\n为 印 刷 巡 检 员 提 供 设 备 复 查 和 报 表\n入口 【凭证】',
+  '处理流程\n01 值 班 交 接 查看 05 号机组与 PAGE-12 标签。\n02 结果归档 值班组长确认后移交。',
+  '噪声限制\n超过 68 分贝持续满 6 分钟才报警。恢复后重新计时。',
+  '抽样统计\n计划 250 件，复验 200 件，待验 50 件。\n复验件中有 14 件退检，退检率为 7%。\n复验为 0 时不计比例。'
+ ].map((body,i)=>({page:i+1,text:'PAGE | 产品说明 / 发布稿\n'+body+'\n公开演示 / 版本 A '+(i+1)}));
+ const run=(text,p=pages)=>planTurn(input(text,{sources:[{...file,pages:p}]}),remote());
+ const {draft,message}=await run('请帮我建一个应用');
+ assert.equal(draft.values.title,'松风质检板');
+ assert.equal(draft.values.audience,'印刷巡检员');
+ assert.match(draft.values.summary,/提供设备复查和报表/);
+ assert.match(draft.values.body,/01 值班交接 查看 05 号机组与 PAGE-12[\s\S]+02 结果归档/);
+ assert.doesNotMatch(draft.values.body,/发布稿|版本 A|【凭证】/);
+ assert.match(message,/第 1 页.*脱敏/);
+ for(const e of draft.evidence)assert.ok(pages[e.page-1].text.includes(e.quote));
+ assert.match((await run('第 2 道工序由谁负责？')).message,/第 2 页.*值班组长/);
+ const q=await run('68 分贝 6 分钟呢？70 分贝 5 分钟呢？69 分贝满 6 分钟呢？');
+ assert.match(q.message,/不触发.*不触发.*：触发.*\n材料 1 第 3 页/);
+ assert.doesNotMatch((await run('73 分贝 7 小时呢？')).message,/触发/);
+ const ratio=await run('退检率如何计算？复验为零怎么办？');
+ assert.match(ratio.message,/14 ÷ 200 = 7%[\s\S]*第 4 页[\s\S]*0 时不计/);
+ for(const v of ['抽验 200 件','复验 180 件','复验 200 人','复验 200 件，复验 200 件']){
+  const change=pages.map(p=>({...p,text:p.text.replace('复验 200 件',v)}));
+  assert.doesNotMatch((await run('退检率如何计算？',change)).message,/÷/);
+ }
+ const zero=await run('整理成 App',[{page:1,text:'验收口径说明\n本页只列示例。\n未验数\n0'}]);
+ assert.equal(zero.draft.values.title,'验收口径说明');
+ assert.match(zero.draft.values.body,/未验数\n0/);
+});

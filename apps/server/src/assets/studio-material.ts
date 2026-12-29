@@ -1,29 +1,43 @@
-import type {Source} from './studio-protocol.js';
+import type {AnswerCheck,Source} from './studio-protocol.js';
 
 // Text-layer fonts can use CJK radical code points that NFKC alone does
 // not fold. Only repair spacing inside fragmented CJK runs, never codes,
 // numeric data or Latin word boundaries.
 export function pdfLine(line:string){
- const text=line.normalize('NFKC').replace(/⻘/g,'青').replace(/⻔/g,'门').trim();
+ const text=line.normalize('NFKC').replace(/⻘/g,'青').replace(/⻔/g,'门').replace(/⻓/g,'长').trim();
  if(!/(?:\p{Script=Han}[ \t]+){2}\p{Script=Han}/u.test(text))return text;
+ // A numbered row may have a letterspaced heading followed by plain prose.
+ if(/^\d{1,3}\s/.test(text))return text.replace(/(?:\p{Script=Han}[ \t]+){2,}\p{Script=Han}(?!\p{Script=Han})/gu,run=>run.replace(/\s/g,''));
  return text.replace(/(?<=[\p{Script=Han}，,。:;])[ \t]+(?=[\p{Script=Han}，,。:;!?])/gu,'')
   .replace(/(人员)(?=用(?:它|该|此|这个))/g,'$1,');
 }
 
 export const furniture=/^(?:page(?:\s+\d+(?:\s*(?:of|\/)\s*\d+)?)?|第\s*\d+\s*页)$/i;
 export const appHeading=/^AI\s*App\s*[|:]\s*(.{2,70})$/i;
-export const hiddenEntry=/(?:^|\n)(?:应用|使用|访问|系统|App)?入口[ :\t]*(?:\n\s*)?【(?:凭证|已遮蔽)】/i;
+export const hiddenEntry=/^(?:应用|使用|访问|系统|操作|登录|服务|启动|App)?入口[ :\t]*(?:\n\s*)?【(?:凭证|已遮蔽)】[ \t]*$/im;
 
-export function projection(source:Source,page:{page:number;text:string}){
- if(source.kind!=='file'||!source.name.toLowerCase().endsWith('.pdf'))return page.text;
- const lines=page.text.trim().split('\n').map(pdfLine);
- const numbered=furniture.test(lines[0]);
- if(numbered)lines.shift();
- const last=lines.at(-1)??'';
- // A bare count, a business ID or a zero in a table is not a page footer.
- if(furniture.test(last)||numbered&&/^0*\d{1,4}$/.test(last)&&Number(last)===page.page&&
-    !/(?:总)?(?:数|数量|合计|金额|得分|编号)\s*:?$/.test(lines.at(-2)??''))lines.pop();
- return lines.join('\n');
+// Compare margins within one PDF. In particular never drop a business code
+// in the body, nor detach a numeric cell from the label on its preceding row.
+export function projectedPages(source:Source){
+ if(source.kind!=='file'||!source.name.toLowerCase().endsWith('.pdf'))return source.pages;
+ const headers=new Map<string,number>(),footers=new Map<string,number>();
+ const pages=source.pages.map(({page,text})=>{
+  const lines=text.trim().split('\n').map(pdfLine);
+  const top=lines[0],last=lines.at(-1)??'';
+  const numbered=last.match(/^(.{2,100}?)\s+(\d{1,4})$/);
+  const stem=numbered&&Number(numbered[2])===page&&!/(?:数|数量|合计|金额|得分|编号)\s*:?$/.test(numbered[1])?numbered[1]:'';
+  if(stem)footers.set(stem,(footers.get(stem)??0)+1);
+  if(/^page(?:\s+|[|/])/i.test(top))headers.set(top,(headers.get(top)??0)+1);
+  return {page,lines,top,last,stem};
+ });
+ return pages.map(({page,lines,top,last,stem})=>{
+  const numbered=furniture.test(top)||(headers.get(top)??0)>1;
+  if(numbered)lines.shift();
+  if(furniture.test(last)||(footers.get(stem)??0)>1||
+     numbered&&/^\d{1,4}$/.test(last)&&Number(last)===page&&
+     !/(?:数|数量|合计|金额|得分|编号)\s*:?$/.test(lines.at(-2)??''))lines.pop();
+  return {page,text:lines.join('\n')};
+ });
 }
 
 // Only infer a ratio when a single rule explicitly names the denominator
@@ -49,4 +63,73 @@ export function workedRate(text:string){
  const percent=value/total*100;
  if(Math.abs(percent*100-Math.round(percent*100))>1e-7)return;
  return {topic,base,sample:samples[0],formula:value+' ÷ '+total+' = '+Number(percent.toFixed(2))+'%'};
+}
+
+type Passage={source:string;page:number;text:string};
+const ordinal=/第\s*(\d{1,3}|[一二两三四五六七八九十])\s*(?:个|项|道)?(?:环节|步骤|阶段|流程|工序|操作)/;
+const readings=/(?<![\d.+-])(-?\d+(?:\.\d+)?)\s*(°C|度|℃|分贝|%|米|秒)\s*(?:正好|恰好|持续|连续|保持|达到|满|达|了|\s)*(\d+(?:\.\d+)?)\s*(秒钟?|分钟|小时)/gi;
+export function refersToMaterial(text:string){
+ return ordinal.test(text)&&/谁|什么|哪|怎么|如何|[?？]/.test(text)||
+  !!text.match(readings)&&/[?？]|呢|是否|会不会/.test(text)||
+  /率.{0,10}(?:怎么|如何|怎样|计算|口径|公式|分母|分子)/.test(text);
+}
+
+function compareReadings(text:string,question:string){
+ const cases=[...question.matchAll(readings)];
+ if(!cases.length||cases.length>8)return;
+ const rules=[...text.matchAll(/(高于|超过|大于|低于|小于|不低于|不高于)\s*(-?\d+(?:\.\d+)?)\s*(°C|度|℃|分贝|%|米|秒)\s*(?:连续|持续)(?:满|达到|至少|达)?\s*(\d+(?:\.\d+)?)\s*(秒钟?|分钟|小时)\s*才(?:会)?(?:触发|发出|预警|报警|告警|提醒)/gi)];
+ if(rules.length!==1)return;
+ const [,op,n,unit,duration,period]=rules[0];
+ const normalize=(v:string)=>v.toLowerCase().replace(/度|℃/g,'°c').replace('秒钟','秒');
+ if(cases.some(c=>normalize(c[2])!==normalize(unit)||normalize(c[4])!==normalize(period)))return;
+ const checks=cases.map(([label,value,,time])=>{
+  const x=Number(value),bound=Number(n);
+  const meets=op==='不低于'?x>=bound:op==='不高于'?x<=bound:/低于|小于/.test(op)?x<bound:x>bound;
+  return label+'：'+(meets&&Number(time)>=Number(duration)?'触发':'不触发');
+ });
+ return '按本页所列条件，'+checks.join('；')+'。';
+}
+
+// For a table split across rows require the denominator's label as well as
+// matching units, a unique count and the printed percentage on the same page.
+function tableRatio(lines:string[],topic:string){
+ const matching=lines.filter(s=>s.includes(topic)&&s.includes('%'));
+ if(matching.length!==1)return;
+ const row=matching[0];
+ const part=row.match(/([\p{Script=Han}]{2,10}?)(人|件|次|单|笔|条|个|份|户|家|台|张|批)(?:次|数)?中(?:有|共|为)?\s*(\d+)\s*\2(?!\d)/u);
+ const rate=row.match(/(\d+(?:\.\d+)?)%/);
+ if(!part||!rate||row.split('%').length!==2)return;
+ const totals=lines.flatMap(line=>[...line.matchAll(/([\p{Script=Han}]{2,14})\s*(\d+)\s*(人|件|次|单|笔|条|个|份|户|家|台|张|批)/gu)])
+  .filter(m=>m[1]===part[1]&&m[3]===part[2]);
+ if(totals.length!==1)return;
+ const total=Number(totals[0][2]),value=Number(part[3]);
+ if(!total||!Number.isSafeInteger(total)||value>total||Math.abs(value/total*100-Number(rate[1]))>1e-7)return;
+ return '以'+part[1]+'数量为分母，'+value+' ÷ '+total+' = '+rate[0]+'。';
+}
+
+export function structuredAnswer(question:string,topic:string,pages:Passage[]):AnswerCheck|undefined{
+ const index=question.match(ordinal)?.[1];
+ const results:AnswerCheck[]=[];
+ for(const {source,page,text} of pages){
+  const lines=text.split('\n').filter(Boolean);
+  let answer='',calculated=false,quote='';
+  if(index){
+   const n=Number(index)||'零一二三四五六七八九十'.indexOf(index.replace('两','二'));
+   const items=lines.map(s=>s.match(/^(\d{1,3})(?:[.)、]|\s+)\s*(.+)/)).filter(m=>!!m);
+   if(items.length<2||items.some((item,i)=>Number(item[1])!==i+1))continue;
+   quote=items[n-1]?.[2]??'';
+   if(!quote||/谁|哪位/.test(question)&&!/签字|签名|签署|批准|审批|负责|确认|审核/.test(quote))continue;
+   answer='第 '+n+' 项的原文如下。';
+  }else{
+   const ratio=topic.endsWith('率')&&topic.length>=3?tableRatio(lines,topic):undefined;
+   calculated=!!ratio;
+   answer=ratio||compareReadings(text,question)||'';
+   if(!answer)continue;
+   quote=lines.filter(l=>!l.includes('【')).join('\n');
+   if(quote.length>1000)continue;
+  }
+  results.push({text:answer+'\n材料 '+source.slice(1)+' 第 '+page+' 页 · '+quote,refs:[{source,page}],calculated});
+ }
+ if(results.length===1)return results[0];
+ if(results.length>1)return {text:'多页材料都可能匹配，请指定材料和页码。',refs:[],calculated:false};
 }

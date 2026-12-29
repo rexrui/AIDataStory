@@ -1,5 +1,5 @@
 import {refusesRemote as refuses} from '../../../web/material-policy.mjs';
-import {appHeading,furniture,hiddenEntry,pdfLine,projection,workedRate} from './studio-material.js';
+import {appHeading,furniture,hiddenEntry,pdfLine,projectedPages,structuredAnswer,workedRate} from './studio-material.js';
 import {intake,materialQuestion,materialTopic} from './studio-intent.js';
 import {arkModel} from './assist.js';
 import {record,Redactions} from './extract-review.js';
@@ -136,7 +136,7 @@ function prepare(input:Planning){
  const mask=new Redactions();
  const sources=input.sources;
  const anonymous=[input.text,...input.history.map(h=>h.user)].some(t=>/匿名|去掉客户|客户名.*(?:拿掉|去掉|删除)|隐去名称|移除客户|去掉【已遮蔽】|把【已遮蔽】/.test(t));
- const raw=sources.flatMap((source,i)=>source.pages.map(p=>({source:'S'+(i+1),page:p.page,text:projection(source,p)})));
+ const raw=sources.flatMap((source,i)=>projectedPages(source).map(p=>({source:'S'+(i+1),...p})));
  try{
   const texts=[input.text,...raw.map(p=>p.text),...input.history.flatMap(t=>[t.user,t.assistant])];
   mask.learn(texts.filter(Boolean).join('\n'));
@@ -214,7 +214,7 @@ function intent(input:Planning,model:Record<string,unknown>,pages:Page[]):Plan{
  else if(/^(?:什么|为什么|如何|怎么|能否|请问)|[?？]$/.test(line)&&!editing)selected='answer';
  else if(explicit&&/(?:拆成|拆出|拆为)/.test(line))selected='create';
  else if(input.previous&&editing)selected='edit';
- else if(explicit&&(/维护|生成|沉淀|创建|新建|整理|制作|提炼|我要|做成|做个|写|登记|放在|转换|转成/.test(line)||input.sources.length&&name===line.toLowerCase()))selected=input.previous?'edit':'create';
+ else if(explicit&&(/维护|生成|沉淀|创建|新建|整理|录成|录为|建一个|制作|提炼|我要|做成|做个|写|登记|放在|转换|转成/.test(line)||input.sources.length&&name===line.toLowerCase()))selected=input.previous?'edit':'create';
  else if(collecting&&type)selected=input.previous?'edit':'create';
  else if(actions.includes(action))selected=action;
  else if(input.previous&&(explicit||editing))selected='edit';
@@ -511,12 +511,15 @@ function extract(type:AssetType,pages:Page[],ctx:Ready,subject?:string){
  }
  if(!v.title)take('title',/^(?:应用名称|应用名|产品名称|标题|名称|项目名|App名|工具名|智能体名)\s*[:]\s*(.+)$/i);
  if(type==='ai_app'&&!v.title)take('title',appHeading);
- const title=rows.slice(0,6).find(r=>!furniture.test(r.text)&&!/^(?:\d+|ai\s*app)(?:\s*\||$)/i.test(r.text)&&r.text.length<=45&&!/[?？:。!！]|(?:第?\d+\s+\S{0,12}(?:概况|概览|简介))|(?:资料|研究室|说明|清单|入口|尚未|待定|待补|未确定|未提供|【|^按|^导出|^适用|^用于)/.test(r.text));
+ const title=rows.slice(0,6).find((r,i)=>!furniture.test(r.text)&&
+  !(rows[i+1]?.page===r.page&&/^[+-]?\d+(?:\.\d+)?%?$/.test(rows[i+1].text))&&
+  !/^\d{1,3}(?:[.)、]|\s+)/.test(r.text)&&!/^(?:\d+|ai\s*app)(?:\s*\||$)/i.test(r.text)&&r.text.length<=45&&!/[?？:。!！]|(?:第?\d+\s+\S{0,12}(?:概况|概览|简介))|(?:资料|研究室|^说明|清单|入口|尚未|待定|待补|未确定|未提供|【|^按|^导出|^适用|^用于)/.test(r.text));
  if(subject){v.title=subject;cite('title',pages[0],subject);}
  else if(!v.title&&title){v.title=title.text;cite('title',title.page,title.text);}
  if(type==='tool')take('summary',/[^。;\n]{0,48}(?:传入|输入|接收|参数)[^。;\n]{1,100}(?:返回|输出)[^。;\n]{1,86}/);
  if(type==='agent')take('summary',/[^。;\n]{0,48}(?:负责|职责|目标)[^。;\n]{2,174}/);
  if(!v.summary)take('summary',/^(?:简介|用途|摘要|场景|目标|概述|说明|功能概述|应用简介)\s*[:]\s*(.+)$/);
+ if(!v.summary)take('summary',/^(?:为|面向|向)[\p{Script=Han}、]{2,24}?提供[^。;]{2,100}。?$/u);
  if(!v.summary){
   const summary=rows.find(r=>r.text.length>=6&&r.text!==v.title&&
    !/资料|研究室|清单|^(?:适用|受众|入口|应用入口|网址|客户|【)|待定|尚未确定/.test(r.text)&&/[，,。:]|生成|处理|核对|查看|用于|导出/.test(r.text));
@@ -530,7 +533,8 @@ function extract(type:AssetType,pages:Page[],ctx:Ready,subject?:string){
    cite('summary',page,quote);
   }
  }
- take('audience',/(?:适用人群|适用对象|使用对象|用户群体|受众|面向|适用于|使用者|用户|角色)\s*[:为]?\s*([^。;，,\n]{2,50})/);
+ take('audience',/^(?:为|面向|向)([\p{Script=Han}、]{2,24}?)提供/u);
+ if(!v.audience)take('audience',/(?:适用人群|适用对象|使用对象|用户群体|受众|面向|适用于|使用者|用户|角色)\s*[:为]?\s*([^。;，,\n]{2,50})/);
  if(type==='agent'&&!v.audience)take('audience',/(?:应|按|在|根据|接受)([\p{Script=Han}]{2,15}?)(?:的)?(?:要求|请求|指示|委托)/u);
  if(!v.audience&&allowed(type).includes('audience')){
   const roles=new Set<string>();
@@ -544,7 +548,7 @@ function extract(type:AssetType,pages:Page[],ctx:Ready,subject?:string){
  for(const p of pages){
   // Blank lines delimit examples, calculations and independent instructions.
   // Keep internal breaks even when a repeated header is removed.
-  const lines=p.text.replace(/^(?:(?:应用|使用|访问|系统|App)?入口|参考(?:说明|资料)?)\s*:?\s*【(?:凭证|已遮蔽)】\s*$/gmi,'')
+  const lines=p.text.replace(new RegExp(hiddenEntry,'gmi'),'').replace(/^参考(?:说明|资料)?\s*:?\s*【(?:凭证|已遮蔽)】[ \t]*$/gmi,'')
    .split('\n').map(useful).filter(s=>!s||s!==v.title&&(!v.title||s.match(appHeading)?.[1]!==v.title)&&!seen.has(s))
    .join('\n').trim().split('\n');
   if(!lines[0])continue;
@@ -962,7 +966,9 @@ async function answer(remote:Remote,ctx:Ready,plan:Plan){
 // pair on every excerpt, even when the answer is far from the first page.
 function localAnswer(ctx:Ready,pages=ctx.pages):AnswerCheck{
  const question=compact(ctx.data.text);
- const topic=materialTopic(question);
+ const topic=materialTopic(question.split('?')[0]);
+ const structured=structuredAnswer(ctx.data.text,topic,pages);
+ if(structured)return structured;
  const summary=/^(?:概括|要点|说了什么|主要内容|主要说了什么)$/.test(topic);
  const missing={text:'在可读材料中没有找到这个问题的明确依据，请补充相关口径或原文。',refs:[],calculated:false};
  if(!topic&&!summary)return missing;
@@ -979,7 +985,7 @@ function localAnswer(ctx:Ready,pages=ctx.pages):AnswerCheck{
   if(!math)break;
   if(!ratesByPage.has(row.page))ratesByPage.set(row.page,workedRate(row.page.text));
   const rate=ratesByPage.get(row.page);
-  if(rate&&rate.topic===topic&&row.key.includes(rate.base)){
+  if(rate&&(rate.topic===topic||topic.length>=3&&rate.topic.endsWith(topic))&&row.key.includes(rate.base)){
    formula='演示算例：'+rate.formula+'。';
    selected.add(row);
    const related=rows.filter(item=>item.page===row.page);

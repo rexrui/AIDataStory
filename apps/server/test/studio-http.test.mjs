@@ -863,9 +863,25 @@ test('mixed turns restore the actual originating groups and preview; retries kee
  assert.equal(a.turns[5].proposalId,a.proposalId);
  assert.equal(a.turns.filter(t=>t.proposalId).length,1);
  assert.doesNotMatch(JSON.stringify(a.turns),/不可重放的附件|不要重放原文|工作版编号/);
+ card=a;
+ for(const group of [slides,ads]){
+  for(const phrase of ['第2个','第二个','第 2 条']){
+   const answer=await send(phrase+'怎么用？',{groupId:group.groupId});
+   assert.equal(answer.groupId,group.groupId);
+   assert.match(answer.message,/已选第 2 项/);
+   assert.equal(answer.matches[0].href,group.matches[1].href);
+   assert.ok(answer.matches[0].excerpt);
+   assert.ok(!answer.draft);
+  }
+ }
+ const unrelated=await send('怎么写一段自我介绍？');
+ assert.ok(!unrelated.groupId&&!unrelated.matches);
  await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[slides.matches[1].href.split('/').at(-1)]);
  const b=await restore();
  assert.deepEqual(b.groups[0].matches[1],{n:2,unavailable:true});
+ const refused=await turn(b,'第二个怎么用？',{groupId:slides.groupId});
+ assert.match(refused.message,/不可用/);
+ assert.deepEqual(refused.matches[0],{n:2,unavailable:true});
  assert.match(b.turns[6].assistant,/变更/);
  assert.equal(b.turns[2].user,'帮我查询营销相关资产');
  assert.equal(wire.mock.callCount(),0);
@@ -898,4 +914,35 @@ test('authorized everyday rewrites use only the preceding conversation, with no 
  assert.match(again.workSummary,/上一轮问答.*授权模型/);
  const restored=await post('state',{chatId:card.chatId,restore:true});
  assert.equal(restored.turns.length,5);
+});
+
+test('explicit inline capture preserves the supplied body after chat, without processing disallowed inputs or saving',async t=>{
+ const {turn,post,snapshot}=await editorSession(t);
+ const before=await snapshot();
+ const wire=t.mock.method(globalThis,'fetch',async()=>{throw Error('unexpected call');});
+ for(const [prefix,type] of [['帮我记录一个 Prompt：','prompt'],['整理成 Prompt：','prompt'],['新建一个 Skill:','skill'],['请录入工具\n','tool'],['禁止外发，创建一个 AI App：','ai_app']]){
+  const body='请列出 4 项检查，另附 2 个例子。';
+  const first=await turn(await post('open'),'你好');
+  const result=await turn(first,prefix+body,{remote:true});
+  assert.equal(result.draft.type,type);
+  assert.equal(result.draft.values.body,body);
+  assert.equal(result.draft.values.title,'列出 4 项检查');
+  assert.ok(result.proposalId&&!result.saved&&!result.target);
+  assert.deepEqual(result.draft.evidence,[]);
+  const again=await turn(result,'',{regenerate:true});
+  assert.equal(again.turnId,result.turnId);assert.equal(again.draft.values.body,body);
+  const restored=await post('state',{chatId:again.chatId,restore:true});
+  assert.equal(restored.turns.at(-1).user,prefix+body);
+  assert.equal(restored.draft.values.body,body);
+ }
+ for(const text of ['如何写一个 Prompt：概括重点？','别保存，我只是想问如何写一个 Prompt？','更新之前的 Prompt：表达更简洁','帮我修改之前那个应用：格式改为表格']){
+  const reply=await turn(await post('open'),text);
+  assert.ok(!reply.draft&&!reply.proposalId);
+ }
+ const masked=await turn(await post('open'),'记录一个 Prompt：按地址 https://synthetic.invalid/hidden 复核。');
+ assert.doesNotMatch(JSON.stringify(masked),/synthetic\.invalid/);
+ const fresh=await post('open');
+ await post('turn',{chatId:fresh.chatId,seq:0,requestId:randomUUID(),text:'不要读取附件。记录一个 Prompt：概括重点。',inputs:[{text:'不应读到'}]},400);
+ assert.deepEqual(await snapshot(),before);
+ assert.equal(wire.mock.callCount(),0);
 });
