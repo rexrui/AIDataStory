@@ -56,6 +56,9 @@ test('guest search keeps public order, verifies displayed versions and never rep
  assert.match((await send('上次 PPT 里的第二个怎么用？',other.context)).reply,/无法确定/);
  const earliest=await send('再讲讲最早那组的第二个',other.context,[first.context,other.context]);
  assert.deepEqual(earliest.results,[first.results[1]]);
+ assert.equal(earliest.origin,0);
+ const comparison=await send('比较最早那组的前两个',other.context,[first.context,other.context]);
+ assert.deepEqual(comparison.results,first.results.slice(0,2));
  assert.ok(!(await send('你好，我想了解你能做什么',mine.context)).loginRequired);
  const second=await send('第二个怎么用？',mine.context);
  assert.match(second.reply,/先选模板，再导出/);

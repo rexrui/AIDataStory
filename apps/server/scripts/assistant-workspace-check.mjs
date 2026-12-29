@@ -64,6 +64,8 @@ try{
   await entry.fill('第二个怎么用？');
   await click(link);await p.waitForURL(origin+href);
   await p.goBack();await links.nth(1).waitFor();
+  assert.equal(await groups.count(),2);
+  assert.equal(await groups.nth(1).locator('a').nth(1).textContent(),other);
   assert.equal(await links.nth(1).textContent(),title);
   assert.equal(await entry.inputValue(),'第二个怎么用？');
   await click(panel.locator('.chat-compose [type=submit]'));

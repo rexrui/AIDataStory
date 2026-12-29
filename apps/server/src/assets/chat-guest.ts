@@ -51,7 +51,7 @@ export function guestChat(app:FastifyInstance,db:Db){
   }
   const selected=ordinal?previous[index-1]?.search:named?options.values().next().value:prior;
   const ambiguous=ordinal?!selected||!order&&previous.length>=8:named&&options.size!==1;
-  const instruction=ordinal?norm(text).split(ordinal[0]).at(-1)!.replace(/^的/,''):text.replace(/^(?:你好|您好)[，,！! ]*/,'');
+  const instruction=ordinal?norm(text).replace(ordinal[0]+'的','').replace(ordinal[0],''):text.replace(/^(?:你好|您好)[，,！! ]*/,'');
   const decision=restore&&prior?{search:{...prior,focus:undefined},reply:'上次显示的公开结果已重新核对。'}
     :greeting||ambiguous?undefined:await localIntent(db,guest,instruction||text,selected,true);
   // Revalidate every previously displayed ref, even if this follow-up
@@ -83,6 +83,7 @@ export function guestChat(app:FastifyInstance,db:Db){
    else reply=label+'的公开正文中未识别到明确操作步骤，请打开详情核对。正文节选：\n'+body;
   }
   const data=Buffer.from(JSON.stringify({expires:now+600000,search})).toString('base64url');
-  return {...changes,reply:resultReply(get,search,reply),results,more:!search.focus&&search.shown<search.items.length,context:restore?b.context:data+'.'+sign(data)};
+  const origin=search.focus?previous.findIndex(t=>t.search?.q===search.q&&t.search.shown===search.shown&&JSON.stringify(t.search.items)===JSON.stringify(search.items)):-1;
+  return {...changes,...origin>=0?{origin}:{},reply:resultReply(get,search,reply),results,more:!search.focus&&search.shown<search.items.length,context:restore?b.context:data+'.'+sign(data)};
  });
 }

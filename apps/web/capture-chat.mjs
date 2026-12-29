@@ -276,7 +276,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
  }
  function forgetGuestResults(){
    chat={turns:[]};
-   context=pendingResults=selectedGroup=undefined;
+   context=pendingResults=selectedGroup=exitContext=undefined;
    port?.postMessage({key:memoryKey,action:'clear'});
  }
  async function request(path,data){
@@ -285,10 +285,10 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
    if(data)data={protocol:2,...data};else path+=(path.includes('?')?'&':'?')+'protocol=2';
    }
    const opts=data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(guest?data:{...data,csrf})}:{};
-   const res=await fetch(root+path,{...opts,signal:AbortSignal.timeout(85000)});
+   const res=await fetch(root+path,{...opts,signal:AbortSignal.timeout(guest&&data?.restore?6000:85000)});
    if(closed)throw Error('登录状态已变化');
    if(!res.ok){
-    if(guest&&res.status===400&&data?.context){
+    if(guest&&res.status===400&&data?.context&&!data.restore){
       forgetGuestResults();
       throw Error('之前的查找已失效，请重新查询。');
     }
@@ -511,7 +511,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
            const meta=node('div','result-meta');
            meta.append(node('span','',String(item.n).padStart(2,'0')),node('small','',item.type+' · '+(item.href.startsWith('/workspace/')?'我的资产':'公开')));
            box.append(meta,link,node('p','',item.summary||'暂无摘要'));
-           if((turn.group||turn===chat.turns.at(-1))&&!turn.derived){
+           if((turn.group||!guest&&turn===chat.turns.at(-1))&&!turn.derived){
              const follow=button('继续问',()=>{
                if(waiting)return;
                const next=followQuestion(entry.value,inserted,item.n);
@@ -535,7 +535,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
         }
         toggle.className='group-fold';sync();response.append(toggle);
        }
-       if(turn.group||turn===chat.turns.at(-1)){
+       if(turn.group||!guest&&turn===chat.turns.at(-1)){
          if(turn.derived)response.append(button('取消来源',()=>ask('取消来源')));
          if(turn.more)response.append(button('查看更多',()=>ask('展开更多')));
          if(!turn.derived&&turn.results.filter(item=>!item.unavailable).length>=2&&!/并列|对比|比较结果/.test(turn.reply)&&!/比较|对比|比一比|差异|区别|哪个更|compare|versus/i.test(turn.text)){
@@ -569,6 +569,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
  }
  async function openRow(row,remove){
    if(waiting)return;
+   if(!remove&&studio?.hasConflict()&&!confirm('切换对话将放弃尚未取回的修改，继续吗？'))return;
    if(remove&&!confirm('删除「'+row.title+'」及全部消息和卡片？此操作无法撤销。'))return;
    waiting=true;ready();
    try{
@@ -750,7 +751,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
      let result;
      if(guest){
        const current=selectedGroup||context;
-       const previous=[...new Set(chat.turns.map(t=>t.group).filter(Boolean))].slice(-8);
+       const previous=guestGroups();
        const {revoked,...response}=await request('/guest',{text,context:current,...previous.length?{previous}:{}});
        const {reset,context:next,turn}=guestReply(response);
        if(token!==generation)return;
@@ -761,7 +762,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
          chat.turns=chat.turns.map(old=>{
           if(!old.group)return old;
           const slots=revoked[previous.indexOf(old.group)];
-          if(!slots)return {reply:'这组结果已过期，请重新查询。'};
+          if(!slots)return {expiredGroup:old.group,reply:'这组结果已过期，请重新查询。'};
           if(!old.results.some(r=>slots.includes(r.n)))return old;
           return {group:old.group,reply:'部分来源已变更或不可用。',expanded:old.expanded,
            results:old.results.map(r=>slots.includes(r.n)?{n:r.n,unavailable:true}:r)};
@@ -770,7 +771,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
        }
        selectedGroup=undefined;context=next;
        const recent=chat.turns.slice(-29).filter(t=>!t.group||t.group===current||previous.includes(t.group));
-       result={turns:[...recent,{...turn,text,group:turn.results?.length?next:undefined}]};
+       result={turns:[...recent,{...turn,text,group:turn.results?.length?previous[response.origin]||next:undefined}]};
      }else result=await submit('turn',{id:chat.id,seq:chat.seq,text,action:'chat',account,revision:choice?.revision,base,requestId:crypto.randomUUID()});
      if(token!==generation)return;
      drafts.delete(chat.id);
@@ -957,19 +958,33 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
  };
  toggle.hidden=guest;entry.maxLength=guest?2000:40000;
  toggle.onclick=()=>{showMenu(false);showHistory(side.hidden);if(side.hidden)entry.focus();};
- // Restore only the signed selection. Never replay a question or cache result text.
+ // Only the original signed references cross a navigation in tab memory.
+ function guestGroups(){
+  return [...new Set(chat.turns.map(t=>t.group||t.expiredGroup).filter(Boolean))].slice(-8);
+ }
  async function restoreResults(saved){
-   const token=generation;
+  const token=generation,turns=[],until=performance.now()+12000;
+  const refs=typeof saved==='string'?[saved]:saved.refs?.slice(-8)||[];
+  const selected=typeof saved==='string'?saved:saved.selected;
+  context=undefined;
+  for(const ref of refs){
+   if(closed||generation!==token)return;
    try{
-     const {context:next,turn}=guestReply(await request('/guest',{restore:true,context:saved}));
-     if(closed||generation!==token)return;
-     context=next;
-     chat={turns:[{...turn,group:next}]};
+    if(performance.now()>until)throw Error('核对超时');
+    const data=await request('/guest',{restore:true,context:ref});
+    if(closed||generation!==token)return;
+    if(data.context===ref&&data.results?.length){
+     turns.push({...guestReply(data).turn,group:ref});
+     if(ref===selected)context=ref;
+    }else{
+     turns.push({reply:'来源已变更或不可用，请重新查询。',expiredGroup:ref,results:data.results});
+    }
    }catch{
-     if(closed||generation!==token)return;
-     forgetGuestResults();
-     chat={turns:[{reply:'无法核对上次的公开结果，请重新查询。'}]};
+    if(closed||generation!==token)return;
+    turns.push({reply:'无法核对上次的公开结果，请重新查询。',expiredGroup:ref});
    }
+  }
+  if(!closed&&generation===token)chat={turns};
  }
  async function restore(){
   if(initialized)return;
@@ -1029,20 +1044,20 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
    if(closed)return;
    const leaving=assetExit()&&dialog.open;
    const studioId=studio?.resumeId(),exitGroup=leaving?studio?.exitGroup():undefined;
-   if(leaving&&exitContext)context=exitContext;
+   const saved=guest&&!sending?{refs:guestGroups(),selected:leaving&&exitContext||selectedGroup||context}:undefined;
    // Never restore live Studio DOM from the browser's back-forward cache.
    if(persisted){
     if(studioId)pendingStudio={id:studioId,group:exitGroup};
     studio?.clear(true);
     if(guest){
-     pendingResults=sending?undefined:context;
+     pendingResults=saved;
      context=undefined;chat={turns:[]};log.replaceChildren();
     }
     if(!leaving)return;
    }
    if(!persisted)promptText=undefined;
    remember({id:chat.id,studioId,top:dialog.open?log.scrollTop:state.top,...(leaving?{open:false,assetExit:true}:{})});
-   port?.postMessage({key:memoryKey,action:'save',value:{exitGroup,context:guest&&sending?undefined:context??pendingResults,id:chat.id,text:entry.value,inserted}});
+   port?.postMessage({key:memoryKey,action:'save',value:{exitGroup,context:saved,id:chat.id,text:entry.value,inserted}});
    if(!persisted){dialog.close();dialog.hidden=true;}
   },
   clear(){
