@@ -224,6 +224,10 @@ export async function openStudioEditor({state,csrf,account,apply,signal,onStale,
    }finally{saving=false;form.inert=false;}
   };
   window.addEventListener('keydown',e=>{
+   // Holding Esc must not also dismiss the newly opened discard prompt.
+   if(e.key==='Escape'&&(e.repeat||e.isComposing||e.keyCode===229)){
+    e.preventDefault();e.stopImmediatePropagation();return;
+   }
    if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='s'){
     e.preventDefault();e.stopImmediatePropagation();hint();
    }

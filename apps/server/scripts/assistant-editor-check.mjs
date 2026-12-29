@@ -102,6 +102,19 @@ try{
    await panel.locator('.chat-status').getByText(/权限或版本/).waitFor();
    console.log(mode,calls);await p.context().close();continue;
   }
+  const pending=p.getByRole('dialog',{name:'未应用修改'});
+  await title.fill('校对中');
+  await title.focus();assert.ok(await title.evaluate(el=>el.getRootNode().activeElement===el));
+  await title.dispatchEvent('keydown',{key:'Escape',isComposing:true});
+  assert.ok(!await pending.isVisible());
+  await p.keyboard.down('Escape');await pending.waitFor();
+  await p.keyboard.down('Escape');await p.keyboard.up('Escape');
+  assert.ok(await pending.isVisible());
+  await p.keyboard.press('Escape');await pending.waitFor({state:'hidden'});
+  assert.equal(await title.inputValue(),'校对中');
+  assert.ok(await title.evaluate(el=>el.getRootNode().activeElement===el));
+  assert.ok((await dialog.locator('.ProseMirror').textContent()).includes('手动校对'));
+  await title.fill(originalTitle);
   await p.evaluate(()=>history.back());
   await p.getByText('暂存并返回').click();
   await card.locator('.pending-edit').waitFor();
