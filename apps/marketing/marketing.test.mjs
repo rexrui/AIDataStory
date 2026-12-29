@@ -53,25 +53,31 @@ test('deployment build accepts both explicit destinations and escapes query para
     readFileSync(new URL('../../outputs/aidatastory-homepage/iceblue-wechat.jpg', import.meta.url)));
 });
 
-test('the first paint, no-script fallback and all builds use only the light palette', t => {
+test('the first paint, no-script fallback and all builds use the fixed dark marketing palette', t => {
   for (const env of [{}, { ADS_DISCOVER_URL: '/discover', ADS_REGISTER_URL: '/register' }, { ADS_MARKETING_DEMO: '1' }]) {
     const { run, out } = build(t, env);
     assert.equal(run.status, 0, run.stderr);
     const html = readFileSync(join(out, 'index.html'), 'utf8');
     const early = html.split(/<link|<script/)[0];
-    assert.match(early, /<html [^>]*data-theme="light"/);
-    assert.match(early, /name="color-scheme" content="light"/);
-    assert.match(early, /name="theme-color" content="#f5f8fa"/i);
-    assert.match(early, /color-scheme: only light/);
-    assert.match(early, /html, body \{ background: #f5f8fa;/i);
+    assert.match(early, /<html [^>]*data-theme="dark"/);
+    assert.match(early, /name="color-scheme" content="dark"/);
+    assert.match(early, /name="theme-color" content="#050a0e"/i);
+    assert.match(early, /color-scheme: only dark/);
+    assert.match(early, /html, body \{ background: #050a0e;/i);
     assert.match(html, /<div class="hero-copy">/);
     assert.match(html, /<canvas id="stars"><\/canvas>\s*<svg class="orbit-preview"[\s\S]*?id="spiral"/);
     assert.match(html, /\.scene canvas \{[^}]*visibility: hidden/);
     assert.match(html, /\.scene canvas\[data-painted\] \{ visibility: visible/);
     assert.match(html, /@media \(prefers-reduced-motion: reduce\)/);
     const js = readFileSync(join(out, 'galaxy.js'), 'utf8');
-    assert.doesNotMatch(html + js, /app-theme|theme-switch|manualTheme|data-theme-choice|prefers-color-scheme|localStorage|#050a0e|mix-blend-mode:\s*screen|\blighter\b|alpha:\s*false/i);
-    assert.match(js, /globalCompositeOperation = 'source-over'/);
+    assert.doesNotMatch(html + js, /app-theme|theme-switch|manualTheme|data-theme-choice|prefers-color-scheme|localStorage|#f5f8fa/i);
+    assert.match(html, /\.assets-screen \{[^}]*#071018/);
+    assert.match(html, /\.flow-screen \{[^}]*#061019/);
+    assert.match(html, /<use href="#spiral" stroke="#b8deff"/);
+    assert.match(html, /#wechat-card \{[^}]*#07141f/);
+    assert.match(html, /\.scene canvas \{[^}]*mix-blend-mode: screen/);
+    assert.match(js, /fillStyle\s*=\s*'#050a0e'[\s\S]*?fillRect\(0,0,w,h\)[\s\S]*?globalCompositeOperation\s*=\s*'lighter'/);
+    assert.match(js, /'184,222,255'.*'255,175,112'/);
     assert.match(js, /resize\(\);\s*canvas\.dataset\.painted/);
     const digest = createHash('sha256').update(js).digest();
     assert.equal((html.match(/src="\.\/galaxy\.js/g) || []).length, 1);
@@ -94,7 +100,7 @@ test('homepage uses the approved glass artwork and micro favicon',t=>{
  const {out}=build(t);
  const html=readFileSync(join(out,'index.html'),'utf8');
  const art=html.match(/<img class="brand-mark" alt=""[^>]*src="data:image\/svg\+xml;base64,([^"]+)"/)[1];
- assert.match(html,/\.brand-mark \{[^}]*color-scheme: light/);
+ assert.match(html,/\.brand-mark \{[^}]*color-scheme: dark/);
  const icon=html.match(/rel="icon" href="data:image\/svg\+xml;base64,([^"]+)"/)[1];
  const digest=value=>createHash('sha256').update(Buffer.from(value,'base64')).digest('hex');
  assert.equal(digest(art),'85838c277cd242f77550d17cf4e4f1efcaf5daffbc4490aec5a2fedb9a5f7397');

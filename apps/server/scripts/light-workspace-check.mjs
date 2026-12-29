@@ -61,7 +61,9 @@ try{
   const home=async()=>{
    const saved=await preference();
    await page.goto(host+'/');
-   assert.equal(await theme(),'light');
+   assert.equal(await theme(),'dark');
+   assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).backgroundColor),'rgb(5, 10, 14)');
+   await page.locator('#stars[data-painted]').waitFor();
    assert.equal(await page.locator('[data-theme-choice],.theme-switch').count(),0);
    assert.equal(await preference(),saved);
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
@@ -77,7 +79,7 @@ try{
   await set('dark');
   await home();
   await page.goBack();
-  assert.equal(await theme(),'light');
+  assert.equal(await theme(),'dark');
   await page.goForward();
   await page.locator('#discovery[data-ready=true]').waitFor();
   await set('dark');
