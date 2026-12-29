@@ -185,6 +185,23 @@ function tableRatio(lines:string[],topic:string){
  return '以'+part[1]+'数量为分母，'+value+' ÷ '+total+' = '+rate[0]+'。';
 }
 
+// Both operands must be defined literally by the same ratio, followed by
+// one unambiguous pair of like counts. Never infer a complementary metric.
+function definedRatio(text:string,topic:string){
+ const rules=[...text.matchAll(/(?:^|[。\n])\s*([\p{Script=Han}]{2,16}率)(?:为|是|:)\s*([\p{Script=Han}]{2,14}?)(批次|[件人台份张笔条户个单]数)\s*除以\s*([\p{Script=Han}]{2,14}?)\3[。;][ \t]*\n?[ \t]*([^。;\n]{5,100})(?=[。;\n]|$)/gu)]
+  .filter(m=>sameMetric(m[1],topic));
+ if(rules.length!==1)return;
+ const [quote,,part,unit,total,sample]=rules[0];
+ if(part===total)return;
+ const pair=sample.split(',').map(v=>v.trim().match(/^([\p{Script=Han}]{2,14})\s*(\d+)\s*(.)$/u));
+ if(pair.length!==2||pair.some(m=>m?.[3]!==unit[0]))return;
+ const n=Number(pair.find(m=>m?.[1]===part)?.[2]),d=Number(pair.find(m=>m?.[1]===total)?.[2]);
+ if(!Number.isSafeInteger(n)||!Number.isSafeInteger(d)||!d||n>d)return;
+ const rate=100*n/d;
+ if(Math.abs(rate*100-Math.round(rate*100))>1e-7)return;
+ return {answer:n+' ÷ '+d+' = '+Number(rate.toFixed(2))+'%。',quote:quote.replace(/^[。\s]+/,'')};
+}
+
 export function structuredAnswer(question:string,topic:string,pages:Passage[]):AnswerCheck|undefined{
  const index=question.match(ordinal)?.[1];
  const results:AnswerCheck[]=[];
@@ -199,11 +216,13 @@ export function structuredAnswer(question:string,topic:string,pages:Passage[]):A
    if(!quote||/谁|哪位/.test(question)&&!/签字|签名|签署|批准|审批|负责|确认|审核/.test(quote))continue;
    answer='第 '+n+' 项的原文如下。';
   }else{
-   const ratio=topic.endsWith('率')&&topic.length>=3?tableRatio(lines,topic):undefined;
+   const metric=topic.endsWith('率')&&topic.length>=3;
+   const defined=metric?definedRatio(text,topic):undefined;
+   const ratio=defined?.answer||(metric?tableRatio(lines,topic):undefined);
    calculated=!!ratio;
    answer=ratio||compareReadings(text,question)||'';
    if(!answer)continue;
-   quote=lines.filter(l=>!l.includes('【')).join('\n');
+   quote=defined?.quote??lines.filter(l=>!l.includes('【')).join('\n');
    if(quote.length>1000)continue;
   }
   results.push({text:answer+'\n材料 '+source.slice(1)+' 第 '+page+' 页 · '+quote,refs:[{source,page}],calculated});

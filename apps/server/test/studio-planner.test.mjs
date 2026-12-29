@@ -852,3 +852,13 @@ test('an adjacent reverse index is redundant only alongside the same numbered co
  for(const block of ['倒计时\n'+numbers,'编号表\n'+numbers,'年份\n2026\n2025\n2024\n2023',numbers+'\n'+sections])
   assert.ok((await run(block)).includes(block));
 });
+
+test('an explicit ratio uses adjacent labelled counts only with both exact roles and units',async()=>{
+ const rule='复检率为复检件数除以抽检件数。';
+ const ask=async text=>(await planTurn(input('复检率是多少？先别保存。',{sources:[{...file,pages:[{page:3,text}]}]}),remote())).message;
+ assert.match(await ask(rule+'抽检 20 件，复检 9 件。'),/9 ÷ 20 = 45%[\s\S]+第 3 页.*复检件数.*抽检 20 件/);
+ for(const other of ['抽检 20 人，复检 9 件。','抽检 20 件，未复检 9 件。','抽检 0 件，复检 0 件。',
+  '抽检 20 件，复检 9 件，复检 8 件。','抽检 20 件。\n复检 9 件。'])
+  assert.doesNotMatch(await ask(rule+other),/÷|NaN|Infinity/);
+ assert.doesNotMatch(await ask('未'+rule+'抽检 20 件，复检 9 件。'),/÷/);
+});
