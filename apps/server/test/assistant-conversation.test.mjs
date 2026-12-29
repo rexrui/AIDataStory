@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {previewTop} from '../../web/chat-timeline.mjs';
-import {readEvents,workLabel,attachmentQuestion,followsSelection,blocksSubmission,quickEntry} from '../../web/chat-studio.mjs';
+import {checkTurnResponse,readEvents,workLabel,attachmentQuestion,followsSelection,blocksSubmission,quickEntry} from '../../web/chat-studio.mjs';
 
 test('a complete final event can end at EOF, a partial one cannot complete a turn',async()=>{
  const partial='{"event":"delta","text":"已读"}\r\n';
@@ -57,4 +57,14 @@ test('turn preview clears visible results or falls back when no band fits',()=>{
  assert.equal(previewTop(bounds,[group(10,200),group(254,700)],220,38),208);
  assert.equal(previewTop(bounds,[group(10,200),group(253,700)],220,38),undefined);
  assert.equal(previewTop(bounds,[group(0,35),group(660,710)],215,38),215);
+});
+
+test('proxy rejection is distinct from a lost response or malformed UTF-8',async()=>{
+ for(const status of [413,429,408,502,503,504]){
+  const response=new Response('<html>proxy</html>',{status});
+  assert.throws(()=>checkTurnResponse(response),e=>!e.message.includes('proxy')&&
+   e.status===([413,429].includes(status)?status:undefined));
+ }
+ await assert.rejects(readEvents(new Response(Uint8Array.of(255))),/编码/);
+ await assert.rejects(readEvents(new Response(null)),/未收到/);
 });

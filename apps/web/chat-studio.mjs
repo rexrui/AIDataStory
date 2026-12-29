@@ -29,13 +29,29 @@ async function convert(file){
  });
  return {filename,data};
 }
+// Only definite rejections permit a new submission without a receipt check.
+export function checkTurnResponse(response){
+ const {status}=response;
+ if(response.ok)return response;
+ const reason={
+  413:'请求过大，未受理。请压缩或拆分材料后发送。',
+  429:'请求过于频繁，请稍后重试。',
+  408:'接收请求超时，请先核对本轮结果。',
+  502:'服务暂时不可用，请先核对本轮结果。',
+  504:'等待服务响应超时，请先核对本轮结果。'
+ }[status];
+ if(reason||status>=500)throw Object.assign(Error(reason||'服务响应异常，请先核对本轮结果。'),
+  {status:status===413||status===429?status:undefined});
+}
 export async function readEvents(response,receive){
- const decoder=new TextDecoder(),reader=response.body.getReader();
+ if(!response.body)throw Error('未收到回复内容，请先核对本轮结果。');
+ const decoder=new TextDecoder('utf-8',{fatal:true}),reader=response.body.getReader();
  let buffer='',result;
  try{
   for(;;){
    const {done,value}=await reader.read();
-   buffer+=decoder.decode(value,{stream:!done});
+   try{buffer+=decoder.decode(value,{stream:!done});}
+   catch{throw Error('回复编码异常，请先核对本轮结果。');}
    const lines=buffer.split('\n');buffer=done?'':lines.pop();
    for(const line of lines){
     if(!line.trim())continue;
@@ -150,7 +166,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   headers:{'Content-Type':'application/json'},body:JSON.stringify(op==='local'?{csrf,chatId:body.chatId}:{csrf,protocol:3,account,...body})});
  async function post(op,data={},signal=AbortSignal.timeout(30000)){
   const response=await submit(op,data,signal);
-  if(response.ok&&op==='turn')return response;
+  if(op==='turn'&&checkTurnResponse(response))return response;
   const v=await response.json().catch(()=>null);
   if(!response.ok||!v)throw Object.assign(Error(typeof v?.error==='string'?v.error:'请求失败，请核对登录状态和文件大小。'),{duplicate:v?.duplicate,status:response.status});
   return v;
@@ -856,13 +872,15 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
     if(received)settleScroll();
     const stopped=controller.signal.aborted;
     const reason=stopped?'已停止，本轮未替换预览。':error.name==='TimeoutError'?'等待超时，已保留输入。请核对后重试。':
-     error instanceof TypeError?'连接中断，已保留输入。请检查网络后重试。':error.message;
-    steps.replaceChildren(el('li',(lastStage?'最后阶段 · '+lastStage+'。':'')+(error.workSummary||reason),'work-summary'));
+     error instanceof TypeError?(submitted?'未收到处理结果，请先核对本轮是否完成。':'尚未提交，请检查材料或连接后重试。'):error.message;
+    steps.replaceChildren();
+    if(lastStage)steps.append(el('li','最后阶段 · '+lastStage));
+    if(error.workSummary&&error.workSummary!==reason)steps.append(el('li',error.workSummary,'work-summary'));
     finish(stopped?'已停止':error.status?'未完成':'回复中断');
     if(!received)answer.remove();
     else answer.append(el('p',label.textContent+' · 以上仅为部分回复'));
-    notice(reason);
     const failure=say('','studio-failure');
+    failure.setAttribute('role','status');
     failure.append(el('span',reason));
     const files=batch.slice(),original=entry.value;
     let undeliveredId;
@@ -872,6 +890,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
       return notice('输入或材料已变化，请核对后点击发送。');
      run({...intent,undeliveredId,retryBubble:bubble});
     });
+    follow();
     // A broken response may have committed. Only an explicit read can
     // reveal that result or enable a separate retry with a new request id.
     if(submitted&&!stopped&&!error.status){
@@ -886,7 +905,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
         if(receipt.notReceived)undeliveredId=requestId;
         const reason=receipt.notReceived?'服务未收到本轮请求':'本轮未提交';
         failure.replaceChildren(el('span',reason+'。'),retry);
-        notice(reason+'，请核对输入后手动重试。');
+
         return {keep:true};
        }
        const result=receipt.result;

@@ -32,8 +32,15 @@ try{
    await input.evaluate(el=>new Promise((ok,fail)=>{let n=0;const poll=()=>!el.value?ok():n++>200?fail(Error('input remained')):setTimeout(poll,15);poll();}));
   }
   const ticks=panel.locator('.turn-tick'),log=panel.locator('.chat-log');
+  assert.equal(await panel.locator('.turn-trigger,.turn-sheet,button.turn-caption').count(),0);
+  assert.equal(await panel.locator('.turn-rail').isVisible(),!touch);
   assert.equal(await ticks.count(),total);
   await input.fill('保留输入');
+  const compose=await panel.locator('.chat-compose').boundingBox();
+  const user=await log.locator('.chat-user').last().boundingBox();
+  const reply=await log.locator('.chat-reply').last().boundingBox();
+  assert.ok(Math.abs(compose.x+compose.width-user.x-user.width)<=2);
+  assert.ok(Math.abs(compose.x-reply.x)<=2&&Math.abs(compose.width-reply.width)<=2);
   if(!touch){
    const first=ticks.first();
    const y=await log.evaluate(el=>el.scrollTop);
@@ -62,12 +69,12 @@ try{
    assert.ok(await panel.isVisible()&&!await panel.locator('.turn-preview').isVisible());
   }
   for(const i of [0,Math.floor(total/2),total-1,2]){
-   if(touch){
-    await panel.locator('.turn-trigger').tap();
-    await panel.locator('.turn-row .turn-target').nth(i).tap();
-   }else await ticks.nth(i).click();
    const item=log.locator('.chat-user').nth(i);
-   assert.ok(await item.evaluate(el=>el===document.activeElement&&el.classList.contains('turn-current')));
+   if(touch)await item.scrollIntoViewIfNeeded();
+   else{
+    await ticks.nth(i).click();
+    assert.ok(await item.evaluate(el=>el===document.activeElement&&el.classList.contains('turn-current')));
+   }
    const box=await item.boundingBox(),frame=await log.boundingBox();
    assert.ok(box.y>=frame.y-1&&box.y<frame.y+frame.height);
   }
@@ -136,7 +143,7 @@ try{
  for(const ext of ['png','pdf']){
   await picker.setInputFiles([valid,{name:'invalid.'+ext,mimeType:ext==='png'?'image/png':'application/pdf',buffer:Buffer.from('invalid')}]);
   if(ext==='pdf')await input.press('Enter');
-  await page.locator('.chat-status').filter({hasText:'第 2 份材料无法读取'}).waitFor();
+  await page.locator(ext==='png'?'.chat-status':'.studio-failure').filter({hasText:'第 2 份材料无法读取'}).waitFor();
   assert.equal(await chips.count(),2);assert.equal(await input.inputValue(),command);
   assert.equal(turns,ext==='png'?3:4);assert.equal(await page.locator('.studio-card').count(),0);
   await chips.last().getByRole('button',{name:/移除/}).click();
