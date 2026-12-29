@@ -1,5 +1,5 @@
-// Result groups are supplied in document order. An absent result means
-// there is no safe placement and the header list should be used instead.
+// Visible content boxes are supplied in document order. An absent result means
+// there is no safe placement so leave only the rail visible.
 export function previewTop(bounds,groups,desired,height){
  let start=bounds.top,best;
  function consider(end){
@@ -21,25 +21,14 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
  const make=(tag,cls,label='')=>Object.assign(document.createElement(tag),{className:cls,textContent:label});
  const button=(cls,label,onclick)=>Object.assign(make('button',cls,label),{type:'button',onclick});
  const top=dialog.querySelector('.chat-top'),rail=make('nav','turn-rail'),strip=make('div','turn-strip');
- const preview=make('div','turn-preview'),sheet=make('dialog','turn-sheet'),rows=make('div','turn-rows');
- const caption=button('turn-caption','新对话',open),trigger=button('turn-trigger','☷',open);
+ const preview=make('div','turn-preview'),caption=make('span','turn-caption');
  const bookmarks=new Set(),expanded=new Set();
- const coarse=matchMedia('(pointer: coarse)');
+ const fine=matchMedia('(pointer: fine)');
  let items=[],active=-1,pinned,hover=-1,frame,closing;
- for(const el of [trigger,rail,sheet])el.setAttribute('aria-label','本次对话轮次');
- caption.title='查看本次对话轮次';
- trigger.setAttribute('aria-haspopup','dialog');
- top.querySelector('strong').after(caption,trigger);
- sheet.append(make('strong','','本次对话'),button('turn-dismiss','关闭',()=>sheet.close()),rows);
- sheet.oncancel=e=>e.preventDefault();
- sheet.onkeydown=e=>{
-  if(e.key!=='Escape')return;
-  e.stopPropagation();e.preventDefault();
-  if(!e.repeat&&!e.isComposing&&e.keyCode!==229)sheet.close();
- };
- sheet.onclick=e=>{if(e.target===sheet)sheet.close();};
- rail.append(strip,preview);log.before(rail);room.append(sheet);
- preview.hidden=rail.hidden=trigger.hidden=caption.hidden=true;
+ rail.setAttribute('aria-label','本次对话轮次');
+ top.querySelector('strong').after(caption);
+ rail.append(strip,preview);log.before(rail);
+ preview.hidden=rail.hidden=caption.hidden=true;
  let pointer;
  function close(){
   pointer=undefined;clearTimeout(closing);hover=-1;preview.hidden=true;preview.replaceChildren();
@@ -48,7 +37,6 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
  function jump(i){
   const item=items[i];
   if(!item||!log.contains(item.el))return;
-  if(sheet.open)sheet.close();
   close();jumped();pinned=item.id;
   log.scrollTop+=item.el.getBoundingClientRect().top-log.getBoundingClientRect().top-16;
   item.el.focus({preventScroll:true});
@@ -70,18 +58,6 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
   }
   sync();return [go,mark];
  }
- function open(){
-  if(!items.length||sheet.open)return;
-  close();
-  rows.replaceChildren(...items.map((item,i)=>{
-   const row=make('div','turn-row');
-   row.append(...actions(i));
-   if(i===active)row.firstChild.setAttribute('aria-current','true');
-   return row;
-  }));
-  sheet.showModal();
-  rows.querySelector('[aria-current]')?.focus();
- }
  // Full-width result grids cross the reading margin. Keep a complete
  // preview in the nearest free band, including after a scroll or fold.
  let lastHeight=38;
@@ -94,16 +70,28 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
   const height=preview.offsetHeight||lastHeight;
   lastHeight=height;
   const desired=tick.top+(tick.height-height)/2;
-  const groups=Array.from(log.querySelectorAll('.studio-results,.chat-results,.chat-results + .group-fold'),el=>el.getBoundingClientRect());
+  const right=bounds.right+288+8;
+  const groups=[];
+  for(const el of log.querySelectorAll(':scope > :not(.studio-feed),.studio-feed > *')){
+   const box=el.getBoundingClientRect();
+   if(!box.height||box.left>=right||box.bottom<=bounds.top||box.top>=bounds.bottom)continue;
+   if(el.matches('.studio-answer,.chat-response:not(:has(.chat-results,.studio-card))')){
+    // A wrapped line takes less room than its container. Protect rendered
+    // glyphs and interactive controls, including keyboard focus rings.
+    const range=document.createRange();
+    range.selectNodeContents(el);
+    for(const r of range.getClientRects())if(r.height&&r.width&&r.left<right)groups.push(r);
+   }else groups.push(box);
+  }
+  groups.sort((a,b)=>a.top-b.top);
   const best=previewTop(bounds,groups,desired,height);
   if(best===undefined){
-   trigger.hidden=false;
-   // Keep keyboard navigation on the selected tick when only the list fits.
+   // Keep keyboard navigation on the selected tick when no safe preview fits.
    if(preview.contains(rail.getRootNode().activeElement))item.tick.focus({preventScroll:true});
    preview.hidden=true;
    return;
   }
-  trigger.hidden=true;preview.hidden=false;
+  preview.hidden=false;
   preview.style.top=(best-bounds.top)+'px';
  }
  function peek(i){
@@ -154,9 +142,9 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
   tick.focus({preventScroll:true});
  };
  function layout(){
-  const wide=room.clientWidth>=1188&&dialog.classList.contains('large')&&!coarse.matches;
+  const wide=room.clientWidth>=768&&dialog.classList.contains('large')&&fine.matches;
+  if(!wide&&rail.contains(rail.getRootNode().activeElement))log.focus({preventScroll:true});
   rail.hidden=!items.length||!wide;
-  trigger.hidden=!items.length||wide;
   rail.style.height=log.clientHeight+'px';
   if(rail.hidden)close();
   for(const {el,id} of items){
@@ -232,8 +220,6 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
   });
   strip.replaceChildren(...items.map(item=>item.tick));
   caption.textContent=items.find(item=>!/^(你好|您好|嗨|你是谁|hello|hi)[！!。？? ]*$/i.test(item.brief))?.brief||'新对话';caption.hidden=!items.length;
-  if(sheet.open)sheet.close();
-  rows.replaceChildren();
   active=-1;layout();
  }
  const observer=new MutationObserver(changes=>{
@@ -248,10 +234,12 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
    if(pinned===item.id)pinned=id;
    item.id=id;
   }
+  if(hover>=0&&!frame)frame=requestAnimationFrame(update);
   if(changes.some(c=>c.type==='attributes'&&c.target.matches('.studio-feed')||c.target.matches?.('.chat-user')&& !c.target.querySelector('.turn-text')||
     [...c.addedNodes,...c.removedNodes].some(n=>n.matches?.('.chat-user')||n.querySelector?.('.chat-user'))))rebuild();
  });
  observer.observe(log,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','data-turn-id']});
+ fine.addEventListener('change',layout);
  const resize=new ResizeObserver(layout);resize.observe(log);
  strip.addEventListener('scroll',positionPreview,{passive:true});
  log.addEventListener('toggle',positionPreview,true);
@@ -272,6 +260,6 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
    rebuild();
   },
   reset(){close();pinned=undefined;expanded.clear();bookmarks.clear();},
-  destroy(){dialog.removeEventListener('pointermove',track);observer.disconnect();resize.disconnect();cancelAnimationFrame(frame);close();}
+  destroy(){fine.removeEventListener('change',layout);dialog.removeEventListener('pointermove',track);observer.disconnect();resize.disconnect();cancelAnimationFrame(frame);close();}
  };
 }

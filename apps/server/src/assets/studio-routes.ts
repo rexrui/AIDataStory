@@ -4,11 +4,12 @@ import {PassThrough} from 'node:stream';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {refusesRemote} from '../../../web/material-policy.mjs';
 import type {Db} from '../db.js';
-import {digest,equalHex} from '../identity/security.js';
+import {digest,equalHex,sessionToken} from '../identity/security.js';
 import {active,preference} from './chat-consent.js';
 import {field,Invalid,record,Redactions} from './extract-review.js';
 import {StudioError} from './studio-protocol.js';
 import {requestedType} from './studio-intent.js';
+import {StudioTransfers,transferKeys,turnLimit} from './studio-transfer.js';
 import {studioTurn} from './studio-turn.js';
 import {DisplayedTitles,groupViews} from './studio-search.js';
 import {recheckSources,searchReferences} from './studio-sources.js';
@@ -17,7 +18,8 @@ import {confirm,conflictView,denied,editDraft,fromTarget,idOf,replaceDraft,resto
 
 type Context=(r:FastifyRequest)=>Promise<{actor?:{id:string};token:string;csrf:string}>;
 const allowed={
- open:[],close:[],state:['restore','seq','proposalId','requestId','remote','revision'],targets:['query','type'],references:['query'],local:[],stop:['requestId'],
+ part:[...transferKeys,'index','data'],complete:transferKeys,abandon:['requestId'],
+ open:[],close:[],state:['restore','seq','proposalId','requestId','remote','revision','transfer'],targets:['query','type'],references:['query'],local:[],stop:['requestId'],
  turn:['seq','requestId','groupId','text','inputs','remote','revision','imageAllowed','local','regenerate','type','target','create','removeSource'],
  edit:['seq','proposalId','values','revert'],parent:['seq','proposalId'],
  save:['seq','proposalId','requestId','confirmed','acceptDuplicate'],undo:['seq','proposalId','requestId','confirmed','acceptDuplicate']
@@ -57,19 +59,31 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
  // One in-memory receipt per live conversation. Never keep a request body,
  // upload, raw stream or a second copy of the historical result groups.
  const receipts=new WeakMap<Conversation,TurnReceipt>();
+ const grants=new WeakMap<Run,{remote:boolean;revision?:string}>();
+ const transfers=new StudioTransfers();
+ app.addHook('onResponse',async(req,reply)=>{
+  if(req.method!=='POST')return;
+  const route=req.routeOptions.url;
+  if(route==='/logout'&&reply.statusCode===303)transfers.logout(digest(sessionToken(req.headers.cookie)));
+  if(route==='/workspace/chats/consent'&&reply.statusCode===200){
+   const account=record(req.body).account;
+   if(typeof account==='string')transfers.revoke(account);
+  }
+ });
  const sessions=new Map<string,Conversation>(),rates=new Map<string,number[]>();
  const writes=new Map<Conversation,{signature:string;result:Promise<ReturnType<typeof view>&{receipt:{assetId:string;version:number}}>}>();
  let running=0,draining=false;
  const expire=()=>{
+  transfers.expire();
   for(const [id,c] of sessions)if(c.expires<=Date.now()&&!c.busy){c.run?.controller.abort();sessions.delete(id);}
   for(const [key,items] of rates)if((items.at(-1)??0)<Date.now()-60000)rates.delete(key);
  };
- const timer=setInterval(expire,60000).unref();
+ const timer=setInterval(expire,15000).unref();
  // onClose runs only after the HTTP streams finish. Cancel generation
  // before waiting for sockets, but keep sessions and pending commits alive.
  app.addHook('preClose',async()=>{
   draining=true;
-  clearInterval(timer);
+  clearInterval(timer);transfers.clear();
   for(const c of sessions.values())c.run?.controller.abort();
  });
  app.addHook('onClose',async()=>{
@@ -82,17 +96,32 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
   if(items.length>=max)throw new StudioError(429,'请求较多，请稍后再试。');
   rates.set(key,[...items,now]);
  }
+ // Bound concurrent HTTP readers independently of the staged byte budget.
+ let readers=0;
  for(const op of Object.keys(allowed) as (keyof typeof allowed)[]){
-  app.post('/workspace/assistant/studio/'+op,{bodyLimit:op==='turn'?28*1024*1024:256*1024},async(req,reply)=>{
+  const segmented=op==='part'||op==='complete';
+  app.post('/workspace/assistant/studio/'+op,{
+   bodyLimit:op==='turn'?turnLimit:256*1024,
+   onRequest:async(_req,reply)=>{
+    if(!segmented)return;
+    if(readers>=16)return reply.code(429).send({error:'传输繁忙，请稍后再试。'});
+    readers++;
+    reply.raw.once('close',()=>{readers--;});
+   }
+  },async(req,reply)=>{
    reply.header('Cache-Control','private, no-store, no-transform');
    try{
     if(draining)throw new StudioError(503,'服务正在关闭。');
-    const {actor,token,csrf}=await context(req),b=record(req.body);
+    const {actor,token,csrf}=await context(req);
+    let b=record(req.body);
+    if(!actor&&token)transfers.logout(digest(token));
     if(!actor||!token||!equalHex(field(b.csrf),csrf))throw denied();
     const owner=actor.id,session=digest(token);
     const keys=op==='local'?['chatId','csrf']:['protocol','account','csrf','chatId',...allowed[op]];
     if(op!=='local'&&(b.account!==owner||b.protocol!==3))throw denied();
     if(Object.keys(b).some(k=>!keys.includes(k)))throw new Invalid('不支持的字段。');
+    if(op==='state'&&Object.hasOwn(b,'transfer')&&(b.transfer!==1||!Object.hasOwn(b,'requestId')))
+     throw new Invalid('不支持的传输查询。');
     expire();
     if(op==='open'){
      rate('open:'+owner,24);
@@ -109,17 +138,50 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
     const c=sessions.get(idOf(b.chatId));
     if(!c||c.owner!==owner||c.session!==session)throw stale();
     c.expires=expiry();
+    const checkPermission=async(remote:unknown,revision:unknown)=>{
+     if(!remote&&revision===undefined)return;
+     const policy=await preference(db,owner);
+     if(policy.revision!==revision||remote&&(c.local||policy.state!=='allowed'))throw denied();
+    };
+    if(segmented){
+     if(c.busy||c.run||c.projectionLimited||draining)throw stale();
+     if(c.turnIds.size>=maxTurnIds)throw new StudioError(429,'请新建对话。');
+     rate('transfer:'+owner,900);
+     const received=await transfers.receive(c,b,op==='complete',allowed.turn,async initial=>{
+      if(initial)rate('transfer-start:'+owner,30);
+      if(op==='complete'){
+       if(running>=4)throw new StudioError(429,'正在处理其他材料，请稍后重试。');
+       rate('assembly:'+owner,45);
+      }
+      if(initial||op==='complete'){
+       await recheckSources(db,owner,c.sources);
+       if(c.target)await readTarget(db,owner,c.target.id,c.target.version);
+      }
+      await checkPermission(b.remote,b.revision);
+     });
+     if(received.ack)return received.ack;
+     // Claim the same run slot as a direct turn. No await between checking
+     // this lease, consuming it and installing the original request id.
+     if(transfers.current(c)!==received.batch||sessions.get(c.id)!==c||c.busy||c.run)throw stale();
+     b=received.body;
+    }
+    const turning=op==='turn'||op==='complete';
     // Accept a restriction even on a stale ancestor. It narrows the whole
     // lineage before any quota, version, parse or model step can fail.
-    if(op==='local'||op==='turn'&&(b.local===true||typeof b.text==='string'&&refusesRemote(b.text)||
+    if(op==='local'||turning&&(b.local===true||typeof b.text==='string'&&refusesRemote(b.text)||
       Array.isArray(b.inputs)&&refusesRemote([b.text,...b.inputs.map(v=>v?.text)].filter(v=>typeof v==='string').join('\n')))){
      c.local=true;c.run?.controller.abort();
-     if(op==='local')return {local:true};
+     if(op==='local'){transfers.expire();return {local:true};}
     }
-    if(op==='stop'){
+    if(op==='abandon'||op==='stop'){
      const id=idOf(b.requestId);
-     // Stop can arrive before the original POST (or after its socket closed).
-     if(c.turnIds.size<maxTurnIds)c.turnIds.add(id);
+     // Fence a late first packet too. No await here: either this invalidates
+     // the pending lease or complete has already reserved the turn below.
+     if(transfers.current(c)?.id===id)transfers.drop(c);
+     else if(c.turnIds.size<maxTurnIds)c.turnIds.add(id);
+     // Leaving an upload is not a stop. Acceptance may be unknown to the
+     // browser, so keep any live run and its receipt intact and undisclosed.
+     if(op==='abandon')return {released:true};
      if(receipts.get(c)?.id===id)receipts.delete(c);
      if(c.run?.id===id){c.run.controller.abort();c.run=undefined;}
      return {stopped:true,seq:c.seq};
@@ -155,10 +217,34 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
      });
      return {...result,groups};
     }
-    if(op==='close'){c.run?.controller.abort();sessions.delete(c.id);return {closed:true};}
+    if(op==='close'){c.run?.controller.abort();transfers.drop(c);sessions.delete(c.id);return {closed:true};}
     if(c.projectionLimited&&op!=='state')throw new StudioError(409,'请打开正式工作版继续编辑，或新建对话。');
+    // Do not reserve c.busy while reading an upload's progress: the final
+    // packet may arrive concurrently. Never turn a partial ACK into 'unseen'.
+    if(op==='state'&&b.transfer===1&&b.seq===c.seq&&!Object.hasOwn(b,'restore')&&!Object.hasOwn(b,'proposalId')){
+     const id=idOf(b.requestId);
+     const batch=transfers.current(c);
+     if(batch?.id===id||c.run?.id===id){
+      // Legacy clients treat any completed:false as permission to retry.
+      // A progress response requires both explicit capability and grant.
+      const grant=batch??(c.run&&grants.get(c.run));
+      if(!grant||grant.remote!==b.remote||grant.revision!==b.revision)throw stale();
+      try{
+       await checkPermission(b.remote,b.revision);
+       await recheckSources(db,owner,c.sources);
+       if(c.target)await readTarget(db,owner,c.target.id,c.target.version);
+      }catch(error){
+       if(batch&&transfers.current(c)===batch&&error instanceof StudioError)transfers.drop(c);
+       throw error;
+      }
+      transfers.expire();
+      if(sessions.get(c.id)!==c)throw stale();
+      if(batch&&transfers.current(c)===batch)return {completed:false,uploading:true,next:batch.next};
+      if(c.run?.id===id&&c.seq===b.seq)return {completed:false,running:true};
+     }
+    }
     if(c.run)throw stale();
-    if(op==='turn'){
+    if(turning){
      // Authentication may have yielded across preClose.
      if(draining)throw new StudioError(503,'服务正在关闭。');
      if(b.seq!==c.seq)throw stale();
@@ -166,12 +252,16 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
      if(c.turnIds.has(id))throw new StudioError(409,'本次请求已接收或已停止，请重新发起。');
      if(c.turnIds.size>=maxTurnIds)throw new StudioError(429,'当前对话的请求已达上限，请新建对话。');
      if(running>=4)throw new StudioError(429,'正在处理其他材料，请稍后重试。');
+     if(op==='turn'&&transfers.current(c))throw stale();
      rate('turn:'+owner,30);
+     if(op==='complete')transfers.drop(c,false);
      // Reserve synchronously, before the first asynchronous read or dispatch.
      c.turnIds.add(id);
      receipts.delete(c);
      const seq=c.seq;
      const run:Run={id,controller:new AbortController()};
+     if(typeof b.remote==='boolean'&&(b.revision===undefined||typeof b.revision==='string'&&b.revision.length<=64))
+      grants.set(run,{remote:b.remote,revision:b.revision});
      c.run=run;running++;
      const started=performance.now();
      const elapsed=()=>Math.round(performance.now()-started);
@@ -274,7 +364,7 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
          b.remote!==undefined&&typeof b.remote!=='boolean'||b.revision!==undefined&&typeof b.revision!=='string')throw stale();
       // An unknown ID is meaningful only at the current sequence. Reuse
       // that ID on manual retry so a delayed original cannot run twice.
-      const unseen=()=>!c.turnIds.has(id)&&c.turnIds.size<maxTurnIds&&c.seq===b.seq;
+      const unseen=()=>!transfers.current(c)&&!c.turnIds.has(id)&&c.turnIds.size<maxTurnIds&&c.seq===b.seq;
       if(receipt?b.seq!==receipt.seq||c.seq!==(receipt.result?.seq??receipt.seq)||local!==receipt.local:!unseen())throw stale();
       const groups=await db.serialized!('capture:'+owner,async tx=>{
        const current=await refresh(tx,c);

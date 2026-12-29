@@ -1,17 +1,19 @@
 import {refersToMaterial} from './studio-material.js';
 import {pageList,resultWork} from './studio-work.js';
-import {dialogIntent,inlineCommand} from '../../../web/studio-dialog.mjs';
+import {modelReply,queryKey,usageReply} from './studio-activity.js';
+import {types} from './model.js';
+import {dialogIntent,inlineCommand,freshAttachment,explicitCreation,topicCommand} from '../../../web/studio-dialog.mjs';
 import {lookupStudio,mentionedGroup} from './studio-search.js';
 import type {Db} from '../db.js';
 import {active,dispatch,preference} from './chat-consent.js';
-import {arkEndpoint} from './assist.js';
+import {arkEndpoint,arkModel} from './assist.js';
 import {field,Invalid,record,Redactions} from './extract-review.js';
-import {inlineRecord,purposeEdit,intake,restyle,requestedType,existingRequest,materialQuestion,materialTopic,refusesReading} from './studio-intent.js';
+import {fieldEdit,inlineRecord,purposeEdit,intake,restyle,requestedType,existingRequest,materialQuestion,materialTopic,refusesReading} from './studio-intent.js';
 import {readSources,recheckSources} from './studio-sources.js';
 import {findTargets,readTarget} from './studio-storage.js';
 import {planTurn} from './studio-planner.js';
 import {checkedDraft,cleanDraft,denied,fromTarget,idOf,protectBody,replaceDraft,stale,view,type Conversation,type Run} from './studio-state.js';
-import {learnDraft,StudioError,type Input,type Remote,type Source,type Draft} from './studio-protocol.js';
+import {learnDraft,StudioError,type Input,type Activity,type Remote,type Source,type Draft} from './studio-protocol.js';
 
 function scrub(sources:Source[],mask:Redactions){
  return sources.map(s=>({...s,name:mask.clean(s.name),pages:s.pages.map(p=>({...p,text:mask.clean(p.text)}))}));
@@ -33,6 +35,8 @@ const phases={
 type Options={db:Db;cookie?:string;conversation:Conversation;run:Run;body:Record<string,unknown>;emit:(event:object)=>void};
 export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Options){
  const {owner}=c;
+ const activity:Activity={calls:[],request:run.id};
+ run.activity=activity;
  const signal=AbortSignal.any([run.controller.signal,AbortSignal.timeout(145000)]);
  const current=()=>{
   signal.throwIfAborted();
@@ -54,6 +58,15 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const instruction=retry?(c.aside||c.last!):field(b.text,40000);
  if((inputs.length||c.sources.length)&&refusesReading(instruction))
   throw new Invalid('按要求未读取材料。请移除附件，或新建对话单独提问。');
+ const change=!inputs.length?fieldEdit(instruction):undefined;
+ if(!change&&!inputs.length&&/(?:修改|更改|改)\s*(?:名称|标题|名字|用途|摘要|简介)\s*(?:为|成)/.test(instruction)&&
+    (c.draft||c.target||c.pending||b.target||/更新/.test(instruction)))
+  throw new Invalid('修改要求不明确，原稿已保留。请确认目标及要修改的字段。');
+ const incoming=inputs.length>0&&freshAttachment(instruction);
+ const occupied=c.pending||c.target||c.proposal||c.draft||c.sources.length||b.target;
+ if(incoming&&occupied)throw new Invalid(explicitCreation(instruction)?
+  '当前对话已有材料或预览。请新建对话录入这份新资产，原稿已保留。':
+  '要新建资产，还是修改原稿？请另开对话新建，或明确说“追加到当前预览”。本轮没有合并材料。');
  const purposeOnly=(inputs.length>0||retry&&!!c.lastAdded?.length)&&purposeEdit(instruction);
  if(purposeOnly){
   if(!c.target||c.pending||c.paused||b.target!==undefined||b.type!==undefined||b.groupId!==undefined||b.create||b.removeSource!==undefined)
@@ -62,7 +75,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  }
  // A fresh capture must not inherit a selected working version or use
  // the previous sources. Reject before planning, returning no old content.
- if(!retry&&(c.pending||c.target||c.proposal||c.draft||c.sources.length||b.target)&&inlineCommand(instruction))
+ if(!retry&&occupied&&inlineCommand(instruction))
   throw new Invalid('当前对话已有材料、预览或编辑目标。请新建对话录入这条内容，原对话已保留。');
  // Local interludes never become planner history or consume the draft.
  const plain=!inputs.length&&!b.target&&!b.type&&!b.create&&!b.removeSource;
@@ -72,7 +85,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const implicit=materialFollow&&plain&&!(retry&&c.lastAdded?.length);
  const rest=instruction.replace(/^(?:你好呀?|您好|嗨)[，,！!。\s]*/,'');
  const intakeRequest=intake(instruction)&&!b.groupId&&!b.target;
- const direct=inline||materialFollow?undefined:intakeRequest&&(inputs.length||c.sources.length||!c.search)?undefined:rest!==instruction&&dialogIntent(rest)==='search'?'search':dialogIntent(instruction)??
+ const direct=incoming||inline||materialFollow?undefined:intakeRequest&&(inputs.length||c.sources.length||!c.search)?undefined:rest!==instruction&&dialogIntent(rest)==='search'?'search':dialogIntent(instruction)??
   (/第\s*[一二两三四五六七八九十]{2,3}\s*[个条项份款]/.test(instruction)?'follow':undefined);
  const hits=c.displayed?.match(instruction)??new Set<string>();
  const named=hits.size>0;
@@ -90,7 +103,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const reference=!!pinned||mentioned!==undefined||named||!!c.search&&/(?:刚才|刚刚|上面|先前|刚|之前)(?:所)?(?:选|提到|说|展示|列出|推荐|查到|找到|搜到)/.test(instruction);
  const intent=previousLookup?.mode??(pinned&&direct!=='more'&&direct!=='filter'?'follow':direct)??(reference||c.search?.focus&&/^(?:只|把|将|帮我|请|修改|编辑|改短|精简|更新|用途|摘要|简介|标题)/.test(instruction)&&/编辑|修改|改为|改成|精简|改短|缩短/.test(instruction)?'follow':undefined);
  const follow=intent==='follow'&&(reference||(!!c.search||!c.draft&&!c.sources.length)&&!/拆|第.+功能|第.+页/.test(instruction));
- const mode=purposeOnly||inline||materialFollow||(intent==='follow'&&!follow)||(intent==='source'&&(c.sources.length||c.draft)&&!c.search)?undefined:intent;
+ const mode=incoming||purposeOnly||inline||materialFollow||(intent==='follow'&&!follow)||(intent==='source'&&(c.sources.length||c.draft)&&!c.search)?undefined:intent;
  if(inputs.length&&mode&&['search','filter','more','follow'].includes(mode)&&!/材料|文件|附件|文中|图片|图中|文档|这份|PDF|整理成|提炼|沉淀/i.test(instruction)){
   throw new Invalid('请先单独查找资产，或说明如何处理附件。附件仍在输入区。');
  }
@@ -112,12 +125,61 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
    '本轮未写入资产，请按提示继续。';
   return {...view(c),message,interlude:true,localResult:true,workSummary,...extra};
  }
+ const local=plain&&!groupId?dialogIntent(instruction):undefined;
+ if(local==='ack'||local==='model'||local==='usage'){
+  await guard();
+  const turns=c.turns??[];
+  // Only committed turns have evidence. Leave a gap for an interrupted
+  // request, rather than attributing the preceding successful turn to it.
+  const previousId=Array.from(c.turnIds).at(-2);
+  const prior=retry?turns.slice(0,-1):previousId&&previousId!==turns.at(-1)?.activity?.request?
+   [...turns,{}]:turns;
+  const message=local==='ack'?'好的。':local==='model'?modelReply():usageReply(instruction,prior);
+  const workSummary=local==='ack'?'已收到回应，未更改当前任务。':local==='model'?
+   '已按工作台当前配置说明模型使用范围，本轮未请求模型。':'已在站内核对会话调用记录，本轮未请求模型。';
+  if(local==='ack'){
+   // An acknowledgement keeps the proposal in place, so its projection
+   // needs the same source and working-version checks as resume.
+   await recheckSources(db,owner,c.sources);
+   if(c.target)await readTarget(db,owner,c.target.id,c.target.version);
+   await guard();
+   c.aside=instruction;c.lookupRetry=undefined;c.seq++;
+   return {...view(c),message,interlude:true,localResult:true,fixedGreeting:true,workSummary};
+  }
+  return interrupt(message,{fixedGreeting:true,workSummary});
+ }
+ const requested=local==='topic'?topicCommand(instruction):undefined;
+ const detail=plain&&!groupId&&c.topic&&!requested?instruction.trim().match(/^(?:(?:请|做成|整理成|类型是|选|就是)\s*)*(AI\s*App|App|AI\s*应用|应用|Prompt|提示词|Skill|技能|工具|Tool|Agent|智能体)\s*(?:资产)?(?:[，,；; ]+\s*((?:用于|用来|用途[是为:：]|主要用于|主要给)[^?？]+))?[。!！]*$/i):undefined;
+ if(requested||detail){
+  if(occupied&&(!retry||c.target||c.sources.length||c.saved||c.draft?.manual?.length))
+   throw new Invalid('当前对话已有材料、预览或编辑目标。请另开新对话创建，原稿已保留。');
+  await guard();
+  const mask=new Redactions(c.mask);
+  mask.learn(instruction);
+  const name=mask.clean(requested?.name??c.topic!.name);
+  const purpose=mask.clean(requested?.purpose??detail?.[2]??(!requested?c.topic?.purpose:'')??'');
+  const kind=requested?.kind??detail?.[1];
+  const type=kind==='应用'?'ai_app':requestedType(kind??'');
+  c.mask=mask;
+  if(!type){
+   c.topic={name,purpose};
+   return interrupt('已记下主题“'+name+'”。想创建 AI App、Prompt、Skill、Tool 还是 Agent？'+(purpose?'用途已记下。':'也可以一起说明用途。'),
+    {suggestions:Object.values(types),workSummary:'已在站内识别创建请求和主题，等待选择资产类型，尚未保存。'});
+  }
+  const draft=checkedDraft({type,values:{title:name,...(purpose?{summary:purpose,body:purpose}:{})},evidence:[]},[],mask);
+  c.last='创建关于'+name+'的'+types[type]+'资产'+(purpose?'，'+purpose:'');
+  c.topic=undefined;c.history=[];c.lastAdded=[];c.search=undefined;c.aside=undefined;c.lookupRetry=undefined;
+  c.paused=false;c.talk=undefined;c.talkContext=undefined;
+  replaceDraft(c,draft);
+  return {...view(c),message:'已根据主题整理为 '+types[type]+' 未保存预览。'+(purpose?'请核对名称和用途。':'请在预览中补充用途和正文。'),
+   workSummary:'仅根据已提供的主题、类型和用途在站内整理，未查询或保存资产。',localResult:true,suggestions:[]};
+ }
  const protectProposal=()=>interrupt('当前预览仍在。请返回原稿继续编辑，或另开对话选择要更新的工作版。本轮未保存。');
  if(aside==='follow'&&mentioned===null){
   await guard();
   return interrupt('请指定原查询组和编号，或重新查找资产。');
  }
- if(!purposeOnly&&c.proposal&&(existingRequest(instruction)||b.target&&!c.pending)){
+ if(!purposeOnly&&c.proposal&&(change?.target&&!retry||existingRequest(instruction)||b.target&&!c.pending)){
   await guard();
   if(inputs.length)throw new Invalid('请先处理当前预览，再带附件选择其他工作版。');
   return protectProposal();
@@ -144,7 +206,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   if(draft.values.body===inline.body.normalize('NFKC'))draft.values.body=inline.body;
   const message=title?'已整理为未保存的预览。名称根据正文首句建议，请核对。':'已整理为未保存的预览，请补充名称。';
   phase('verify');await guard();
-  c.mask=mask;c.last=instruction.slice(0,instruction.length-inline.body.length)+draft.values.body;
+  c.topic=undefined;c.mask=mask;c.last=instruction.slice(0,instruction.length-inline.body.length)+draft.values.body;
   c.history=[];c.lastAdded=[];c.search=undefined;c.aside=undefined;c.lookupRetry=undefined;c.paused=false;c.talk=undefined;c.talkContext=undefined;
   replaceDraft(c,draft);
   return {...view(c),message,workSummary:'已在站内按指定类型整理输入正文。'+message,localResult:true,suggestions:[]};
@@ -186,6 +248,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   phase('verify',result.matches?.length?facts.verify:'本轮未取得候选项，正在复核登录状态。');
   await guard();
   const {search,edit,copy,message,...extra}=result;
+  if(search)activity.lookup=queryKey(search.q);
   if(search?.groupId){
    search.order=groups.find(g=>g.groupId===search.groupId)?.order??(groups.at(-1)?.order??0)+1;
    const updated=groups.map(g=>g.groupId===search.groupId?search:g);
@@ -221,7 +284,15 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   await guard();return interrupt('原稿仍在，请先返回原稿核对。');
  }
  const replace=inputs.length>0&&/(?:换用|改用|只用|仅用|换成|替换为)(?:这(?:次|份|个|张)?|刚|新|上传的|附上的|选择的|当前|本轮)*(?:附件|文件|文档|材料|PDF|图片)(?:为准)?/i.test(instruction.replace(/\s/g,''));
- const text=(!independent&&!replace&&c.pending?.text)||instruction;
+ // A literal from an earlier turn belongs only to its displayed candidates.
+ // A new named request replaces that selection instead of inheriting its patch.
+ const choices=c.pending?.choices;
+ if(choices&&!independent&&(!change?.target||b.target!==undefined)){
+  const pick=record(b.target??{});
+  if(inputs.length||b.type||b.create||b.removeSource||instruction!=='更新所选工作版'||
+     !choices.some(item=>item.id===pick.id&&item.version===pick.version))throw stale();
+ }
+ const text=(!independent&&!replace&&!change?.target&&c.pending?.text)||instruction;
  if(!text&&!inputs.length&&!c.sources.length)throw new Invalid('请输入要求或添加材料。');
  const mask=new Redactions(c.mask);
  mask.learn(text);
@@ -233,7 +304,9 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const transcription=!inputs.length&&!c.pending&&c.sources.some(s=>s.kind==='image'&&!s.pages.length)?
   text.match(/^(?:图中(?:的)?文字|图中数据|图片文字|手填文字)\s*[:：]\s*([\s\S]+?[。！？；;\n])\s*((?:请|帮我|据此|根据以上|用这些|把这些|整理|生成|创建|提炼)[^。！？\n]*[。！？]?)$/):null;
  const command=transcription?.[2]??text;
- const type=purposeOnly?c.target!.type:requestedType(command,b.type)??(replace?c.draft?.type:c.pending?.type);
+ const edit=command===instruction?change:!inputs.length?fieldEdit(command):undefined;
+ const type=purposeOnly?c.target!.type:edit?requestedType('',b.type)??c.target?.type??c.draft?.type:
+  requestedType(command,b.type)??(replace?c.draft?.type:c.pending?.type);
  if(transcription&&type&&!retry)inputs=[{text:transcription[1]}];
  const split=!replace&&!!c.draft&&type==='skill'&&/拆|单独|另存/.test(text);
  const chosen=b.target===undefined?selected:record(b.target);
@@ -244,7 +317,8 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   target=await readTarget(db,owner,idOf(chosen.id),Number(chosen.version));
   if(type&&target.type!==type)throw new Invalid('目标类型不同，请重新选择。');
  }
- const locating=!target&&!separate&&(!!c.pending&&!replace||existingRequest(command));
+ if(edit?.target&&target&&target.title!==edit.target)throw stale();
+ const locating=!target&&!separate&&(!!edit?.target||!!c.pending&&!replace||existingRequest(command));
  const drop=b.removeSource===undefined?undefined:idOf(b.removeSource);
  if(drop&&!c.sources.some(s=>s.id===drop))throw stale();
  const reset=replace||!!drop;
@@ -265,7 +339,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  if(privateReference||reference&&!plain)c.local=true;
  const revision=field(b.revision);
  const key=process.env.ARK_API_KEY?.trim();
- const remoteAllowed=!implicit&&!reference&&!selected&&!mode&&!!key&&!locating&&!c.local&&!privateReference&&b.remote===true;
+ const remoteAllowed=!edit&&!implicit&&!reference&&!selected&&!mode&&!!key&&!locating&&!c.local&&!privateReference&&b.remote===true;
  if(remoteAllowed)run.consent=revision;
  let sent=false;
  const check=async(conn:Db)=>{
@@ -283,12 +357,12 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  await verify();
  let calls=0;
  const declineImage=/(?:别|不要|禁止|无需|勿|停止|取消|拒绝|不能|不可)(?:再|继续|自动)?识别/.test(instruction.replace(/\s/g,''));
- const remote:Remote={signal,phase,imageAllowed:b.imageAllowed===true&&!declineImage,
+ const remote:Remote={calls:activity.calls,signal,phase,imageAllowed:b.imageAllowed===true&&!declineImage,
   delta:async chunk=>{
    await verify();current();
    emit({event:'delta',text:mask.clean(chunk)});
   }};
- if(remoteAllowed)remote.send=async body=>{
+ if(remoteAllowed)remote.send=async (body,stage)=>{
   await verify();
   const input=record(body).input;
   if(Array.isArray(input)&&Array.isArray(record(input[0]).content)&&
@@ -297,6 +371,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   const response=await dispatch(db,owner,cookie,revision,()=>{
    current();if(c.local)throw denied();
    sent=true;
+   activity.calls.push({stage,standard:record(body).model===arkModel});
    return fetch(arkEndpoint,{method:'POST',redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(45000)]),
     headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify(body)});
   });
@@ -332,7 +407,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  sources=scrub(sources,mask);
  const clean=mask.clean(text.replace(/去掉客户名称|去掉客户名|移除客户名称/g,'匿名化'));
  const previous=sameDraft?cleanDraft(c.draft,mask):undefined;
- const history=!sameDraft?[]:c.history.map(h=>({user:mask.clean(h.user),assistant:mask.clean(h.assistant)}));
+ const history=incoming||!sameDraft?[]:c.history.map(h=>({user:mask.clean(h.user),assistant:mask.clean(h.assistant)}));
  const requestTarget=target&&cleanDraft(fromTarget(target),mask);
  const added=sources.filter(s=>addedSourceIds.includes(s.id));
  const missing=added.filter(s=>s.kind==='image'&&!s.pages.length);
@@ -345,10 +420,14 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const locate=async(query:string)=>{
   if(c.proposal){await verify();return protectProposal();}
   phase('search');
-  const items=await findTargets(db,owner,query.slice(0,240),type);
+  const found=await findTargets(db,owner,edit?.target??query.slice(0,240),type);
+  const items=edit?.target?found.filter(item=>item.title===edit.target):found;
   await verify();current();
-  c.pending={text:clean,type,addedSourceIds};c.sources=sources;c.mask=mask;c.seq++;c.proposal=undefined;
-  return {...view(c),workSummary:'已按可编辑范围查找，找到 '+items.length+' 项候选。请核对目标。',targets:items,imageNotice:!!imageNotice,message:prefixNotice+(items.length?'请选择要更新的工作版。':'没有找到可编辑的工作版。请换个名称，或选择新建。')};
+  c.pending={text:clean,type,addedSourceIds,choices:edit?.target?items.map(({id,version})=>({id,version})):undefined};
+  c.sources=sources;c.mask=mask;c.seq++;c.proposal=undefined;
+  const message=items.length?'请选择要更新的工作版。':edit?.target?
+   '没有找到同名且可编辑的工作版。请核对名称并重新说明修改要求。':'没有找到可编辑的工作版。请换个名称，或选择新建。';
+  return {...view(c),workSummary:'已按可编辑范围查找，找到 '+items.length+' 项候选。请核对目标。',targets:items,imageNotice:!!imageNotice,message:prefixNotice+message};
  };
  if(locating&&!question)return locate(text.match(/[《「“"]([^》」”"]+)[》」”"]/)?.[1]??'');
  // A request to inspect only missing images has no observations to plan from.
@@ -394,6 +473,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   draft.values={...previous.values,...draft.values};
   // Keep punctuation, whitespace, hand edits and protected values byte-for-byte.
   if(purposeOnly)draft.values={...c.draft!.values,summary:draft.values.summary};
+  else if(edit&&!anonymous)draft.values={...c.draft!.values,[edit.field]:draft.values[edit.field]};
  }
  await verify();current();
  c.aside=undefined;c.lookupRetry=undefined;c.paused=false;c.search=undefined;c.talk=undefined;c.talkContext=undefined;
@@ -420,7 +500,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  }
  if(reset){c.draft=undefined;c.previous=undefined;c.origin=undefined;c.parent=undefined;c.proposal=undefined;}
  if(target?.id!==c.target?.id)c.undo=undefined;
- c.sources=sources;c.mask=mask;c.last=clean;c.lastAdded=addedSourceIds;c.pending=undefined;
+ c.topic=undefined;c.sources=sources;c.mask=mask;c.last=clean;c.lastAdded=addedSourceIds;c.pending=undefined;
  const verification=!result.local&&result.check;
  const supplement=verification?'\n站内核对\n'+(verification.refs.length?verification.text:
   '本次回答使用的材料片段中没有定位到直接依据，请对照原文。'):'';

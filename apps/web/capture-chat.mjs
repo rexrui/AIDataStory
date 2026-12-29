@@ -201,7 +201,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
   <div class="chat-resize" role="separator" aria-label="调整助手宽度" aria-orientation="vertical" tabindex="0"></div>
   <div class="chat-top">
    <button class="chat-history" title="历史" aria-label="对话历史" aria-controls="chat-side" aria-expanded="false">☰</button>
-   <strong><i class="glass-mark" aria-hidden="true"></i>AIDataStory</strong>
+   <strong><i class="glass-mark" aria-hidden="true"></i><span>AIDataStory</span></strong>
    <button class="chat-new" type="button" title="新对话" aria-label="新对话">✎</button>
    <button class="chat-zoom" title="放大" aria-label="放大">⛶</button>
    <button class="chat-settings" aria-label="助手设置" title="助手设置">设置</button>
@@ -602,22 +602,29 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
   return !studio?.active()&&!studio?.hasFile()&&!entry.value.trim()||
    confirm('切换对话后可从本页历史重开有效预览。未提交的附件将移除，是否继续？');
  }
+ async function leaveConfirmed(){
+  if(!studio)return true;
+  waiting=true;ready();
+  try{return await studio.prepareLeave()&&!closed;}
+  finally{waiting=false;ready();}
+ }
  function park(){
   const id=studio?.resumeId();
   if(!id)return;
   const count=log.querySelectorAll('.chat-user').length;
-  const kind=log.querySelector('.studio-card')?'资产整理':log.querySelector('.studio-results')?'资产查询':'日常对话';
-  parked.set(id,{text:entry.value,selection:[entry.selectionStart,entry.selectionEnd],timeline:timeline.snapshot(),top:log.scrollTop,at:Date.now(),number:activeNumber||++serial,count,kind});
+  const receipt=studio.pendingReceipt();
+  const kind=receipt?'待核对':log.querySelector('.studio-card')?'资产整理':log.querySelector('.studio-results')?'资产查询':'日常对话';
+  parked.set(id,{receipt,text:studio.pendingText(),selection:[entry.selectionStart,entry.selectionEnd],timeline:timeline.snapshot(),top:log.scrollTop,at:Date.now(),number:activeNumber||++serial,count,kind});
   activeNumber=undefined;
   studio.clear(true);
  }
  async function resumeParked(id){
-  if(waiting||!parked.has(id)||!mayLeave())return;
+  if(waiting||!parked.has(id)||!mayLeave()||!await leaveConfirmed())return;
   const prior=parked.get(id);
   waiting=true;ready();
   try{
    select({turns:[]});
-   const result=await studio.restore(id);
+   const result=await studio.restore(id,undefined,prior.receipt);
    if(closed)return;
    if(result===true){
     timeline.restore(prior.timeline);
@@ -652,7 +659,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
  }
  async function openRow(row,remove){
    if(waiting)return;
-   if(!remove&&!mayLeave())return;
+   if(!remove&&(!mayLeave()||!await leaveConfirmed()))return;
    if(remove&&!confirm('删除「'+row.title+'」及全部消息和卡片？此操作无法撤销。'))return;
    waiting=true;ready();
    try{
@@ -808,18 +815,29 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
      const result=await (intent.kind==='studio'?studio:material).execute(intent,text,choice,valid);
      if(!valid())return;
      if(result?.separate){
-       status.replaceChildren('已保留原稿。另录只带入这句话，不会自动发送。',button('在新对话录入',()=>{
-         if(waiting||!valid()||studio.resumeId()!==result.separate)return;
-         if(entry.value!==text||studio.hasFile()||studio.hasConflict()){
-           status.textContent='输入或材料已变化，请核对后再试。';return;
-         }
-         // Move this input only. The original draft stays in the verified history.
+       const validScope=()=>{
+         if(waiting||!valid()||studio.resumeId()!==result.separate)return false;
+         if(entry.value===text&&result.unchanged()&&!studio.hasConflict())return true;
+         status.textContent='输入或材料已变化，请核对后再试。';return false;
+       };
+       const scope=result.chooseScope?'新建一份，还是修改原稿？':'已保留原稿。';
+       const carry=result.files?'原句和本次本地附件':'这句话';
+       const refs=result.references?'引用需重新选择。':'';
+       status.replaceChildren(scope+'另录只带入'+carry+'，不会自动发送。'+refs,button('在新对话录入',()=>{
+         if(!validScope())return;
          entry.value='';inserted=base=selectedGroup=undefined;
          showMenu(false);select({turns:[]});
+         result.move();
          entry.value=text;entry.setSelectionRange(text.length,text.length);
          ready();entry.focus({preventScroll:true});
          if(!side.hidden)refresh();
-       },'chat-separate'),button('取消',()=>{status.replaceChildren();entry.focus();}));
+       },'chat-separate'));
+       if(result.chooseScope)status.append(button('修改原稿',()=>{
+         if(!validScope())return;
+         status.textContent='请核对追加内容后发送。';
+         entry.value='追加到当前预览，'+text;ready();entry.focus();
+       },'chat-append'));
+       status.append(button('取消',()=>{status.replaceChildren();entry.focus();}));
      }
      if(result?.keep)return;
      if(!['owned','save'].includes(intent.kind)||material.intent(text)?.kind==='save'){
@@ -974,6 +992,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
  function compactHeader(){
   const compact=dialog.clientWidth<450;
   dialog.classList.toggle('compact',compact);
+  dialog.classList.toggle('icon-brand',!guest&&compact);
   const create=get('.chat-new');
   if(dialog.clientWidth<360){if(create.parentNode!==menu)menu.prepend(create);}
   else if(create.parentNode===menu)(zoom.parentNode===menu?more:zoom).before(create);
@@ -1056,9 +1075,9 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
   else if(large&&!zoom.hidden)zoom.click();
   else close();
  };
- get('.chat-new').onclick=()=>{
+ get('.chat-new').onclick=async()=>{
   if(waiting)return;
-  if(!mayLeave()){
+  if(!mayLeave()||!await leaveConfirmed()){
     entry.focus();return;
   }
   if(!chat.id)inserted=base=undefined;

@@ -1,3 +1,4 @@
+import type {Activity} from './studio-protocol.js';
 import {types} from './model.js';
 import {appHeading,hiddenEntry,projectedPages} from './studio-material.js';
 import type {Draft,Result,Source} from './studio-protocol.js';
@@ -77,7 +78,7 @@ export function interruption(stage:string,status:number,stopped:boolean){
  return progress+(status===408?'处理超时。':'')+'未提交本轮结果，可手动重试。';
 }
 
-export type Turn={id:string;user:string;assistant:string;elapsedMs:number;workSummary:string;groupId?:string};
+export type Turn={activity?:Activity;id:string;user:string;assistant:string;elapsedMs:number;workSummary:string;groupId?:string};
 type Groups=Awaited<ReturnType<typeof groupViews>>;
 
 // Restore navigation, not another copy of the inputs, results, or proposal.
@@ -104,7 +105,7 @@ export function rememberTurn(before:Conversation,c:Conversation,body:Record<stri
  const independent=data.fixedGreeting===true||c.talk?.assistant===message&&c.talk.user===user;
  const record='工作记录（仅保留摘要） · '+workSummary;
  const assistant=data.listing||!independent&&(c.sources.length||c.target||c.draft)?record:snippet(c,message,record);
- const turn={id,user,assistant,groupId,workSummary,elapsedMs};
+ const turn={activity:c.run?.activity,id,user,assistant,groupId,workSummary,elapsedMs};
  c.turns=previous?turns.map(t=>t===previous?turn:t):turns.concat(turn);
  if(c.proposal&&c.proposal!==before.proposal)c.draftTurnId=id;
  if(!c.aside&&c.last&&(c.last!==before.last||data.localResult!==undefined&&!data.review))c.lastTurnId=id;
@@ -116,6 +117,7 @@ export function restoredTurns(c:Conversation,groups:Groups){
  return (c.turns??[]).map(t=>{
   if(t.groupId&&!available.get(t.groupId))return {id:t.id,groupId:t.groupId,user:'原查询',assistant:'原结果已变更，请核对可用项或重新查找。',elapsedMs:t.elapsedMs};
   const proposalId=!c.paused&&t.id===c.draftTurnId?c.proposal:undefined;
-  return {...t,user:snippet(c,t.user,'本轮请求'),assistant:snippet(c,t.assistant,t.workSummary),proposalId};
+  const {activity,...visible}=t;
+  return {...visible,user:snippet(c,t.user,'本轮请求'),assistant:snippet(c,t.assistant,t.workSummary),proposalId};
  });
 }

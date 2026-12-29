@@ -15,7 +15,10 @@ export type Result={
  plan:Plan;draft?:Draft;message:string;suggestions:string[];local:boolean;
  answerPages?:PageRef[];partial?:boolean;check?:AnswerCheck;
 };
-export type Remote={phase?:(stage:'plan'|'draft'|'answer')=>void;imageAllowed?:boolean;signal:AbortSignal;send?:(body:unknown)=>Promise<Response>;delta:(text:string)=>Promise<void>};
+type ModelStage='plan'|'draft'|'answer'|'vision';
+type ModelCall={stage:ModelStage;standard:boolean;parsed?:boolean;used?:boolean};
+export type Activity={request?:string;calls:ModelCall[];lookup?:string};
+export type Remote={calls?:ModelCall[];phase?:(stage:'plan'|'draft'|'answer')=>void;imageAllowed?:boolean;signal:AbortSignal;send?:(body:unknown,stage:ModelStage)=>Promise<Response>;delta:(text:string)=>Promise<void>};
 // Computed by the session, never taken from the browser or forwarded as opaque IDs.
 export type Planning={purposeOnly?:boolean;addedSourceIds?:string[];text:string;sources:Source[];previous?:Draft;target?:Draft;type?:AssetType;action?:Plan['action'];history:{user:string;assistant:string}[]};
 export class StudioError extends Error{

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {previewTop} from '../../web/chat-timeline.mjs';
-import {readEvents,workLabel,attachmentQuestion,followsSelection,blocksSubmission,quickEntry} from '../../web/chat-studio.mjs';
+import {checkTurnResponse,readEvents,workLabel,attachmentQuestion,followsSelection,blocksSubmission,quickEntry} from '../../web/chat-studio.mjs';
 
 test('a complete final event can end at EOF, a partial one cannot complete a turn',async()=>{
  const partial='{"event":"delta","text":"已读"}\r\n';
@@ -57,4 +57,53 @@ test('turn preview clears visible results or falls back when no band fits',()=>{
  assert.equal(previewTop(bounds,[group(10,200),group(254,700)],220,38),208);
  assert.equal(previewTop(bounds,[group(10,200),group(253,700)],220,38),undefined);
  assert.equal(previewTop(bounds,[group(0,35),group(660,710)],215,38),215);
+});
+
+test('proxy rejection is distinct from a lost response or malformed UTF-8',async()=>{
+ for(const status of [413,429,408,502,503,504]){
+  const response=new Response('<html>proxy</html>',{status});
+  assert.throws(()=>checkTurnResponse(response),e=>!e.message.includes('proxy')&&
+   e.status===([413,429].includes(status)?status:undefined));
+ }
+ await assert.rejects(readEvents(new Response(Uint8Array.of(255))),/编码/);
+ await assert.rejects(readEvents(new Response(null)),/未收到/);
+});
+
+test('large turns split UTF-8 bytes, require each receipt and never fall back to a legacy turn',async()=>{
+ const {sendStudioTurn}=await import('../../web/chat-studio.mjs');
+ const options={signal:new AbortController().signal,progress:()=>{},describe:()=>{}};
+ const short={text:'a'.repeat(196608-11)};
+ assert.equal(await sendStudioTurn(short,{...options,post:op=>op}),'turn');
+ const payload={...short,text:short.text+'汉字'.repeat(22000),requestId:'example'};
+ const raw=Buffer.from(JSON.stringify(payload));
+ const calls=[],parts=[];
+ let info;
+ const post=async(op,body)=>{
+  calls.push(op);
+  assert.equal(body.bytes,raw.length);
+  assert.ok(Buffer.byteLength(JSON.stringify(body))<256*1024);
+  if(op==='complete'){
+   assert.ok(!('text' in body)&&!('data' in body));
+   assert.deepEqual(Buffer.concat(parts),raw);
+   return 'complete';
+  }
+  assert.equal(op,'part');
+  assert.equal(body.index,parts.length);
+  parts.push(Buffer.from(body.data,'base64'));
+  return {requestId:body.requestId,next:body.index+1};
+ };
+ await assert.rejects(sendStudioTurn(payload,{...options,describe:v=>{info=v;},post:async(op,b)=>{
+  const ack=await post(op,b);
+  return {...ack,requestId:'other'};
+ }}),/分片确认/);
+ assert.deepEqual(calls,['part']);
+ const resume={...info,next:1};
+ await assert.rejects(sendStudioTurn({...payload,text:payload.text+'!'}, {...options,resume,post}),/变化/);
+ assert.equal(await sendStudioTurn(payload,{...options,resume,post}),'complete');
+ assert.deepEqual(calls,['part','part','part','complete']);
+ const controller=new AbortController();
+ await assert.rejects(sendStudioTurn(payload,{...options,signal:controller.signal,post:async(op,body)=>{
+  assert.equal(op,'part');assert.equal(body.index,0);controller.abort();
+  return {requestId:body.requestId,next:1};
+ }}),{name:'AbortError'});
 });

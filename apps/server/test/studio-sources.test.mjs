@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {PGlite} from '@electric-sql/pglite';
+import {planTurn} from '../dist/assets/studio-planner.js';
 import {Redactions} from '../dist/assets/extract-review.js';
 import {readFile} from 'node:fs/promises';
 import {appendEvent} from '../dist/assets/team-access.js';
@@ -176,4 +177,42 @@ test('verification labels span PDF pages, TXT boundaries and lines without consu
   assert.ok(!mask.clean('再核实'+code).includes(code));
  }
  for(const fact of ['P-17','每季度','9 月 18 日','62','0.34MPa'])assert.ok(output.includes(fact),fact);
+});
+
+test('labelled app fields in short and excerpted TXT and a multi-page PDF have independent quotes',async()=>{
+ const title='林场巡查 v2.1',summary='按林区、日期汇总 12 组记录';
+ const line='AI App 名称：'+title+'。用途：'+summary+'。正文：标记 0 处遗漏。';
+ for(const [name,bytes,page,end] of [
+  ['daily.txt',line,1,'。'],
+  ['long.txt',line+'\n'+'巡查记录。'.repeat(12000),1,'。'],
+  ['notes.txt','App 名称 : '+title+'. 用途: '+summary+'. 正文: 标记 0 处遗漏。',1,'.'],
+  ['comma.txt','名称：'+title+'，用途：'+summary+'，正文：标记 0 处遗漏。',1,''],
+  ['table.txt','名称：'+title+'；用途：'+summary+'；正文：标记 0 处遗漏。',1,''],
+  ['cards.txt','AI App 名称：'+title+'\r\n用途：'+summary+'。\r\n正文：标记 0 处遗漏。',1,'。'],
+  ['rows.txt','应用名称：\n'+title+'\n用途：\n'+summary+'。\n正文：标记 0 处遗漏。',1,'。'],
+  ['sheet.pdf',pdf(['使用手册',line,'应用入口：https://example.test/hidden'],true),2,'。']
+ ]){
+  const sources=await read([file(name,bytes)]);
+  const {draft,message}=await planTurn({text:'按附件创建一个 AI App',history:[],sources},remote);
+  assert.equal(draft.values.title,title,name);
+  assert.equal(draft.values.summary,summary+end,name);
+  assert.match(draft.values.body,/0 处遗漏/,name);
+  assert.doesNotMatch(message,/无法确定应用名称/);
+  assert.equal(message.includes('部分摘录'),name==='long.txt');
+  for(const [field,value,other] of [['title',title,summary],['summary',summary,title]]){
+   const refs=draft.evidence.filter(e=>e.field===field);
+   assert.ok(refs.length,name+' '+field);
+   for(const e of refs){
+    assert.equal(e.source,sources[0].id);
+    assert.equal(e.page,page);
+    assert.ok(sources[0].pages[page-1].text.includes(e.quote));
+    assert.ok(e.quote.includes(value)&&!e.quote.includes(other)&&!e.quote.includes('正文'),name);
+   }
+  }
+  if(name.endsWith('.pdf')){
+   assert.equal(draft.values.url,undefined);
+   assert.doesNotMatch(JSON.stringify(draft),/example\.test/);
+   assert.match(message,/第 3 页.*脱敏/);
+  }
+ }
 });

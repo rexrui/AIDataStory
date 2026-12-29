@@ -1262,3 +1262,75 @@ test('material purpose edit handles reversed clauses, direct wording and retaine
  assert.equal(direct.draft.values.body,body);
  assert.deepEqual(await snapshot(),initial);
 });
+
+test('quantity evidence, local conversion and a single literal rename preserve the original attachment and other fields',async t=>{
+ const {post,turn,snapshot,key}=await editorSession(t);
+ const initial=await snapshot(),wire=t.mock.method(globalThis,'fetch',async()=>Response.json({output:[]}));
+ const inputs=[{filename:'stock.txt',data:Buffer.from('AI App | 物料登记簿\n用途：清点灯具。\n白灯 17 台。').toString('base64')}];
+ const answer=await turn(await post('open'),'白灯有多少台？先别保存。',{inputs,remote:false});
+ assert.match(answer.message,/材料 1 第 1 页 · 白灯 17 台/);
+ assert.ok(!answer.draft&&!answer.proposalId);
+ await post('local',{chatId:answer.chatId});
+ const draft=await turn(answer,'转成 ai_app',{type:'ai_app',remote:false});
+ assert.equal(draft.draft.type,'ai_app');
+ const original=await post('edit',{...key(draft),values:{body:'  ①　明细，含 17 台。\n\n'}});
+ const edited=await turn(original,'只改名称为照明清点',{remote:false});
+ assert.notEqual(edited.proposalId,original.proposalId);
+ assert.deepEqual(edited.draft.values,{...original.draft.values,title:'照明清点'});
+ assert.deepEqual(edited.sources,answer.sources);
+ assert.deepEqual(edited.draft.evidence,original.draft.evidence.filter(e=>e.field!=='title'));
+ assert.equal(edited.saved,false);
+ const other=await turn(edited,'仅修改标题为照明工具');
+ assert.equal(other.draft.type,'ai_app');
+ assert.deepEqual(other.draft.values,{...edited.draft.values,title:'照明工具'});
+ for(const text of ['不要改名称为新记录','只改名称为未确认吗？']){
+  await post('turn',{chatId:other.chatId,seq:other.seq,text,requestId:randomUUID()},400);
+ }
+ const state=await post('state',{chatId:other.chatId});
+ assert.deepEqual(state.draft,other.draft);
+ assert.equal(wire.mock.callCount(),0);
+ assert.deepEqual(await snapshot(),initial);
+});
+
+test('literal purpose follows only an offered working version and never a different or revoked target',async t=>{
+ const {db,store,account,contentFrom,post,turn,snapshot,read}=await editorSession(t);
+ const create=title=>store.create(account,'ai_app',contentFrom('ai_app',{title,summary:'原用途',body:'保留书目正文。'}),'draft',false);
+ const a=await create('期刊台'),b=await create('期刊台副本');
+ const initial=await snapshot(),old=await read(a),wire=t.mock.method(globalThis,'fetch',async()=>Response.json({output:[]}));
+ const opened=await post('open');
+ const ask='更新我名下的期刊台，只改用途为统计新刊';
+ const select='更新所选工作版';
+ const reject=(c,id,status=409,version=1,text=select)=>post('turn',{chatId:c.chatId,seq:c.seq,text,target:{id,version},requestId:randomUUID()},status);
+ const negative='更新我名下的期刊台，不要改用途为统计新刊';
+ await post('turn',{chatId:opened.chatId,seq:opened.seq,text:negative,requestId:randomUUID()},400);
+ const found=await turn(opened,ask);
+ assert.equal(found.fixedTargets,true);
+ assert.deepEqual(found.targets.map(t=>t.id),[a]);
+ assert.ok(!found.proposalId);
+ await reject(found,b);
+ await reject(found,a,409,2);
+ await reject(found,a,409,1,'修改其他工作版');
+ const card=await turn(found,select,{target:{id:a,version:1}});
+ assert.equal(card.target.id,a);
+ assert.deepEqual(card.draft.values,{summary:'统计新刊'});
+ assert.equal(card.fixedTargets,undefined);
+ assert.ok(card.proposalId&&!card.saved);
+ assert.deepEqual(await read(a),old);
+ const next=await turn(await post('open'),ask);
+ const empty=await turn(next,'更新我名下的图书台，只改用途为年度借阅');
+ assert.equal(empty.fixedTargets,true);
+ assert.equal(empty.targets.length,0);
+ assert.doesNotMatch(empty.message,/选择新建/);
+ await reject(empty,a);
+ const changed=await turn(empty,'更新我名下的期刊台副本，只改用途为季度新刊');
+ await reject(changed,a);
+ const second=await turn(changed,select,{target:{id:b,version:1}});
+ assert.equal(second.target.id,b);
+ assert.deepEqual(second.draft.values,{summary:'季度新刊'});
+ assert.deepEqual(await snapshot(),initial);
+ const revoked=await turn(await post('open'),ask);
+ await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[a]);
+ await reject(revoked,a,404);
+ assert.equal(wire.mock.callCount(),0);
+ assert.deepEqual(await snapshot(),initial);
+});
