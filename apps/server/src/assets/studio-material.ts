@@ -16,32 +16,86 @@ export const furniture=/^(?:page(?:\s+\d+(?:\s*(?:of|\/)\s*\d+)?)?|第\s*\d+\s*�
 export const appHeading=/^AI\s*App\s*[|:]\s*(.{2,70})$/i;
 export const hiddenEntry=/^(?:应用|使用|访问|系统|操作|登录|服务|启动|App)?入口[ :\t]*(?:\n\s*)?【(?:凭证|已遮蔽)】[ \t]*$/im;
 
-// Compare margins within one PDF. In particular never drop a business code
-// in the body, nor detach a numeric cell from the label on its preceding row.
+// Isolated numbers can also be data cells. Protect labelled counts, identifiers,
+// step markers and values with units even when they coincide with a page number.
+const cell=/(?:倒数|倒计时|倒序|顺位|代码表|数据表|编号表|年份|年度|读数|数|量|率|合计|总计|金额|得分|编号|号码|序号|型号|批次|批号|代号|编码|代码|等级|步骤|工序|顺序|版本|款式|人数|页数|[:=]|[A-Za-z][-#])\s*$/i;
+const numeric=/^\d{1,4}$/;
+function dataCell(lines:string[],i:number){
+ return cell.test(lines[i-1]??'')||/^(?:号|件|个|台|套|人|批|箱|张|次|元|%|步|级|kg|km|ms)(?:\s|$)/i.test(lines[i+1]??'');
+}
+function margin(line:string){
+ return line.length>=2&&line.length<=100&&!/[。!?:,【】]/.test(line)&&!cell.test(line)&&
+  !numeric.test(line)&&!appHeading.test(line);
+}
+
+// A detached reverse index immediately below a contents heading is
+// redundant only when the same numbers label the entries that follow it.
+function contentsIndex(lines:string[]){
+ const start=lines.findIndex(s=>/^(?:目录|章节目录|内容目录|章节导航|contents)$/i.test(s))+1;
+ if(!start)return;
+ const count=Number(lines[start]);
+ if(!Number.isInteger(count)||count<3||count>9)return;
+ for(let i=0;i<count;i++){
+  if(lines[start+i]!=='0'+(count-i))return;
+ }
+ for(let i=0;i<count;i++){
+  const entry=lines[start+count+i]?.match(/^(\d{1,2})[、.)\s]+[^\d\s]/);
+  if(!entry||Number(entry[1])!==i+1){
+   // With an explicit contents heading but no matching numbered list,
+   // preserve every value in one compact row rather than guessing.
+   lines.splice(start,count,lines.slice(start,start+count).join(' '));
+   return;
+  }
+ }
+ lines.splice(start,count);
+}
+
+// Compare only corresponding edges of this PDF. A running title and a page
+// marker need not be on the same line, and extraction order may be reversed.
 export function projectedPages(source:Source){
  if(source.kind!=='file'||!source.name.toLowerCase().endsWith('.pdf'))return source.pages;
- const headers=new Map<string,number>(),footers=new Map<string,number>();
+ const heads=new Map<string,number>(),feet=new Map<string,number>();
  const pages=source.pages.map(({page,text})=>{
   const lines=text.trim().split('\n').map(pdfLine);
-  // Normalize a changing counter only at the top margin, only when
-  // it agrees with this physical page, and still require a repeated heading.
-  const top=lines[0].replace(/^page\s+(\d{1,4})(?=\s|[|:/]|$)/i,
-   (token,n)=>Number(n)===page?'PAGE #':token);
+  const marker=furniture.test(lines[0]);
+  if(marker)lines.shift();
+  const top=(lines[0]??'').replace(/^page\s+\d{1,4}(?=\s|[|:/]|$)/i,'PAGE #');
   const last=lines.at(-1)??'';
-  const numbered=last.match(/^(.{2,100}?)\s+(\d{1,4})$/);
-  const stem=numbered&&Number(numbered[2])===page&&!/(?:数|数量|合计|金额|得分|编号)\s*:?$/.test(numbered[1])?numbered[1]:'';
-  if(stem)footers.set(stem,(footers.get(stem)??0)+1);
-  if(/^page(?:\s+|[|/])/i.test(top))headers.set(top,(headers.get(top)??0)+1);
-  return {page,lines,top,last,stem};
+  const numbered=last.match(/^(?:(.{2,100}?)\s+)?(\d{1,4})$/);
+  const counter=numbered&&!cell.test(numbered[1]??'')&&(numbered[1]||!dataCell(lines,lines.length-1))
+   ?Number(numbered[2]):undefined;
+  const stem=counter===undefined?last:numbered?.[1]??lines.at(-2)??'';
+  if(margin(top)&&(marker||/^page(?:\s+|[|/])/i.test(top)||/\s[|/·]\s/.test(top)))heads.set(top,(heads.get(top)??0)+1);
+  if(margin(stem)&&(counter!==undefined||/\s[|/·]\s/.test(stem)))feet.set(stem,(feet.get(stem)??0)+1);
+  return {page,lines,marker,top,last,counter,stem};
  });
- return pages.map(({page,lines,top,last,stem})=>{
-  const numbered=furniture.test(lines[0])||(headers.get(top)??0)>1;
-  if(numbered)lines.shift();
-  if(furniture.test(last)||(footers.get(stem)??0)>1||
-     numbered&&/^\d{1,4}$/.test(last)&&Number(last)===page&&
-     !/(?:数|数量|合计|金额|得分|编号)\s*:?$/.test(lines.at(-2)??''))lines.pop();
-  return {page,text:lines.join('\n')};
- });
+ const reversed=pages.length>=2&&pages.every((p,i)=>p.counter===pages.length-i);
+ const badges:{lines:string[];index:number;token:string}[]=[];
+ for(const {lines,page,marker,top,last,counter,stem} of pages){
+  const running=(heads.get(top)??0)>1&&!lines.some((l,i)=>i>0&&l.startsWith(top)&&l.length>top.length);
+  if(running)lines.shift();
+  const paged=marker||running;
+  const footer=(feet.get(stem)??0)>1;
+  if(furniture.test(last))lines.pop();
+  else if(counter!==undefined&&(counter===page||reversed)&&(paged||footer)){
+   if(numeric.test(last)){
+    lines.pop();
+    if(footer)lines.pop();
+   }else if(footer)lines.pop();
+  }else if(counter===undefined&&footer)lines.pop();
+  contentsIndex(lines);
+  // Only consider isolated, zero-padded markers inside a decorated page.
+  // Textual step numbers (01. / 02 …), ascending lists and single values stay.
+  if(paged)lines.forEach((token,index)=>{
+   if(/^0\d{1,2}$/.test(token)&&Number(token)>0&&!numeric.test(lines[index-1]??'')&&!dataCell(lines,index)&&
+      lines[index+1]&&!/^\d/.test(lines[index+1]))badges.push({lines,index,token});
+  });
+ }
+ if(reversed&&badges.length>=3&&badges[0].lines!==badges.at(-1)!.lines&&
+    badges.every(({token},i)=>token.length===badges[0].token.length&&Number(token)===badges.length-i)){
+  for(const {lines,index} of badges.reverse())lines.splice(index,1);
+ }
+ return pages.map(({page,lines})=>({page,text:lines.join('\n')}));
 }
 
 // A substring of a negated label is not evidence for the positive metric.

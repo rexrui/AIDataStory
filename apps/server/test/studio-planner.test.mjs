@@ -785,3 +785,70 @@ test('variable page counters normalize only at the margin and opposite metrics n
  assert.doesNotMatch(insufficient.message,/÷|不合格|18%/);
  assert.match(insufficient.message,/送检数量为分母/);
 });
+
+test('repeated split PDF margins cannot replace an attested heading or truncate its description',async()=>{
+ const heading='巡查专刊 / 信息页',foot='公开样张 | 冬季版';
+ const intro='白桦设施看板汇集报修单,供值班员';
+ const pages=[
+  '白桦设施\n看板\n为 值 班 员 查 看 待 办 工 单\n应用概览\n'+intro+'\n安排维修,生成派工单。后句不在摘要。\n03\n工单标识 WX-856。',
+  '维修登记\n02\n开 始 检 查\n工单完成前不能关闭。\n01\n核对结论\n保存原始测量。'
+ ].map((body,i)=>({page:i+1,text:'PAGE\n'+heading+'\n'+body+'\n'+foot+'\n'+(2-i)}));
+ const sources=[{...file,pages}];
+ const stages=[];
+ const simulate=remote(async request=>{
+  const {stage,pages}=payload(request);
+  stages.push(stage);
+  assert.doesNotMatch(JSON.stringify(pages),/专刊|样张/);
+  return response(stage==='plan'?{action:'create',type:'ai_app'}:{
+   values:{title:heading,summary:intro},evidence:[ref('title',heading,'S1',1),ref('summary',intro,'S1',1)]
+  });
+ });
+ for(const run of [remote(),simulate]){
+  const result=await planTurn(input('帮我快速维护这个AI APP资产',{sources}),run);
+  const {values:v,evidence}=result.draft;
+  assert.equal(v.title,'白桦设施看板');
+  assert.equal(v.summary,intro+'安排维修,生成派工单。');
+  assert.equal(v.audience,'值班员');
+  assert.match(v.body,/WX-856[\s\S]+开始检查[\s\S]+不能关闭[\s\S]+核对结论/);
+  assert.doesNotMatch(JSON.stringify(result.draft),/专刊|样张|PAGE/);
+  assert.doesNotMatch(v.body,/^\d+$/m);
+  for(const e of evidence)assert.ok(pages[e.page-1].text.includes(e.quote));
+  assert.ok(evidence.some(e=>e.field==='summary'&&e.page===1&&e.quote.includes('\n安排维修')));
+  assert.ok(evidence.some(e=>e.field==='body'&&e.page===1&&e.quote.includes('WX-856')));
+  assert.ok(evidence.some(e=>e.field==='body'&&e.page===2&&e.quote.includes('不能关闭')));
+ }
+ assert.deepEqual(stages,['plan','draft']);
+ const unnamed=await planTurn(input(appTurn,{sources:[{...file,pages:[
+  {page:1,text:'PAGE\n'+heading+'\n使用场景\n按日期筛选申请。\n'+foot+'\n2'},
+  {page:2,text:'PAGE\n'+heading+'\n核对步骤\n逐条复核申请。\n'+foot+'\n1'}
+ ]}]}),remote());
+ assert.ok(!unnamed.draft.values.title);
+ assert.match(unnamed.message,/名称.*确认/);
+});
+
+test('labelled values and instructions are not page markers even when their values count down',async()=>{
+ const pages=[
+  '装配看板\n型号\n03\n核对批号 BX-017。\n样本数\n0\n步骤 01 核对来源。\n件数\n2',
+  '操作说明\n分区编号\n02\n步骤 02 建立清单。\n步骤\n01\n准备工单。\n型号\n1'
+ ].map((text,i)=>({page:i+1,text:'PAGE\n工艺手册 | 试用\n'+text}));
+ const {draft}=await planTurn(input(appTurn,{sources:[{...file,pages}]}),remote());
+ assert.equal(draft.values.title,'装配看板');
+ assert.match(draft.values.body,/型号\n03\n核对批号 BX-017。\n样本数\n0\n步骤 01 核对来源。\n件数\n2/);
+ assert.match(draft.values.body,/分区编号\n02\n步骤 02 建立清单。\n步骤\n01\n准备工单。\n型号\n1/);
+});
+
+test('an adjacent reverse index is redundant only alongside the same numbered contents entries',async()=>{
+ const numbers='04\n03\n02\n01';
+ const sections='01 采样\n02 质控\n03 整理\n04 复查';
+ const run=async lines=>{
+  const pages=[{page:1,text:'PAGE\n水文台账\n'+lines+'\n采样年份 2024 到 2026。\n样本数\n0'}];
+  return (await planTurn(input(appTurn,{sources:[{...file,pages}]}),remote())).draft.values.body;
+ };
+ const body=await run('目录\n'+numbers+'\n'+sections);
+ assert.ok(!body.includes(numbers));
+ assert.ok(body.includes(sections));
+ assert.match(body,/年份 2024 到 2026。\n样本数\n0/);
+ assert.match(await run('目录\n'+numbers+'\n采样\n质控\n整理\n复查'),/目录\n04 03 02 01\n采样\n质控\n整理\n复查/);
+ for(const block of ['倒计时\n'+numbers,'编号表\n'+numbers,'年份\n2026\n2025\n2024\n2023',numbers+'\n'+sections])
+  assert.ok((await run(block)).includes(block));
+});
