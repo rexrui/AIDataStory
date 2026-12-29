@@ -17,7 +17,7 @@ import {confirm,conflictView,denied,editDraft,fromTarget,idOf,replaceDraft,resto
 
 type Context=(r:FastifyRequest)=>Promise<{actor?:{id:string};token:string;csrf:string}>;
 const allowed={
- open:[],close:[],state:['restore','seq','proposalId','requestId'],targets:['query','type'],references:['query'],local:[],stop:['requestId'],
+ open:[],close:[],state:['restore','seq','proposalId','requestId','remote','revision'],targets:['query','type'],references:['query'],local:[],stop:['requestId'],
  turn:['seq','requestId','groupId','text','inputs','remote','revision','imageAllowed','local','regenerate','type','target','create','removeSource'],
  edit:['seq','proposalId','values','revert'],parent:['seq','proposalId'],
  save:['seq','proposalId','requestId','confirmed','acceptDuplicate'],undo:['seq','proposalId','requestId','confirmed','acceptDuplicate']
@@ -266,17 +266,22 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
      }
      // A lost terminal frame must not cause a second model dispatch or a
      // restore (which would rotate the proposal and advance the sequence).
-     if(op==='state'&&Object.hasOwn(b,'requestId')){
-      const receipt=receipts.get(c);
-      if(!receipt||receipt.id!==idOf(b.requestId)||b.seq!==receipt.seq||c.projectionLimited||
-         Object.hasOwn(b,'restore')||Object.hasOwn(b,'proposalId')||
-         c.seq!==(receipt.result?.seq??receipt.seq)||c.local!==receipt.local)throw stale();
+     if(op==='state'&&(Object.hasOwn(b,'requestId')||Object.hasOwn(b,'remote')||Object.hasOwn(b,'revision'))){
+      const id=idOf(b.requestId),last=receipts.get(c),local=c.local;
+      const receipt=last?.id===id?last:undefined;
+      if(c.projectionLimited||Object.hasOwn(b,'restore')||Object.hasOwn(b,'proposalId')||
+         b.remote!==undefined&&typeof b.remote!=='boolean'||b.revision!==undefined&&typeof b.revision!=='string')throw stale();
+      // An unknown ID is meaningful only at the current sequence. Reuse
+      // that ID on manual retry so a delayed original cannot run twice.
+      const unseen=()=>!c.turnIds.has(id)&&c.turnIds.size<maxTurnIds&&c.seq===b.seq;
+      if(receipt?b.seq!==receipt.seq||c.seq!==(receipt.result?.seq??receipt.seq)||local!==receipt.local:!unseen())throw stale();
       const groups=await db.serialized!('capture:'+owner,async tx=>{
        const current=await refresh(tx,c);
-       if(receipt.consent!==undefined){
+       if(receipt?.consent!==undefined||!receipt&&b.remote===true){
         const permission=await preference(tx,owner);
-        if(permission.state!=='allowed'||permission.revision!==receipt.consent)throw denied();
+        if(local||permission.state!=='allowed'||permission.revision!==(receipt?.consent??b.revision))throw denied();
        }
+       if(!receipt)return current;
        await recheckSources(tx,owner,receipt.references);
        for(const target of receipt.targets)await readTarget(tx,owner,target.id,target.version);
        if(receipt.groupId){
@@ -286,7 +291,8 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
        return current;
       });
       // Restriction, close and stop can race the final database read.
-      if(sessions.get(c.id)!==c||receipts.get(c)!==receipt||c.local!==receipt.local)throw stale();
+      if(sessions.get(c.id)!==c||receipts.get(c)!==last||c.local!==local||!receipt&&!unseen())throw stale();
+      if(!receipt)return {completed:false,notReceived:true};
       return receipt.result?{completed:true,result:{...receipt.result,groups}}:{completed:false};
      }
      // A generic 409 is not authority to reveal a working version. Require
