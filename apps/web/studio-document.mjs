@@ -57,9 +57,9 @@ export function documentCard(state,act,ask,notice,openEditor){
  }
  open.title=open.textContent+' · '+title.textContent;
  if(sources.some(s=>s.warnings?.length)||/节选|截断|部分内容/.test(values.body||'')){
-  body.append(el('small','材料可能仅含节选，请核对本轮材料和完整正文。'));
+  body.append(el('small','材料可能有节选，请核对原文。'));
  }
- if(draft.type==='ai_app'&&!values.url)body.append(el('small','未带入可用入口，请在工作区核对补充。'));
+ if(draft.type==='ai_app'&&!values.url)body.append(el('small',state.workSummary?.includes('入口已按脱敏')?'入口已隐藏，请在工作区补充。':'请在工作区补充入口。'));
  const citations=el('details');
  for(const e of draft.evidence||[]){
   const source=sources.find(s=>s.id===e.source);

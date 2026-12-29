@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readEvents} from '../../web/chat-studio.mjs';
+import {readEvents,workLabel,attachmentQuestion,followsSelection,quickEntry} from '../../web/chat-studio.mjs';
 
 test('a complete final event can end at EOF, a partial one cannot complete a turn',async()=>{
  const partial='{"event":"delta","text":"已读"}\r\n';
@@ -10,4 +10,33 @@ test('a complete final event can end at EOF, a partial one cannot complete a tur
  await assert.rejects(read('{"event":"done","message":"截'),/中断/);
  await assert.rejects(read('{"event":"error","status":400,"error":"材料不可读"}'),{status:400,message:'材料不可读'});
  assert.deepEqual(messages,['已读','已读','已读']);
+});
+
+test('completed and restored work uses the same measured elapsed time',()=>{
+ assert.equal(workLabel({workSummary:'核对两份材料',elapsedMs:12900}),'查看处理依据 · 服务用时 12 秒');
+ assert.equal(workLabel({workSummary:'已读取',elapsedMs:720}),'查看处理依据');
+ assert.equal(workLabel({}),'查看处理过程');
+});
+
+test('a question can decline saving without granting any reading or remote exception',()=>{
+ for(const q of ['七日回店率怎么算？先别保存','先说说回店率怎么算，别保存。','不用读取附件，回店率怎么算？先别保存']){
+  assert.equal(attachmentQuestion(q),!q.startsWith('不用'));
+  for(const veto of ['不读取附件','禁止外发','仅本地','别上传','不要解析','停止使用附件','禁止保存并提炼'])
+   assert.equal(attachmentQuestion(veto+'，'+q),false);
+ }
+ assert.equal(attachmentQuestion('先别保存'),false);
+});
+
+test('a retyped ordinal stays scoped to the selected group, but unrelated text does not',()=>{
+ for(const line of ['第2个怎么用','第二个怎么用','第 2 条的用途','把第2个的简介改成简版'])
+  assert.equal(followsSelection(line,'第2个'),true,line);
+ for(const line of ['你好','帮我查询营销资产','第二个环节是什么','第2页','第二个步骤','比较最早那组的前两个'])
+  assert.equal(followsSelection(line,'第2个'),false,line);
+});
+
+test('quick entry needs an explicit new item and a body',()=>{
+ for(const q of ['帮我记录一个 Prompt：请用三句话总结本周任务，缺少数据先提问。','整理成 Prompt：正文','创建一个 Skill: 检查材料','录入 AI App\n逐项检查'])
+  assert.ok(quickEntry(q),q);
+ for(const q of ['怎么记录一个 Prompt：给个例子','修改已有 Prompt：正文','先别保存','记录 Prompt：'])
+  assert.ok(!quickEntry(q),q);
 });

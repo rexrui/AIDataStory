@@ -72,7 +72,7 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
   preview.style.top=Math.max(0,Math.min(rail.clientHeight-preview.offsetHeight,
    tick.getBoundingClientRect().top-rail.getBoundingClientRect().top-13))+'px';
  }
- rail.onpointerleave=()=>{closing=setTimeout(()=>{if(!rail.contains(document.activeElement))close();},120);};
+ rail.onpointerleave=()=>{closing=setTimeout(()=>{if(!rail.contains(rail.getRootNode().activeElement))close();},120);};
  rail.onpointerenter=()=>clearTimeout(closing);
  rail.onfocusout=e=>{if(!rail.contains(e.relatedTarget))close();};
  rail.onkeydown=e=>{
@@ -92,7 +92,7 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
   tick.focus({preventScroll:true});
  };
  function layout(){
-  const wide=room.clientWidth>=1024&&dialog.classList.contains('large')&&!coarse.matches;
+  const wide=room.clientWidth>=1188&&dialog.classList.contains('large')&&!coarse.matches;
   rail.hidden=!items.length||!wide;
   trigger.hidden=!items.length||wide;
   rail.style.height=log.clientHeight+'px';
@@ -133,14 +133,19 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
    let text=el.querySelector('.turn-text');
    if(!text){
     text=make('div','turn-text',el.textContent);
+    if(el.attachments?.length){
+     const names=el.attachments.join('\n');
+     text.replaceChildren(make('span','turn-files',names),el.textContent.slice(names.length).trimStart());
+    }
     const fold=button('turn-fold','',()=>{
-     const top=el.getBoundingClientRect().top;
+     const id=el.dataset.turnId,top=el.getBoundingClientRect().top;
      if(expanded.has(id))expanded.delete(id);else expanded.add(id);
      label();layout();
      log.scrollTop+=el.getBoundingClientRect().top-top;
      if(fold.getBoundingClientRect().top<log.getBoundingClientRect().top)jump(items.findIndex(item=>item.el===el));
     });
     function label(){
+     const id=el.dataset.turnId;
      fold.textContent=expanded.has(id)?'收起 ↑':'显示更多 ↓';
      fold.setAttribute('aria-expanded',String(expanded.has(id)));
     }
@@ -161,10 +166,21 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
   active=-1;layout();
  }
  const observer=new MutationObserver(changes=>{
+  // A confirmed retry may give the same visible turn a fresh request ID.
+  for(const change of changes){
+   if(change.attributeName!=='data-turn-id')continue;
+   const item=items.find(row=>row.el===change.target);
+   if(!item||item.id===item.el.dataset.turnId)continue;
+   const id=item.el.dataset.turnId;
+   if(bookmarks.delete(item.id))bookmarks.add(id);
+   if(expanded.delete(item.id))expanded.add(id);
+   if(pinned===item.id)pinned=id;
+   item.id=id;
+  }
   if(changes.some(c=>c.type==='attributes'&&c.target.matches('.studio-feed')||c.target.matches?.('.chat-user')&& !c.target.querySelector('.turn-text')||
     [...c.addedNodes,...c.removedNodes].some(n=>n.matches?.('.chat-user')||n.querySelector?.('.chat-user'))))rebuild();
  });
- observer.observe(log,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden']});
+ observer.observe(log,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','data-turn-id']});
  const resize=new ResizeObserver(layout);resize.observe(log);
  log.addEventListener('turnstart',()=>{pinned=undefined;});
  log.addEventListener('scroll',()=>{if(!frame)frame=requestAnimationFrame(update);},{passive:true});
@@ -172,12 +188,14 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
  latest.addEventListener('click',()=>{pinned=undefined;update();});
  return {
   escape(){if(preview.hidden)return false;items[hover]?.tick.focus({preventScroll:true});close();return true;},
+  pin(id){pinned=id;update();},
   snapshot(){return {bookmarks:[...bookmarks],expanded:[...expanded],active:items[active]?.id};},
   restore(data){
    if(!data)return;
    for(const id of data.bookmarks)bookmarks.add(id);
    for(const id of data.expanded)expanded.add(id);
    pinned=data.active;
+   rebuild();
   },
   reset(){close();pinned=undefined;expanded.clear();bookmarks.clear();},
   destroy(){observer.disconnect();resize.disconnect();cancelAnimationFrame(frame);close();}

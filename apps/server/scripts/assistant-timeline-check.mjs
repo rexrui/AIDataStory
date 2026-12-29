@@ -40,7 +40,11 @@ try{
    await first.hover();
    await panel.locator('.turn-preview').waitFor();
    await panel.locator('.turn-preview .turn-mark').click();
-   await first.focus();await first.press('Space');
+   await first.focus();
+   await p.mouse.move(width-10,410);
+   await p.waitForTimeout(200);
+   assert.ok(await panel.locator('.turn-preview').isVisible());
+   await first.press('Space');
    assert.equal(await panel.locator('.turn-preview .turn-mark').getAttribute('aria-pressed'),'false');
    await first.press('End');await p.keyboard.press('ArrowUp');
    await p.waitForTimeout(250);
@@ -72,4 +76,34 @@ try{
   if(process.env.ADS_SHOTS)await p.screenshot({path:process.env.ADS_SHOTS+'/timeline-'+width+'.png'});
   await p.context().close();
  }
+ // A real, locally completed turn with only the last response frame cut.
+ const store=identityStore(db),token=await store.register('turn@example.test','turn','fixture','turn');
+ await choose(db,(await store.actor(token)).id,false);
+ const page=await browser.newPage({viewport:{width:1415,height:830}});
+ page.setDefaultTimeout(6000);
+ await page.context().addCookies([{url:origin,name:'ads_session',value:token}]);
+ await page.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort());
+ await page.goto(origin+'/discover');
+ await page.locator('[data-assistant-toggle]').click();
+ const input=page.locator('.chat-compose textarea');
+ let turns=0,checks=0;
+ page.on('request',r=>{
+  if(r.url().endsWith('/studio/turn'))turns++;
+  if(r.url().endsWith('/studio/state')&&r.postDataJSON().requestId)checks++;
+ });
+ await page.route(origin+'/workspace/assistant/studio/turn',async route=>{
+  const response=await route.fetch(),body=(await response.text()).trimEnd();
+  assert.equal(JSON.parse(body.split('\n').at(-1)).event,'done');
+  await route.fulfill({response,body:body.slice(0,body.lastIndexOf('\n')+25)});
+ },{times:1});
+ await input.fill('你好');await input.press('Enter');
+ const recover=page.locator('.studio-recover');await recover.waitFor();
+ assert.equal(await input.inputValue(),'你好');assert.equal(checks,0);
+ await recover.click();
+ await page.locator('.studio-answer').waitFor();
+ assert.equal(turns,1);assert.equal(checks,1);
+ assert.equal(await page.locator('.turn-tick').count(),1);
+ assert.equal(await input.inputValue(),'');
+ console.log('recovered one completed request without replay');
+ await page.context().close();
 }finally{await browser.close();await app.close();await db.close();}

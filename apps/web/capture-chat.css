@@ -234,7 +234,7 @@ body:has(#capture-chat:modal){overflow:hidden}
 #capture-chat .chat-empty .glass-mark{display:block;margin:0 auto 18px;width:54px;height:54px}
 #capture-chat .chat-empty strong{font:600 clamp(23px,4cqw,32px)/1.45 'Songti SC',serif}
 #capture-chat .chat-bottom{padding-block:10px 20px;max-height:50dvh}
-#capture-chat .chat-compose,#capture-chat .chat-compose.with-material{background:var(--ui-panel);border-radius:22px;padding:10px 12px;grid-template-columns:44px minmax(0,1fr) 44px;gap:4px;box-shadow:0 7px 25px #0930420a}
+#capture-chat .chat-compose,#capture-chat .chat-compose.with-material{background:var(--ui-panel);border-radius:22px;padding:6px 12px;grid-template-columns:44px minmax(0,1fr) 44px;gap:4px;box-shadow:0 7px 25px #0930420a}
 #capture-chat .chat-compose textarea{grid-area:1/1/2/-1;padding:6px;min-height:42px;max-height:18dvh}
 #capture-chat .chat-compose .material-attach{grid-area:2/1;background:var(--ui-bg);color:var(--ui-text);width:44px}
 #capture-chat .chat-compose .chat-primary{grid-area:2/3}
@@ -416,7 +416,7 @@ body:has(#capture-chat:modal){overflow:hidden}
 /* Reading column, independent of the full-width input and result grids. */
 #capture-chat .chat-room{position:relative;background:var(--ui-panel);--reading:max(0px,calc((100% - 760px)/2))}
 #capture-chat .chat-top strong{flex:0 1 auto;white-space:nowrap;overflow:hidden}
-#capture-chat .chat-top .turn-caption{width:auto;max-width:36%;min-width:0;text-overflow:ellipsis;white-space:nowrap;overflow:hidden;text-align:left;font-size:14px;padding-inline:10px}
+#capture-chat .chat-top .turn-caption{width:auto;max-width:36%;min-width:0;text-overflow:ellipsis;white-space:nowrap;overflow:hidden;text-align:left;font-size:15px;font-weight:600;padding-inline:10px}
 #capture-chat .turn-caption:before{content:"/ ";opacity:.6}
 #capture-chat .turn-caption:after{content:" ⌄"}
 #capture-chat .chat-new{margin-left:auto}
@@ -439,7 +439,7 @@ body:has(#capture-chat:modal){overflow:hidden}
 #capture-chat .studio-compact .studio-paper{min-height:64px}
 #capture-chat .studio-compare{cursor:auto}
 #capture-chat .chat-log .studio-open{padding-inline:10px}
-#capture-chat .chat-bottom .chat-latest{display:block;margin:6px auto 12px;border-radius:22px;box-shadow:0 3px 12px #0001;z-index:1;white-space:nowrap}
+#capture-chat .chat-bottom .chat-latest{display:block;margin:2px auto 12px;border-radius:22px;box-shadow:0 3px 12px #0001;z-index:1;white-space:nowrap}
 #capture-chat .chat-bottom{position:static}
 #capture-chat .chat-compose{box-shadow:0 3px 16px #142d4012}
 #capture-chat .turn-rail{position:absolute;top:0;left:9px;width:32px;display:flex;align-items:center;z-index:1}
@@ -478,7 +478,7 @@ body:has(#capture-chat:modal){overflow:hidden}
 #capture-chat .studio-save-state{font-weight:600;color:var(--ui-accent)}
 #capture-chat .chat-menu .chat-new{margin:0;width:100%;font-size:14px}
 #capture-chat .chat-menu .chat-new:after{content:" 新对话";display:inline}
-#capture-chat .turn-preview{width:min(288px,calc(50cqw - 422px - clamp(40px,5cqw - 32px,112px)))}
+#capture-chat .turn-preview{width:min(288px,calc(50cqw - 434px))}
 #capture-chat .chat-zoom{flex:none}
 
 #capture-chat .studio-compact :is(h3,p){margin:0}
@@ -491,4 +491,18 @@ body:has(#capture-chat:modal){overflow:hidden}
  #capture-chat .studio-compact header{flex-direction:column;align-items:start;gap:0}
  #capture-chat .studio-compact select{min-height:32px;font-size:13px;padding:4px;border:0}
  #capture-chat .studio-compact footer{max-width:240px;margin:0}
+}
+
+#capture-chat :is(.chat-top,.chat-menu,.chat-bottom) button svg{width:20px;height:20px;display:inline-block;vertical-align:middle;pointer-events:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+#capture-chat .turn-files{display:block;color:var(--ui-muted);font-size:13px;line-height:20px;margin-bottom:4px}
+#capture-chat .turn-files:before{content:'';display:inline-block;width:10px;height:13px;border:1.5px solid currentColor;border-radius:2px;vertical-align:middle;margin-right:6px}
+#capture-chat .studio-answer:empty{display:none}
+#capture-chat .studio-compact .studio-paper>small{font-size:13px;line-height:20px}
+#capture-chat .studio-compact .studio-paper>small+small{margin-left:4px}
+#capture-chat .chat-bottom .chat-latest{width:44px;padding:0}
+#capture-chat .turn-preview button{min-height:36px}
+#capture-chat .turn-tick[aria-current]:before{width:20px}
+@media (pointer:fine){
+ #capture-chat .chat-bottom .chat-latest{width:36px;min-height:36px}
+ #capture-chat .studio-progress summary,#capture-chat .studio-compact details summary{min-height:32px;padding-block:5px;line-height:20px}
 }

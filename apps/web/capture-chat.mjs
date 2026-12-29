@@ -246,6 +246,18 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
  document.body.append(dialog);
  const get=s=>dialog.querySelector(s);
  const settings=get('.chat-options'),menu=get('.chat-menu'),room=get('.chat-room'),latest=get('.chat-latest');
+ function icon(control,path){
+  const namespace='http://www.w3.org/2000/svg';
+  const svg=document.createElementNS(namespace,'svg'),line=document.createElementNS(namespace,'path');
+  svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
+  line.setAttribute('d',path);svg.append(line);control.replaceChildren(svg);
+ }
+ icon(get('.chat-new'),'M12 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7 M10 14l1-4 8-8 3 3-8 8z');
+ icon(get('.chat-close'),'M6 6l12 12M6 18L18 6');
+ icon(get('.chat-more'),'M5 11a1 1 0 1 0 .1 0 M12 11a1 1 0 1 0 .1 0 M19 11a1 1 0 1 0 .1 0');
+ icon(get('.material-attach'),'M5 12h14M12 5v14');
+ icon(latest,'M12 4v16M5 13l7 7 7-7');
+ latest.setAttribute('aria-label','回到底部');
  let closed=false,context,pendingResults,selectedGroup,exitContext,pendingStudio,blocked=false;
  get('.session-groups').addEventListener('click',()=>{if(!split){drawer=false;syncHistory();}},true);
  const memoryKey=account+':'+state.tab;
@@ -285,6 +297,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
    if(!anchor.isConnected||!dialog.open)return;
    const card=anchor.closest('.studio-card');
    log.scrollTop+=card.getBoundingClientRect().top-log.getBoundingClientRect().top-(Number.isFinite(offset)?offset:12);
+   timeline.pin(card.dataset.originTurn);
    anchor.focus({preventScroll:true});
   });
  }
@@ -585,6 +598,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
  let activeNumber,serial=0;
  function mayLeave(){
   if(studio?.hasConflict())return confirm('切换对话将放弃尚未取回的修改，继续吗？');
+  if(!studio?.resumeId()&&entry.value.trim())return confirm('切换对话可能放弃未发送的文字和材料，是否继续？');
   return !studio?.active()&&!studio?.hasFile()&&!entry.value.trim()||
    confirm('切换对话后可从本页历史重开有效预览。未提交的附件将移除，是否继续？');
  }
@@ -603,14 +617,22 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
   waiting=true;ready();
   try{
    select({turns:[]});
-   timeline.restore(prior.timeline);
-   if(await studio.restore(id)&&!closed){
+   const result=await studio.restore(id);
+   if(closed)return;
+   if(result===true){
+    timeline.restore(prior.timeline);
     activeNumber=prior.number;
     entry.value=prior.text;
     entry.setSelectionRange(...prior.selection);
     log.scrollTop=prior.top;
+    entry.focus({preventScroll:true});
+    parked.delete(id);
+   }else{
+    timeline.reset();
+    if(result==='account')parked.clear();
+    else if(result==='expired')parked.delete(id);
+    else if(result==='retry')status.textContent='连接中断，已保留本页输入和定位，请从历史重新打开。';
    }
-   parked.delete(id);
   }finally{waiting=false;ready();if(!side.hidden)refresh();}
  }
  function select(next){
@@ -662,7 +684,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
      for(const [id,data] of [...parked].reverse()){
        const item=button('',()=>resumeParked(id),'chat-pick');
        item.append(node('span','',data.kind+' '+data.number+' · '+data.count+' 轮'),node('small','',date.format(new Date(data.at))+' · 重开时核权'));
-       const line=node('div','chat-row');line.append(item);list.append(line);
+       const line=node('div','chat-row');line.dataset.id='session-'+data.number;line.append(item);list.append(line);
      }
      if(!rows.length&&!parked.size)list.append(node('p','history-empty','暂无其他历史对话。'));
      for(const row of rows){
@@ -945,7 +967,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
    zoom.textContent=zoom.title;
   }else{
    if(zoom.parentNode===menu)more.before(zoom);
-   zoom.textContent=large?'⧉':'⛶';
+   icon(zoom,large?'M9 3v6H3M15 3v6h6M9 21v-6H3M15 21v-6h6':'M3 9V3h6M15 3h6v6M3 15v6h6M15 21h6v-6');
   }
  }
  new ResizeObserver(compactHeader).observe(dialog);
