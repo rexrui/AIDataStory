@@ -500,7 +500,7 @@ async function editorSession(t){
  const account=(await auth.actor(token)).id;
  const post=async(op,data={},status=200,session=token)=>{
   const r=await app.inject({url:'/workspace/assistant/studio/'+op,method:'POST',
-   headers:{origin,cookie:'ads_session='+session},payload:{protocol:3,csrf:csrfFor(session),account,...data}});
+   headers:{origin,cookie:'ads_session='+session},payload:op==='local'?{csrf:csrfFor(session),...data}:{protocol:3,csrf:csrfFor(session),account,...data}});
   const result=JSON.parse(r.body.trim().split('\n').at(-1));
   assert.equal(result.status&&result.event==='error'?result.status:r.statusCode,status,r.body.slice(-300));
   if(status!==200){
@@ -509,7 +509,7 @@ async function editorSession(t){
    assert.equal(op,'state');
    assert.deepEqual(Object.keys(result).sort(),['chatId','proposalId','seq','versionConflict']);
    assert.match(r.headers['cache-control'],/private, no-store/);
-  }else if(op!=='references')assert.ok(Array.isArray(result.groups));
+  }else if(op!=='references'&&op!=='local')assert.ok(Array.isArray(result.groups));
   return result;
  };
  const turn=(card,text,extra={})=>post('turn',{chatId:card.chatId,seq:card.seq,text,requestId:randomUUID(),...extra});
@@ -741,4 +741,41 @@ test('source revision changes and withdrawal block an otherwise valid version co
  }
  assert.deepEqual(await snapshot(),before);
  t.diagnostic(JSON.stringify({versionChanged:409,permissionLost:404,unchanged:before}));
+});
+
+test('material questions preserve both uploads for local conversion and a title-only edit without saving',async t=>{
+ const {db,account,post,turn,snapshot}=await editorSession(t);
+ const previous=process.env.ARK_API_KEY;
+ process.env.ARK_API_KEY='test-double';
+ t.after(()=>{if(previous===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=previous;});
+ const wire=t.mock.method(globalThis,'fetch',async()=>Response.json({output:[]}));
+ const initial=await snapshot(),{revision}=await choose(db,account,true);
+ const inputs=['# 巡查工作台\n用途：核对巡查记录。\n已登记 320 台，16 台待复核，复核率 5%。','分母为已登记台数，排除注销设备。']
+  .map((data,index)=>({filename:index?'notes.txt':'inspection.md',data:Buffer.from(data).toString('base64')}));
+ const begin=await post('open');
+ const first=await turn(begin,'先说说复核率怎么算，别保存。',{inputs,remote:false});
+ assert.ok(first.localResult&&!first.local&&!first.draft&&!first.proposalId);
+ assert.match(first.message,/16 ÷ 320 = 5%/);
+ assert.match(first.message,/材料 2 第 1 页 · 分母为已登记台数/);
+ assert.equal(first.sources.length,2);
+ const retry=await turn(first,'',{regenerate:true,remote:false});
+ assert.equal(retry.message,first.message);
+ assert.deepEqual(retry.sources,first.sources);
+ await post('local',{chatId:first.chatId});
+ const draft=await turn(retry,'转成 ai_app',{type:'ai_app',remote:false});
+ assert.ok(draft.proposalId&&draft.local&&draft.draft.values.body);
+ assert.equal(draft.draft.type,'ai_app');
+ const edited=await turn(draft,'只把名称换成设备复核台',{remote:true,revision});
+ assert.deepEqual(edited.draft.values,{...draft.draft.values,title:'设备复核台'});
+ assert.deepEqual(edited.sources,first.sources);
+ assert.equal(edited.local,true);
+ const other=await post('open');
+ const refused=await post('turn',{chatId:other.chatId,seq:other.seq,requestId:randomUUID(),inputs,
+  text:'不要读取附件，复核率怎么算？',remote:true,revision},400);
+ assert.match(refused.error,/未读取材料/);
+ const local=await turn(other,'复核率怎么算，不能外发。',{inputs,remote:true,revision});
+ assert.ok(local.local&&local.localResult&&!local.draft);
+ assert.match(local.message,/16 ÷ 320 = 5%/);
+ assert.equal(wire.mock.callCount(),0);
+ assert.deepEqual(await snapshot(),initial);
 });

@@ -4,7 +4,7 @@ import type {Db} from '../db.js';
 import {active,dispatch,preference} from './chat-consent.js';
 import {arkEndpoint} from './assist.js';
 import {field,Invalid,record,Redactions} from './extract-review.js';
-import {requestedType,existingRequest} from './studio-intent.js';
+import {requestedType,existingRequest,materialQuestion,materialTopic,refusesReading} from './studio-intent.js';
 import {readSources,recheckSources} from './studio-sources.js';
 import {findTargets,readTarget} from './studio-storage.js';
 import {planTurn} from './studio-planner.js';
@@ -45,6 +45,8 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const retry=b.regenerate===true;
  if(retry&&(!(c.aside||c.last)||inputs.length))throw stale();
  const instruction=retry?(c.aside||c.last!):field(b.text,40000);
+ if((inputs.length||c.sources.length)&&refusesReading(instruction))
+  throw new Invalid('按要求未读取材料。请移除附件，或新建对话单独提问。');
  // Local interludes never become planner history or consume the draft.
  const plain=!inputs.length&&!b.target&&!b.type&&!b.create&&!b.removeSource;
  const rest=instruction.replace(/^(?:你好呀?|您好|嗨)[，,！!。\s]*/,'');
@@ -154,8 +156,14 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   }
  }
  const continuing=!!c.talk&&/^(?:再短点|简短些|换个例子解释|用一句话概括|继续解释|再详细点)[。！! ]*$/.test(instruction);
- const question=/^(?:请问|如何|怎么|怎样|什么是|为什么|解释|请解释|能否|哪个|哪两|what |how |why )|[?？]$/.test(instruction.trim());
- const independent=plain&&(continuing||question&&!/这[个份张项]|上面|刚才|文中|附件|材料|里面|预览|原文|第.+页|文档|图中|它|当前|文件|正文/i.test(instruction));
+ const attachedQuestion=!b.type&&(inputs.length>0||c.sources.length>0)&&materialQuestion(instruction);
+ const question=attachedQuestion||/^(?:请问|如何|怎么|怎样|什么是|为什么|解释|请解释|能否|哪个|哪两|what |how |why )|[?？]$/.test(instruction.trim());
+ const topic=plain&&attachedQuestion&&materialTopic(instruction);
+ // A retry of an independent aside must never acquire the previous attachments.
+ // Implicit topic matches can help local retrieval, but cannot expand a model request.
+ const related=retry?!c.aside&&!!c.lastAdded?.length:(c.local||b.remote!==true)&&topic&&topic.length>=2&&!c.paused&&
+  c.sources.some(s=>s.pages.some(p=>p.text.normalize('NFKC').toLowerCase().replace(/\s/g,'').includes(topic)));
+ const independent=plain&&(continuing||question&&!related&&!/这[个份张项]|上面|刚才|文中|附件|材料|里面|预览|原文|第.+页|文档|图中|它|当前|文件|正文/i.test(instruction));
  if(c.paused&&!independent){
   await guard();return interrupt('原稿仍在，请先返回原稿核对。');
  }

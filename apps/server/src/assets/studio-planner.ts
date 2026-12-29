@@ -1,4 +1,5 @@
 import {refusesRemote as refuses} from '../../../web/material-policy.mjs';
+import {materialQuestion,materialTopic} from './studio-intent.js';
 import {arkModel} from './assist.js';
 import {record,Redactions} from './extract-review.js';
 import {contentKeys,fields,isType,subtypes,types,type AssetType} from './model.js';
@@ -923,8 +924,65 @@ async function answer(remote:Remote,ctx:Ready,plan:Plan){
  return {plan,local:false,message,suggestions:ctx.pages.length?['提取材料要点','整理成一张资产预览']:['换个例子解释','用一句话概括']};
 }
 
+// Search only the prepared, redacted pages. Keep the original source/page
+// pair on every excerpt, even when the answer is far from the first page.
+function localAnswer(ctx:Ready){
+ const question=compact(ctx.data.text);
+ const topic=materialTopic(question);
+ const summary=/^(?:概括|要点|说了什么|主要内容|主要说了什么)$/.test(topic);
+ const missing='在可读材料中没有找到这个问题的明确依据，请补充相关口径或原文。';
+ if(!topic&&!summary)return missing;
+ const rows=ctx.pages.flatMap(page=>page.text.split(/(?<=[。！？!?；;])|\n/).map(line=>({
+  page,text:line.trim(),key:compact(line)
+ })).filter(r=>r.key));
+ const math=/怎么算|如何算|怎样算|计算|分子|分母|口径|公式|统计/.test(question);
+ const hits=rows.filter(r=>summary||r.key.includes(topic));
+ if(!hits.length)return missing;
+ const selected=new Set<typeof rows[number]>();
+ let formula='';
+ for(const row of hits){
+  if(!math)break;
+  if(row.text.length>400||!row.key.includes('%'))continue;
+  // Show a ratio only when two like counts and the stated percentage
+  // corroborate one another in a single sentence. Never join numbers across files.
+  const value=row.key.replace(/(\d),(?=\d{3}\b)/g,'$1');
+  if(topic.endsWith('率')&&value.replaceAll(topic,'').includes('率'))continue;
+  const counts=[...value.matchAll(/(?<![\d.+-])(\d+)(人次|人|次|件|份|单|台|笔|条|个|家|户|张)/g)];
+  const rates=[...value.matchAll(/(?<![\d.+-])(\d+(?:\.\d+)?)%/g)];
+  if(counts.length!==2||counts[0][2]!==counts[1][2]||rates.length!==1)continue;
+  const [a,b]=counts.map(m=>Number(m[1])),p=Number(rates[0][1]);
+  const total=Math.max(a,b),part=Math.min(a,b);
+  if(!Number.isSafeInteger(total)||!total||Math.abs(part/total*100-p)>1e-7)continue;
+  formula=part+' ÷ '+total+' = '+rates[0][0]+'。';
+  selected.add(row);
+  const next=rows[rows.indexOf(row)+1];
+  if(next?.page===row.page&&/无法计算|不能计算|不计算|不统计|不计入/.test(next.key))selected.add(next);
+  break;
+ }
+ for(const row of hits){
+  if(selected.size>=4)break;
+  selected.add(row);
+ }
+ if(math){
+  for(const row of rows){
+   if(selected.size>=6)break;
+   const basis=row.key.match(/分[母子](?:采用|使用|按|取|用|是|为|:)([^,。;!?]{2,36})/);
+   const term=basis?.[1].replace(/(?:人|件|次|笔|条|单|个|份|户|家|台|张)?(?:总数|数量|数)$/,'');
+   if(term&&term.length>=2&&(!row.key.includes('率')||row.key.includes(topic))&&
+      [...selected].some(r=>r.key.includes(term)))selected.add(row);
+  }
+ }
+ const lines=Array.from(selected,({page,text})=>{
+  const start=Math.max(0,text.toLowerCase().indexOf(topic)-140);
+  return '材料 '+page.source.slice(1)+' 第 '+page.page+' 页 · '+(start?'…':'')+text.slice(start,start+400)+(text.length>start+400?'…':'');
+ });
+ const note=math&&!formula&&!lines.some(line=>/分母|÷|除以|无法计算|公式/.test(line))?'材料未提供可核实的完整计算口径。':'';
+ return (formula||note||'可核对的材料原文如下。')+'\n'+lines.join('\n');
+}
+
 export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
  check(remote);
+ if(!input.action&&!input.type&&input.sources.length&&materialQuestion(input.text))input={...input,action:'answer'};
  if(input.action!=='answer')remote.phase?.('plan');
  const ctx=prepare(input);
  const blocked=refuses(input.text)||input.history.some(t=>refuses(t.user));
@@ -949,10 +1007,7 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
   remote.phase?.('answer');
   if(!local)try{return await answer(remote,ctx,plan);}
   catch(error){if(!(error instanceof Unavailable))throw error;local=true;}
-  if(ctx.pages.length){
-   const lines=ctx.pages.slice(0,8).map(p=>p.source+' 第 '+p.page+' 页 · '+p.text.slice(0,260));
-   return respond('以下为可核对的材料节选：\n'+lines.join('\n'));
-  }
+  if(ctx.pages.length)return respond(localAnswer(ctx));
   return respond(blocked?'已按要求仅在站内处理。':'当前无法使用模型回答这个问题。我仍能帮你查找站内资产、整理已有材料。');
  }
  if(!plan.type||plan.action==='clarify')return respond('想介绍一个应用，还是将操作整理成可以照做的步骤？');
