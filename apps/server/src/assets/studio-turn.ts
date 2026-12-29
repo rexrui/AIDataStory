@@ -5,7 +5,7 @@ import type {Db} from '../db.js';
 import {active,dispatch,preference} from './chat-consent.js';
 import {arkEndpoint} from './assist.js';
 import {field,Invalid,record,Redactions} from './extract-review.js';
-import {intake,requestedType,existingRequest,materialQuestion,materialTopic,refusesReading} from './studio-intent.js';
+import {intake,restyle,requestedType,existingRequest,materialQuestion,materialTopic,refusesReading} from './studio-intent.js';
 import {readSources,recheckSources} from './studio-sources.js';
 import {findTargets,readTarget} from './studio-storage.js';
 import {planTurn} from './studio-planner.js';
@@ -42,8 +42,8 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   plan:'已核对本轮权限，正在区分提问、创建和修改。',draft:'已确定资产类型，正在整理字段与依据。',
   answer:'已识别提问，本轮不执行保存。',verify:'已取得候选结果，正在复核可见范围与版本。'
  };
- const phase=(stage:keyof typeof phases)=>{
-  current();emit({event:'phase',stage,message:phases[stage],summary:facts[stage]});
+ const phase=(stage:keyof typeof phases,summary=facts[stage])=>{
+  current();emit({event:'phase',stage,message:phases[stage],summary});
  };
  const submitted=b.inputs===undefined?[]:b.inputs;
  if(!Array.isArray(submitted)||submitted.length>5||submitted.some(x=>!x||typeof x!=='object'))throw new Invalid('请一次选择最多五份材料。');
@@ -90,7 +90,10 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   c.seq++;
   c.paused=!!(c.proposal||c.pending||c.target);
   c.aside=instruction;
-  const workSummary=aside==='hello'||aside==='identity'?'已在站内回应，本轮没有写入资产。':
+  const workSummary=aside==='hello'?'已在站内回应问候，没有查询资产或读取附件。':
+   aside==='identity'?'已介绍助手能力和保存条件，未访问资产内容。':
+   aside==='pause'?'已保留当前会话，本轮未保存或删除内容。':
+   intakeRequest?'已检查当前输入，尚缺材料或明确的更新目标。':
    '本轮未写入资产，请按提示继续。';
   return {...view(c),message,interlude:true,localResult:true,workSummary,...extra};
  }
@@ -142,10 +145,11 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
    /谢/.test(instruction)?'不客气！':'你好，有什么想了解的？');
  }
  if(aside){
-  phase('search');
+  phase('search',aside==='follow'?'正在按原查询组和编号检查可见性。':
+   aside==='filter'?'正在用原查询词和新范围重新查找。':facts.search);
   const baseline=previousLookup&&prior?{...prior,focus:previousLookup.focus}:prior;
   const result=await lookupStudio(db,owner,instruction,aside,baseline,hits);
-  phase('verify');
+  phase('verify',result.matches?.length?facts.verify:'本轮未取得候选项，正在复核登录状态。');
   await guard();
   const {search,edit,copy,message,...extra}=result;
   if(search?.groupId){
@@ -154,7 +158,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
    if(!updated.includes(search))updated.push(search);
    c.groups=updated.slice(-12);
   }
-  c.search=search;c.talk=undefined;
+  c.search=search;c.talk=undefined;c.talkContext=undefined;
   // Repeat the resolved selection, not the latest list or the next page.
   // A failed follow-up still belongs to the group that the caller selected.
   const source=search?.groupId??(search?.failed&&aside!=='search'?prior?.groupId:undefined);
@@ -168,8 +172,8 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
    selected={id:edit.id,version:edit.version!};
   }
  }
- const continuing=!!c.talk&&plain&&!/文档|材料|预览|附件|图片|资产|原稿|正文|标题|保存|删除/.test(instruction)&&
-  /^(?:(?:请|能否|可以|帮我|能|再|麻烦你?)\s*)*(?:(?:把|将)?(?:上[一面]?句|上一条|上次的回答|刚才那段|刚才的话|它)?(?:再?短[一点些]+|简短些|换个例子解释|用一句话概括|继续解释|再详细点|换[一种个]*.{0,12}(?:说法|语气|措辞|表达)|说得.{1,8}[点些]|改[成为]更?.{1,12}(?:语气|风格|表达)|(?:更|再)?(?:口语化|自然|正式|简洁|轻松|活泼)[一]?点))(?:好吗|吗|呢)?[。？！?! ]*$/.test(instruction);
+ const talk=retry?c.talkContext:c.talk;
+ const continuing=!!talk&&plain&&restyle(instruction);
  const attachedQuestion=!b.type&&(inputs.length>0||c.sources.length>0)&&materialQuestion(instruction);
  const directQuestion=/^(?:请问|如何|怎么|怎样|什么是|为什么|解释|请解释|能否|哪个|哪两|what |how |why )|(?:怎么写|如何写|[?？])[。！! ]*$/.test(instruction.trim());
  const question=directQuestion||attachedQuestion;
@@ -266,9 +270,9 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   return response;
  };
  if(independent){
-  const reply=await planTurn({text:mask.clean(instruction),sources:[],history:continuing?[c.talk!]:[],action:'answer'},remote);
+  const reply=await planTurn({text:mask.clean(instruction),sources:[],history:continuing?[talk]:[],action:'answer'},remote);
   await verify();current();
-  c.search=undefined;c.talk={user:mask.clean(instruction),assistant:mask.clean(reply.message)};
+  c.search=undefined;c.talkContext=continuing?talk:undefined;c.talk={user:mask.clean(instruction),assistant:mask.clean(reply.message)};
   return interrupt(mask.clean(reply.message),{workSummary:reply.local?(sent?'授权模型未返回完整答复。':'当前仅能在站内处理。')+'可改为查找资产或补充可读材料。':
    continuing?'已将上一轮问答作为改写上下文，授权模型未使用附件或预览。':'已识别为独立提问，仅将本轮问题交给授权模型，未带入预览或附件。',localResult:reply.local,suggestions:reply.suggestions});
  }
@@ -350,7 +354,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   draft.values={...previous.values,...draft.values};
  }
  await verify();current();
- c.aside=undefined;c.lookupRetry=undefined;c.paused=false;c.search=undefined;c.talk=undefined;
+ c.aside=undefined;c.lookupRetry=undefined;c.paused=false;c.search=undefined;c.talk=undefined;c.talkContext=undefined;
  if(selected)c.local=true;
  // Model context is redacted and Unicode-normalized. An append must not
  // rewrite an existing paragraph. Restore it only in the owner's local view.
@@ -360,7 +364,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
     (draft.values.body===prefix||draft.values.body.startsWith(prefix+'\n'))){
   draft.values.body=original+draft.values.body.slice(prefix.length);
  }
- if(draft&&previous?.values.url&&draft.values.url===previous.values.url&&!anonymous&&c.draft?.values.url)
+ if(draft&&previous?.type===draft.type&&previous.values.url&&draft.values.url===previous.values.url&&!anonymous&&c.draft?.values.url)
   draft.values.url=c.draft.values.url;
  if(split&&c.draft){
   c.parent={title:mask.clean(c.draft.values.title||'原稿'),assetId:c.target?.id};
@@ -375,9 +379,10 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  if(reset){c.draft=undefined;c.previous=undefined;c.origin=undefined;c.parent=undefined;c.proposal=undefined;}
  if(target?.id!==c.target?.id)c.undo=undefined;
  c.sources=sources;c.mask=mask;c.last=clean;c.lastAdded=addedSourceIds;c.pending=undefined;
- const citedPages=result.plan.action==='answer'&&!result.local&&sources.length&&!missing.length?
-  sources.flatMap((s,i)=>s.pages.filter(p=>result.answerPages?.some(a=>a.source==='S'+(i+1)&&a.page===p.page)).slice(0,8).map(p=>'材料 '+(i+1)+' 第 '+p.page+' 页 · '+p.text.slice(0,100))).slice(0,8):[];
- const message=(imageOnly?imageNotice:prefixNotice)+mask.clean(result.message)+(citedPages.length?'\n可核对的原文\n'+citedPages.join('\n'):'');
+ const verification=!result.local&&result.check;
+ const supplement=verification?'\n站内核对\n'+(verification.refs.length?verification.text:
+  '本次回答使用的材料片段中没有定位到直接依据，请对照原文。'):'';
+ const message=(imageOnly?imageNotice:prefixNotice)+mask.clean(result.message+supplement);
  c.history=[...history,{user:clean,assistant:message}].slice(-12);
  if(draft){
   protectBody(target,draft.values.body);
@@ -390,5 +395,5 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   }
   c.seq++;
  }
- return {...view(c),workSummary:resultWork(sources,result,draft,c.local,sent),review:!!selected&&!!draft,message,imageNotice:!!imageNotice,localResult:result.local,suggestions:result.suggestions.map(s=>mask.clean(s)).slice(0,3)};
+ return {...view(c),workSummary:resultWork(sources,result,draft,c.local,sent,previous),review:!!selected&&!!draft,message,imageNotice:!!imageNotice,localResult:result.local,suggestions:result.suggestions.map(s=>mask.clean(s)).slice(0,3)};
 }

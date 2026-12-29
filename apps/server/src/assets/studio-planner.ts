@@ -4,7 +4,7 @@ import {intake,materialQuestion,materialTopic} from './studio-intent.js';
 import {arkModel} from './assist.js';
 import {record,Redactions} from './extract-review.js';
 import {contentKeys,fields,isType,subtypes,types,type AssetType} from './model.js';
-import {learnDraft,StudioError,type Draft,type Evidence,type Plan,type Planning,type Remote,type Result,type Values} from './studio-protocol.js';
+import {learnDraft,StudioError,type AnswerCheck,type Draft,type Evidence,type Plan,type Planning,type Remote,type Result,type Values} from './studio-protocol.js';
 
 type Page={source:string;page:number;text:string};
 type Field=keyof Values;
@@ -58,7 +58,12 @@ async function readReply(response:Response,remote:Remote,emit?:(part:string)=>Pr
  async function event(block:string){
   const data=block.split(/\r?\n/).filter(line=>line.startsWith('data:')).map(line=>line.slice(5).trimStart()).join('\n');
   if(!data||data==='[DONE]')return;
-  const obj=record(JSON.parse(data));
+  let obj:Record<string,unknown>;
+  try{obj=record(JSON.parse(data));}
+  catch{
+   if(emit)throw new StudioError(502,'回复格式不完整，请手动重试。');
+   throw new Unavailable();
+  }
   if(['error','response.failed','response.incomplete','response.cancelled'].includes(String(obj.type)))throw new Unavailable();
   if(obj.type==='response.completed'){
    const reply=record(obj.response);
@@ -92,6 +97,7 @@ async function readReply(response:Response,remote:Remote,emit?:(part:string)=>Pr
   }
   check(remote);
   if(!sse)return output(JSON.parse(buffer));
+  if(!done&&emit)throw new StudioError(502,'回复未完整接收，请手动重试。');
   if(!done||!result.trim())throw new Unavailable();
   return result;
  }finally{
@@ -352,7 +358,7 @@ function modelDraft(type:AssetType,obj:Record<string,unknown>,ctx:Ready,pages:Pa
  const refs=Array.isArray(obj.evidence)?obj.evidence.slice(0,120).map(record):[];
  for(const k of allowed(type)){
   let value=ctx.clean(string(raw[k]));
-  if(k==='title'&&(furniture.test(value)||/^\d{1,4}$/.test(value)))continue;
+  if(k==='title'&&(furniture.test(value)||/^(?:\d{1,4}|ai\s*app)$|【/i.test(value)))continue;
   if(!value||value.length>fields[k]||k==='subtype'&&!Object.hasOwn(subtypes,value))continue;
   const checked:Evidence[]=[];
   for(const ref of refs){
@@ -490,7 +496,7 @@ function extract(type:AssetType,pages:Page[],ctx:Ready,subject?:string){
    const match=row.text.match(pattern);
    if(!match)continue;
    const value=(match[1]??match[0]).trim();
-   if(value.length<2||value.length>fields[key])continue;
+   if(value.length<2||value.length>fields[key]||key==='title'&&(furniture.test(value)||/^(\d+|ai\s*app)$|【/i.test(value)))continue;
    draft.values[key]=value;
    cite(key,row.page,match[0]);
    return;
@@ -505,7 +511,7 @@ function extract(type:AssetType,pages:Page[],ctx:Ready,subject?:string){
  }
  if(!v.title)take('title',/^(?:应用名称|应用名|产品名称|标题|名称|项目名|App名|工具名|智能体名)\s*[:]\s*(.+)$/i);
  if(type==='ai_app'&&!v.title)take('title',appHeading);
- const title=rows.slice(0,6).find(r=>!furniture.test(r.text)&&!/^\d+$/.test(r.text)&&r.text.length<=45&&!/[?？:。!！]|(?:第?\d+\s+\S{0,12}(?:概况|概览|简介))|(?:资料|研究室|说明|清单|入口|尚未|待定|待补|未确定|未提供|【|^按|^导出|^适用|^用于)/.test(r.text));
+ const title=rows.slice(0,6).find(r=>!furniture.test(r.text)&&!/^(?:\d+|ai\s*app)(?:\s*\||$)/i.test(r.text)&&r.text.length<=45&&!/[?？:。!！]|(?:第?\d+\s+\S{0,12}(?:概况|概览|简介))|(?:资料|研究室|说明|清单|入口|尚未|待定|待补|未确定|未提供|【|^按|^导出|^适用|^用于)/.test(r.text));
  if(subject){v.title=subject;cite('title',pages[0],subject);}
  else if(!v.title&&title){v.title=title.text;cite('title',title.page,title.text);}
  if(type==='tool')take('summary',/[^。;\n]{0,48}(?:传入|输入|接收|参数)[^。;\n]{1,100}(?:返回|输出)[^。;\n]{1,86}/);
@@ -543,7 +549,7 @@ function extract(type:AssetType,pages:Page[],ctx:Ready,subject?:string){
    .join('\n').trim().split('\n');
   if(!lines[0])continue;
   const label=featureName(p);
-  const section=lines.length>1&&label&&!/[。?!,:;]|(?:概况|概览|简介|封面)$/.test(label)&&label!==v.title;
+  const section=lines.length>1&&label&&!appHeading.test(label)&&!/[。?!,:;]|(?:概况|概览|简介|封面)$/.test(label)&&label!==v.title;
   if(label&&lines[0]!==label&&lines[0]?.endsWith(label)&&lines.length>1)lines.shift();
   if(section&&lines[0]===label)lines.shift();
   if(!lines.length)continue;
@@ -945,33 +951,42 @@ async function answer(remote:Remote,ctx:Ready,plan:Plan){
   if(error instanceof Unavailable&&message)throw new StudioError(502,'回复中断，请重新生成。');
   throw error;
  }
- return {plan,local:false,message,answerPages:pages[0].map(({source,page})=>({source,page})),partial:pages.length>1,suggestions:ctx.pages.length?['提取材料要点','整理成一张资产预览']:['换个例子解释','用一句话概括']};
+ // The check runs over exactly the redacted fragments sent in this batch.
+ // It never consults an unsent section, or makes another model request.
+ const verification=pages[0].length?localAnswer(ctx,pages[0]):undefined;
+ return {plan,local:false,message,check:verification,answerPages:pages[0].map(({source,page})=>({source,page})),
+  partial:pages.length>1,suggestions:ctx.pages.length?['提取材料要点','整理成一张资产预览']:['换个例子解释','用一句话概括']};
 }
 
 // Search only the prepared, redacted pages. Keep the original source/page
 // pair on every excerpt, even when the answer is far from the first page.
-function localAnswer(ctx:Ready){
+function localAnswer(ctx:Ready,pages=ctx.pages):AnswerCheck{
  const question=compact(ctx.data.text);
  const topic=materialTopic(question);
  const summary=/^(?:概括|要点|说了什么|主要内容|主要说了什么)$/.test(topic);
- const missing='在可读材料中没有找到这个问题的明确依据，请补充相关口径或原文。';
+ const missing={text:'在可读材料中没有找到这个问题的明确依据，请补充相关口径或原文。',refs:[],calculated:false};
  if(!topic&&!summary)return missing;
- const rows=ctx.pages.flatMap(page=>page.text.split(/(?<=[。！？!?；;])|\n/).map(line=>({
+ const rows=pages.flatMap(page=>page.text.split(/(?<=[。！？!?；;])|\n/).map(line=>({
   page,text:line.trim(),key:compact(line)
  })).filter(r=>r.key));
  const math=/怎么算|如何算|怎样算|计算|分子|分母|口径|公式|统计/.test(question);
  const hits=rows.filter(r=>summary||r.key.includes(topic));
  if(!hits.length)return missing;
  const selected=new Set<typeof rows[number]>();
+ const ratesByPage=new Map<Page,ReturnType<typeof workedRate>>();
  let formula='';
  for(const row of hits){
   if(!math)break;
-  const rate=workedRate(row.page.text);
+  if(!ratesByPage.has(row.page))ratesByPage.set(row.page,workedRate(row.page.text));
+  const rate=ratesByPage.get(row.page);
   if(rate&&rate.topic===topic&&row.key.includes(rate.base)){
    formula='演示算例：'+rate.formula+'。';
    selected.add(row);
-   for(const item of rows)if(item.page===row.page&&(item.text.includes(rate.sample)||
-     item.key.includes(rate.base)&&/无法计算|不计算|不能计算/.test(item.key)))selected.add(item);
+   const related=rows.filter(item=>item.page===row.page);
+   const example=related.find(item=>item.text.includes(rate.sample));
+   const zero=related.find(item=>item.key.includes(rate.base)&&/无法计算|不计算|不能计算/.test(item.key));
+   if(example)selected.add(example);
+   if(zero)selected.add(zero);
    break;
   }
   if(row.text.length>400||!row.key.includes('%'))continue;
@@ -1011,7 +1026,8 @@ function localAnswer(ctx:Ready){
   return '材料 '+page.source.slice(1)+' 第 '+page.page+' 页 · '+(start?'…':'')+text.slice(start,start+400)+(text.length>start+400?'…':'');
  });
  const note=math&&!formula&&!lines.some(line=>/分母|÷|除以|无法计算|公式/.test(line))?'材料未提供可核实的完整计算口径。':'';
- return (formula||note||'可核对的材料原文如下。')+'\n'+lines.join('\n');
+ const refs=[...new Set(Array.from(selected,r=>r.page))].map(({source,page})=>({source,page}));
+ return {text:(formula||note||'可核对的材料摘录如下。')+'\n'+lines.join('\n'),refs,calculated:!!formula};
 }
 
 export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
@@ -1040,7 +1056,10 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
   remote.phase?.('answer');
   if(!local)try{return await answer(remote,ctx,plan);}
   catch(error){if(!(error instanceof Unavailable))throw error;local=true;}
-  if(ctx.pages.length)return respond(localAnswer(ctx));
+  if(ctx.pages.length){
+   const verification=localAnswer(ctx);
+   return {...respond(verification.text),check:verification};
+  }
   return respond(blocked?'已按要求仅在站内处理。':'当前无法使用模型回答这个问题。我仍能帮你查找站内资产、整理已有材料。');
  }
  if(!plan.type||plan.action==='clarify')return respond('想介绍一个应用，还是将操作整理成可以照做的步骤？');

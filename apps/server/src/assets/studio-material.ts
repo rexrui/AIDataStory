@@ -39,7 +39,8 @@ export function workedRate(text:string){
   const matches=clauses.filter(c=>c.includes(label));
   if(matches.length!==1)return;
   const segment=matches[0].split(label);
-  if(segment.length!==2)return;
+  // Substring matches such as 合格 in 不合格 invert the metric.
+  if(segment.length!==2||!/^\s*(?:(?:演示)?(?:算例|示例|举例|例如)(?:为|:)?\s*)?(?:[一二三四五六七八九十百\d]+[天日周月]内)?\s*$/.test(segment[0]))return;
   const count=segment[1].match(/^\s*(?:为|共|有|:)?\s*(\d+)\s*(.)\s*$/u);
   if(count?.[2]===unit)return Number(count[1]);
  }

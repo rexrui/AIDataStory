@@ -14,7 +14,7 @@ export type Conversation={
  turns?:Turn[];draftTurnId?:string;lastTurnId?:string;
  local:boolean;sources:Source[];history:{user:string;assistant:string}[];mask:Redactions;
  groups?:Results[];lookupRetry?:{groupId:string;mode:string;focus?:number};
- talk?:{user:string;assistant:string};search?:Results;displayed?:DisplayedTitles;paused?:boolean;aside?:string;
+ talk?:{user:string;assistant:string};talkContext?:{user:string;assistant:string};search?:Results;displayed?:DisplayedTitles;paused?:boolean;aside?:string;
  projectionLimited?:boolean;
  run?:Run;busy?:boolean;saved?:boolean;draft?:Draft;proposal?:string;target?:Snapshot;
  previous?:Draft;undo?:Snapshot;confirmation?:string;last?:string;lastAdded?:string[];

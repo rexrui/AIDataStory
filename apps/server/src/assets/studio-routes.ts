@@ -195,8 +195,9 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
         const matches=Array.isArray(result.matches)?result.matches:[];
         const count=matches.filter(m=>!m.unavailable).length;
         result.workSummary=result.failed?'未完成查询，条件已保留，请重试。':
+         !Array.isArray(result.matches)?'缺少可核对的原组或选项，请先查找资产。':
          matches.some(m=>m.unavailable)?'已按原编号复核，部分结果已不可用，请重新查找。':
-         '按'+(next.search?.scope??'当前')+'范围和本轮条件核对，返回 '+count+' 项可见结果。'+
+         '按'+(next.search?.scope??'当前')+'范围和'+(next.lookupRetry?.mode==='follow'?'原组编号':'查询条件')+'核对，返回 '+count+' 项可见结果。'+
           (count?'可按原编号继续追问。':'请调整查找条件。');
        }
        const elapsedMs=elapsed();

@@ -694,3 +694,33 @@ test('PDF page furniture, CJK word breaks and masked entry keep exact original e
  const zero={...source,pages:[{page:1,text:'样本数\n0\n参考说明 【凭证】'}]};
  assert.match((await planTurn(input('样本数是多少？',{sources:[zero]}),remote())).message,/第 1 页 · 0/);
 });
+
+test('a material answer checks only the model batch, never cites an unsent page or guesses the denominator',async()=>{
+ const first='按检验件数计算合格率。\n示例为检验 125 件，合格 100 件。';
+ const long={...file,pages:[{page:3,text:first+'\n'+'附录。'.repeat(14000)},{page:8,text:'按检验件数计算合格率。\n示例为检验 180 件，合格 36 件。'}]};
+ const wire=[];
+ const fake=remote(async b=>{wire.push(payload(b));return response('请参照说明。');});
+ const result=await planTurn(input('合格率如何计算？',{sources:[long],action:'answer'}),fake);
+ assert.match(result.message,/^请参照说明。.*部分材料/);
+ assert.deepEqual(wire.map(w=>w.stage),['answer']);
+ assert.ok(result.partial&&result.check.calculated);
+ assert.deepEqual(result.check.refs,[{source:'S1',page:3}]);
+ assert.match(result.check.text,/100 ÷ 125 = 80%[\s\S]*第 3 页/);
+ assert.doesNotMatch(result.check.text,/附录|180|第 8 页/);
+ const ambiguous=await planTurn(input('合格率如何计算？',{action:'answer',
+  sources:[{...file,pages:[{page:1,text:first.replace('合格 100','不合格 100')}]}]}),fake);
+ assert.ok(!ambiguous.check.calculated);
+ assert.doesNotMatch(ambiguous.check.text,/÷/);
+});
+
+test('answer SSE accepts a complete final record without newline and rejects a truncated first one',async()=>{
+ const send=raw=>remote(async()=>new Response(raw,{headers:{'content-type':'text/event-stream'}}));
+ const question=input('怎么选择？',{sources:[],action:'answer'});
+ const complete='data: '+JSON.stringify({type:'response.completed',response:{status:'completed',output:[{content:[{type:'output_text',text:'先核对范围。'}]}]}});
+ assert.equal((await planTurn(question,send(complete))).message,'先核对范围。');
+ for(const frame of [complete.slice(0,-3),event('response.reasoning.delta','不可公开')]){
+  await assert.rejects(planTurn(question,send(frame)),e=>e.status===502&&!e.message.includes('不可公开'));
+ }
+ const refused=remote(async()=>new Response('unpublished',{status:403}));
+ await assert.rejects(planTurn(question,refused),e=>e.status===403&&!e.message.includes('unpublished'));
+});

@@ -27,22 +27,38 @@ function basis(sources:Source[],draft:Draft){
  return facts.join('');
 }
 
-export function resultWork(sources:Source[],result:Result,draft:Draft|undefined,restricted:boolean,sent:boolean){
+function selectedPages(sources:Source[],refs:NonNullable<Result['answerPages']>){
+ return pageList(sources.map((s,i)=>({...s,pages:s.pages.filter(p=>
+  refs.some(a=>a.source==='S'+(i+1)&&a.page===p.page))})));
+}
+function changes(previous:Draft|undefined,draft:Draft){
+ if(!previous||previous.type!==draft.type)return '';
+ const changed=Object.keys(draft.values).filter(key=>{
+  const field=key as keyof Draft['values'];
+  return previous.values[field]!==draft.values[field];
+ });
+ if(changed.length!==1)return '';
+ if(changed[0]==='title')return '按照本轮要求只修改名称，保留其他字段。';
+ if(changed[0]==='body')return '按照本轮要求只修改正文，保留其他字段。';
+ return '';
+}
+export function resultWork(sources:Source[],result:Result,draft:Draft|undefined,restricted:boolean,sent:boolean,previous?:Draft){
  const limit=restricted?'已按限制仅在站内处理。':!sent?'已在站内处理。':
-  result.local?'在线生成未完成，已转为站内处理。':'已使用授权模型。';
- const scope=result.answerPages?sources.map((s,i)=>({...s,pages:s.pages.filter(p=>
-  result.answerPages!.some(a=>a.source==='S'+(i+1)&&a.page===p.page))})):sources;
- const pages=pageList(scope);
+  result.local?'授权模型未提供完整可用的结果，已转为站内处理。':'已使用授权模型。';
+ const pages=result.answerPages?selectedPages(sources,result.answerPages):pageList(sources);
  const read=pages?(result.partial?'回答仅使用首批片段，涉及':result.answerPages?'已向模型提供':'可读范围为')+pages+'。':'';
  const missing=sources.some(s=>!s.pages.length)?'有材料没有可读内容，可补充文字。':'';
  if(draft){
   const hidden=draft.type==='ai_app'&&!draft.values.url&&sources.some(s=>s.pages.some(p=>hiddenEntry.test(p.text)));
-  return limit+read+basis(sources,draft)+missing+'已整理一张 '+types[draft.type]+' 预览，尚未保存。'+
+  return limit+read+basis(sources,draft)+changes(previous,draft)+missing+'已整理一张 '+types[draft.type]+' 预览，尚未保存。'+
    (hidden?'入口已按脱敏规则隐藏，请在正式编辑页核对后补入。':'请在正式编辑页核对内容。');
  }
  if(result.plan.action==='answer'){
   if(!pages)return limit+missing+(result.local?'当前无法使用模型回答，可改为查找资产或补充材料。':'本轮采用问答模式，未生成资产预览。');
-  return limit+read+missing+(result.message.includes('没有找到这个问题')?'未找到明确依据，请补充原文。':'已按问题核对材料，未新建预览。请对照原页。');
+  const matching=result.check&&selectedPages(sources,result.check.refs);
+  const detail=matching?'站内定位到'+matching+(result.check?.calculated?'，按同一算例复核了比例。':'的相关摘录。'):
+   '站内未定位到直接依据，请补充相关原文。';
+  return limit+read+missing+detail+'本轮仅回答问题，未新建预览。';
  }
  return limit+read+missing+'本轮没有生成新预览，请按提示核对后继续。';
 }
@@ -51,6 +67,7 @@ export function interruption(stage:string,status:number,stopped:boolean){
  const at:Record<string,string>={read:'读取材料',search:'查找资产',plan:'整理要求',answer:'回答',draft:'整理预览',verify:'核对权限和版本'};
  const progress=at[stage]?'在'+at[stage]+'时中断。':'本轮未完成。';
  if(stopped)return progress+'已停止，未提交本轮结果。可重新发送。';
+ if(status===502)return progress+'未收到完整答复，未提交本轮结果。请手动重试。';
  if([401,403,409].includes(status))return progress+'请重新核对授权或版本后再试。';
  if([400,413,422].includes(status))return progress+'请核对要求和材料后重新发送。';
  return progress+(status===408?'处理超时。':'')+'未提交本轮结果，可手动重试。';
@@ -65,7 +82,7 @@ function snippet(c:Conversation,raw:string,fallback:string){
  if(!raw||raw.length>1600||raw.split('\n').length>8)return fallback;
  const text=c.mask.clean(raw);
  if(/【[^】]+】|(?:file:|\/(?:Users|home|private|tmp|var|root)\/)|[a-z]:[\\/]|[<>]/i.test(text)||
-    c.displayed?.match(text).size||c.sources.some(s=>s.kind==='file'&&text.includes(s.name)))return fallback;
+    c.displayed?.match(text).size||c.sources.some(s=>(s.kind==='file'||s.kind==='image'||s.kind==='asset')&&text.includes(s.name)))return fallback;
  return text;
 }
 export function rememberTurn(before:Conversation,c:Conversation,body:Record<string,unknown>,data:Record<string,unknown>,elapsedMs:number){
@@ -75,8 +92,12 @@ export function rememberTurn(before:Conversation,c:Conversation,body:Record<stri
  const groupId=typeof data.groupId==='string'?data.groupId:undefined;
  const workSummary=String(data.workSummary);
  const message=String(data.message??'');
- const user=previous?.user??snippet(c,String(body.text??''),'本轮请求');
- const assistant=data.listing||c.sources.length||c.target||c.draft?'工作记录（仅保留摘要） · '+workSummary:snippet(c,message,workSummary);
+ const input=String(body.text??'');
+ const compact=input.length>1600||input.split('\n').length>8?'长问题（仅保留轮次）':'本轮请求';
+ const user=previous?.user??snippet(c,input,compact);
+ const independent=c.talk?.assistant===message&&c.talk.user===user;
+ const record='工作记录（仅保留摘要） · '+workSummary;
+ const assistant=data.listing||!independent&&(c.sources.length||c.target||c.draft)?record:snippet(c,message,record);
  const turn={id,user,assistant,groupId,workSummary,elapsedMs};
  c.turns=previous?turns.map(t=>t===previous?turn:t):turns.concat(turn);
  if(c.proposal&&c.proposal!==before.proposal)c.draftTurnId=id;

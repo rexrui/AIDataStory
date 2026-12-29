@@ -888,4 +888,10 @@ test('authorized everyday rewrites use only the preceding conversation, with no 
  assert.deepEqual(calls.map(c=>c.history.length),[0,1,1]);
  assert.equal(calls[2].history[0].user,'换个轻松的说法');
  assert.ok(calls.every(c=>!c.pages.length&&!c.previous));
+ const again=await turn(card,'重新生成',{remote:true,revision,regenerate:true});
+ assert.equal(again.turnId,card.turnId);
+ assert.deepEqual(calls[3].history,calls[2].history);
+ assert.match(again.workSummary,/上一轮问答.*授权模型/);
+ const restored=await post('state',{chatId:card.chatId,restore:true});
+ assert.equal(restored.turns.length,5);
 });

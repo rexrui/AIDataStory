@@ -29,6 +29,17 @@ export function intake(text:string){
  return !existingRequest(text)&&/^(?:(?:请|帮我|请你|麻烦|快速|尽快|把|将|这[份个项]|一下|先|我想|需要)\s*)*(?:维护|录入|登记|收录|整理|沉淀)(?!.*(?:结果|选中|刚才|上面|第[一二三四五\d]))/.test(text.trim());
 }
 
+// Only short, self-contained style requests can reuse a conversation
+// answer. A reference to a draft or attachment takes the normal policy path.
+export function restyle(text:string){
+ if(text.length>80||/文档|材料|预览|附件|图片|资产|原稿|正文|标题|保存|删除/.test(text))return false;
+ const line=text.normalize('NFKC').replace(/\s/g,'')
+  .replace(/^(?:请|能否|可以|帮我|能|再|麻烦你?)*/,'')
+  .replace(/^(?:把|将)?(?:上[一面]?句|上一条|上次的回答|刚才那段|刚才的话|它)?/,'')
+  .replace(/(?:好吗|吗|呢)?[。?!]*$/,'');
+ return /^(?:短[一点些]+|简短些|换个例子解释|用一句话概括|继续解释|详细点|换[一种个]*.{0,12}(?:说法|语气|措辞|表达)|说得.{1,8}[点些]|改[成为]更?.{1,12}(?:语气|风格|表达)|(?:更|再)?(?:口语化|自然|正式|简洁|轻松|活泼)一?点)$/.test(line);
+}
+
 // A question may end with a constraint rather than a question mark. Keep the
 // complete instruction for the permission checks and subsequent conversation.
 export function materialQuestion(text:string){
