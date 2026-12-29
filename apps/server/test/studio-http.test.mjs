@@ -1080,3 +1080,44 @@ test('turn receipt revalidates source grants, result slots and workspace version
  }
  assert.deepEqual(await snapshot(),before);
 });
+
+test('a new inline capture never inherits a selected target, pending choice, draft or previous sources',async t=>{
+ const {db,store,account,contentFrom,post,turn,snapshot,key}=await editorSession(t);
+ const prior=process.env.ARK_API_KEY;
+ process.env.ARK_API_KEY='test-double';
+ t.after(()=>{if(prior===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=prior;});
+ const {revision}=await choose(db,account,true);
+ const wire=t.mock.method(globalThis,'fetch',async()=>{throw Error('unexpected call');});
+ const text='帮我快速录入一个 Prompt：列出两个改进点。';
+ async function blocked(card){
+  const before=await post('state',{chatId:card.chatId});
+  const result=await post('turn',{chatId:card.chatId,seq:card.seq,requestId:randomUUID(),text,remote:true,revision},400);
+  assert.match(result.error,/新建对话/);
+  assert.doesNotMatch(JSON.stringify(result),/原稿资料|旧标题|列出两个改进点/);
+  assert.deepEqual(await post('state',{chatId:card.chatId}),before);
+ }
+ for(const type of ['prompt','ai_app']){
+  const id=await store.create(account,type,contentFrom(type,{title:'旧标题',body:'原稿资料',summary:'原有任务'}),'draft',false);
+  const before=await snapshot();
+  const current=await turn(await post('open'),'用途改成检查交接记录',{target:{id,version:1}});
+  assert.ok(current.proposalId&&current.target.id===id);
+  await blocked(current);
+  const manual=await post('edit',{...key(current),values:{summary:'手改仍可继续'}});
+  assert.equal(manual.draft.values.summary,'手改仍可继续');
+  assert.deepEqual(await snapshot(),before);
+ }
+ const before=await snapshot();
+ const pending=await turn(await post('open'),'更新之前的 Prompt');
+ assert.ok(pending.selectTarget);
+ await blocked(pending);
+ const reading=await turn(await post('open'),'请解释这份材料',{inputs:[{text:'原稿资料'}]});
+ assert.equal(reading.sources.length,1);
+ await blocked(reading);
+ const fresh=await turn(await post('open'),text);
+ await blocked(fresh);
+ const retry=await turn(fresh,'',{regenerate:true,remote:true,revision});
+ assert.equal(retry.turnId,fresh.turnId);
+ assert.equal(retry.draft.values.body,'列出两个改进点。');
+ assert.equal(wire.mock.callCount(),0);
+ assert.deepEqual(await snapshot(),before);
+});

@@ -1,6 +1,6 @@
 import {refersToMaterial} from './studio-material.js';
 import {pageList,resultWork} from './studio-work.js';
-import {dialogIntent} from '../../../web/studio-dialog.mjs';
+import {dialogIntent,inlineCommand} from '../../../web/studio-dialog.mjs';
 import {lookupStudio,mentionedGroup} from './studio-search.js';
 import type {Db} from '../db.js';
 import {active,dispatch,preference} from './chat-consent.js';
@@ -54,6 +54,10 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const instruction=retry?(c.aside||c.last!):field(b.text,40000);
  if((inputs.length||c.sources.length)&&refusesReading(instruction))
   throw new Invalid('按要求未读取材料。请移除附件，或新建对话单独提问。');
+ // A fresh capture must not inherit a selected working version or use
+ // the previous sources. Reject before planning, returning no old content.
+ if(!retry&&(c.pending||c.target||c.proposal||c.draft||c.sources.length||b.target)&&inlineCommand(instruction))
+  throw new Invalid('当前对话已有材料、预览或编辑目标。请新建对话录入这条内容，原对话已保留。');
  // Local interludes never become planner history or consume the draft.
  const plain=!inputs.length&&!b.target&&!b.type&&!b.create&&!b.removeSource;
  const inline=plain&&!b.groupId&&!c.pending&&!c.target&&!c.sources.length&&
