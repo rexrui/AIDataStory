@@ -372,8 +372,8 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
  attach.onclick=()=>{
   if(dismissPicker())return;
   menu.hidden=false;
-  menu.replaceChildren(btn('添加文件或图片',()=>{menu.hidden=true;picker.click();}),btn('@ 引用资产',()=>options(false).catch(e=>notice(e.message))),
-   btn('更新已有资产',()=>options(true).catch(e=>notice(e.message))));
+  menu.replaceChildren(btn('添加文件或图片',()=>{menu.hidden=true;picker.click();}),btn('@ 引用资产',()=>options(false).catch(e=>notice(e.message))));
+  if(!state?.fixedTargets)menu.append(btn('更新已有资产',()=>options(true).catch(e=>notice(e.message))));
  };
  let selection;
  const nav=get('.session-groups');
@@ -431,7 +431,9 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
  function ask(text,extra={}){
   if(entry.readOnly||locked)return;
   if(entry.value.trim()||batch.length)return notice('请先处理尚未发送的内容。');
-  entry.value=text;ready();run({...intent(text),extra});
+  entry.value=text;ready();
+  const route=state?.fixedTargets&&extra.target?{kind:'studio',site:'target',skip:true}:intent(text);
+  run({...route,extra});
  }
  function results(next){
   if(next.paused)actions.append(btn('返回原稿',()=>ask('返回原稿'),'studio-resume'));
@@ -644,8 +646,12 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   actions.replaceChildren();
   if(next.selectTarget){
    for(const item of next.targets||[])actions.append(candidate(item,true));
-   const input=el('input');input.placeholder='按名称查找工作版';input.maxLength=120;
-   actions.append(input,btn('查找',()=>options(true,input.value).catch(e=>notice(e.message))),btn('改为新建',()=>ask('新建一份',{create:true})));
+   if(next.fixedTargets){
+    actions.append(el('span','如需更换目标，请重新输入工作版名称和要修改的内容。'));
+   }else{
+    const input=el('input');input.placeholder='按名称查找工作版';input.maxLength=120;
+    actions.append(input,btn('查找',()=>options(true,input.value).catch(e=>notice(e.message))),btn('改为新建',()=>ask('新建一份',{create:true})));
+   }
   }
   if(next.target&&!next.proposalId)actions.append(el('span','已定位「'+next.target.title+'」工作版 v'+next.target.version));
   if(next.parent&&!next.proposalId)actions.append(btn('返回原稿',()=>act('parent')));
