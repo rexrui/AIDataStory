@@ -80,7 +80,7 @@ function proposalBody(form,mount,signal){
  surface.drawOutline();surface.update();measure();
  return {flush,lossy:()=>lossy};
 }
-export async function openStudioEditor({state,csrf,account,apply,signal,onStale}){
+export async function openStudioEditor({state,csrf,account,apply,signal,onStale,observe}){
  if(active||signal?.aborted)return;
  active=true;
  const life=new AbortController(),listen={signal:life.signal};
@@ -95,6 +95,7 @@ export async function openStudioEditor({state,csrf,account,apply,signal,onStale}
    signal:AbortSignal.any([life.signal,AbortSignal.timeout(15000)]),headers:{'Content-Type':'application/json'},
    body:JSON.stringify({protocol:3,csrf,account,chatId})});
   if(response.status>=500||response.status===429)throw Error('暂时无法核对会话，请重试。');
+  if(response.status===409)throw Object.assign(stale,{status:409});
   const current=response.ok&&await response.json();
   if(!current||current.saved||current.paused||current.chatId!==chatId||current.seq!==seq||!proposalId||current.proposalId!==proposalId||
     current.target?.id!==target?.id||current.target?.version!==target?.version||current.draft?.type!==type)
@@ -141,6 +142,7 @@ export async function openStudioEditor({state,csrf,account,apply,signal,onStale}
    surface?.flush();
    return Object.fromEntries(controls.filter(f=>f.value!==initial.get(f)).map(f=>[f.name,f.value]));
   };
+  observe?.(changes);
   const dirty=()=>Object.keys(changes()).length>0;
   const hint=()=>status.textContent=dirty()?'有未应用修改 · 仅保留在本页':'应用后仍需在会话中确认保存。';
   form.querySelector('details').open=matchMedia('(min-width:900px)').matches;
@@ -163,7 +165,8 @@ export async function openStudioEditor({state,csrf,account,apply,signal,onStale}
   };
   prompt.append(node('strong','修改尚未应用'),node('p','暂存仅在本页当前提案有效。刷新或切换稿件后将丢失。'),
    button('继续编辑',()=>prompt.close()),button('暂存并返回',()=>{
-    pending.set(state,{account,proposalId,patch:changes(),scroll:main.scrollTop,mobile:main.parentElement.scrollTop,body:form.elements.body.scrollTop});close();
+    const patch=changes();observe?.(()=>patch);
+    pending.set(state,{account,proposalId,patch,scroll:main.scrollTop,mobile:main.parentElement.scrollTop,body:form.elements.body.scrollTop});close();
    }),button('放弃本次修改',()=>{pending.delete(state);close();}));
   dialog.oncancel=e=>{e.preventDefault();if(!saving)leave();};
   form.querySelector('[data-close]').onclick=leave;
@@ -190,6 +193,7 @@ export async function openStudioEditor({state,csrf,account,apply,signal,onStale}
     await apply(patch);
     pending.delete(state);close();
    }catch(error){
+    if([403,404,409].includes(error.status)){onStale?.(error.status);close();return;}
     status.textContent=error.message||'应用失败，修改仍在，请重试。';
    }finally{saving=false;form.inert=false;}
   };
@@ -234,7 +238,7 @@ export async function openStudioEditor({state,csrf,account,apply,signal,onStale}
     if(restorePrompt)prompt.showModal();
    }catch(error){
     if(token!==generation||life.signal.aborted)return;
-    if(error===stale){pending.delete(state);onStale?.();close();return;}
+    if(error===stale){pending.delete(state);onStale?.(error.status);close();return;}
     note.textContent='暂时无法核对会话。编辑内容已隐藏，联网后可重试。';retry.hidden=false;
    }
   }
@@ -262,7 +266,7 @@ export async function openStudioEditor({state,csrf,account,apply,signal,onStale}
   closing=true;
   shield.close();prompt.close();dialog.close();
  }catch(error){
-  if(error===stale){pending.delete(state);onStale?.();}
+  if(error===stale){pending.delete(state);onStale?.(error.status);}
   if(!signal?.aborted)throw error;
  }finally{
   life.abort();host.remove();document.body.removeAttribute('data-studio-editing');

@@ -407,3 +407,8 @@ body:has(#capture-chat:modal){overflow:hidden}
 #capture-chat .studio-progress[open] summary::before{content:'▾'}
 #capture-chat .studio-progress time{flex:none;margin-left:auto;font-size:13px;font-weight:400;font-variant-numeric:tabular-nums;color:var(--ui-muted)}
 #capture-chat .studio-progress :is(ol,div){padding-left:20px;list-style:none;line-height:22px}
+.studio-compare h3,.studio-conflict{overflow-wrap:anywhere}
+.studio-conflict .conflict-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:12px;margin-block:8px}
+.studio-conflict label{min-width:0}
+.studio-conflict textarea{display:block;width:100%;box-sizing:border-box;font:inherit;color:inherit;background:transparent;resize:vertical}
+.studio-conflict button{min-height:45px}

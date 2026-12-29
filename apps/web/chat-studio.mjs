@@ -1,5 +1,5 @@
 import {dialogIntent} from './studio-dialog.mjs';
-import {documentCard} from './studio-document.mjs';
+import {documentCard,fieldLabel} from './studio-document.mjs';
 import {refusesRemote} from './material-policy.mjs';
 import {materialIntent} from './chat-material.mjs';
 const el=(tag,text='',cls='')=>Object.assign(document.createElement(tag),{textContent:text,className:cls});
@@ -216,7 +216,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
  let exitGroup;
  entry.addEventListener('input',()=>{if(selection&&!entry.value.includes(selection.ref))selection=undefined;});
  function intent(text){
-  if(unapplied&&!refusesRemote(text))return {kind:'studio',skip:true};
+  if(conflict||unapplied&&!refusesRemote(text))return {kind:'studio',skip:true};
   const file=batch[0]?.file,old=legacy.intent(text);
   const route=materialIntent(text,file,active()?'skill':null);
   if(refusesRemote(text)&&!batch.length&&dialogIntent(text)==='search'&&!/本机|本地|离线|不上传|不提交|设备端/.test(text))return {kind:'studio',site:'search',skip:true,local:true};
@@ -325,7 +325,69 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    answer.after(detail);
   }
  }
+ // Never infer permission from a failed write or from a generic version error.
+ let conflict,readChanges,revision=0;
+ function invalidate(snapshot,status){
+  if(snapshot!==state)return;
+  const patch={};
+  if(status===409&&snapshot.target&&snapshot.proposalId&&!snapshot.saved){
+   for(const k of snapshot.draft.manual||[])patch[k]=snapshot.draft.values[k]??'';
+   Object.assign(patch,readChanges?.());
+  }
+  const ticket=key(),target=snapshot.target&&{id:snapshot.target.id,version:snapshot.target.version},type=snapshot.draft?.type;
+  clear(true);
+  if(!Object.keys(patch).length)return notice('登录、权限或版本已变化，请重新查询。');
+  conflict={ticket,target,type,patch};
+  window.addEventListener('beforeunload',warnLoss);
+  return inspect();
+ }
+ async function inspect(copyVersion){
+  const serial=++revision,{ticket,target,type,patch}=conflict;
+  feed.replaceChildren();notice('正在核对工作版和来源权限…');
+  try{
+   const result=await post('state',ticket),live=result.versionConflict;
+   if(serial!==revision)return;
+   if(result.chatId!==ticket.chatId||result.seq!==ticket.seq||result.proposalId!==ticket.proposalId||
+      !live?.values||live.id!==target.id||!(live.version>target.version))throw Error();
+   const view=say('','studio-card studio-conflict');
+   view.append(el('strong','工作版已更新 · 只读核对 v'+live.version),
+    el('p','原确认已失效。修改仅在本页保留，请先复制，再打开最新工作版编辑。'));
+   const text=[];
+   for(const [k,value] of Object.entries(patch)){
+    const label=fieldLabel(type,k)||k;
+    text.push(label+'\n'+value);
+    view.append(el('h4',label));
+    const row=el('div','','conflict-row');
+    for(const [name,v] of [['本页修改',value],['最新工作版',live.values[k]??'']]){
+     const field=el('label',name);
+     field.append(Object.assign(el('textarea'),{readOnly:true,value:v,rows:k==='body'?7:2}));
+     row.append(field);
+    }
+    view.append(row);
+   }
+   view.append(Object.assign(el('a','打开最新工作版（新标签页）','studio-working'),{
+    href:'/workspace/'+encodeURIComponent(live.id),target:'_blank',rel:'noopener noreferrer'
+   }));
+   view.append(btn('复制本页修改',()=>inspect(live.version)),btn('放弃修改并退出',()=>{
+    if(confirm('退出后无法取回本页修改，确认放弃？')){clear(true);notice('已退出核对，请重新打开最新工作版。');}
+   }));
+   notice(copyVersion&&copyVersion!==live.version?'版本再次更新，请核对后重新复制。':'');
+   if(copyVersion===live.version){
+    try{
+     await navigator.clipboard.writeText(text.join('\n\n'));
+     if(serial===revision)notice('已复制本页修改，可退出核对。');
+    }catch{if(serial===revision)notice('请选中本页修改，手动复制。');}
+   }
+  }catch(e){
+   if(serial!==revision)return;
+   if(e instanceof TypeError||e.name==='TimeoutError'||e.status>=500||e.status===429){
+    notice('暂时无法核对，修改已隐藏。');say('').append(btn('重试核对',()=>inspect()));return;
+   }
+   clear(true);notice('登录、权限或版本已变化，请重新查询。');
+  }
+ }
  async function recheck(){
+  if(conflict)return inspect();
   if(!state||flight||locked&&!editing||!groups.size&&!documentView)return;
   const snapshot=state;
   try{
@@ -343,8 +405,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
     nav.hidden=true;
     notice('连接中断，已隐藏未核对的内容。请重开助手核对。');
    }else{
-    clear(true);
-    notice('登录、权限或版本已变化，请重新查询。');
+    return invalidate(snapshot,error.status);
    }
   }
  }
@@ -392,11 +453,8 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   locked=true;
   try{
    const {openStudioEditor,hasPendingEditor}=await import('./studio-editor.mjs');
-   await openStudioEditor({state:previous,csrf,account,signal:life.signal,onStale:()=>{
-    if(previous!==state)return;
-    clear(true);
-    notice('当前稿件已变化或不可用，请重新核对。');
-   },apply:async values=>{
+   await openStudioEditor({state:previous,csrf,account,signal:life.signal,observe:get=>{readChanges=get;},
+    onStale:status=>invalidate(previous,status),apply:async values=>{
     if(previous!==state||life.signal.aborted)throw Error('预览已变化，请重新打开。');
     let next;
     try{
@@ -411,11 +469,12 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
      next=current;
     }
     if(previous!==state||life.signal.aborted)throw Error('会话已变化。');
-    unapplied=false;
+    readChanges=undefined;unapplied=false;
     display(next,false);
    }});
    if(previous===state&&!life.signal.aborted){
     unapplied=hasPendingEditor(previous);
+    if(!unapplied)readChanges=undefined;
     documentView?.pending(unapplied);
    }
   }catch(error){
@@ -445,9 +504,10 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    display(data,false);
   }catch(e){
    if(state!==previous)return;
-   if(e.duplicate&&confirm('发现相似资产，确认继续保存？')){
-    locked=false;return act(op,{...extra,acceptDuplicate:true});
+   if(e.duplicate&&!extra.acceptDuplicate&&confirm('发现相似资产，确认继续保存？')){
+    locked=false;return await act(op,{...extra,acceptDuplicate:true});
    }
+   if(e.status===409&&!e.duplicate&&previous.target)return invalidate(previous,e.status);
    notice(e.message);
    if(write&&e.name!=='Error')actions.prepend(btn('重试保存',()=>state===previous&&act(op,extra,requestId)));
   }finally{locked=false;}
@@ -473,8 +533,10 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   const {chatId,requestId,controller}=flight;
   controller.abort();if(chatId)void post('stop',{chatId,requestId}).catch(()=>{});
  }
+ function warnLoss(e){e.preventDefault();e.returnValue='';}
  function clear(detach=false){
-  unapplied=false;editing?.abort();epoch++;stop();const chatId=state?.chatId;
+  window.removeEventListener('beforeunload',warnLoss);
+  revision++;conflict=readChanges=undefined;unapplied=false;editing?.abort();epoch++;stop();const chatId=state?.chatId;
   if(chatId&&!detach)void post('close',{chatId}).catch(()=>{});
   restricted=false;state=undefined;batch.forEach(release);batch=[];documentView?.card.remove();documentView=undefined;
   feed.hidden=panel.inert=false;groups.clear();indexGroups();projections.clear();exitGroup=undefined;selection=undefined;feed.replaceChildren();feed.remove();actions.replaceChildren();place();draw();
@@ -484,6 +546,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
  get('.chat-latest').addEventListener('click',()=>{scrolled=false;});
  log.addEventListener('wheel',watch);log.addEventListener('touchmove',watch);
  async function execute(intent,text,choice,valid){
+  if(conflict){notice('请先核对并取回本页修改。');return {keep:true};}
   if(!intent.hold&&batch.some(i=>i.preview&&!i.png)){notice('请等图片预览完成后再发送。');return {keep:true};}
   if(unapplied&&!intent.hold){notice('还有未应用的修改，请先继续编辑并应用或放弃暂存。');return {keep:true};}
   if(!intent.hold&&(locked||documentView?.editing())){notice('请先完成当前编辑。');return {keep:true};}
@@ -639,11 +702,11 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    if(groupId)selection={groupId,ref:'第'};
    if(!next.paused&&!next.proposalId&&!groups.size){notice('之前的结果已失效，请重新查询。');return;}
    if(next.paused||next.proposalId)
-   say(next.paused?'已保留预览，请返回原稿核对。':'已恢复当前预览，请核对后再保存。');
+   say(next.saved&&next.target?'工作版已保存，可打开继续编辑。':next.paused?'已保留预览，请返回原稿核对。':'已恢复当前预览，请核对后再保存。');
    display({...next,interlude:true,review:!!next.proposalId&&!next.saved});
   }catch{
    if(epoch===start)notice('暂时无法恢复，请核对登录和权限后重新查询。');
   }
  }
- return {hasFile,active,intent,execute,recheck,exitGroup:()=>exitGroup,resumeId,restore,forgetSuggestions,clear,show,stop,place,running:()=>!!flight};
+ return {hasConflict:()=>!!conflict,hasFile,active,intent,execute,recheck,exitGroup:()=>exitGroup,resumeId,restore,forgetSuggestions,clear,show,stop,place,running:()=>!!flight};
 }

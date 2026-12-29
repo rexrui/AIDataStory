@@ -3,6 +3,10 @@ const types={ai_app:'AI App',skill:'Skill',prompt:'Prompt',agent:'Agent',tool:'T
 const names={title:'名称',summary:'用途',audience:'适用人群',body:'使用说明',url:'使用入口',subtype:'工具类型',permissions:'权限',dependencies:'依赖',risks:'风险',goal:'目标',bounds:'能力边界',workflow:'工作流程',topic:'主题',tags:'标签',license:'许可',releaseNote:'版本说明',source:'来源'};
 const fields={ai_app:['audience','body','url'],skill:['body'],prompt:['body'],agent:['goal','audience','workflow','bounds','dependencies','body','url'],tool:['subtype','url','permissions','dependencies','risks','body']};
 const el=(tag,text='',cls='')=>Object.assign(document.createElement(tag),{textContent:text,className:cls});
+export function fieldLabel(type,key){
+ if(key==='body')return {prompt:'Prompt 正文',skill:'Skill 正文',tool:'工具说明',agent:'场景与能力说明（可选）',ai_app:'展示说明'}[type];
+ return ({summary:'用途说明',url:'外部入口',permissions:'权限说明',risks:'风险提示'})[key]||names[key];
+}
 function button(text,onclick,cls=''){
  return Object.assign(el('button',text,cls),{type:'button',onclick});
 }
@@ -94,9 +98,10 @@ export function documentCard(state,act,ask,notice,openEditor){
   if(editor){notice('请先应用或取消当前字段的编辑。');editor.focus();return;}
   details.replaceChildren(el('strong',undo?'撤销后的变化':target?'工作版差异':'核对预览'));
   const old=undo?before:before||{},next=undo?undoValues:values;
+  details.append(el('h3',types[draft.type]+' · '+(next.title||target?.title||'未命名')));
   for(const k of new Set([...Object.keys(old),...Object.keys(next)])){
    if(!names[k]||(old[k]||'')===(next[k]||''))continue;
-   details.append(el('h4',names[k]));
+   details.append(el('h4',fieldLabel(draft.type,k)));
    if(old[k]&&next[k]?.startsWith(old[k])){
     details.append(el('small','原文保留，末尾新增'),el('ins',next[k].slice(old[k].length)));
     continue;
