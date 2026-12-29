@@ -204,7 +204,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   const response=await submit(op,data,signal);
   if(op==='part'||op==='complete'||op==='turn'){
    if(op==='part'&&response.status===413&&data.index===0)
-    throw Object.assign(Error('首片被拒绝，可能是服务版本或请求大小限制。已保留材料，请核对版本后重试。'),{status:413});
+    throw Object.assign(Error('服务未接收附件，文件已保留。请确认服务版本或缩小文件后重试。'),{status:413});
    if(response.status===404&&['part','complete'].includes(op)&&!response.headers.get('content-type')?.includes('json'))
     throw Object.assign(Error('服务暂不支持分片上传，请刷新后重试。'),{status:415});
    if(checkTurnResponse(response)&&op!=='part')return response;
@@ -399,6 +399,8 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   const prior=!!(state?.draft||state?.target||state?.selectTarget||state?.parkedPreview||state?.sources?.length||state?.proposalId||state?.paused);
   if(batch.length&&prior&&freshAttachment(text))
    return {kind:'studio',skip:true,separate:true,chooseScope:!explicitCreation(text)};
+  if(!batch.length&&prior&&dialogIntent(text)==='topic')
+   return {kind:'studio',skip:true,separate:true};
   if(!batch.length&&quickEntry(text)){
    const line=text.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'');
    if(refusesReading(line))return {kind:'studio',hold:true,noRead:true};
@@ -846,6 +848,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   }
   if(pendingUpload?.requestId===intent.undeliveredId)pendingUpload=undefined;
   intent.previousFailure?.remove();
+  intent.previousProgress?.remove();
   const start=epoch;
   const current=()=>valid()&&epoch===start;
   const controller=new AbortController(),requestId=intent.undeliveredId??uuid();
@@ -870,7 +873,11 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   let received='',finished=false,lastStage='';
   const began=performance.now();
   let submitted,transfer;
-  const tick=()=>timing.textContent=Math.floor((performance.now()-began)/1000)+' 秒';
+  const tick=()=>{
+   const seconds=Math.floor((performance.now()-began)/1000);
+   timing.hidden=seconds<1;
+   timing.textContent=seconds?seconds+' 秒':'';
+  };
   tick();
   const slow=setInterval(tick,1000);
   function settleScroll(){
@@ -977,11 +984,12 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
     if(received)settleScroll();
     const stopped=controller.signal.aborted;
     const reason=stopped?'已停止，本轮未替换预览。':error.name==='TimeoutError'?'等待超时，已保留输入。请核对后重试。':
-     error instanceof TypeError?(submitted?'未收到处理结果，请先核对本轮是否完成。':'尚未提交，请检查材料或连接后重试。'):error.message;
+     error instanceof TypeError?(submitted?'还不能确认本轮是否完成。请先核对，避免重复提交。':'尚未提交，请检查材料或连接后重试。'):error.message;
     steps.replaceChildren();
     if(lastStage)steps.append(el('li','最后阶段 · '+lastStage));
     if(error.workSummary&&error.workSummary!==reason)steps.append(el('li',error.workSummary,'work-summary'));
-    finish(stopped?'已停止':error.status?'未完成':'回复中断');
+    const uploadRejected=batch.length>0&&[413,415].includes(error.status);
+    finish(stopped?'已停止':uploadRejected?'上传未完成':error.status?'未完成':'回复中断');
     if(!received)answer.remove();
     else answer.append(el('p',label.textContent+' · 以上仅为部分回复'));
     const failure=say('','studio-failure');
@@ -990,11 +998,11 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
     const files=batch.slice(),original=entry.value;
     let undeliveredId,resume;
     const changed=()=>original!==entry.value||files.length!==batch.length||files.some((v,i)=>v!==batch[i]);
-    const retry=btn('重新生成',()=>{
+    const retry=btn(files.length?'重试上传':'重新生成',()=>{
      if(entry.readOnly||locked)return;
      if(changed())
       return notice('输入或材料已变化，请核对后点击发送。');
-     run({...intent,undeliveredId,resume,retryBubble:bubble,previousFailure:failure});
+     run({...intent,undeliveredId,resume,retryBubble:bubble,previousFailure:failure,previousProgress:!received&&!lastStage?progress:null});
     });
     // A broken response may have committed. Only an explicit read can
     // reveal that result or enable a separate retry with a new request id.
@@ -1015,7 +1023,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
           throw Error('无法核对上传进度');
          resume={...transfer,next:receipt.next};
          undeliveredId=requestId;
-         retry.textContent='继续上传';
+         retry.textContent=receipt.next===transfer.total?'继续提交':receipt.next?'继续上传':'重试上传';
         }
         recovery=undefined;
         if(receipt.notReceived)undeliveredId=requestId;

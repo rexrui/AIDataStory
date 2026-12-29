@@ -201,7 +201,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
   <div class="chat-resize" role="separator" aria-label="调整助手宽度" aria-orientation="vertical" tabindex="0"></div>
   <div class="chat-top">
    <button class="chat-history" title="历史" aria-label="对话历史" aria-controls="chat-side" aria-expanded="false">☰</button>
-   <strong><i class="glass-mark" aria-hidden="true"></i>AIDataStory</strong>
+   <strong><i class="glass-mark" aria-hidden="true"></i><span>AIDataStory</span></strong>
    <button class="chat-new" type="button" title="新对话" aria-label="新对话">✎</button>
    <button class="chat-zoom" title="放大" aria-label="放大">⛶</button>
    <button class="chat-settings" aria-label="助手设置" title="助手设置">设置</button>
@@ -985,6 +985,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
  function compactHeader(){
   const compact=dialog.clientWidth<450;
   dialog.classList.toggle('compact',compact);
+  dialog.classList.toggle('icon-brand',!guest&&compact);
   const create=get('.chat-new');
   if(dialog.clientWidth<360){if(create.parentNode!==menu)menu.prepend(create);}
   else if(create.parentNode===menu)(zoom.parentNode===menu?more:zoom).before(create);

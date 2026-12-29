@@ -7,6 +7,30 @@ import {openDb} from '../dist/db.js';
 import {identityStore} from '../dist/identity/store.js';
 import {choose} from '../dist/assets/chat-consent.js';
 
+async function compactHeaders(page,guest){
+ for(const width of [320,360,375,390,414,420]){
+  await page.setViewportSize({width:width===420?1200:width,height:830});
+  const panel=page.locator('#capture-chat.compact'+(width===420?'.floating':':not(.floating)'));
+  await panel.waitFor();
+  const detail=await panel.locator('.chat-top').evaluate(async top=>{
+   await new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok)));
+   const name=top.querySelector('strong'),caption=top.querySelector('.turn-caption');
+   return {width:top.offsetWidth,overflow:top.scrollWidth-top.clientWidth,
+    logo:name.querySelector('i').offsetWidth,name:name.textContent,
+    visible:name.querySelector('span').offsetWidth,clipped:name.scrollWidth>name.clientWidth,
+    title:caption.clientWidth,interactive:caption.tabIndex>=0,
+    buttons:[...top.querySelectorAll('button')].filter(b=>b.offsetWidth).map(b=>b.offsetWidth)};
+  });
+  console.log({viewport:width,guest,...detail});
+  assert.ok(Math.abs(detail.width-width)<=2);
+  assert.equal(detail.name,'AIDataStory');
+  assert.ok(!detail.overflow&&!detail.clipped&&!detail.interactive&&detail.title>0);
+  assert.ok(detail.buttons.every(w=>w>=44));
+  if(guest)assert.ok(detail.visible>40);
+  else assert.ok(detail.logo===24&&detail.visible===1);
+ }
+}
+
 const db=await openDb({dataDir:'memory://'}),port=49981,origin='http://127.0.0.1:'+port,app=createApp(db,{origin});
 // The local stub isolates layout and focus from server rate limits.
 const browser=await chromium.launch({executablePath:process.env.ADS_CHROME});
@@ -35,6 +59,9 @@ try{
   assert.equal(await panel.locator('.turn-trigger,.turn-sheet,button.turn-caption').count(),0);
   assert.equal(await panel.locator('.turn-rail').isVisible(),!touch);
   assert.equal(await ticks.count(),total);
+  const top=panel.locator('.chat-top');
+  assert.ok(await top.evaluate(e=>e.scrollWidth<=e.clientWidth));
+  assert.ok(await top.locator('strong').evaluate(e=>e.scrollWidth<=e.clientWidth));
   await input.fill('保留输入');
   const compose=await panel.locator('.chat-compose').boundingBox();
   const user=await log.locator('.chat-user').last().boundingBox();
@@ -89,6 +116,7 @@ try{
   assert.deepEqual(errors,[]);
   console.log({width,total});
   if(process.env.ADS_SHOTS)await p.screenshot({path:process.env.ADS_SHOTS+'/timeline-'+width+'.png'});
+  if(width===320)await compactHeaders(p,true);
   await p.context().close();
  }
  // A real, locally completed turn with only the last response frame cut.
@@ -180,15 +208,44 @@ try{
   return route.continue();
  });
  page.on('request',r=>{if(r.url().endsWith('/studio/complete'))complete++;});
+ await page.route('**/studio/part',route=>route.fulfill({status:413,contentType:'text/html',body:'<p>Too large</p>'}),{times:1});
  await input.fill(command);await input.press('Enter');
+ const upload=page.getByRole('button',{name:'重试上传'});
+ await upload.waitFor();
+ assert.equal(await recover.count(),0);assert.equal(await chips.count(),1);
+ assert.equal(await input.inputValue(),command);
+ assert.doesNotMatch(await page.locator('.studio-progress').last().innerText(),/0 秒/);
+ await upload.click();
  await recover.click();
  const resume=page.getByRole('button',{name:'继续上传'});
  await resume.waitFor();assert.deepEqual(parts,[0]);assert.equal(complete,0);
  await resume.click();
  await page.locator('.studio-card').waitFor();
+ assert.equal(await page.locator('.studio-progress').count(),1);
  assert.deepEqual(parts,[0,1]);assert.equal(complete,1);assert.equal(turns,5);
  assert.equal(await chips.count(),0);
  assert.doesNotMatch(await page.locator('.studio-card').innerText(),/清点库存/);
  console.log('separate conversation retained only the new file, resumed after lost ACK and completed once');
+ await compactHeaders(page,false);
+ const topic='帮我创建一个关于轮班提醒的资产';
+ const separate=page.locator('.chat-separate');
+ await input.fill(topic);await input.press('Enter');await separate.waitFor();
+ await page.locator('.chat-status').getByRole('button',{name:'取消'}).click();
+ assert.equal(await input.inputValue(),topic);
+ assert.equal(await page.locator('.studio-card').count(),1);
+ await input.press('Enter');await separate.click();
+ assert.equal(await page.locator('.studio-card').count(),0);
+ assert.equal(await input.inputValue(),topic);
+ assert.equal(turns,5);assert.equal(complete,1);
+ const standalone=[];
+ page.on('request',r=>{if(r.url().endsWith('/studio/turn'))standalone.push(r.postDataJSON());});
+ await input.press('Enter');
+ await page.locator('.studio-answer').filter({hasText:'轮班提醒'}).waitFor();
+ await input.fill('AI App');await input.press('Enter');
+ await page.locator('.studio-card').filter({hasText:'轮班提醒'}).waitFor();
+ assert.deepEqual(standalone.map(t=>[t.seq,t.text,t.remote,t.inputs.length]),[[0,topic,false,0],[1,'AI App',false,0]]);
+ assert.equal(standalone[0].chatId,standalone[1].chatId);
+ assert.equal(complete,1);
+ console.log('topic creation canceled then continued in a new chat with no inherited upload');
  await page.context().close();
 }finally{await browser.close();await app.close();await db.close();}
