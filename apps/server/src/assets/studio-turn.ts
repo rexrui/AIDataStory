@@ -8,7 +8,7 @@ import type {Db} from '../db.js';
 import {active,dispatch,preference} from './chat-consent.js';
 import {arkEndpoint,arkModel} from './assist.js';
 import {field,Invalid,record,Redactions} from './extract-review.js';
-import {inlineRecord,purposeEdit,intake,restyle,requestedType,existingRequest,materialQuestion,materialTopic,refusesReading} from './studio-intent.js';
+import {fieldEdit,inlineRecord,purposeEdit,intake,restyle,requestedType,existingRequest,materialQuestion,materialTopic,refusesReading} from './studio-intent.js';
 import {readSources,recheckSources} from './studio-sources.js';
 import {findTargets,readTarget} from './studio-storage.js';
 import {planTurn} from './studio-planner.js';
@@ -58,6 +58,10 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const instruction=retry?(c.aside||c.last!):field(b.text,40000);
  if((inputs.length||c.sources.length)&&refusesReading(instruction))
   throw new Invalid('按要求未读取材料。请移除附件，或新建对话单独提问。');
+ const change=!inputs.length?fieldEdit(instruction):undefined;
+ if(!change&&!inputs.length&&/(?:修改|更改|改)\s*(?:名称|标题|名字|用途|摘要|简介)\s*(?:为|成)/.test(instruction)&&
+    (c.draft||c.target||c.pending||b.target||/更新/.test(instruction)))
+  throw new Invalid('修改要求不明确，原稿已保留。请确认目标及要修改的字段。');
  const incoming=inputs.length>0&&freshAttachment(instruction);
  const occupied=c.pending||c.target||c.proposal||c.draft||c.sources.length||b.target;
  if(incoming&&occupied)throw new Invalid(explicitCreation(instruction)?
@@ -175,7 +179,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   await guard();
   return interrupt('请指定原查询组和编号，或重新查找资产。');
  }
- if(!purposeOnly&&c.proposal&&(existingRequest(instruction)||b.target&&!c.pending)){
+ if(!purposeOnly&&c.proposal&&(change?.target&&!retry||existingRequest(instruction)||b.target&&!c.pending)){
   await guard();
   if(inputs.length)throw new Invalid('请先处理当前预览，再带附件选择其他工作版。');
   return protectProposal();
@@ -280,7 +284,15 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   await guard();return interrupt('原稿仍在，请先返回原稿核对。');
  }
  const replace=inputs.length>0&&/(?:换用|改用|只用|仅用|换成|替换为)(?:这(?:次|份|个|张)?|刚|新|上传的|附上的|选择的|当前|本轮)*(?:附件|文件|文档|材料|PDF|图片)(?:为准)?/i.test(instruction.replace(/\s/g,''));
- const text=(!independent&&!replace&&c.pending?.text)||instruction;
+ // A literal from an earlier turn belongs only to its displayed candidates.
+ // A new named request replaces that selection instead of inheriting its patch.
+ const choices=c.pending?.choices;
+ if(choices&&!independent&&(!change?.target||b.target!==undefined)){
+  const pick=record(b.target??{});
+  if(inputs.length||b.type||b.create||b.removeSource||instruction!=='更新所选工作版'||
+     !choices.some(item=>item.id===pick.id&&item.version===pick.version))throw stale();
+ }
+ const text=(!independent&&!replace&&!change?.target&&c.pending?.text)||instruction;
  if(!text&&!inputs.length&&!c.sources.length)throw new Invalid('请输入要求或添加材料。');
  const mask=new Redactions(c.mask);
  mask.learn(text);
@@ -292,7 +304,9 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const transcription=!inputs.length&&!c.pending&&c.sources.some(s=>s.kind==='image'&&!s.pages.length)?
   text.match(/^(?:图中(?:的)?文字|图中数据|图片文字|手填文字)\s*[:：]\s*([\s\S]+?[。！？；;\n])\s*((?:请|帮我|据此|根据以上|用这些|把这些|整理|生成|创建|提炼)[^。！？\n]*[。！？]?)$/):null;
  const command=transcription?.[2]??text;
- const type=purposeOnly?c.target!.type:requestedType(command,b.type)??(replace?c.draft?.type:c.pending?.type);
+ const edit=command===instruction?change:!inputs.length?fieldEdit(command):undefined;
+ const type=purposeOnly?c.target!.type:edit?requestedType('',b.type)??c.target?.type??c.draft?.type:
+  requestedType(command,b.type)??(replace?c.draft?.type:c.pending?.type);
  if(transcription&&type&&!retry)inputs=[{text:transcription[1]}];
  const split=!replace&&!!c.draft&&type==='skill'&&/拆|单独|另存/.test(text);
  const chosen=b.target===undefined?selected:record(b.target);
@@ -303,7 +317,8 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   target=await readTarget(db,owner,idOf(chosen.id),Number(chosen.version));
   if(type&&target.type!==type)throw new Invalid('目标类型不同，请重新选择。');
  }
- const locating=!target&&!separate&&(!!c.pending&&!replace||existingRequest(command));
+ if(edit?.target&&target&&target.title!==edit.target)throw stale();
+ const locating=!target&&!separate&&(!!edit?.target||!!c.pending&&!replace||existingRequest(command));
  const drop=b.removeSource===undefined?undefined:idOf(b.removeSource);
  if(drop&&!c.sources.some(s=>s.id===drop))throw stale();
  const reset=replace||!!drop;
@@ -324,7 +339,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  if(privateReference||reference&&!plain)c.local=true;
  const revision=field(b.revision);
  const key=process.env.ARK_API_KEY?.trim();
- const remoteAllowed=!implicit&&!reference&&!selected&&!mode&&!!key&&!locating&&!c.local&&!privateReference&&b.remote===true;
+ const remoteAllowed=!edit&&!implicit&&!reference&&!selected&&!mode&&!!key&&!locating&&!c.local&&!privateReference&&b.remote===true;
  if(remoteAllowed)run.consent=revision;
  let sent=false;
  const check=async(conn:Db)=>{
@@ -405,10 +420,14 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const locate=async(query:string)=>{
   if(c.proposal){await verify();return protectProposal();}
   phase('search');
-  const items=await findTargets(db,owner,query.slice(0,240),type);
+  const found=await findTargets(db,owner,edit?.target??query.slice(0,240),type);
+  const items=edit?.target?found.filter(item=>item.title===edit.target):found;
   await verify();current();
-  c.pending={text:clean,type,addedSourceIds};c.sources=sources;c.mask=mask;c.seq++;c.proposal=undefined;
-  return {...view(c),workSummary:'已按可编辑范围查找，找到 '+items.length+' 项候选。请核对目标。',targets:items,imageNotice:!!imageNotice,message:prefixNotice+(items.length?'请选择要更新的工作版。':'没有找到可编辑的工作版。请换个名称，或选择新建。')};
+  c.pending={text:clean,type,addedSourceIds,choices:edit?.target?items.map(({id,version})=>({id,version})):undefined};
+  c.sources=sources;c.mask=mask;c.seq++;c.proposal=undefined;
+  const message=items.length?'请选择要更新的工作版。':edit?.target?
+   '没有找到同名且可编辑的工作版。请核对名称并重新说明修改要求。':'没有找到可编辑的工作版。请换个名称，或选择新建。';
+  return {...view(c),workSummary:'已按可编辑范围查找，找到 '+items.length+' 项候选。请核对目标。',targets:items,imageNotice:!!imageNotice,message:prefixNotice+message};
  };
  if(locating&&!question)return locate(text.match(/[《「“"]([^》」”"]+)[》」”"]/)?.[1]??'');
  // A request to inspect only missing images has no observations to plan from.
@@ -454,6 +473,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   draft.values={...previous.values,...draft.values};
   // Keep punctuation, whitespace, hand edits and protected values byte-for-byte.
   if(purposeOnly)draft.values={...c.draft!.values,summary:draft.values.summary};
+  else if(edit&&!anonymous)draft.values={...c.draft!.values,[edit.field]:draft.values[edit.field]};
  }
  await verify();current();
  c.aside=undefined;c.lookupRetry=undefined;c.paused=false;c.search=undefined;c.talk=undefined;c.talkContext=undefined;

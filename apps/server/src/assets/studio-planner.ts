@@ -1,7 +1,7 @@
 import {parsed} from './studio-activity.js';
 import {refusesRemote as refuses} from '../../../web/material-policy.mjs';
 import {appHeading,furniture,hiddenEntry,pdfLine,projectedPages,mentions,structuredAnswer,workedRate} from './studio-material.js';
-import {intake,materialQuestion,materialTopic} from './studio-intent.js';
+import {fieldEdit,intake,materialQuestion,materialTopic,quantityQuestion} from './studio-intent.js';
 import {arkModel} from './assist.js';
 import {record,Redactions} from './extract-review.js';
 import {contentKeys,fields,isType,subtypes,types,type AssetType} from './model.js';
@@ -551,11 +551,12 @@ function appFields(ctx:Ready,pages:Page[]){
    let value=part.trim();
    // A full stop belongs to a sentence, never to a name or version.
    if(key==='title')value=value.replace(/[。.]$/,'').trim();
-   if(key==='summary'&&start+part.length===next&&/[。.!?]/.test(text[next]??''))value+=text[next];
+   const stop=key==='summary'&&start+part.length===next&&/[。.!?]/.test(text[next]??'');
+   if(stop)value+=text[next];
    if(value.length<2||value.length>fields[key]||/【/.test(value)||
     key==='title'&&(furniture.test(value)||/^(\d+|ai\s*app)$/i.test(value)))continue;
    const offset=m.index+m[0].search(/\p{L}/u);
-   const quote=text.slice(offset,start+part.length+(value.endsWith(text[next])?1:0)).trim().slice(0,240);
+   const quote=text.slice(offset,start+part.length+(stop?1:0)).trim().slice(0,240);
    const ref=evidence(ctx,pages,key,page.source,page.page,quote);
    if(!ref)continue;
    const prior=fieldsFound[key];
@@ -1083,6 +1084,23 @@ async function answer(remote:Remote,ctx:Ready,plan:Plan){
 // Search only the prepared, redacted pages. Keep the original source/page
 // pair on every excerpt, even when the answer is far from the first page.
 function localAnswer(ctx:Ready,pages=ctx.pages):AnswerCheck{
+ const quantity=quantityQuestion(ctx.data.text);
+ if(quantity){
+  const matches=new Map<string,AnswerCheck>();
+  for(const {source,page,text} of pages){
+   for(const part of text.split(/[\n,;。?!]/)){
+    const quote=part.trim();
+    if(quote.length>240||quote.includes('【'))continue;
+    const fact=quote.replace(/\s/g,'').replace(/^(?:正文|内容):/,'')
+     .match(/^(.{1,60}?)(?:一共|总共|共计|合计|共)?(?:有|是|为|:)?(\d+(?:\.\d+)?)(.)$/);
+    if(!fact||fact[1]!==quantity.subject||fact[3]!==quantity.unit)continue;
+    matches.set(fact[2],{text:'材料 '+source.slice(1)+' 第 '+page+' 页 · '+quote,refs:[{source,page}],calculated:false});
+   }
+  }
+  if(matches.size===1)return [...matches.values()][0];
+  return {text:matches.size?'材料中的数量不一致，请指定要核对的材料和页码。':
+   '没有找到对象和单位都相符的明确数量，请核对材料或补充原文。',refs:[],calculated:false};
+ }
  const question=compact(ctx.data.text);
  const topic=materialTopic(question.split('?')[0]);
  const structured=structuredAnswer(ctx.data.text,topic,pages);
@@ -1185,8 +1203,18 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
  const purpose=input.purposeOnly?materialPurpose(ctx):undefined;
  if(input.purposeOnly&&(!input.target||!purpose))
   throw new StudioError(400,'材料中未找到明确且一致的用途，已保留原稿。请核对用途或补充说明。');
+ const prior=input.target??input.previous;
+ const change=prior&&!input.purposeOnly&&!ctx.added.length&&input.action!=='answer'&&input.action!=='create'&&fieldEdit(ctx.data.text);
+ if(prior&&change){
+  if(!allowed(prior.type).includes(change.field)||change.value.includes('【')||change.value.length>fields[change.field])
+   throw new StudioError(400,'请核对字段和要修改的内容，原稿已保留。');
+  remote.phase?.('draft');
+  return {plan:{action:input.target?'update':'edit',type:prior.type},local:true,suggestions:[],
+   message:'只建议修改'+(change.field==='title'?'名称':'用途')+'，其他字段保持原样。请核对预览，尚未保存。',
+   draft:{type:prior.type,values:{[change.field]:change.value},evidence:[]}};
+ }
  const blocked=refuses(input.text)||input.history.some(t=>refuses(t.user));
- let local=blocked||!remote.send||ctx.sources.some(s=>s.kind==='asset');
+ let local=blocked||!remote.send||ctx.sources.some(s=>s.kind==='asset')||!!(ctx.pages.length&&quantityQuestion(ctx.data.text)&&materialQuestion(ctx.data.text));
  let model:Record<string,unknown>={},acceptPlan:(()=>void)|undefined;
  if(!local&&input.action!=='answer'){
   try{

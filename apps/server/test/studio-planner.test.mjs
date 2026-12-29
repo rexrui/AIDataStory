@@ -930,3 +930,24 @@ test('conflicting labelled candidates never make a hybrid app, repeated labels a
  assert.equal(draft.values.title,'潮汐图册');
  assert.equal(draft.values.summary,'比较潮位。');
 });
+
+test('quantity evidence binds the exact object, unit and page without inferring missing or conflicting counts',async()=>{
+ const calls=[];
+ const ask=async(text,rows)=>planTurn(input(text,{sources:[{...file,pages:rows.map((text,i)=>({page:3+i,text}))}]}),
+  remote(async body=>{calls.push(body);return response({action:'create',type:'ai_app'});}));
+ const rows=['旧白灯 8 台。白灯 7 箱。黑灯 3 台。','正文：白灯 0 台。'];
+ const result=await ask('白灯有多少台？先别保存。',rows);
+ assert.match(result.message,/材料 1 第 4 页 · 正文:白灯 0 台/);
+ assert.deepEqual(result.check.refs,[{source:'S1',page:4}]);
+ assert.equal(result.draft,undefined);
+ const multiple=await ask('请问白灯总共有几台',rows.concat('白灯：4 台。'));
+ assert.match(multiple.message,/不一致/);
+ assert.deepEqual(multiple.check.refs,[]);
+ for(const data of [rows.slice(0,1),['白灯没有 8 台。'],['白灯 2 到 4 台。'],['白灯 8 台。白灯 3 台。']]){
+  const absent=await ask('白灯有多少台？',data);
+  assert.deepEqual(absent.check.refs,[]);
+  assert.doesNotMatch(absent.message,/\d/);
+  assert.equal(absent.draft,undefined);
+ }
+ assert.equal(calls.length,0);
+});
