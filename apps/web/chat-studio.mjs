@@ -911,7 +911,8 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
     message.dataset.turnId=turn.id;
     if(turn.proposalId&&turn.proposalId===next.proposalId)proposalTurn=turn.id;
     const greeting=instantGreeting(turn.user,turn.elapsedMs)&&!turn.groupId&&!turn.proposalId;
-    const summaryOnly=turn.assistant==='工作记录（仅保留摘要） · '+turn.workSummary||turn.assistant===turn.workSummary;
+    const summaryOnly=!!turn.workSummary&&[turn.workSummary,'工作记录（仅保留摘要） · '+turn.workSummary]
+     .some(label=>label.normalize('NFKC')===turn.assistant?.normalize('NFKC'));
     if(turn.workSummary&&!greeting){
      const progress=say('','studio-progress');
      const detail=el('details','','studio-progress');
