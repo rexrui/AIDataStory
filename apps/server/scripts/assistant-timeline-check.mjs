@@ -129,5 +129,22 @@ try{
  assert.equal(turns,3);assert.equal(ids[0],ids[1]);assert.equal(ids.length,2);
  assert.equal(await page.locator('.turn-tick').count(),2);
  console.log('undelivered request retried explicitly once with the same id');
+ const picker=page.locator('.material-picker'),chips=page.locator('.studio-chip');
+ const valid={name:'guide.txt',mimeType:'text/plain',buffer:Buffer.from('AI App | 清点面板\n清点库存，登记批次和使用情况。')};
+ const command='帮我快速维护这个AI APP资产';
+ await input.fill(command);
+ for(const ext of ['png','pdf']){
+  await picker.setInputFiles([valid,{name:'invalid.'+ext,mimeType:ext==='png'?'image/png':'application/pdf',buffer:Buffer.from('invalid')}]);
+  if(ext==='pdf')await input.press('Enter');
+  await page.locator('.chat-status').filter({hasText:'第 2 份材料无法读取'}).waitFor();
+  assert.equal(await chips.count(),2);assert.equal(await input.inputValue(),command);
+  assert.equal(turns,ext==='png'?3:4);assert.equal(await page.locator('.studio-card').count(),0);
+  await chips.last().getByRole('button',{name:/移除/}).click();
+  if(ext==='png')await chips.first().getByRole('button',{name:/移除/}).click();
+ }
+ assert.equal(turns,4);assert.equal(await chips.count(),1);
+ await input.press('Enter');await page.locator('.studio-card').waitFor();
+ assert.equal(turns,5);
+ console.log('invalid materials retained until manual removal and explicit resubmission');
  await page.context().close();
 }finally{await browser.close();await app.close();await db.close();}

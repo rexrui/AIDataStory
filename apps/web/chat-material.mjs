@@ -31,8 +31,12 @@ function independentPaste(line){
 export function materialIntent(text,file,active){
  const line=text.trim().replace(/第\s+([1-9])/g,"第$1");
  if(!file&&active&&/^(?:取消|放弃|结束)(?:提炼|记录|导入|保存)?$/.test(line))return {kind:'cancel'};
+ // A standalone body guard scopes this edit to the selected working
+ // version. Keep the original text for every permission check and request.
+ const summaryEdit=!!file&&/(?:更新|修改|改写|调整|补充|完善)\s*(?:(?:现有|当前|已有|这个|这份|该)\s*)?(?:工作版|资产)\s*的?\s*(?:用途|摘要|简介)(?=\s*(?:[，,。；;！!\n]|$))/.test(line)&&
+  /(?:^|[，,。；;！!\n])\s*正文\s*(?:保持原样|保持不变|别动|别改|不要动|不要改|不要修改|不动|不变|不改动?)(?=\s*(?:[，,。；;！!\n]|$))/.test(line);
  // Size affects validation only. A failed import must never switch to extraction.
- if(refusesRemote(line))return {kind:'hold',restrictActive:!file&&active==='skill'&&!independentPaste(line)};
+ if(refusesRemote(line))return {kind:'hold',...summaryEdit?{summaryEdit}:{},restrictActive:!file&&active==='skill'&&!independentPaste(line)};
  // In an attachment instruction 识别 is a verb. Preserve a separate 别 or any other denial.
  // Only classify the object of a quality constraint here. Permission
  // checks above and the actual submitted instruction always use the full text.
@@ -41,7 +45,7 @@ export function materialIntent(text,file,active){
   reuse.replace(/不要编造(?:网址|页号|页码|链接)(?:(?:或|和|、)(?:网址|页号|页码|链接))*(?=[，,。；;！!\s]|$)/g,''):reuse;
  // Ignore only complete field-preservation clauses in an edit. The original
  // instruction and any separate refusal still reach their respective guards.
- const editRoute=file&&/(?:标题|名称|摘要|简介|用途|受众|正文)\s*(?:改为|改成|换成|设为|改短|精简|缩短)/.test(line)?
+ const editRoute=summaryEdit||file&&/(?:标题|名称|摘要|简介|用途|受众|正文)\s*(?:改为|改成|换成|设为|改短|精简|缩短)/.test(line)?
   routed.replace(/(^|[，,。；;！!\n])\s*(?:正文|标题|名称|摘要|简介|用途|受众)\s*(?:保持原样|保持不变|别动|别改|不要动|不要改|不要修改|不动|不变|不改动?)(?=\s*(?:[，,。；;！!\n]|$))/g,'$1'):routed;
  const negative=/(?:不|禁止|严禁|拒绝|取消|别|勿|无需|避免|do not)/i.test((file?editRoute.replace(/识别/g,''):line)
   .replace(/^(?:不对|不正确|不是这个意思|理解错了|错了)[，,。!！、\s]*/,'')
@@ -49,6 +53,7 @@ export function materialIntent(text,file,active){
   .replace(/(?:其[他它余]|剩下)(?:部分|字段|内容)?(?:保持)?(?:不动|不变|不改动?|不要动|不要改)/g,''));
  const extract=/提炼|归纳|总结|生成|拆分/.test(line);
  const importOnly=/(?:仅|只)(?:需|要)?导入/.test(line);
+ if(summaryEdit)return {kind:negative?'hold':'file',summaryEdit};
  if(file&&/\.md$/i.test(file.name)&&(negative||importOnly||!extract))return {kind:'markdown'};
  if(importOnly&&file||negative&&(file||extract||active&&/改|调整|精简|补充|重写|合并|细化|突出|聚焦/.test(line)))return {kind:'hold'};
  if(file)return {kind:'file'};

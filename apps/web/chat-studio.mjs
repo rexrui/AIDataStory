@@ -176,20 +176,26 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   queue.replaceChildren();menu.hidden=true;search++;
   for(const item of batch){
    const row=el('div','','studio-chip');
-   if(item.preview)row.append(item.preview);
+   const position=batch.indexOf(item);
+   if(batch.length>1)row.append(el('small','材料 '+(position+1)));
+   if(item.failed)row.append(el('small','无法读取'));
+   else if(item.preview)row.append(item.preview);
    const name=el('span',item.name);
    name.title=item.name;
    row.append(name);
-   const position=batch.indexOf(item);
    if(position){
     const earlier=btn('↑',()=>{
      if(entry.readOnly)return;
-     batch.splice(position,1);batch.splice(position-1,0,item);draw();
+     batch.splice(position,1);batch.splice(position-1,0,item);draw();notice(failedMaterial());
     });
     earlier.setAttribute('aria-label','前移 '+item.name);row.append(earlier);
    }
    if(item.file)row.append(el('small',Math.ceil(item.file.size/1024)+' KB'));
-   const remove=btn('×',()=>{if(entry.readOnly)return;batch=batch.filter(x=>x!==item);release(item);draw();});
+   const remove=btn('×',()=>{
+    if(entry.readOnly)return;
+    batch=batch.filter(x=>x!==item);release(item);draw();
+    notice(failedMaterial()||'已移除，请核对输入后再发送。');
+   });
    remove.setAttribute('aria-label','移除 '+item.name);row.append(remove);queue.append(row);
   }
   if(batch.some(i=>i.preview)){
@@ -199,6 +205,10 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    label.append(box,'本次允许识别所选图片（已遮挡敏感文字）');queue.append(label);
   }
   entry.required=!batch.length;ready();
+ }
+ function failedMaterial(){
+  const i=batch.findIndex(item=>item.failed);
+  return i<0?'':'第 '+(i+1)+' 份材料无法读取，请移除或替换后重新发送。';
  }
  function release(item){item.preview?.removeAttribute('src');item.png=undefined;selected=false;}
  async function previewImage(item){
@@ -214,8 +224,9 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    if(box)box.disabled=batch.some(i=>i.preview&&!i.png);
   }catch(error){
    if(!batch.includes(item))return;
-   batch=batch.filter(i=>i!==item);release(item);draw();
-   notice(error instanceof DOMException?'图片无法预览，请换一张图片。':error.message);
+   // A bad preview must not silently narrow the batch on the next send.
+   item.failed=true;release(item);draw();
+   notice(failedMaterial());
   }
  }
  function add(files){
@@ -313,6 +324,10 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   if(batch.length&&attachmentQuestion(text))return {kind:'studio',skip:restricted||state?.local||batch.some(i=>i.ref)};
   const file=batch[0]?.file,old=legacy.intent(text);
   const route=materialIntent(text,file,active()?'skill':null);
+  if(route?.summaryEdit){
+   if(!state?.target||state.paused||state.projectionLimited)return {kind:'studio',hold:true,noRead:true,needsTarget:true};
+   if(route.kind==='file')return {kind:'studio',skip:restricted||state.local||batch.some(i=>i.local||i.ref)};
+  }
   if(refusesRemote(text)&&!batch.length&&dialogIntent(text)==='search'&&!/本机|本地|离线|不上传|不提交|设备端/.test(text))return {kind:'studio',site:'search',skip:true,local:true};
   if(refusesRemote(text)||batch.length&&route?.kind==='hold')return {kind:'studio',hold:true,bind:!batch.length&&route.restrictActive};
   if(batch.length===1&&route?.kind==='markdown'&&!/(?:维护|创建|沉淀|整理[成为]).*(?:app|应用|智能体|工具|提示词|skill)/i.test(text))return {kind:'studio',markdown:true};
@@ -672,11 +687,13 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   if(intent.check&&intent.check===recovery)return intent.check(valid);
   if(recovery){notice('请先核对上次中断的结果，避免重复提交。');return {keep:true};}
   if(conflict){notice('请先核对并取回本页修改。');return {keep:true};}
+  if(!intent.hold&&failedMaterial()){notice(failedMaterial());return {keep:true};}
   if(!intent.hold&&batch.some(i=>i.preview&&!i.png)){notice('请等图片预览完成后再发送。');return {keep:true};}
   if(!intent.hold&&(locked)){notice('请先完成当前编辑。');return {keep:true};}
   let localCaption;
   if(intent.hold){
    resetImagePermission();
+   if(intent.needsTarget){notice('未提交。请先选中要修改的工作版，再附上材料并说明只改用途。');return {keep:true};}
    if(intent.bind&&state){
     if(!await restrict())return {keep:true};
     const type=localProposalType(text);
