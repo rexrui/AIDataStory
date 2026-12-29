@@ -1,3 +1,4 @@
+import type {Turn} from './studio-work.js';
 import type {Results,DisplayedTitles} from './studio-search.js';
 import {randomUUID} from 'node:crypto';
 import {digest} from '../identity/security.js';
@@ -10,6 +11,7 @@ import {readTarget,saveDraft} from './studio-storage.js';
 export type Run={id:string;controller:AbortController};
 export type Conversation={
  id:string;owner:string;session:string;expires:number;seq:number;turnIds:Set<string>;
+ turns?:Turn[];draftTurnId?:string;lastTurnId?:string;
  local:boolean;sources:Source[];history:{user:string;assistant:string}[];mask:Redactions;
  groups?:Results[];lookupRetry?:{groupId:string;mode:string;focus?:number};
  talk?:{user:string;assistant:string};search?:Results;displayed?:DisplayedTitles;paused?:boolean;aside?:string;

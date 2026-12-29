@@ -9,7 +9,7 @@ export function dialogIntent(raw){
  if(/^(?:你好呀?|您好|嗨|哈喽|在吗|早上好|下午好|晚上好|hello|hi|hey|早安|晚安|谢谢|多谢)$/i.test(s))return 'hello';
  if(/^(?:(?:你好|您好)[, ]*)?(?:请问)?(?:你是谁|你叫什么(?:名字)?|你是做什么的|你能保存吗|你能做什么|你能帮我做什么|介绍一下你自己|自我介绍|who are you)$/i.test(s))return 'identity';
  if(/^(?:回到|返回|继续编辑)(?:刚才的?|之前的?)?(?:草稿|原稿|预览|编辑|当前稿)$/.test(s))return 'resume';
- if(/^(?:请|帮我|请帮我)?(?:只看|再看公开|再看团队|清除筛选|筛选|切换到|换到|看全部|全部范围|所有类型|取消筛选|我的资产$|公开库$|团队库$)/.test(s))return 'filter';
+ if(/^(?:请|帮我|请帮我)?(?:只看|再看公开|再看团队|清除筛选|筛选|切换到|换到|看全部|全部范围|所有类型|取消筛选|我自己的呢$|我的资产$|公开库$|团队库$)/.test(s))return 'filter';
  if(/^(?:展开更多|更多|加载更多|下一页|继续显示|再看五条|显示更多)$/.test(s))return 'more';
  // Keep standalone existing-asset updates on the versioned target path.
  if(!/^(?:请|请帮我|帮我)?(?:更新|维护|修改|编辑)(?:之前|上次|原来)/.test(s)&&

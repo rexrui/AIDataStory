@@ -1,3 +1,4 @@
+import {rememberTurn,restoredTurns,interruption} from './studio-work.js';
 import {randomUUID} from 'node:crypto';
 import {PassThrough} from 'node:stream';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
@@ -153,12 +154,20 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
      c.turnIds.add(id);
      const run={id,controller:new AbortController()};
      c.run=run;running++;
+     const started=performance.now();
+     const elapsed=()=>Math.round(performance.now()-started);
+     let stage='';
      const stream=new PassThrough();
      const writeEvent=(data:object)=>{
       if(!stream.destroyed&&!stream.writableEnded)stream.write(JSON.stringify(data)+'\n');
      };
      const live=()=>c.run===run&&!run.controller.signal.aborted;
-     const emit=(data:object)=>{if(live())writeEvent(data);};
+     const emit=(data:object)=>{
+      if(!live())return;
+      if('stage' in data)stage=String(data.stage);
+      if('event' in data&&(data.event==='phase'||data.event==='start'))writeEvent({...data,requestId:id,elapsedMs:elapsed()});
+      else writeEvent(data);
+     };
      const stop=()=>{if(c.run===run)run.controller.abort();};
      reply.raw.once('close',stop);
      const heartbeat=setInterval(()=>emit({event:'ping'}),10000).unref();
@@ -174,10 +183,25 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
        if(!live()||sessions.get(c.id)!==c)throw stale();
        checkedListing(data,groups);
        if(next.search?.groupId&&next.search!==c.search)(next.displayed??=new DisplayedTitles()).remember(next.search);
+       const result:Record<string,unknown>={...data};
+       if(result.listing){
+        const matches=Array.isArray(result.matches)?result.matches:[];
+        const count=matches.filter(m=>!m.unavailable).length;
+        result.workSummary=result.failed?'未完成查询，条件已保留，请重试。':
+         matches.some(m=>m.unavailable)?'已按原编号复核，部分结果已不可用，请重新查找。':
+         '按'+(next.search?.scope??'当前')+'范围和本轮条件核对，返回 '+count+' 项可见结果。'+
+          (count?'可按原编号继续追问。':'请调整查找条件。');
+       }
+       const elapsedMs=elapsed();
+       const turnId=rememberTurn(c,next,b,result,elapsedMs);
        Object.assign(c,next,{expires:c.expires});
-       emit({event:'done',...data,groups});
+       emit({event:'done',...result,groups,turnId,elapsedMs,requestId:id});
       })
-      .catch(error=>writeEvent({event:'error',...failure(run.controller.signal.reason??error)}))
+      .catch(error=>{
+       const detail=failure(run.controller.signal.reason??error);
+       writeEvent({event:'error',...detail,requestId:id,elapsedMs:elapsed(),
+        workSummary:interruption(stage,detail.status,run.controller.signal.aborted)});
+      })
       .finally(()=>{
        if(c.run===run)c.run=undefined;
        running--;clearInterval(heartbeat);reply.raw.removeListener('close',stop);stream.end();
@@ -242,7 +266,7 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
       replaceDraft(c,c.origin.draft);c.target=c.origin.target;c.undo=c.origin.undo;
       c.origin=undefined;c.parent=undefined;c.previous=undefined;
      }
-     return {...view(c),groups};
+     return {...view(c),groups,...(restore?{turns:restoredTurns(c,groups)}:{})};
     }catch(error){
      if(error instanceof StudioError&&error.confirmation)c.confirmation=error.confirmation;
      throw error;

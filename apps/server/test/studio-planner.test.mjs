@@ -648,3 +648,49 @@ test('material questions retrieve matching evidence beyond the page prefix and n
   assert.doesNotMatch(r.message,/÷|NaN|Infinity/);
  }
 });
+
+test('PDF page furniture, CJK word breaks and masked entry keep exact original evidence',async()=>{
+ const source={...file,pages:[
+  {page:1,text:'PAGE\n晨 星 质 检 台\nAI APP | 晨星质检台\n质 检 人 员 用 它 复 核 货 品 。\n应用入口\n【凭证】\n只标记异常，不自动退货。\n01'},
+  {page:2,text:'PAGE\n验货\n依据批次 09 与 PAGE-17 查找 Green Team。\n02'},
+  {page:3,text:'PAGE\n出货\n按实际检查件数计算合格率。送检件数只供参考。\n算例为送检 350 件，实际检查 250 件，合格 200 件。\n实际检查为 0 时不计算。\n5 月 12 日复核。每周五 13 点汇报。\n03'}
+ ]};
+ const sources=[source];
+ for(const text of ['请快速录入这份资产','帮我维护这个 AI App 资产']){
+  const stages=[];
+  const bad=remote(async body=>{
+   const packet=payload(body);
+   stages.push(packet.stage);
+   assert.doesNotMatch(JSON.stringify(packet.pages),/"PAGE\\n|质 检 人/);
+   return response(packet.stage==='plan'?{action:'search',type:'tool'}:
+    {values:{title:'PAGE'},evidence:[{field:'title',quote:'PAGE',source:'S1',page:2}]});
+  });
+  for(const run of [remote(),bad]){
+   const {draft,message}=await planTurn(input(text,{sources}),run);
+   assert.equal(draft.type,'ai_app');
+   assert.equal(draft.values.title,'晨星质检台');
+   assert.equal(draft.values.audience,'质检人员');
+   assert.match(draft.values.summary,/复核货品/);
+   assert.match(draft.values.body,/批次 09 与 PAGE-17 查找 Green Team/);
+   assert.match(draft.values.body,/200 ÷ 250 = 80%/);
+   assert.doesNotMatch(draft.values.body,/^(?:PAGE|0[1-3])$|【凭证】/m);
+   assert.equal(draft.values.url,undefined);
+   assert.match(message,/第 1 页.*脱敏.*正式编辑页/);
+   assert.deepEqual(new Set(draft.evidence.map(e=>e.page)),new Set([1,2,3]));
+   for(const e of draft.evidence)assert.ok(source.pages[e.page-1].text.includes(e.quote));
+   const renamed=await planTurn(input('只把名字改成夏季质检',{sources,previous:draft}),remote());
+   assert.deepEqual(renamed.draft.values,{...draft.values,title:'夏季质检'});
+   const removed=await planTurn(input('只删算例',{sources,previous:renamed.draft}),remote());
+   assert.match(removed.draft.values.body,/实际检查为 0 时不计算。[\s\S]*5 月 12 日复核。每周五 13 点汇报/);
+   assert.doesNotMatch(removed.draft.values.body,/350|250|200|80%/);
+  }
+  assert.deepEqual(stages,['plan','draft']);
+ }
+ const ask=async pages=>(await planTurn(input('合格率怎么算？先别保存',{sources:[{...source,pages}]}),remote())).message;
+ assert.match(await ask(source.pages),/200 ÷ 250 = 80%[\s\S]+第 3 页/);
+ for(const change of ['实际检查 0 件','实际检查 250 人','实际检查 250 件,实际检查 270 件']){
+  assert.doesNotMatch(await ask([{page:1,text:source.pages[2].text.replace('实际检查 250 件',change)}]),/÷/);
+ }
+ const zero={...source,pages:[{page:1,text:'样本数\n0\n参考说明 【凭证】'}]};
+ assert.match((await planTurn(input('样本数是多少？',{sources:[zero]}),remote())).message,/第 1 页 · 0/);
+});

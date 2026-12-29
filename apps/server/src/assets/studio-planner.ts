@@ -1,5 +1,6 @@
 import {refusesRemote as refuses} from '../../../web/material-policy.mjs';
-import {materialQuestion,materialTopic} from './studio-intent.js';
+import {appHeading,furniture,hiddenEntry,pdfLine,projection,workedRate} from './studio-material.js';
+import {intake,materialQuestion,materialTopic} from './studio-intent.js';
 import {arkModel} from './assist.js';
 import {record,Redactions} from './extract-review.js';
 import {contentKeys,fields,isType,subtypes,types,type AssetType} from './model.js';
@@ -129,7 +130,7 @@ function prepare(input:Planning){
  const mask=new Redactions();
  const sources=input.sources;
  const anonymous=[input.text,...input.history.map(h=>h.user)].some(t=>/匿名|去掉客户|客户名.*(?:拿掉|去掉|删除)|隐去名称|移除客户|去掉【已遮蔽】|把【已遮蔽】/.test(t));
- const raw=sources.flatMap((source,i)=>source.pages.map(p=>({source:'S'+(i+1),page:p.page,text:p.text})));
+ const raw=sources.flatMap((source,i)=>source.pages.map(p=>({source:'S'+(i+1),page:p.page,text:projection(source,p)})));
  try{
   const texts=[input.text,...raw.map(p=>p.text),...input.history.flatMap(t=>[t.user,t.assistant])];
   mask.learn(texts.filter(Boolean).join('\n'));
@@ -183,14 +184,18 @@ type Ready=ReturnType<typeof prepare>;
 
 const planPrompt='只返回 JSON {"action":"create|edit|update|search|answer|clarify","type":"ai_app|skill|prompt|tool|agent","query":"仅查找时给出名称"}。'+
  '明确类型优先。维护一个应用是 create，改当前预览用 edit，指向已存资产用 update 并先定位。查询资产用 search，提问用 answer。意图不明用 clarify。';
-function intent(input:Planning,model:Record<string,unknown>):Plan{
+function intent(input:Planning,model:Record<string,unknown>,pages:Page[]):Plan{
  const line=input.text.normalize('NFKC').split(/[:\n]/)[0].trim();
  const choice=[...line.matchAll(/ai\s*[_-]?\s*app|\bapp\b|ai\s*应用|应用|skill|技能|prompt|提示词|工具|tool|智能体|agent/gi)].at(-1);
  const name=choice&&!/(?:不是|不要|排除|不做)\s*$/u.test(line.slice(0,choice.index))?choice[0].toLowerCase():'';
  const explicit=input.type??(!name?undefined:/app|应用/.test(name)?'ai_app':/skill|技能/.test(name)?'skill':
   /prompt|提示词/.test(name)?'prompt':/tool|工具/.test(name)?'tool':'agent');
  const modelType=string(model.type);
- const type=input.target?.type??explicit??input.previous?.type??(isType(modelType)?modelType:undefined);
+ const collecting=pages.length>0&&intake(line);
+ const headings=collecting?pages.flatMap(p=>p.text.split('\n').slice(0,8)):[];
+ const app=headings.some(h=>appHeading.test(h)||/^(?:AI\s*App|应用名称|应用入口)(?:\s*:|$)/i.test(h))&&
+  !headings.some(h=>/^(?:工具|智能体|技能|Tool|Agent|Skill|Prompt)(?:名称)?\s*[:|]/i.test(h));
+ const type=input.target?.type??explicit??input.previous?.type??(app?'ai_app':undefined)??(isType(modelType)?modelType:undefined);
  const action=string(model.action) as Plan['action'];
  const existing=/(?:更新|修改|维护|编辑|完善|补充|替换).{0,30}(?:已有|现有|之前|原有|上次|那个|已保存|库里|我的|《|「|“)|^(?:请|帮我|请帮我)?更新/i.test(line);
  const editing=/改成|改为|改叫|改一下|更短|短一点|修改|去掉|去除|拿掉|移除|删|补|换成|精简|匿名|不对|拆成|拆出|增加|追加|并入|合并|合进|整合|调整|缩短|保留|重新(?:生成|整理|编写)|主要给|主要面向|算例|分母|来除|提醒|空着|留空|入口|再加|把【已遮蔽】/.test(line);
@@ -204,6 +209,7 @@ function intent(input:Planning,model:Record<string,unknown>):Plan{
  else if(explicit&&/(?:拆成|拆出|拆为)/.test(line))selected='create';
  else if(input.previous&&editing)selected='edit';
  else if(explicit&&(/维护|生成|沉淀|创建|新建|整理|制作|提炼|我要|做成|做个|写|登记|放在|转换|转成/.test(line)||input.sources.length&&name===line.toLowerCase()))selected=input.previous?'edit':'create';
+ else if(collecting&&type)selected=input.previous?'edit':'create';
  else if(actions.includes(action))selected=action;
  else if(input.previous&&(explicit||editing))selected='edit';
  else if(explicit&&input.sources.length)selected='create';
@@ -249,8 +255,19 @@ function evidence(ctx:Ready,pages:Page[],field:Field,source:string,page:number,q
  if(!original.includes(quote)){
   const pos=original.normalize('NFKC').indexOf(quote);
   const fragment=original.slice(pos,pos+quote.length);
-  if(pos<0||ctx.clean(fragment)!==quote)return;
-  quote=fragment;
+  if(pos>=0&&ctx.clean(fragment)===quote)quote=fragment;
+  else{
+   if(row.kind!=='file'||!row.name.toLowerCase().endsWith('.pdf'))return;
+   // A compacted PDF line still cites the exact, already masked source.
+   // Never restore a redacted token even if an adjacent word matched.
+   const line=original.split('\n').find(line=>{
+    if(line.length>240||line.length<2||ctx.clean(line)!==line)return false;
+    const normalized=pdfLine(line);
+    return normalized.includes(quote)&&ctx.clean(normalized)===normalized;
+   });
+   if(!line)return;
+   quote=line;
+  }
  }
  return {field,source:row.id,page,quote};
 }
@@ -335,6 +352,7 @@ function modelDraft(type:AssetType,obj:Record<string,unknown>,ctx:Ready,pages:Pa
  const refs=Array.isArray(obj.evidence)?obj.evidence.slice(0,120).map(record):[];
  for(const k of allowed(type)){
   let value=ctx.clean(string(raw[k]));
+  if(k==='title'&&(furniture.test(value)||/^\d{1,4}$/.test(value)))continue;
   if(!value||value.length>fields[k]||k==='subtype'&&!Object.hasOwn(subtypes,value))continue;
   const checked:Evidence[]=[];
   for(const ref of refs){
@@ -486,7 +504,8 @@ function extract(type:AssetType,pages:Page[],ctx:Ready,subject?:string){
   cite('title',rows[0].page,role.name);
  }
  if(!v.title)take('title',/^(?:应用名称|应用名|产品名称|标题|名称|项目名|App名|工具名|智能体名)\s*[:]\s*(.+)$/i);
- const title=rows.slice(0,6).find(r=>r.text.length<=45&&!/[?？:。!！]|(?:第?\d+\s+\S{0,12}(?:概况|概览|简介))|(?:资料|研究室|说明|清单|入口|尚未|待定|待补|未确定|未提供|【|^按|^导出|^适用|^用于)/.test(r.text));
+ if(type==='ai_app'&&!v.title)take('title',appHeading);
+ const title=rows.slice(0,6).find(r=>!furniture.test(r.text)&&!/^\d+$/.test(r.text)&&r.text.length<=45&&!/[?？:。!！]|(?:第?\d+\s+\S{0,12}(?:概况|概览|简介))|(?:资料|研究室|说明|清单|入口|尚未|待定|待补|未确定|未提供|【|^按|^导出|^适用|^用于)/.test(r.text));
  if(subject){v.title=subject;cite('title',pages[0],subject);}
  else if(!v.title&&title){v.title=title.text;cite('title',title.page,title.text);}
  if(type==='tool')take('summary',/[^。;\n]{0,48}(?:传入|输入|接收|参数)[^。;\n]{1,100}(?:返回|输出)[^。;\n]{1,86}/);
@@ -509,7 +528,7 @@ function extract(type:AssetType,pages:Page[],ctx:Ready,subject?:string){
  if(type==='agent'&&!v.audience)take('audience',/(?:应|按|在|根据|接受)([\p{Script=Han}]{2,15}?)(?:的)?(?:要求|请求|指示|委托)/u);
  if(!v.audience&&allowed(type).includes('audience')){
   const roles=new Set<string>();
-  for(const r of rows)for(const m of r.text.matchAll(/(?:^|[，,。;、])([\p{Script=Han}]{1,8}(?:专员|人员|主管|团队|员工|分析师|管理员|工程师|顾问|设计师|教师|学生|用户))(?=在|用|可|需|通过|和|、|负责|$)/gu)){
+  for(const r of rows)for(const m of r.text.matchAll(/(?:^|[，,。;、])([\p{Script=Han}]{1,8}(?:专员|人员|主管|团队|员工|分析师|管理员|工程师|顾问|设计师|教师|学生|用户))(?=在|,?用|可|需|通过|和|、|负责|$)/gu)){
    roles.add(m[1]);cite('audience',r.page,m[1]);
   }
   if(roles.size)v.audience=[...roles].slice(0,5).join('、');
@@ -519,7 +538,8 @@ function extract(type:AssetType,pages:Page[],ctx:Ready,subject?:string){
  for(const p of pages){
   // Blank lines delimit examples, calculations and independent instructions.
   // Keep internal breaks even when a repeated header is removed.
-  const lines=p.text.split('\n').map(useful).filter(s=>!s||s!==v.title&&!seen.has(s))
+  const lines=p.text.replace(/^(?:(?:应用|使用|访问|系统|App)?入口|参考(?:说明|资料)?)\s*:?\s*【(?:凭证|已遮蔽)】\s*$/gmi,'')
+   .split('\n').map(useful).filter(s=>!s||s!==v.title&&(!v.title||s.match(appHeading)?.[1]!==v.title)&&!seen.has(s))
    .join('\n').trim().split('\n');
   if(!lines[0])continue;
   const label=featureName(p);
@@ -530,7 +550,9 @@ function extract(type:AssetType,pages:Page[],ctx:Ready,subject?:string){
   const detail=prose(lines.join('\n').trim().slice(0,Math.min(4000,Math.floor(32000/pages.length))));
   if(!detail)continue;
   const header=section?String(++index)+'. '+label+'\n':'';
-  parts.push(header+detail);
+  const example=type==='ai_app'?workedRate(detail):undefined;
+  parts.push(header+detail+(example?'\n演示算例（仅作说明）\n'+example.formula:''));
+  if(example)cite('body',p,example.sample);
   lines.forEach(s=>seen.add(s));
   cite('body',p,section?label:lines[0]);
   // Later paragraphs may survive a selective edit even when the opening
@@ -645,6 +667,7 @@ function withoutExamples(body:string){
     inExample=true;continue;
    }
    if(/^\s*\d+[\d,. ]*\s*(?:÷|\/)\s*[\d,. ]+\s*=/.test(sentence))continue;
+   if(/(?:为|等于|是)\s*(?:0|零)\s*时|(?:无法|不能|不予)计算|每(?:周|月|日)|\d+\s*月\s*\d+\s*[日号]|周[一二三四五六日天]\s*\d+/.test(sentence))inExample=false;
    if(!inExample||!/\d/.test(sentence)){
     if(!(inExample&&/^这(?:是|些是)/.test(sentence)))kept.push(sentence);
     continue;
@@ -697,7 +720,7 @@ function revise(input:Planning,ctx:Ready,plan:Plan,draft:Draft,generated:Draft,r
   result.values[key]=value;
   result.evidence=result.evidence.filter(e=>e.field!==key);
   if(value&&value===draft.values[key])result.evidence.push(...draft.evidence.filter(e=>e.field===key));
-  else if(value)result.evidence.push(...(previous?.evidence??[]).filter(e=>e.field===key&&value.includes(e.quote)));
+  else if(value)result.evidence.push(...(previous?.evidence??[]).filter(e=>e.field===key&&(value.includes(e.quote)||value.includes(pdfLine(e.quote)))));
  }
  if(ctx.data.anonymous){
   for(const key of allowed(draft.type)){
@@ -912,8 +935,8 @@ async function answer(remote:Remote,ctx:Ready,plan:Plan){
   check(remote);
   message+=visible;
  };
+ const pages=batches(ctx.pages);
  try{
-  const pages=batches(ctx.pages);
   const raw=await request(remote,'answer','只以自然语言直接回答，不输出 JSON、工具调用或推理过程。不确定时说明缺什么。',
    {...ctx.data,pages:pages[0],partial:pages.length>1},emit);
   await emit(!message&&!pending?raw:'',true);
@@ -922,7 +945,7 @@ async function answer(remote:Remote,ctx:Ready,plan:Plan){
   if(error instanceof Unavailable&&message)throw new StudioError(502,'回复中断，请重新生成。');
   throw error;
  }
- return {plan,local:false,message,suggestions:ctx.pages.length?['提取材料要点','整理成一张资产预览']:['换个例子解释','用一句话概括']};
+ return {plan,local:false,message,answerPages:pages[0].map(({source,page})=>({source,page})),partial:pages.length>1,suggestions:ctx.pages.length?['提取材料要点','整理成一张资产预览']:['换个例子解释','用一句话概括']};
 }
 
 // Search only the prepared, redacted pages. Keep the original source/page
@@ -943,6 +966,14 @@ function localAnswer(ctx:Ready){
  let formula='';
  for(const row of hits){
   if(!math)break;
+  const rate=workedRate(row.page.text);
+  if(rate&&rate.topic===topic&&row.key.includes(rate.base)){
+   formula='演示算例：'+rate.formula+'。';
+   selected.add(row);
+   for(const item of rows)if(item.page===row.page&&(item.text.includes(rate.sample)||
+     item.key.includes(rate.base)&&/无法计算|不计算|不能计算/.test(item.key)))selected.add(item);
+   break;
+  }
   if(row.text.length>400||!row.key.includes('%'))continue;
   // Show a ratio only when two like counts and the stated percentage
   // corroborate one another in a single sentence. Never join numbers across files.
@@ -963,6 +994,8 @@ function localAnswer(ctx:Ready){
  for(const row of hits){
   if(selected.size>=4)break;
   selected.add(row);
+  const next=rows[rows.indexOf(row)+1];
+  if(row.key===topic&&next?.page===row.page&&/^\d+(?:\.\d+)?%?$/.test(next.key))selected.add(next);
  }
  if(math){
   for(const row of rows){
@@ -999,7 +1032,7 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
   }
  }
  check(remote);
- const plan=intent(input,model);
+ const plan=intent(input,model,ctx.pages);
  const respond=(message:string,draft?:Draft):Result=>({plan,message,local,suggestions:recommendations(plan,ctx,draft),...(draft?{draft}:{})});
  if(plan.action==='search')return respond('正在查找可见资产。');
  if(plan.action==='update'&&!input.target)return respond('请选择要更新的工作版。');
@@ -1078,7 +1111,11 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
  let message=(local?'已在站内整理':'已整理')+'一张 '+types[type]+' 预览。';
  if(input.target)message='请核对 '+types[type]+' 的修改，确认后才会更新工作版。';
  if(subject)message+='本次只处理“'+subject+'”。';
- if(!input.target&&type==='ai_app'&&!draft.values.url)message+='使用入口待补充。';
+ if(!input.target&&type==='ai_app'&&!draft.values.url){
+  const page=pages.find(p=>hiddenEntry.test(p.text));
+  message+=page?'材料 '+page.source.slice(1)+' 第 '+page.page+' 页的入口已按脱敏规则隐藏，请在正式编辑页核对后补入。':
+   '未找到可核对的使用入口，请在正式编辑页补充。';
+ }
  if(ctx.sources.some(s=>s.warnings.some(w=>w.startsWith('仅解析文字'))))message+='仅解析文字，嵌图可另附截图。';
  if(ctx.sources.some(s=>s.kind==='image'?!s.withheld&&!s.pages.length:
     !s.pages.length||s.kind!=='asset'&&s.warnings.some(w=>!w.startsWith('仅解析文字'))))message+='部分内容无法读取，请核对原件。';

@@ -438,6 +438,13 @@ test('studio NDJSON reports actual stages and stops an in-flight answer without 
  assert.deepEqual(trace(hello),['start','done']);
  const draft=events(await turn(2,'整理为 AI App',{remote:false,inputs:[{text:'排班台\n排班员核对排班明细。'},{withheldImage:true}]}));
  assert.deepEqual(trace(draft),['start','read','read','plan','draft','verify','done']);
+ for(const record of draft){
+  assert.equal(record.requestId,draft[0].requestId);
+  assert.ok(Number.isInteger(record.elapsedMs)&&record.elapsedMs>=0);
+  if(record.event==='phase')assert.ok(record.summary);
+ }
+ assert.match(draft.at(-1).workSummary,/站内处理.*第 1 页.*尚未保存/);
+ assert.doesNotMatch(draft.at(-1).workSummary,/排班|明细|内部过程/);
  assert.equal(draft[2].readable,1);assert.equal(draft[2].unreadable,1);
  assert.doesNotMatch(JSON.stringify(draft.slice(0,-1)),/排班|明细|内部过程/);
  assert.equal(calls,0);
@@ -452,6 +459,7 @@ test('studio NDJSON reports actual stages and stops an in-flight answer without 
  const stopped=await pending;
  assert.deepEqual(trace(stopped),['start','answer','delta','error']);
  assert.equal(stopped.at(-1).status,408);
+ assert.match(stopped.at(-1).workSummary,/回答.*停止.*重新发送/);
  assert.doesNotMatch(JSON.stringify(stopped),/再核对数据|内部过程/);
  assert.ok(aborted&&cancelled);
  const state=(await post('state',{chatId})).json();
@@ -813,4 +821,71 @@ test('authorized material questions plan before answering, while independent que
   }else assert.doesNotMatch(JSON.stringify(packets),/收件|合格率/);
  }
  assert.deepEqual(await snapshot(),before);
+});
+
+test('mixed turns restore the actual originating groups and preview; retries keep one bookmark',async t=>{
+ const {post,turn,snapshot,store,contentFrom,account,db}=await editorSession(t);
+ const add=title=>store.create(account,'skill',contentFrom('skill',{title,summary:'简介',body:'不要重放原文。',topic:'office'}),'draft',false);
+ for(const title of ['PPT 排版','PPT 大纲','营销报价表','营销方案'])await add(title);
+ const initial=await snapshot();
+ const wire=t.mock.method(globalThis,'fetch',async()=>{throw Error('unexpected call');});
+ const list=[];
+ let card=await post('open');
+ async function send(text,extra={}){
+  card=await turn(card,text,extra);
+  if(!extra.regenerate)list.push(card.turnId);
+  assert.ok(card.workSummary&&card.elapsedMs>=0);
+  return card;
+ }
+ await send('你好');
+ const slides=await send('帮我查询PPT资产'),ads=await send('帮我查询营销相关资产');
+ await send('你好');
+ await send('你是谁');
+ const draft=await send('帮我快速维护这个资产',{inputs:[{text:'AI App | 清点面板\n核对库存和货架编号。\n不可重放的附件内容。'}]});
+ assert.equal(draft.draft.values.title,'清点面板');
+ assert.match(draft.workSummary,/第 1 页标明 AI App.*名称取自第 1 页.*尚未保存/);
+ const again=await send('',{regenerate:true});
+ assert.equal(again.turnId,draft.turnId);assert.notEqual(again.requestId,draft.requestId);
+ await send('第二个怎么用',{groupId:slides.groupId});
+ assert.equal((await send('营销那组第二个呢')).groupId,ads.groupId);
+ assert.equal((await send('比较最早那组的前两个')).groupId,slides.groupId);
+ assert.equal((await send('我自己的呢')).scope,'我的');
+ assert.match((await send('周报开头怎么写')).message,/无法使用模型/);
+ await send('返回原稿');
+ const restore=()=>post('state',{chatId:card.chatId,restore:true});
+ const a=await restore();
+ assert.deepEqual(a.turns.map(t=>t.id),list);assert.equal(new Set(list).size,12);
+ assert.deepEqual(a.turns.slice(1,3).map(t=>t.groupId),[slides.groupId,ads.groupId]);
+ assert.equal(a.turns[5].proposalId,a.proposalId);
+ assert.equal(a.turns.filter(t=>t.proposalId).length,1);
+ assert.doesNotMatch(JSON.stringify(a.turns),/不可重放的附件|不要重放原文|工作版编号/);
+ await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[slides.matches[1].href.split('/').at(-1)]);
+ const b=await restore();
+ assert.deepEqual(b.groups[0].matches[1],{n:2,unavailable:true});
+ assert.match(b.turns[6].assistant,/变更/);
+ assert.equal(b.turns[2].user,'帮我查询营销相关资产');
+ assert.equal(wire.mock.callCount(),0);
+ assert.deepEqual(await snapshot(),initial);
+});
+
+test('authorized everyday rewrites use only the preceding conversation, with no planner call',async t=>{
+ const {post,turn,account,db}=await editorSession(t);
+ const prior=process.env.ARK_API_KEY;
+ process.env.ARK_API_KEY='synthetic';
+ t.after(()=>{if(prior===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=prior;});
+ const {revision}=await choose(db,account,true);
+ const calls=[];
+ t.mock.method(globalThis,'fetch',async(_,init)=>{
+  calls.push(JSON.parse(JSON.parse(init.body).input[1].content));
+  return Response.json({output:[{content:[{type:'output_text',text:'本周完成排查。'}]}]});
+ });
+ let card=await post('open');
+ for(const text of ['你好','你是谁','周报开头怎么写','换个轻松的说法','能把上句说得口语一点吗？']){
+  card=await turn(card,text,{remote:true,revision});
+  assert.ok(!card.proposalId);
+ }
+ assert.deepEqual(calls.map(c=>c.stage),['answer','answer','answer']);
+ assert.deepEqual(calls.map(c=>c.history.length),[0,1,1]);
+ assert.equal(calls[2].history[0].user,'换个轻松的说法');
+ assert.ok(calls.every(c=>!c.pages.length&&!c.previous));
 });

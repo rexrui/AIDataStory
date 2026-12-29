@@ -23,6 +23,12 @@ export function existingRequest(text:string){
  return /(?:更新|修改|维护|替换|覆盖|编辑|完善|补充).{0,35}(?:已有|现有|之前|原有|原来|原先|上次|那个|我的|已保存|库里|库中|《|「|“)|(?:已有|现有|之前|上次|已保存|原有).{0,30}(?:更新|修改|维护|编辑)|^(?:请|帮我|请帮我)?更新.{0,40}(?:应用|资产|app|skill|agent|tool|prompt|工具|提示词|智能体)/i.test(line);
 }
 
+// A new upload with a maintenance verb refers to the supplied material,
+// unless the user actually identifies a stored target or a search result.
+export function intake(text:string){
+ return !existingRequest(text)&&/^(?:(?:请|帮我|请你|麻烦|快速|尽快|把|将|这[份个项]|一下|先|我想|需要)\s*)*(?:维护|录入|登记|收录|整理|沉淀)(?!.*(?:结果|选中|刚才|上面|第[一二三四五\d]))/.test(text.trim());
+}
+
 // A question may end with a constraint rather than a question mark. Keep the
 // complete instruction for the permission checks and subsequent conversation.
 export function materialQuestion(text:string){
