@@ -6,7 +6,7 @@ export async function openWorkspaceEditor({state,csrf,account,signal,beforeNavig
   headers:{'content-type':'application/json'},
   body:JSON.stringify({chatId,seq,proposalId,account,csrf})
  });
- if(!response.ok)throw Error('提案或权限已变化，请重新核对。');
+ if(!response.ok)throw Object.assign(Error('提案或权限已变化，请重新核对。'),{status:response.status});
  const {path}=await response.json();
  if(!/^\/workspace\/(?:new\?type=(?:prompt|agent|tool|skill|ai_app)&handoff=[a-f0-9-]{36}|[a-f0-9-]{36}(?:\?handoff=[a-f0-9-]{36})?)$/.test(path))throw Error('无法打开工作区。');
  signal?.throwIfAborted();

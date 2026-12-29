@@ -140,6 +140,7 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
      return {...result,groups};
     }
     if(op==='close'){c.run?.controller.abort();sessions.delete(c.id);return {closed:true};}
+    if(c.projectionLimited&&op!=='state')throw new StudioError(409,'请打开正式工作版继续编辑，或新建对话。');
     if(c.run)throw stale();
     if(op==='turn'){
      // Authentication may have yielded across preClose.

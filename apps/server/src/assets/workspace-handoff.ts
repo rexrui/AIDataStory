@@ -6,8 +6,8 @@ import {active} from './chat-consent.js';
 import {recheckSources} from './studio-sources.js';
 import {working} from './chat-intent.js';
 import {readTarget} from './studio-storage.js';
-import {cleanDraft,fromTarget,stale,type Conversation} from './studio-state.js';
-import {learnDraft,type Snapshot} from './studio-protocol.js';
+import {savedProjection,stale,type Conversation} from './studio-state.js';
+import type {Snapshot} from './studio-protocol.js';
 import {uuid} from './model.js';
 
 type Context=(r:FastifyRequest)=>Promise<{actor?:{id:string};csrf:string}>;
@@ -68,22 +68,22 @@ export function workspaceHandoff(app:FastifyInstance,db:Db,context:Context,sessi
     async commit(run:(save:(tx:Db)=>Promise<boolean>)=>Promise<boolean>,save:(tx:Db)=>Promise<boolean>){
      if(!valid()||c.busy)return false;
      c.busy=true;
-     let saved:Snapshot|undefined;
+     let projection:ReturnType<typeof savedProjection>|undefined;
+     const proposal=randomUUID();
      try{
       const ok=await run(async tx=>{
        if(!valid())return false;
-       await verify(tx,c,req,owner);
+       if(await verify(tx,c,req,owner,true))return false;
        if(!await save(tx))return false;
-       saved=await readTarget(tx,owner,t.docId,(t.target?.version??0)+1);
+       const saved=await readTarget(tx,owner,t.docId,(t.target?.version??0)+1);
+       projection=savedProjection(c,saved);
        if(!valid())throw stale();
        return true;
       });
-      if(!ok||!saved)return false;
+      if(!ok||!projection)return false;
       tickets.delete(c);
-      const draft=fromTarget(saved);
-      learnDraft(c.mask,draft.type,draft.values);
-      c.draft=c.anonymous?cleanDraft(draft,c.mask):draft;
-      c.target=saved;c.saved=true;c.seq++;c.proposal=randomUUID();
+      Object.assign(c,projection);
+      c.saved=true;c.seq++;c.proposal=proposal;
       c.previous=c.undo=c.confirmation=c.origin=c.last=c.lastAdded=undefined;
       return true;
      }finally{c.busy=false;}

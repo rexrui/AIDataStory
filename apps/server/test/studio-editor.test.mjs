@@ -116,3 +116,38 @@ test('one-use workspace navigation is typed, isolated and rechecked before submi
   assert.equal((await db.query('SELECT count(*)::int AS n FROM '+table)).rows[0].n,0);
  }
 });
+
+test('long or numerous sensitive fields save once and return only a safe working-copy link',async t=>{
+ const db=await openDb({dataDir:'memory://'}),origin='https://projection.test',app=createApp(db,{origin});
+ t.after(async()=>{await app.close();await db.close();});
+ const auth=identityStore(db),token=await auth.register('author@example.test','author','fixture','author');
+ const account=(await auth.actor(token)).id,csrf=csrfFor(token),headers={origin,cookie:'ads_session='+token};
+ const post=(op,payload={})=>app.inject({method:'POST',url:'/workspace/assistant/'+op,headers,payload:{account,csrf,protocol:3,...payload}});
+ for(const body of ['客户：'+'合成测试'.repeat(3200),Array.from({length:110},(_,i)=>'联系人：合成测试'+i).join('。')]){
+  const {chatId,seq}=(await post('studio/open')).json();
+  const turn=await post('studio/turn',{chatId,seq,requestId:randomUUID(),remote:false,text:'整理成 AI App',type:'ai_app',inputs:[{text:'登记检查结果。'}]});
+  const draft=JSON.parse(turn.body.trim().split('\n').at(-1));
+  const key=card=>({chatId,seq:card.seq,proposalId:card.proposalId});
+  const opened=await post('editor',key(draft));
+  const page=await app.inject({url:opened.json().path,headers});
+  const docId=page.body.match(/name="docId" value="([^"]+)"/)[1];
+  const handoff=page.body.match(/name="handoff" value="([^"]+)"/)[1];
+  const save=()=>post('editor/submit/new',{action:'save',docId,handoff,seq:'studio:0',visibility:'draft',type:'ai_app',title:'长字段'+body.length,body});
+  const result=await save();
+  assert.equal(result.statusCode,303);
+  assert.equal(result.headers.location,'/workspace/'+docId);
+  assert.equal((await save()).statusCode,409);
+  const state=(await post('studio/state',{chatId,restore:true})).json();
+  assert.equal(state.saved,true);
+  assert.equal(state.projectionLimited,true);
+  assert.equal(state.target.id,docId);
+  assert.doesNotMatch(JSON.stringify(state),/合成测试|长字段/);
+  assert.match(state.draft.values.summary,/工作版/);
+  assert.equal((await post('editor',key(state))).json().path,'/workspace/'+docId);
+  assert.equal((await post('studio/save',{...key(state),confirmed:true,requestId:randomUUID()})).statusCode,409);
+  assert.equal((await post('studio/edit',{...key(state),values:{body:'替换'}})).statusCode,409);
+  const [saved]=await assetStore(db).owned(account,docId);
+  assert.equal(saved.version,1);
+  assert.equal(saved.content.body,body);
+ }
+});
