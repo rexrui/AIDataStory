@@ -369,3 +369,12 @@ body:has(#capture-chat:modal){overflow:hidden}
 #capture-chat .studio-results.expanded .chat-result p{display:block}
 #capture-chat .chat-compose textarea{max-height:min(164px,30dvh)}
 #capture-chat .chat-results.folded .chat-result:nth-child(n+3){display:none}
+#capture-chat .studio-results:not(.expanded){grid-template-columns:repeat(auto-fit,minmax(min(100%,max(320px,50% - 6px)),1fr))}
+#capture-chat .studio-answer:has(+.studio-results){margin-bottom:8px}
+#capture-chat .studio-results .chat-result{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;column-gap:8px}
+#capture-chat .studio-results .result-meta{grid-column:1/-1}
+#capture-chat .studio-results .result-controls{grid-column:2;grid-row:2/4}
+#capture-chat .studio-results.expanded .studio-excerpt{grid-column:1/-1}
+@container (max-width:720px){
+ #capture-chat .studio-results .chat-result{display:flex}
+}

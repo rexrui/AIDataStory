@@ -7,7 +7,7 @@ import {openDb} from '../dist/db.js';
 import {identityStore} from '../dist/identity/store.js';
 import {choose} from '../dist/assets/chat-consent.js';
 
-const db=await openDb({dataDir:'memory://'}),port=49872,origin='http://127.0.0.1:'+port,app=createApp(db,{origin});
+const db=await openDb({dataDir:'memory://'}),port=49882,origin='http://127.0.0.1:'+port,app=createApp(db,{origin});
 const store=identityStore(db),token=await store.register('studio@example.test','studio','fixture','studio');
 const {id}=await store.actor(token);
 await choose(db,id,false);
