@@ -93,7 +93,7 @@ try{
  }
  // A real, locally completed turn with only the last response frame cut.
  const store=identityStore(db),token=await store.register('turn@example.test','turn','fixture','turn');
- await choose(db,(await store.actor(token)).id,false);
+ await choose(db,(await store.actor(token)).id,true);
  const page=await browser.newPage({viewport:{width:1415,height:830}});
  page.setDefaultTimeout(6000);
  await page.context().addCookies([{url:origin,name:'ads_session',value:token}]);
@@ -150,12 +150,15 @@ try{
   if(ext==='png')await chips.first().getByRole('button',{name:/移除/}).click();
  }
  assert.equal(turns,4);assert.equal(await chips.count(),1);
- await input.press('Enter');await page.locator('.studio-card').waitFor();
+ await input.fill('仅在站内处理，不要外发，'+command);await input.press('Enter');
+ await page.getByRole('button',{name:'仅在站内继续'}).click();await page.locator('.studio-card').waitFor();
  assert.equal(turns,5);
  console.log('invalid materials retained until manual removal and explicit resubmission');
  // A new attachment must not be silently merged into the previous draft.
  const other={...valid,name:'other.txt',buffer:Buffer.from('AI App | 调度面板\n分配人员，核对班次。'.padEnd(155000))};
- await picker.setInputFiles(other);
+ await picker.setInputFiles([other,...Array.from({length:4},(_,i)=>({...valid,name:i+'.txt'}))]);
+ assert.equal(await chips.count(),5);
+ for(let i=0;i<4;i++)await chips.last().getByRole('button',{name:/移除/}).click();
  await input.fill('帮我维护这个资产');await input.press('Enter');
  await page.locator('.chat-append').waitFor();
  assert.equal(turns,5);assert.equal(await chips.count(),1);

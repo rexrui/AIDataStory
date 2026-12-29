@@ -314,7 +314,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   if(entry.readOnly)return;
   const items=[...new Set(files)];
   if(items.some(f=>!f.size||!(/\.(?:pdf|txt|md|pptx)$/i.test(f.name)||picture(f))))return notice('请选择非空 PDF、PPTX、TXT、Markdown、PNG、JPEG 或 WebP。');
-  if(items.length+batch.length+(state?.sources.length||0)>5||[...items,...batch.map(i=>i.file)].reduce((sum,f)=>sum+(f?.size||0),0)>20*1024*1024)return notice('一组最多 5 份、合计 20 MiB。请移除部分材料。');
+  if(items.length+batch.length>5||[...items,...batch.map(i=>i.file)].reduce((sum,f)=>sum+(f?.size||0),0)>20*1024*1024)return notice('本次选择最多 5 份、合计 20 MiB。请减少数量或选择较小的文件。');
   for(const file of items){
    const item={name:file.name,file};
    batch.push(item);
@@ -350,7 +350,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    if(entry.readOnly)return;
    menu.hidden=true;
    if(target)return ask('更新所选工作版',{target:{id:item.id,version:item.version}});
-   if(batch.length+(state?.sources.length||0)>=5)return notice('最多同时引用五份材料。');
+   if(batch.length>=5)return notice('最多同时引用五份材料。');
    entry.value=entry.value.replace(/@[^@\n]{0,120}$/,'');
    batch.push({name:'@'+item.title,ref:{assetId:item.id,version:item.version}});
    draw();entry.focus();
@@ -405,7 +405,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    const separate=prior;
    return {kind:'studio',skip:true,local:true,separate};
   }
-  if(batch.length&&attachmentQuestion(text))return {kind:'studio',skip:restricted||state?.local||batch.some(i=>i.ref)};
+  if(batch.length&&attachmentQuestion(text))return {kind:'studio',skip:restricted||state?.local||batch.some(i=>i.local||i.ref)};
   const file=batch[0]?.file,old=legacy.intent(text);
   const route=materialIntent(text,file,active()?'skill':null);
   if(route?.summaryEdit){
@@ -423,7 +423,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   if(!batch.length&&!active()&&['github','note','owned','save','cancel'].includes(old?.kind))return old;
   if(!batch.length&&active()&&/^(?:帮我|请)?(?:确认)?(?:保存|保存吧|存为草稿|保存草稿)[。！!]?$/.test(text.trim()))return {kind:'studio',save:true};
   if(!batch.length&&active()&&/^撤销/.test(text.trim()))return {kind:'studio',undo:true};
-  return {kind:'studio',skip:restricted||state?.local||batch.some(i=>i.ref),paste:old?.kind==='text'?old.text:undefined};
+  return {kind:'studio',skip:restricted||state?.local||batch.some(i=>i.local||i.ref),paste:old?.kind==='text'?old.text:undefined};
  }
  const routeCurrent=()=>intent(entry.value);
  function ask(text,extra={}){
@@ -815,14 +815,19 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    const pending=batch.slice();
    const unchanged=()=>pending.length===batch.length&&pending.every((item,i)=>item===batch[i]);
    const files=pending.filter(item=>item.file);
+   const localOnly=restricted||state?.local||refusesRemote(text);
    // Move local files only. A new conversation must not inherit reference
    // handles, image consent or permission to send a previous batch.
    const move=()=>{
     add(files.map(item=>item.file));
-    for(const [i,item] of files.entries())if(item.local)batch[i].local=true;
+    for(const [i,item] of files.entries())if(localOnly||item.local)batch[i].local=true;
+    draw();
    };
    return {keep:true,separate:resumeId(),unchanged,move,files:files.length,
     references:files.length!==pending.length,chooseScope:intent.chooseScope};
+  }
+  if(batch.length+(state?.sources.length||0)>5&&/追加到当前预览/.test(text)){
+   notice('当前对话已有 '+state.sources.length+' 份材料，追加后最多 5 份。请减少本次选择或新建对话。');return {keep:true};
   }
   if(intent.markdown){
    legacy.choose(batch[0].file,true);
