@@ -4,7 +4,7 @@ import type {AnswerCheck,Source} from './studio-protocol.js';
 // not fold. Only repair spacing inside fragmented CJK runs, never codes,
 // numeric data or Latin word boundaries.
 export function pdfLine(line:string){
- const text=line.normalize('NFKC').replace(/⻘/g,'青').replace(/⻔/g,'门').replace(/⻓/g,'长').trim();
+ const text=line.normalize('NFKC').replace(/⻘/g,'青').replace(/⻔/g,'门').replace(/⻓/g,'长').replace(/⻚/g,'页').trim();
  if(!/(?:\p{Script=Han}[ \t]+){2}\p{Script=Han}/u.test(text))return text;
  // A numbered row may have a letterspaced heading followed by plain prose.
  if(/^\d{1,3}\s/.test(text))return text.replace(/(?:\p{Script=Han}[ \t]+){2,}\p{Script=Han}(?!\p{Script=Han})/gu,run=>run.replace(/\s/g,''));
@@ -24,7 +24,7 @@ function dataCell(lines:string[],i:number){
  return cell.test(lines[i-1]??'')||/^(?:号|件|个|台|套|人|批|箱|张|次|元|%|步|级|kg|km|ms)(?:\s|$)/i.test(lines[i+1]??'');
 }
 function margin(line:string){
- return line.length>=2&&line.length<=100&&!/[。!?:,【】]/.test(line)&&!cell.test(line)&&
+ return line.length>=2&&line.length<=100&&!/[\d。!?:,;=【】%]|仅限|限制|不得|必须|严禁|禁止|不可|不能|只供|仅供|需经|务必|须经|上限|下限|最多|至少|不超过|不低于/.test(line)&&!cell.test(line)&&
   !numeric.test(line)&&!appHeading.test(line);
 }
 
@@ -64,22 +64,26 @@ export function projectedPages(source:Source){
   const numbered=last.match(/^(?:(.{2,100}?)\s+)?(\d{1,4})$/);
   const counter=numbered&&!cell.test(numbered[1]??'')&&(numbered[1]||!dataCell(lines,lines.length-1))
    ?Number(numbered[2]):undefined;
-  const stem=counter===undefined?last:numbered?.[1]??lines.at(-2)??'';
+  // A separate PAGE label can sit between the repeated imprint and its
+  // number. The label alone is never proof that the preceding text is noise.
+  const detached=counter!==undefined&&numeric.test(last)&&/^page$/i.test(lines.at(-2)??'');
+  const stem=counter===undefined?last:numbered?.[1]??lines.at(detached?-3:-2)??'';
   if(margin(top)&&(marker||/^page(?:\s+|[|/])/i.test(top)||/\s[|/·]\s/.test(top)))heads.set(top,(heads.get(top)??0)+1);
   if(margin(stem)&&(counter!==undefined||/\s[|/·]\s/.test(stem)))feet.set(stem,(feet.get(stem)??0)+1);
-  return {page,lines,marker,top,last,counter,stem};
+  return {page,lines,marker,top,last,counter,detached,stem};
  });
  const reversed=pages.length>=2&&pages.every((p,i)=>p.counter===pages.length-i);
  const badges:{lines:string[];index:number;token:string}[]=[];
- for(const {lines,page,marker,top,last,counter,stem} of pages){
+ for(const {lines,page,marker,top,last,counter,detached,stem} of pages){
   const running=(heads.get(top)??0)>1&&!lines.some((l,i)=>i>0&&l.startsWith(top)&&l.length>top.length);
   if(running)lines.shift();
   const paged=marker||running;
   const footer=(feet.get(stem)??0)>1;
   if(furniture.test(last))lines.pop();
-  else if(counter!==undefined&&(counter===page||reversed)&&(paged||footer)){
+  else if(counter!==undefined&&(counter===page||reversed)&&(paged||footer||detached)){
    if(numeric.test(last)){
     lines.pop();
+    if(detached)lines.pop();
     if(footer)lines.pop();
    }else if(footer)lines.pop();
   }else if(counter===undefined&&footer)lines.pop();

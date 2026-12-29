@@ -587,6 +587,20 @@ function extract(type:AssetType,pages:Page[],ctx:Ready,subject?:string){
  }
  take('audience',/^(?:为|面向|向)([\p{Script=Han}、]{2,24}?)提供/u);
  if(!v.audience)take('audience',/(?:适用人群|适用对象|使用对象|用户群体|受众|面向|适用于|使用者|用户|角色)\s*[:为]?\s*([^。;，,\n]{2,50})/);
+ // Require the role on the cover to reappear after the product's verb.
+ // Company imprints and names do not by themselves identify an audience.
+ if(!v.audience&&named&&v.title===named.name){
+  const subject=named.sentence.text.slice(named.name.length);
+  for(const row of rows){
+   if(row.page!==named.parts[0].page)continue;
+   const role=row.text.match(/^(?:供|为|面向)([\p{Script=Han}]{1,16}?(?:员|师|学生|主管|用户|班组|团队|经理|负责人|顾问))/u)?.[1];
+   if(!role||/公司|集团|企业|机构/.test(role)||!subject.replace(/^(?:帮助|支持|方便|让|供|为|面向)/,'').startsWith(role))continue;
+   v.audience=role;
+   cite('audience',row.page,role);
+   cite('audience',named.sentence.page,role);
+   break;
+  }
+ }
  if(pdfApp&&!v.audience)take('audience',/(?:^|[，,。;])(?:供|为)([\p{Script=Han}、]{2,20}?(?:员|师|生|团队|主管|用户|班组))(?=选择|查看|查询|查找|核对|登记|使用|管理|安排|办理|处理|操作|$)/u);
  if(type==='agent'&&!v.audience)take('audience',/(?:应|按|在|根据|接受)([\p{Script=Han}]{2,15}?)(?:的)?(?:要求|请求|指示|委托)/u);
  if(!v.audience&&allowed(type).includes('audience')){

@@ -862,3 +862,36 @@ test('an explicit ratio uses adjacent labelled counts only with both exact roles
   assert.doesNotMatch(await ask(rule+other),/÷|NaN|Infinity/);
  assert.doesNotMatch(await ask('未'+rule+'抽检 20 件，复检 9 件。'),/÷/);
 });
+
+test('a split PDF page counter distinguishes an imprint from repeated limits, codes and an audience',async()=>{
+ const title='望潮测量台',imprint='北方试验室 · 内部展示';
+ const source=(footer,role='现场测量员')=>({...file,pages:[
+  title+'\n为 '+[...role].join(' ')+' 匹 配 仪 器，准 备 计 划',
+  title+'帮助'+role+'按量程筛选仪器,导出清单。',
+  '01 选择量程 内⻚选取 88 米。\n02 导出 保留编号 HW-229。\n合计\n0'
+ ].map((line,i)=>({page:i+1,text:'仪器资料 / 交流会\n'+line+'\n'+footer+'\nPAGE\n'+(i+1)}))});
+ for(const send of [undefined,async body=>{
+  const {stage,pages}=payload(body);
+  assert.doesNotMatch(JSON.stringify(pages),/北方试验室|PAGE|内⻚/);
+  return response(stage==='plan'?{action:'create',type:'ai_app'}:
+   {values:{title:imprint},evidence:[{field:'title',quote:imprint,source:'S1',page:2}]});
+ }]){
+  const doc=source(imprint);
+  const {draft}=await planTurn(input(appTurn,{sources:[doc]}),remote(send));
+  assert.equal(draft.values.title,title);
+  assert.equal(draft.values.audience,'现场测量员');
+  assert.equal(draft.values.summary,title+'帮助现场测量员按量程筛选仪器,导出清单。');
+  assert.deepEqual(draft.evidence.filter(e=>e.field==='audience').map(e=>e.page),[1,2]);
+  assert.match(draft.values.body,/内页选取 88 米/);
+  assert.match(draft.values.body,/HW-229/);
+  assert.match(draft.values.body,/合计\s*0/);
+  assert.doesNotMatch(draft.values.body,/北方试验室|PAGE|内⻚/);
+  for(const e of draft.evidence)assert.ok(doc.pages[e.page-1].text.includes(e.quote));
+ }
+ for(const note of ['保质期 24 个月','仅限本人使用','编码 TX-01','样品 · 不得转售']){
+  const {draft}=await planTurn(input(appTurn,{sources:[source(note,'海图有限公司')]}),remote());
+  assert.ok(!draft.values.audience);
+  assert.ok(draft.values.body.includes(note));
+  assert.doesNotMatch(draft.values.body,/PAGE/);
+ }
+});
