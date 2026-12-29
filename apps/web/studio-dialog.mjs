@@ -2,6 +2,8 @@
 // transport. No model output or client-selected mode can grant access.
 export function dialogIntent(raw){
  const s=raw.normalize('NFKC').trim().replace(/[。!?,~\s]+$/g,'');
+ if(/^(?:你好|您好)[, !]*(?=(?:请|帮我|查|搜|找|我|有没有|公开|团队))/.test(s))
+  return dialogIntent(s.replace(/^(?:你好|您好)[, !]*/,''));
  if(/^(?:今天.{0,12})?(?:先不做了|先暂停|先放一放|先别保存|取消|取消编辑|不要保存|保存了吗|先不保存)$/.test(s))return 'pause';
  if(/^(?:介绍为|介绍成)一?个?\s*AI\s*App$/i.test(s))return 'source';
  if(/^(?:你好呀?|您好|嗨|哈喽|在吗|早上好|下午好|晚上好|hello|hi|hey|早安|晚安|谢谢|多谢)$/i.test(s))return 'hello';

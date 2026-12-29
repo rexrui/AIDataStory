@@ -198,12 +198,30 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   menu.replaceChildren(btn('添加文件或图片',()=>{menu.hidden=true;picker.click();}),btn('@ 引用资产',()=>options(false).catch(e=>notice(e.message))),
    btn('更新已有资产',()=>options(true).catch(e=>notice(e.message))));
  };
+ let selection;
+ const nav=get('.session-groups');
+ function indexGroups(){
+  nav.hidden=!groups.size;
+  nav.replaceChildren(el('small','本次对话'));
+  let n=0;
+  for(const list of groups.values()){
+   const label=list.querySelector('a')?.textContent||'来源不可用';
+   nav.append(btn(++n+' · '+label,()=>{
+    list.scrollIntoView({block:'start'});
+    list.focus({preventScroll:true});
+   }));
+  }
+ }
+ const groups=new Map(),projections=new Set();
+ let exitGroup;
+ entry.addEventListener('input',()=>{if(selection&&!entry.value.includes(selection.ref))selection=undefined;});
  function intent(text){
   const file=batch[0]?.file,old=legacy.intent(text);
   const route=materialIntent(text,file,active()?'skill':null);
   if(refusesRemote(text)&&!batch.length&&dialogIntent(text)==='search'&&!/本机|本地|离线|不上传|不提交|设备端/.test(text))return {kind:'studio',site:'search',skip:true,local:true};
   if(refusesRemote(text)||batch.length&&route?.kind==='hold')return {kind:'studio',hold:true,bind:!batch.length&&route.restrictActive};
   if(batch.length===1&&route?.kind==='markdown'&&!/(?:维护|创建|沉淀|整理成).*(?:app|应用|智能体|工具|提示词|skill)/i.test(text))return {kind:'studio',markdown:true};
+  if(!batch.length&&selection&&text.includes(selection.ref)&&(selection.ref!=='第'||dialogIntent(text)==='follow'))return {kind:'studio',site:'follow',skip:true,extra:{groupId:selection.groupId}};
   const site=!batch.length&&(dialogIntent(text)||state?.matches?.some(item=>
    item.title?.normalize('NFKC').split('|').some(name=>name.trim()&&text.normalize('NFKC').toLowerCase().includes(name.trim().toLowerCase())))&&'follow');
   if(site)return {kind:'studio',site,skip:true};
@@ -232,23 +250,89 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    filters.append(button);
   }
   actions.append(filters);
-  for(const item of next.matches){
+  if(next.more)actions.append(btn('展开更多',()=>ask('展开更多')));
+ }
+ function paint(list,groupId,matches){
+  list.replaceChildren();
+  for(const item of matches){
    const box=el('section','','chat-result');
-   actions.append(box);
+   list.append(box);
    if(item.unavailable){box.textContent=item.n+' · 来源已变更或不可用';continue;}
    const meta=el('div','','result-meta');
    meta.append(el('span',String(item.n).padStart(2,'0')),el('small',item.label+' · '+item.scope+' · '+item.reason));
-   const link=Object.assign(el('a',item.title),{href:item.href,target:'_blank',rel:'noopener'});
+   const link=Object.assign(el('a',item.title),{href:item.href});
+   link.onclick=()=>{exitGroup=groupId;};
    const ref='第'+item.n+'个';
    box.append(meta,link,el('p',item.summary||'暂无摘要'));
    if(item.excerpt)box.append(el('div',item.excerpt,'studio-excerpt'));
-   box.append(btn('追问',()=>{entry.setRangeText(ref,entry.selectionStart,entry.selectionEnd,'end');entry.focus();ready();},'result-follow'));
-   if(item.editable&&!next.paused)box.append(btn('编辑简介',()=>{entry.setRangeText('把'+ref+'的简介改成',entry.selectionStart,entry.selectionEnd,'end');entry.focus();ready();}));
+   const controls=el('div','','result-controls');
+   box.append(controls);
+   controls.append(btn('追问',()=>{selection={groupId,ref};entry.setRangeText(ref,entry.selectionStart,entry.selectionEnd,'end');entry.focus();ready();},'result-follow'));
+   if(item.editable&&!state.paused)controls.append(btn('编辑简介',()=>{selection={groupId,ref};entry.setRangeText('把'+ref+'的简介改成',entry.selectionStart,entry.selectionEnd,'end');entry.focus();ready();}));
   }
-  if(next.more)actions.append(btn('展开更多',()=>ask('展开更多')));
+  list.tabIndex=-1;
+  const bar=el('div','','group-actions');
+  if(matches.length>2){
+   const fold=btn('',()=>{
+    list.classList.toggle('expanded');sync();
+   });
+   function sync(){
+    const expanded=list.classList.contains('expanded');
+    fold.textContent=expanded?'收起':'展开全部 '+matches.length+' 项';
+    fold.setAttribute('aria-expanded',String(expanded));
+   }
+   sync();bar.append(fold);
+  }
+  if(matches.length>=2)bar.append(btn('比较前两项',()=>{
+   if(entry.readOnly||entry.value.trim())return notice('请先处理尚未发送的内容。');
+   entry.value='比较前两个';selection={groupId,ref:entry.value};entry.focus();ready();
+  },'group-compare'));
+  list.append(bar);
  }
- function display(next,scroll=true,anchor){
+ function reconcile(next,answer,bubble){
+  const visible=new Map((next.groups||[]).map(g=>[g.groupId,g.matches]));
+  // Derived replies share the lifetime of their original slots.
+  for(const record of projections){
+   const items=visible.get(record.id);
+   if(items&&record.slots.every(n=>items.some(i=>i.n===n&&!i.unavailable)))continue;
+   record.detail?.remove();
+   record.answer.textContent='来源已变更，请重新查询。';
+   if(record.bubble)record.bubble.textContent='历史查询';
+   projections.delete(record);
+  }
+  if(answer&&next.groupId&&next.matches?.length&&!groups.has(next.groupId)){
+   const list=el('section','','studio-results');
+   answer.after(list);
+   groups.set(next.groupId,list);
+  }
+  for(const [id,list] of groups){
+   const items=visible.get(id);
+   if(!items){list.textContent='该组已失效，请重新查询。';groups.delete(id);continue;}
+   paint(list,id,items);
+  }
+  indexGroups();
+  if(answer&&next.matches?.length&&!next.groupId&&!next.groups)answer.textContent='结果暂时无法核对，请刷新后重新查询。';
+  if(!answer||!next.groupId)return;
+  const slots=(next.matches||[]).filter(item=>!item.unavailable).map(i=>i.n);
+  const record={answer,bubble,id:next.groupId,slots};
+  projections.add(record);
+  if(next.matches?.some(item=>item.excerpt)){
+   const detail=record.detail=el('section','','studio-excerpts');
+   for(const item of next.matches)if(item.excerpt)detail.append(el('strong',item.title),el('p',item.excerpt));
+   answer.after(detail);
+  }
+ }
+ async function recheck(){
+  if(!state||flight||locked||!groups.size)return;
+  const snapshot=state;
+  try{
+   const updated=await post('state',{chatId:state.chatId});
+   if(snapshot===state&&!flight)reconcile(updated);
+  }catch{if(snapshot===state&&!flight)reconcile({});}
+ }
+ function display(next,scroll=true,anchor,bubble){
   state=next;
+  reconcile(next,anchor,bubble);
   documentView?.card.remove();documentView=undefined;
   if(next.proposalId&&next.draft)documentView=documentCard(next,act,ask,notice);
   place();
@@ -278,6 +362,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   if(documentView&&panel.hidden)feed.insertBefore(documentView.card,actions);
   if(next.review&&documentView)documentView.compare(false,true);
   if(scroll&&!scrolled)requestAnimationFrame(()=>{
+   if(scrolled)return;
    if(anchor||documentView&&panel.hidden)log.scrollTop+=(anchor||documentView.card).getBoundingClientRect().top-log.getBoundingClientRect().top-12;
    else log.scrollTop=log.scrollHeight;
   });
@@ -324,15 +409,17 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   if(!flight||flight.controller.signal.aborted)return;
   resetImagePermission();
   const {chatId,requestId,controller}=flight;
-  controller.abort();void post('stop',{chatId,requestId}).catch(()=>{});
+  controller.abort();if(chatId)void post('stop',{chatId,requestId}).catch(()=>{});
  }
- function clear(){
+ function clear(detach=false){
   epoch++;stop();const chatId=state?.chatId;
-  if(chatId)void post('close',{chatId}).catch(()=>{});
+  if(chatId&&!detach)void post('close',{chatId}).catch(()=>{});
   restricted=false;state=undefined;batch.forEach(release);batch=[];documentView?.card.remove();documentView=undefined;
-  feed.replaceChildren();feed.remove();actions.replaceChildren();place();draw();
+  groups.clear();indexGroups();projections.clear();exitGroup=undefined;selection=undefined;feed.replaceChildren();feed.remove();actions.replaceChildren();place();draw();
  }
  function watch(){if(flight)scrolled=true;}
+ log.addEventListener('keydown',e=>{if(['PageUp','Home','ArrowUp'].includes(e.key))watch();});
+ get('.chat-latest').addEventListener('click',()=>{scrolled=false;});
  log.addEventListener('wheel',watch);log.addEventListener('touchmove',watch);
  async function execute(intent,text,choice,valid){
   if(!intent.hold&&batch.some(i=>i.preview&&!i.png)){notice('请等图片预览完成后再发送。');return {keep:true};}
@@ -374,22 +461,39 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   }
   const start=epoch;
   const current=()=>valid()&&epoch===start;
-  if(!state){
-   const opened=await post('open');
-   if(!current()){void post('close',{chatId:opened.chatId}).catch(()=>{});return {keep:true};}
-   state=opened;
-  }
-  if(!current())return {keep:true};
-  if(restricted&&!state.local&&!await restrict())return {keep:true};
-  const controller=new AbortController(),requestId=uuid(),chatId=state.chatId;
-  flight={controller,requestId,chatId};scrolled=false;
+  const controller=new AbortController(),requestId=uuid();
+  flight={controller,requestId};scrolled=false;
   const bubble=say([...batch.map(i=>i.name),text].filter(Boolean).join('\n'),'chat-user');
-  const answer=say('正在准备…','chat-response studio-answer');
+  const answer=say('','chat-response studio-answer');
+  const progress=el('details','','studio-progress'),summary=el('summary','正在准备…'),steps=el('ol');
+  progress.append(summary,steps);answer.before(progress);
+  let received='',finished=false;
+  const began=performance.now(),elapsed=()=>((performance.now()-began)/1000).toFixed(1)+' 秒';
+  const timing=el('div','正在等待服务响应');
+  progress.append(timing);
+  const slow=setInterval(()=>{
+   if(performance.now()-began<480)return;
+   summary.textContent=(received?'正在回复':'思考中')+' · '+elapsed();
+   timing.textContent=(received?'已收到部分回复':'等待回复中')+' · '+elapsed();
+  },250);
+  const latest=get('.chat-latest');
+  const follow=()=>{
+   if(!scrolled)log.scrollTop=log.scrollHeight;
+   else latest.hidden=false;
+  };
   if(intent.site)answer.setAttribute('role','status');
   send.type='button';send.onclick=stopActivation(stop);send.disabled=false;send.textContent='■';send.setAttribute('aria-label','停止生成');
   log.scrollTop=log.scrollHeight;actions.inert=true;
   if(documentView)documentView.card.inert=true;
   try{
+   if(!state){
+    const opened=await post('open',{},controller.signal);
+    if(!current()||controller.signal.aborted){void post('close',{chatId:opened.chatId}).catch(()=>{});return {keep:true};}
+    state=opened;
+   }
+   const chatId=flight.chatId=state.chatId;
+   if(restricted&&!state.local&&!await restrict())throw Error('请先核对授权。');
+   controller.signal.throwIfAborted();
    const inputs=[];
    for(const item of batch)inputs.push(item.preview?null:item.ref||await convert(item.file));
    controller.signal.throwIfAborted();
@@ -404,28 +508,44 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    const response=await post('turn',{chatId,seq:state.seq,requestId,text:intent.paste?'提炼 Skill':text,inputs,
     remote:!intent.site&&!local&&choice?.state==='allowed',revision:choice?.revision,local,imageAllowed,...intent.extra},
     AbortSignal.any([controller.signal,AbortSignal.timeout(155000)]));
-   let received='';
+
    const next=await readEvents(response,event=>{
     if(!current()||controller.signal.aborted)return;
-    if(event.event==='phase')answer.textContent=event.message;
-    if(event.event==='delta'){received+=event.text;answer.textContent=received;}
-    if(!scrolled)log.scrollTop=log.scrollHeight;
+    if(event.event==='phase'&&event.message){
+     if(steps.lastElementChild?.textContent!==event.message)steps.append(el('li',event.message));
+     summary.textContent=event.message;
+    }
+    if(event.event==='delta'){
+     received+=event.text;answer.append(document.createTextNode(event.text));
+     summary.textContent='正在回复…';
+    }
+    follow();
    });
    controller.signal.throwIfAborted();
    if(!current())return {keep:true};
-   answer.textContent=next.message;
+   finished=true;selection=undefined;latest.hidden=!scrolled;
+   answer.textContent=next.message||received;
+   timing.textContent='已用 '+elapsed();progress.open=false;
+   summary.textContent='处理记录 · '+elapsed();
+   if(performance.now()-began<500&&!progress.open)progress.remove();
    if(next.local&&!state.local)answer.prepend('仅在站内处理。');
-   batch.forEach(release);batch=[];draw();display(next,true,next.imageNotice||next.interlude?answer:undefined);
+   batch.forEach(release);batch=[];draw();display(next,true,answer,bubble);
   }catch(error){
    if(current()){
-    if(intent.site)actions.replaceChildren();
-    bubble.remove();answer.remove();
-    notice(controller.signal.aborted?'已停止，本轮未替换预览。':error.message);
+    if(intent.site){actions.replaceChildren();if(!controller.signal.aborted)reconcile({});}
+    timing.textContent='已用 '+elapsed();
+    summary.textContent=controller.signal.aborted?'已停止':'回复中断';
+    if(!received)answer.remove();
+    else answer.append(el('p',summary.textContent+' · 以上仅为部分回复'));
+    if(!steps.childElementCount){progress.remove();bubble.after(el('div',summary.textContent,'chat-pending'));}
+    notice(controller.signal.aborted?'已停止，本轮未替换预览。':error instanceof TypeError?'连接中断，已保留输入。请检查网络后重试。':error.message);
     const retry=btn('重新生成',()=>{retry.remove();run(entry.value===text?intent:routeCurrent());});
     say('').append(retry);
    }
    return {keep:true};
   }finally{
+   clearInterval(slow);
+   if(!finished&&!current()){progress.remove();bubble.remove();answer.remove();}
    flight=undefined;actions.inert=false;
    if(documentView)documentView.card.inert=false;
    send.type='submit';send.onclick=null;send.textContent='↑';send.setAttribute('aria-label','发送消息');
@@ -433,17 +553,24 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
  }
  // The tab remembers only an opaque conversation ID. Never hydrate
  // cached content or replay a request after navigation.
- function resumeId(){return state?.paused||state?.proposalId?state.chatId:undefined;}
- async function restore(chatId){
+ function resumeId(){return state?.paused||state?.proposalId||groups.size?state.chatId:undefined;}
+ async function restore(chatId,groupId){
   const start=epoch;
   try{
    const next=await post('state',{chatId,restore:true});
-   if(epoch!==start||state||flight||!next.paused&&!next.proposalId)return;
+   if(epoch!==start||state||flight)return;
+   for(const group of next.groups||[]){
+    const list=el('section','','studio-results');
+    groups.set(group.groupId,list);say('已重新核对结果').after(list);
+   }
+   if(groupId)selection={groupId,ref:'第'};
+   if(!next.paused&&!next.proposalId&&!groups.size){notice('之前的结果已失效，请重新查询。');return;}
+   if(next.paused||next.proposalId)
    say(next.paused?'已保留预览，请返回原稿核对。':'已恢复当前预览，请核对后再保存。');
    display({...next,interlude:true,review:!!next.proposalId});
   }catch{
-   if(epoch===start)notice('暂时无法恢复预览，请核对登录、权限和版本。');
+   if(epoch===start)notice('暂时无法恢复，请核对登录和权限后重新查询。');
   }
  }
- return {hasFile,active,intent,execute,resumeId,restore,forgetSuggestions,clear,show,stop,place,running:()=>!!flight};
+ return {hasFile,active,intent,execute,recheck,exitGroup:()=>exitGroup,resumeId,restore,forgetSuggestions,clear,show,stop,place,running:()=>!!flight};
 }

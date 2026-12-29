@@ -14,7 +14,10 @@ if(state.account!==account||window.opener&&performance.getEntriesByType('navigat
 }
 // Consume the hand-off once. A new page (including a cloned tab) may
 // inherit sessionStorage but must not inherit a Studio conversation.
-const resumeStudio=performance.getEntriesByType('navigation')[0]?.type==='reload'?state.studioId:undefined;
+const navigationType=performance.getEntriesByType('navigation')[0]?.type;
+const returning=navigationType==='back_forward'&&state.returnKey&&state.returnKey===entryKey();
+const resumeStudio=returning?state.returnStudio:navigationType==='reload'?state.studioId:undefined;
+if(returning)delete state.returnStudio;
 if(state.studioId){delete state.studioId;write(state);}
 // Match history entries, not URLs: an asset can link to itself. Never store a link or draft here.
 function entryKey(){
@@ -82,9 +85,10 @@ async function recheck(){
   retry.focus();return;
  }
  if(expired||current!==generation||document.hidden)return;
+ if(instance?.opened())try{await instance.refresh();}catch{ /* A chat outage does not invalidate the verified editor. */ }
+ if(expired||current!==generation||document.hidden)return;
  document.documentElement.classList.remove('session-check');
  guard.close();
- if(instance?.opened())try{await instance.refresh();}catch{ /* A chat outage does not invalidate the verified editor. */ }
 }
 let styles;
 function loadStyles(){
@@ -114,7 +118,7 @@ async function toggle(settings=false){
    if(expired)return;
    if(assetExit){
     // The destination assigns its own entry key before deciding whether to mount.
-    state.returnKey=window.navigation?.currentEntry?.key??sourceKey;state.assetKey=null;
+    state.returnKey=window.navigation?.currentEntry?.key??sourceKey;state.assetKey=null;state.returnStudio=patch.studioId;
    }else if(!accountForm&&patch.open===false)delete state.returnKey;
    else if(!accountForm&&patch.open&&state.assetKey&&state.assetKey===entryKey())delete state.assetKey;
    write(Object.assign(state,patch));

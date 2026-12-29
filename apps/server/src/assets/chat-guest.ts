@@ -1,19 +1,20 @@
 import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import type {Db} from '../db.js';
+import {dialogIntent} from '../../../web/studio-dialog.mjs';
 import {localIntent} from './chat-local.js';
-import {hydrate,visible,resultReply,type Search} from './chat-search.js';
+import {hydrate,visible,resultReply,type Search,type Trail} from './chat-search.js';
 
 // Deliberately ephemeral. A restart expires guest selections, never private sessions.
 export function guestChat(app:FastifyInstance,db:Db){
  const key=randomBytes(32),buckets=new Map<string,{until:number;count:number}>();
  const sign=(data:string)=>createHmac('sha256',key).update(data).digest('base64url');
  const guest='00000000-0000-4000-8000-000000000000';
- app.post('/workspace/chats/guest',{bodyLimit:12288},async(req,p)=>{
+ app.post('/workspace/chats/guest',{bodyLimit:65536},async(req,p)=>{
   const now=Date.now(),b=req.body as Record<string,unknown>;
   const invalid=()=>p.code(400).send({error:{code:'INVALID_ARGUMENT'}});
   const restore=b?.restore===true&&typeof b.context==='string'&&Object.keys(b).length===2;
-  if(!restore&&(!b||Object.keys(b).some(k=>!['text','context'].includes(k))||typeof b.text!=='string'||!b.text.trim()||b.text.length>2000))return invalid();
+  if(!restore&&(!b||Object.keys(b).some(k=>!['text','context','previous'].includes(k))||typeof b.text!=='string'||!b.text.trim()||b.text.length>2000))return invalid();
   let bucket=buckets.get(req.ip);
   if(!bucket||bucket.until<=now){
    if(buckets.size>=2048)for(const [ip,value] of buckets)if(value.until<=now)buckets.delete(ip);
@@ -21,25 +22,45 @@ export function guestChat(app:FastifyInstance,db:Db){
    bucket={until:now+60000,count:0};buckets.set(req.ip,bucket);
   }
   if(++bucket.count>40)return p.code(429).send({error:{code:'RATE_LIMITED'}});
-  let prior:Search|undefined;
-  if(b.context!==undefined){
-   if(typeof b.context!=='string'||!/^[-\w]{1,6000}\.[-\w]{43}$/.test(b.context))return invalid();
-   const [data,sig]=b.context.split('.');
-   if(!timingSafeEqual(Buffer.from(sign(data)),Buffer.from(sig)))return invalid();
+  function read(value:unknown):Search|undefined{
+   if(typeof value!=='string'||!/^[-\w]{1,6000}\.[-\w]{43}$/.test(value))return;
+   const [data,sig]=value.split('.');
+   if(!timingSafeEqual(Buffer.from(sign(data)),Buffer.from(sig)))return;
    const {expires,search}=JSON.parse(Buffer.from(data,'base64url').toString());
-   if(expires<=now||!search.public)return invalid();
-   prior=search;
+   if(expires>now&&search.public)return search;
   }
+  const prior=read(b.context);
+  if(b.context!==undefined&&!prior)return invalid();
+  if(b.previous!==undefined&&(!Array.isArray(b.previous)||b.previous.length>8))return invalid();
+  const previous:Trail[]=(b.previous as unknown[]|undefined)?.map(value=>({search:read(value)}))??[];
+  const text=String(b.text).trim();
+  const intent=dialogIntent(text);
+  const greeting=intent==='hello'||intent==='identity'||/^(?:你|助手)(?:可以做什么|有哪些功能|支持什么功能|能帮我什么|有什么能力)[?？。！!]*$/.test(text);
+  // Match an explicit subject only against signed result sets from this tab.
+  const norm=(s:string)=>s.normalize('NFKC').toLowerCase().replace(/\s/g,'');
+  const subject=intent==='follow'&&norm(text).match(/^(?:请|帮我|告诉我|介绍)?(?:上次|之前|刚才|前面|刚刚)?(?:查询|搜索|查到|找到|搜到)?的?(.+?)(?:那组|这组|结果|资产|列表|相关|里面|里|中|的)*(?=第[一二两三四五六七八九十0-9])/);
+  const label=subject&&subject?.[1];
+  const named=label&&!/^(?:打开|看看|选择|介绍|对比|比较|用|把|选|查看|请|上次|之前|刚才|上面|这|那|结果|前面)$/.test(label);
+  const options=new Map<string,Search>();
+  if(named)for(const found of [prior,...previous.map(t=>t.search)]){
+   if(found&&norm(found.q)===label)options.set(JSON.stringify(found.items.slice(0,found.shown)),found);
+  }
+  const ambiguous=named&&options.size!==1;
+  const selected=named?options.values().next().value:prior;
   const decision=restore&&prior?{search:{...prior,focus:undefined},reply:'上次显示的公开结果已重新核对。'}
-    :await localIntent(db,guest,String(b.text),prior,true);
+    :greeting||ambiguous?undefined:await localIntent(db,guest,text.replace(/^(?:你好|您好)[，,！! ]*/,'')||text,selected,true);
   // Revalidate every previously displayed ref, even if this follow-up
   // selects a different item. One public read covers both result sets.
   const search=decision?.search;
   const n=search?.focus?.length===1&&/怎么用|如何用|如何使用|怎么使用|用法|操作步骤|使用方法|使用说明|how to use/i.test(String(b.text))?search.focus[0]:0;
   const usage=search&&n>0&&n<=search.shown?search.items[n-1]:undefined;
-  const get=await hydrate(db,guest,[{search:prior},{search}],usage);
+  const get=await hydrate(db,guest,[...previous,{search:prior},{search}],usage);
   const stale=(set?:Search)=>!!set?.items.slice(0,set.shown).some(ref=>!get(ref));
-  const invalidated=stale(prior)||stale(search)||undefined;
+  const invalidated=stale(prior)||stale(search)||previous.some(t=>!t.search||stale(t.search))||undefined;
+  if(ambiguous)return {invalidated,context:invalidated?undefined:b.context,reply:'无法确定是哪一组，请在原结果中点继续问，或重新查询。'};
+  if(!restore&&greeting)return {invalidated,context:invalidated?undefined:b.context,reply:intent==='hello'
+   ?'你好！想找什么公开资产？可以直接告诉我主题。'
+   :'我是 AIDataStory 助手。你可以查找、比较公开资产，或按编号询问用法。登录后还能整理和编辑自己的资产。'};
   if(!decision||decision.loginRequired||decision.source)return {invalidated,context:invalidated?undefined:b.context,loginRequired:true,reply:'请登录后继续对话或管理本人资产。'};
   let {reply}=decision;
   if(!search?.public)return {invalidated,reply};
