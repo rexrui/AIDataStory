@@ -1,3 +1,21 @@
+// Result groups are supplied in document order. An absent result means
+// there is no safe placement and the header list should be used instead.
+export function previewTop(bounds,groups,desired,height){
+ let start=bounds.top,best;
+ function consider(end){
+  if(end-start<height)return;
+  const top=Math.max(start,Math.min(desired,end-height));
+  if(best===undefined||Math.abs(top-desired)<Math.abs(best-desired))best=top;
+ }
+ for(const box of groups){
+  if(!box.height||box.bottom<=bounds.top||box.top>=bounds.bottom)continue;
+  consider(box.top-8);
+  start=Math.max(start,box.bottom+8);
+ }
+ consider(bounds.bottom);
+ return best;
+}
+
 // Only mounted messages are indexed. No transcript is written to web storage.
 export function mountTimeline({dialog,room,log,latest,jumped}){
  const make=(tag,cls,label='')=>Object.assign(document.createElement(tag),{className:cls,textContent:label});
@@ -63,14 +81,34 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
   sheet.showModal();
   rows.querySelector('[aria-current]')?.focus();
  }
+ // Full-width result grids cross the reading margin. Keep a complete
+ // preview in the nearest free band, including after a scroll or fold.
+ function positionPreview(){
+  if(rail.hidden||hover<0)return;
+  const item=items[hover];
+  if(!item)return;
+  const bounds=rail.getBoundingClientRect();
+  const tick=item.tick.getBoundingClientRect();
+  const height=preview.offsetHeight;
+  const desired=tick.top+(tick.height-height)/2;
+  const groups=Array.from(log.querySelectorAll('.studio-results,.chat-results,.chat-results + .group-fold'),el=>el.getBoundingClientRect());
+  const best=previewTop(bounds,groups,desired,height);
+  if(best===undefined){
+   const focused=rail.contains(rail.getRootNode().activeElement);
+   close();trigger.hidden=false;
+   if(focused)trigger.focus({preventScroll:true});
+   return;
+  }
+  trigger.hidden=true;
+  preview.style.top=(best-bounds.top)+'px';
+ }
  function peek(i){
   if(!items[i])return;
   close();hover=i;
   const tick=items[i].tick;
   tick.classList.add('pointed');
   preview.replaceChildren(...actions(i));preview.hidden=false;
-  preview.style.top=Math.max(0,Math.min(rail.clientHeight-preview.offsetHeight,
-   tick.getBoundingClientRect().top-rail.getBoundingClientRect().top-13))+'px';
+  positionPreview();
  }
  rail.onpointerleave=()=>{closing=setTimeout(()=>{if(!rail.contains(rail.getRootNode().activeElement))close();},120);};
  rail.onpointerenter=()=>clearTimeout(closing);
@@ -80,7 +118,7 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
   const i=hover<0?active:hover;
   if(e.key===' '&&e.target.matches('.turn-tick')){
    e.preventDefault();
-   if(!e.repeat){peek(i);preview.querySelector('.turn-mark').click();}
+   if(!e.repeat){peek(i);preview.querySelector('.turn-mark')?.click();}
    return;
   }
   const key={ArrowDown:i+1,ArrowUp:i-1,Home:0,End:items.length-1}[e.key];
@@ -115,6 +153,7 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
   const y=log.getBoundingClientRect().top+log.clientHeight*.25;
   let index=items.findIndex(item=>item.id===pinned);
   if(index<0)index=gap<=3?items.length-1:Math.max(0,items.findLastIndex(item=>item.el.getBoundingClientRect().top<=y));
+  positionPreview();
   if(index===active)return;
   active=index;
   items.forEach(({tick,el},i)=>{
@@ -187,6 +226,9 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
  });
  observer.observe(log,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','data-turn-id']});
  const resize=new ResizeObserver(layout);resize.observe(log);
+ strip.addEventListener('scroll',positionPreview,{passive:true});
+ log.addEventListener('toggle',positionPreview,true);
+ log.addEventListener('click',()=>{if(hover>=0&&!frame)frame=requestAnimationFrame(update);});
  log.addEventListener('turnstart',()=>{pinned=undefined;});
  log.addEventListener('scroll',()=>{if(!frame)frame=requestAnimationFrame(update);},{passive:true});
  for(const event of ['wheel','touchmove','pointerdown','keydown'])log.addEventListener(event,()=>{pinned=undefined;},{passive:true});

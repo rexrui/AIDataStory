@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {previewTop} from '../../web/chat-timeline.mjs';
 import {readEvents,workLabel,attachmentQuestion,followsSelection,blocksSubmission,quickEntry} from '../../web/chat-studio.mjs';
 
 test('a complete final event can end at EOF, a partial one cannot complete a turn',async()=>{
@@ -46,4 +47,14 @@ test('local processing never overrides an explicit upload veto',()=>{
   assert.ok(blocksSubmission(q),q);
  for(const q of ['只在站内处理，帮我记下一份提示词：保留 0。','先别保存','不要外发'])
   assert.ok(!blocksSubmission(q),q);
+});
+
+test('turn preview clears visible results or falls back when no band fits',()=>{
+ const bounds={top:50,bottom:600};
+ const group=(top,bottom)=>({top,bottom,height:bottom-top});
+ assert.equal(previewTop(bounds,[group(130,350)],141,38),84);
+ assert.equal(previewTop(bounds,[group(130,350)],300,38),358);
+ assert.equal(previewTop(bounds,[group(10,200),group(254,700)],220,38),208);
+ assert.equal(previewTop(bounds,[group(10,200),group(253,700)],220,38),undefined);
+ assert.equal(previewTop(bounds,[group(0,35),group(660,710)],215,38),215);
 });
