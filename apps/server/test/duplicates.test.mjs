@@ -197,3 +197,26 @@ test('temporary index failure blocks writes, retains web input and permits withd
  assert.equal((await a.api('assets',prompt)).statusCode,503);
  assert.equal((await a.web('/workspace/'+id,{action:'withdraw',version:'1'})).statusCode,303);
 });
+
+test('editing only metadata preserves the exact plain working copy across browser form encoding',async t=>{
+ const {db,a,b}=await setup(t),store=assetStore(db);
+ for(const [i,body] of ['  LF\n末尾  \n','CRLF\r\n保留\r\n','  混合\r\n换行\n多行\r末尾  ','甲'.repeat(19999)+'\n'+'乙'.repeat(20000)].entries()){
+  const values={...prompt,title:'原稿'+i,body};
+  const id=await store.create(a.id,'prompt',contentFrom('prompt',values,undefined,true),'draft',false);
+  const path='/workspace/'+id;
+  const data={...values,version:1,action:'save',visibility:'draft',summary:'仅改用途',body:body.replace(/\r\n?|\n/g,'\r\n')};
+  assert.equal((await b.web(path,data)).statusCode,404);
+  assert.equal((await a.web(path,data)).statusCode,303);
+  const read=async()=>(await store.owned(a.id,id))[0];
+  assert.equal((await read()).content.body,body);
+  assert.equal((await read()).content.summary,data.summary);
+  assert.equal((await a.web(path,data)).statusCode,409);
+  const update=await a.api('assets/'+id+'/update',{version:2,changes:{summary:'通过命令接口修改用途'}});
+  assert.equal(update.statusCode,200);
+  assert.equal((await read()).content.body,body);
+  assert.equal((await a.web(path,{...data,version:3,body:'新正文 '+i+'\r\n第二行'})).statusCode,303);
+  assert.equal((await read()).content.body,'新正文 '+i+'\r\n第二行');
+  assert.equal((await a.web(path,{...data,version:4,bodyHtml:'<p><strong>富文本 '+i+'</strong></p>'})).statusCode,303);
+  assert.match((await read()).content.bodyHtml,/<strong>富文本/);
+ }
+});

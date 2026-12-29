@@ -134,6 +134,9 @@ try{
   if(duplicate)await db.query('UPDATE assets SET deleted_at=now() WHERE id=$1',[duplicate]);
   await entry.fill('未发送内容');
   const href=await link.getAttribute('href');
+  const working=async()=>(await assets.owned(id,href.split('/').pop()))[0].content.body;
+  const original=await working();
+  assert.equal(original,preview.body);
   await link.click();await p.waitForURL(origin+href);
   assert.ok((await p.locator('[name=body]').inputValue()).includes('手动校对'));
   await p.locator('.studio-return').click();await card.waitFor();
@@ -191,6 +194,7 @@ try{
    await p.locator('.studio-return').waitFor();
    assert.equal(new URL(p.url()).searchParams.get('saved'),'draft');
    assert.equal(await p.locator('[name=summary]').first().inputValue(),summary);
+   assert.equal(await working(),original);
   }
   await p.locator('.studio-return').click();await card.waitFor();
   assert.match(await card.innerText(),/工作版 v3/);
@@ -216,6 +220,7 @@ try{
     const version=accept?4:3;
     assert.match(await card.innerText(),new RegExp('工作版 v'+version));
     assert.equal((await current()).version,version);
+    assert.equal(await working(),original);
     assert.equal(Number((await db.query('SELECT count(*) FROM asset_revisions WHERE asset_id=$1',[assetId])).rows[0].count),version);
     console.log('formal duplicate',accept,version);
    }

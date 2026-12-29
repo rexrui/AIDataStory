@@ -232,7 +232,10 @@ if(root&&form){
  drawOutline();
  if(initial&&initial.includes('/assets/'))source.value=editor.getText({blockSeparator:'\n'});
  // Formatting inferred for display is not a write. Keep the original body on metadata-only saves.
- htmlInput.value=markdown?initial:initial||editor.getHTML();count.textContent=source.value.length.toLocaleString()+' / 40,000 字';update();
+ // Do not manufacture rich markup for an unchanged plain working copy.
+ // A real editor update sets both fields through sync().
+ const existingPlain=!note&&!initial&&form.elements.namedItem('version')&&!/\/(?:assets|workspace)\/|\[\[/.test(source.value);
+ htmlInput.value=markdown||existingPlain?initial:initial||editor.getHTML();count.textContent=source.value.length.toLocaleString()+' / 40,000 字';update();
  const richHint=mode.textContent;
  // Plain editing must never turn an authorized link label into public prose.
  // Only this local table can turn an unchanged marker back into a link.
