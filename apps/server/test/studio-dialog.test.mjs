@@ -295,6 +295,12 @@ test('historical groups bind numbers to the original visible revision, not to a 
   for(const hidden of [original.title,original.href,'同名替补'])assert.ok(!JSON.stringify(result).includes(hidden));
  }
  await step('',{regenerate:true,groupId:second},409);
+ await step('第二项怎么用',{groupId:second});
+ const earliest=await step('再讲讲最早那组的第二个');
+ assert.equal(earliest.groupId,first);assert.deepEqual(earliest.matches,[{n:2,unavailable:true}]);
+ const numbered=await step('第二组的第二项怎么用');
+ assert.equal(numbered.groupId,second);assert.equal(numbered.matches[0].href,other.href);
+ assert.ok(!(await step('第七组的第二个怎么用')).matches);
  const partial=await step('比较前两个',{groupId:first});
  assert.ok(partial.matches.every(m=>!m.excerpt));assert.match(partial.message,/不可用/);
  const noHit=await step('找未命中内容');
@@ -318,4 +324,18 @@ test('historical groups bind numbers to the original visible revision, not to a 
  assert.equal(wire.length,0);
  t.diagnostic(JSON.stringify({before:all.map(g=>g.matches.map(m=>m.n)),
   after:changed.groups.map(g=>g.matches.map(m=>m.unavailable?null:m.n)),modelCalls:wire.length}));
+});
+
+test('expired group numbers are never reassigned and compound ordinals do not select their last digit',async()=>{
+ const {mentionedGroup,lookupStudio}=await import('../dist/assets/studio-search.js');
+ const groups=Array.from({length:12},(_,i)=>({order:i+2,q:'主题'+(i+2)}));
+ const resolve=text=>mentionedGroup(groups,text,new Set());
+ assert.equal(resolve('最早那组的第一个'),null);
+ assert.equal(resolve('第1组的第一个'),null);
+ assert.equal(resolve('第十组的第四条'),groups[8]);
+ assert.equal(resolve('第十一组的第二个'),groups[9]);
+ const row={id:randomUUID(),revision:randomUUID(),title:'首项',type:'skill',body:'只选第一条时可见',summary:'摘要',grant:null,version:null};
+ const list={items:[row],shown:1,q:'',scope:'公开'};
+ const invalid=await lookupStudio({query:async()=>({rows:[row]})},randomUUID(),'第十一项怎么用','follow',list);
+ assert.match(invalid.message,/编号/);assert.ok(!invalid.matches[0].excerpt);
 });

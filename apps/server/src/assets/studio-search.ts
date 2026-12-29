@@ -12,7 +12,7 @@ type Scope='我的'|'公开'|'团队'|'全部';
 type Ref={id:string;revision:string;grant:string|null;version:number|null;names?:string[];reason?:string};
 type Row=Ref&{type:AssetType;title:string;summary:string;body:string;mine:boolean};
 type Query={q:string;scope:Scope;type?:AssetType};
-export type Results=Query&{groupId?:string;items:Ref[];shown:number;focus?:number;failed?:boolean};
+export type Results=Query&{groupId?:string;order?:number;items:Ref[];shown:number;focus?:number;failed?:boolean};
 // Title fingerprints are only routing hints. They never authorize a read,
 // appear in a response or become model history. Keep the latest list for
 // explicit names after an interlude, never revive older result positions.
@@ -52,7 +52,14 @@ function titleKeys(title:string){
  const full=normalized(title);
  return [...new Set([full,...full.split('|')])].filter(Boolean).map(v=>digest(v[0])+':'+v.length+':'+digest(v));
 }
-const ordinal='一二三四五六七八九十';
+function ordinal(token:string){
+ if(/^\d+$/.test(token))return Number(token);
+ const digit=(c:string)=>c.length===1?'一二三四五六七八九'.indexOf(c.replace('两','二'))+1:0;
+ const parts=token.split('十');
+ if(parts.length===1)return digit(token);
+ if(!/^[一二三四五六七八九]?十[一二三四五六七八九]?$/.test(token))return 0;
+ return (digit(parts[0])||1)*10+digit(parts[1]);
+}
 const size=5;
 const aliases=(q:string)=>concepts(q.replace(/\bpowerpoint\b/ig,'ppt')).map(group=>group.includes('ppt')?[...group,'powerpoint']:group);
 function parse(text:string,prior?:Results):Query{
@@ -120,7 +127,7 @@ export async function lookupStudio(db:Db,owner:string,text:string,mode:string,pr
  const shown=Math.min(items.length,fresh?size:prior!.shown+(mode==='more'?size:0));
  const search:Results={q:q.q,type:q.type,scope:q.scope,items,shown,groupId:fresh?(shown?randomUUID():undefined):prior?.groupId};
  const compare=/比较|对比|区别|差异|差在哪/.test(text);
- const numbers=[...text.normalize('NFKC').matchAll(/第?\s*(\d+|[一二两三四五六七八九十])(?=\s*(?:个|条|项|份|款|和|与|、|$))/g)].map(m=>Number(m[1])||ordinal.indexOf(m[1].replace('两','二'))+1);
+ const numbers=[...text.normalize('NFKC').matchAll(/(?<![\d一二两三四五六七八九十])第?\s*(\d+|[一二两三四五六七八九十]{1,3})(?=\s*(?:个|条|项|份|款|和|与|、|$))/g)].map(m=>ordinal(m[1]));
  const current=items.slice(0,shown).map(ref=>found.find(r=>r.id===ref.id&&r.revision===ref.revision&&r.grant===ref.grant&&r.version===ref.version));
  // Bind names to the original positions, including unavailable slots.
  // A revoked namesake must not silently redirect to a remaining result.
@@ -212,8 +219,16 @@ export function mentionedGroup(groups:Results[],text:string,hits:Set<string>){
   const words=aliases(g.q);
   return question.includes(normalized(g.q))||words.length&&words.every(set=>set.some(w=>w.length>=2&&question.includes(normalized(w))));
  });
+ // A displayed group keeps its original number even when older groups expire.
+ const numbers=[...question.matchAll(/(?:第([一二两三四五六七八九十]+|\d+)|(?:最早|最初|开头)的?那?一?)(?:组|批)/g)];
+ if(numbers.length){
+  if(numbers.length!==1)return null;
+  const order=numbers[0][1]?ordinal(numbers[0][1]):1;
+  const group=groups.find(g=>g.order===order);
+  return group&&(!topic.length||topic.includes(group))?group:null;
+ }
  if(topic.length)return topic.length===1?topic[0]:null;
- if(/(?:最早|上一|前一|第一|第二|之前那|上次那|刚才那)(?:组|批)|第\d+组|(?:上次|之前|先前|刚才).{1,30}第|里(?:面)?的?第/.test(question))return null;
+ if(/(?:上一?|前一?|之前|上次|刚才)的?那?一?(?:组|批)|(?:上次|之前|先前|刚才).{1,30}第|里(?:面)?的?第/.test(question))return null;
  if(hits.size){
   const namesakes=new Set(groups.flatMap(g=>g.items.slice(0,g.shown)
    .filter(r=>r.names?.some(n=>hits.has(n))).map(r=>[r.id,r.revision,r.grant,r.version].join(':'))));

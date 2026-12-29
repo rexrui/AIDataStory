@@ -48,7 +48,8 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  // Local interludes never become planner history or consume the draft.
  const plain=!inputs.length&&!b.target&&!b.type&&!b.create&&!b.removeSource;
  const rest=instruction.replace(/^(?:你好呀?|您好|嗨)[，,！!。\s]*/,'');
- const direct=rest!==instruction&&dialogIntent(rest)==='search'?'search':dialogIntent(instruction);
+ const direct=rest!==instruction&&dialogIntent(rest)==='search'?'search':dialogIntent(instruction)??
+  (/第\s*[一二两三四五六七八九十]{2,3}\s*[个条项份款]/.test(instruction)?'follow':undefined);
  const hits=c.displayed?.match(instruction)??new Set<string>();
  const named=hits.size>0;
  const previousLookup=retry?c.lookupRetry:undefined;
@@ -128,6 +129,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   await guard();
   const {search,edit,copy,message,...extra}=result;
   if(search?.groupId){
+   search.order=groups.find(g=>g.groupId===search.groupId)?.order??(groups.at(-1)?.order??0)+1;
    const updated=groups.map(g=>g.groupId===search.groupId?search:g);
    if(!updated.includes(search))updated.push(search);
    c.groups=updated.slice(-12);
