@@ -68,3 +68,42 @@ test('proxy rejection is distinct from a lost response or malformed UTF-8',async
  await assert.rejects(readEvents(new Response(Uint8Array.of(255))),/编码/);
  await assert.rejects(readEvents(new Response(null)),/未收到/);
 });
+
+test('large turns split UTF-8 bytes, require each receipt and never fall back to a legacy turn',async()=>{
+ const {sendStudioTurn}=await import('../../web/chat-studio.mjs');
+ const options={signal:new AbortController().signal,progress:()=>{},describe:()=>{}};
+ const short={text:'a'.repeat(196608-11)};
+ assert.equal(await sendStudioTurn(short,{...options,post:op=>op}),'turn');
+ const payload={...short,text:short.text+'汉字'.repeat(22000),requestId:'example'};
+ const raw=Buffer.from(JSON.stringify(payload));
+ const calls=[],parts=[];
+ let info;
+ const post=async(op,body)=>{
+  calls.push(op);
+  assert.equal(body.bytes,raw.length);
+  assert.ok(Buffer.byteLength(JSON.stringify(body))<256*1024);
+  if(op==='complete'){
+   assert.ok(!('text' in body)&&!('data' in body));
+   assert.deepEqual(Buffer.concat(parts),raw);
+   return 'complete';
+  }
+  assert.equal(op,'part');
+  assert.equal(body.index,parts.length);
+  parts.push(Buffer.from(body.data,'base64'));
+  return {requestId:body.requestId,next:body.index+1};
+ };
+ await assert.rejects(sendStudioTurn(payload,{...options,describe:v=>{info=v;},post:async(op,b)=>{
+  const ack=await post(op,b);
+  return {...ack,requestId:'other'};
+ }}),/分片确认/);
+ assert.deepEqual(calls,['part']);
+ const resume={...info,next:1};
+ await assert.rejects(sendStudioTurn({...payload,text:payload.text+'!'}, {...options,resume,post}),/变化/);
+ assert.equal(await sendStudioTurn(payload,{...options,resume,post}),'complete');
+ assert.deepEqual(calls,['part','part','part','complete']);
+ const controller=new AbortController();
+ await assert.rejects(sendStudioTurn(payload,{...options,signal:controller.signal,post:async(op,body)=>{
+  assert.equal(op,'part');assert.equal(body.index,0);controller.abort();
+  return {requestId:body.requestId,next:1};
+ }}),{name:'AbortError'});
+});

@@ -29,6 +29,42 @@ async function convert(file){
  });
  return {filename,data};
 }
+// Hash the actual wire representation, including consent, sequence and target.
+// Do not keep encoded files in application state or expand a whole file as arguments.
+function encodePart(bytes){
+ if(bytes.toBase64)return bytes.toBase64();
+ let binary='';
+ for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+ return btoa(binary);
+}
+export async function sendStudioTurn(payload,{post,signal,progress,resume,describe}){
+ const wire=new TextEncoder().encode(JSON.stringify(payload));
+ const timeout=ms=>AbortSignal.any([signal,AbortSignal.timeout(ms)]);
+ const size=131072;
+ if(wire.length>28*1024*1024)throw Object.assign(Error('请求超过 28 MiB，请拆分材料。'),{status:413});
+ signal.throwIfAborted();
+ if(wire.length<=196608&&!resume)return post('turn',payload,timeout(155000));
+ const {protocol,csrf,account,chatId,seq,requestId,remote,revision}=payload;
+ const digest=await crypto.subtle.digest('SHA-256',wire);
+ const sha256=Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
+ const manifest={protocol,csrf,account,chatId,seq,requestId,remote,revision,transfer:1,bytes:wire.length,sha256};
+ const total=Math.ceil(wire.length/size);
+ if(resume&&(sha256!==resume.sha256||!Number.isSafeInteger(resume.next)||resume.next<0||resume.next>total))
+  throw Object.assign(Error('材料或授权已变化，请核对后重新发送。'),{status:400});
+ describe({sha256,total});
+ for(let index=resume?.next??0;index<total;index++){
+  signal.throwIfAborted();
+  progress('正在上传材料 · 已确认 '+index+'/'+total+' 片');
+  const data=encodePart(wire.subarray(index*size,(index+1)*size));
+  const ack=await post('part',{...manifest,index,data},timeout(30000));
+  if(ack?.requestId!==requestId||ack.next!==index+1)
+   throw Error('未收到匹配的分片确认，请先核对本轮结果。');
+ }
+ signal.throwIfAborted();
+ progress('已上传 '+total+'/'+total+' 片，等待处理确认');
+ return post('complete',manifest,timeout(155000));
+}
+
 // Only definite rejections permit a new submission without a receipt check.
 export function checkTurnResponse(response){
  const {status}=response;
@@ -166,8 +202,17 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   headers:{'Content-Type':'application/json'},body:JSON.stringify(op==='local'?{csrf,chatId:body.chatId}:{csrf,protocol:3,account,...body})});
  async function post(op,data={},signal=AbortSignal.timeout(30000)){
   const response=await submit(op,data,signal);
-  if(op==='turn'&&checkTurnResponse(response))return response;
+  if(op==='part'||op==='complete'||op==='turn'){
+   if(op==='part'&&response.status===413&&data.index===0)
+    throw Object.assign(Error('首片被拒绝，可能是服务版本或请求大小限制。已保留材料，请核对版本后重试。'),{status:413});
+   if(response.status===404&&['part','complete'].includes(op)&&!response.headers.get('content-type')?.includes('json'))
+    throw Object.assign(Error('服务暂不支持分片上传，请刷新后重试。'),{status:415});
+   if(checkTurnResponse(response)&&op!=='part')return response;
+  }
   const v=await response.json().catch(()=>null);
+  if(op==='part'&&response.status===404&&v?.statusCode===404)
+   throw Object.assign(Error('服务暂不支持分片上传，请刷新后重试。'),{status:415});
+  if(op==='part'&&response.ok&&!v)throw Error('分片确认格式异常，请核对本轮结果。');
   if(!response.ok||!v)throw Object.assign(Error(typeof v?.error==='string'?v.error:'请求失败，请核对登录状态和文件大小。'),{duplicate:v?.duplicate,status:response.status});
   return v;
  }
@@ -188,7 +233,27 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   }
  }
  new ResizeObserver(place).observe(room);
+ // Do not let a replacement race the server's upload reservation.
+ let pendingUpload,releasePending;
+ function releaseUpload(){
+  if(!pendingUpload)return;
+  const {chatId,requestId,cancel}=pendingUpload;
+  pendingUpload=undefined;cancel?.();
+  const release=async()=>{
+   try{
+    const reply=await post('stop',{chatId,requestId});
+    if(!reply.stopped)return false;
+   }catch(error){
+    if(![401,403,404,410].includes(error.status))return false;
+   }
+   releasePending=undefined;
+   return true;
+  };
+  releasePending={release,done:release()};
+ }
+ entry.addEventListener('input',()=>releaseUpload());
  function draw(){
+  releaseUpload();
   queue.replaceChildren();menu.hidden=true;search++;
   for(const item of batch){
    const row=el('div','','studio-chip');
@@ -685,10 +750,11 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   if(!flight||flight.controller.signal.aborted)return;
   resetImagePermission();
   const {chatId,requestId,controller}=flight;
-  controller.abort();if(chatId)void post('stop',{chatId,requestId}).catch(()=>{});
+  controller.abort();if(chatId){pendingUpload={chatId,requestId};releaseUpload();}
  }
  function warnLoss(e){e.preventDefault();e.returnValue='';}
  function clear(detach=false){
+  releaseUpload();
   window.removeEventListener('beforeunload',warnLoss);
   revision++;conflict=undefined;editing?.abort();epoch++;stop();const chatId=state?.chatId;
   if(chatId&&!detach)void post('close',{chatId}).catch(()=>{});
@@ -701,6 +767,16 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
  log.addEventListener('wheel',watch);log.addEventListener('touchmove',watch);
  async function execute(intent,text,choice,valid){
   if(intent.check&&intent.check===recovery)return intent.check(valid);
+  if(pendingUpload&&pendingUpload.requestId!==intent.undeliveredId)releaseUpload();
+  if(releasePending){
+   const task=releasePending;
+   if(!await (task.done??=task.release())){
+    task.done=undefined;
+    if(valid())notice('尚未确认旧上传已停止。请稍后重试。');
+    return {keep:true};
+   }
+   if(!valid())return {keep:true};
+  }
   if(recovery){notice('请先核对上次中断的结果，避免重复提交。');return {keep:true};}
   if(conflict){notice('请先核对并取回本页修改。');return {keep:true};}
   if(!intent.hold&&failedMaterial()){notice(failedMaterial());return {keep:true};}
@@ -747,6 +823,8 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    if(state.saved){notice('已保存，请打开正式工作版。');return;}
    return documentView.compare(false,true);
   }
+  if(pendingUpload?.requestId===intent.undeliveredId)pendingUpload=undefined;
+  intent.previousFailure?.remove();
   const start=epoch;
   const current=()=>valid()&&epoch===start;
   const controller=new AbortController(),requestId=intent.undeliveredId??uuid();
@@ -770,7 +848,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   progress.hidden=false;
   let received='',finished=false,lastStage='';
   const began=performance.now();
-  let submitted;
+  let submitted,transfer;
   const tick=()=>timing.textContent=Math.floor((performance.now()-began)/1000)+' 秒';
   tick();
   const slow=setInterval(tick,1000);
@@ -823,9 +901,12 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    waiting.textContent='请求已发起，等待服务响应。';
    label.textContent='思考中…';
    submitted={chatId,seq:state.seq,requestId,remote:!intent.site&&!local&&choice?.state==='allowed',revision:choice?.revision};
-   const response=await post('turn',{...submitted,text:intent.paste?'提炼 Skill':text,inputs,
-    local,imageAllowed,...intent.extra},
-    AbortSignal.any([controller.signal,AbortSignal.timeout(155000)]));
+   const response=await sendStudioTurn({csrf,protocol:3,account,...submitted,text:intent.paste?'提炼 Skill':text,
+    inputs,local,imageAllowed,...intent.extra},{
+     post,signal:controller.signal,resume:intent.resume,
+     describe:info=>{transfer=info;},
+     progress:line=>{waiting.remove();label.textContent=line;}
+    });
 
    const next=await readEvents(response,event=>{
     if(!current()||controller.signal.aborted)return;
@@ -862,6 +943,9 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    batch.forEach(release);batch=[];draw();display(next,!received,answer,bubble);
   }catch(error){
    if(current()){
+    if((transfer||intent.resume)&&error.status&&!controller.signal.aborted){
+     pendingUpload={chatId:submitted.chatId,requestId};releaseUpload();
+    }
     if([401,403,404].includes(error.status)&&!controller.signal.aborted){
      clear(true);notice('登录或来源权限已变化，请重新核对。');return {keep:true};
     }
@@ -883,14 +967,14 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
     failure.setAttribute('role','status');
     failure.append(el('span',reason));
     const files=batch.slice(),original=entry.value;
-    let undeliveredId;
+    let undeliveredId,resume;
+    const changed=()=>original!==entry.value||files.length!==batch.length||files.some((v,i)=>v!==batch[i]);
     const retry=btn('重新生成',()=>{
      if(entry.readOnly||locked)return;
-     if(original!==entry.value||files.length!==batch.length||files.some((v,i)=>v!==batch[i]))
+     if(changed())
       return notice('输入或材料已变化，请核对后点击发送。');
-     run({...intent,undeliveredId,retryBubble:bubble});
+     run({...intent,undeliveredId,resume,retryBubble:bubble,previousFailure:failure});
     });
-    follow();
     // A broken response may have committed. Only an explicit read can
     // reveal that result or enable a separate retry with a new request id.
     if(submitted&&!stopped&&!error.status){
@@ -901,10 +985,28 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
        const receipt=await post('state',submitted);
        if(!canApply())return {keep:true};
        if(receipt.completed===false){
+        if(receipt.running){
+         failure.firstChild.textContent='本轮仍在处理中，请稍后再次核对。';
+         return {keep:true};
+        }
+        if(receipt.uploading){
+         if(!transfer||!Number.isSafeInteger(receipt.next)||receipt.next<0||receipt.next>transfer.total)
+          throw Error('无法核对上传进度');
+         resume={...transfer,next:receipt.next};
+         undeliveredId=requestId;
+         retry.textContent='继续上传';
+        }
         recovery=undefined;
         if(receipt.notReceived)undeliveredId=requestId;
-        const reason=receipt.notReceived?'服务未收到本轮请求':'本轮未提交';
+        const reason=resume?'已确认 '+resume.next+'/'+resume.total+' 片，尚未开始处理':receipt.notReceived?'服务未收到本轮请求':'本轮未提交';
         failure.replaceChildren(el('span',reason+'。'),retry);
+        if(resume){
+         pendingUpload={chatId:submitted.chatId,requestId,cancel:()=>{
+          failure.replaceChildren(el('span','原上传已取消，请核对新内容后发送。'));
+         }};
+         failure.append(btn('放弃上传',releaseUpload));
+         if(changed())releaseUpload();
+        }
 
         return {keep:true};
        }
@@ -927,13 +1029,14 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
        if(!canApply())return {keep:true};
        if([400,401,403,404,409,410].includes(err.status)){
         clear(true);notice('本轮已失效或权限已变化，请重新核对。');
-       }else notice('核对未完成，请检查网络后再次核对。');
+       }else failure.firstChild.textContent='核对未完成，请稍后再次核对。';
        return {keep:true};
       }
      };
      recovery=check;
      failure.append(btn('核对本轮结果',()=>run({kind:'studio',skip:true,check}),'studio-recover'));
     }else failure.append(retry);
+    follow();
    }
    return {keep:true};
   }finally{
