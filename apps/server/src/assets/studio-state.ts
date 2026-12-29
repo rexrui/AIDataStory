@@ -8,7 +8,7 @@ import {contentFrom,contentKeys,fields,isType,uuid,type AssetType} from './model
 import {learnDraft,StudioError,type Draft,type Source,type Snapshot,type Target,type Values} from './studio-protocol.js';
 import {readTarget,saveDraft} from './studio-storage.js';
 
-export type Run={id:string;controller:AbortController};
+export type Run={id:string;controller:AbortController;consent?:string};
 export type Conversation={
  id:string;owner:string;session:string;expires:number;seq:number;turnIds:Set<string>;
  turns?:Turn[];draftTurnId?:string;lastTurnId?:string;

@@ -5,7 +5,7 @@ import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {refusesRemote} from '../../../web/material-policy.mjs';
 import type {Db} from '../db.js';
 import {digest,equalHex} from '../identity/security.js';
-import {active} from './chat-consent.js';
+import {active,preference} from './chat-consent.js';
 import {field,Invalid,record,Redactions} from './extract-review.js';
 import {StudioError} from './studio-protocol.js';
 import {requestedType} from './studio-intent.js';
@@ -13,11 +13,11 @@ import {studioTurn} from './studio-turn.js';
 import {DisplayedTitles,groupViews} from './studio-search.js';
 import {recheckSources,searchReferences} from './studio-sources.js';
 import {findTargets,readSavedTarget,readTarget} from './studio-storage.js';
-import {confirm,conflictView,denied,editDraft,fromTarget,idOf,replaceDraft,restoreSaved,stale,view,type Conversation} from './studio-state.js';
+import {confirm,conflictView,denied,editDraft,fromTarget,idOf,replaceDraft,restoreSaved,stale,view,type Conversation,type Run} from './studio-state.js';
 
 type Context=(r:FastifyRequest)=>Promise<{actor?:{id:string};token:string;csrf:string}>;
 const allowed={
- open:[],close:[],state:['restore','seq','proposalId'],targets:['query','type'],references:['query'],local:[],stop:['requestId'],
+ open:[],close:[],state:['restore','seq','proposalId','requestId'],targets:['query','type'],references:['query'],local:[],stop:['requestId'],
  turn:['seq','requestId','groupId','text','inputs','remote','revision','imageAllowed','local','regenerate','type','target','create','removeSource'],
  edit:['seq','proposalId','values','revert'],parent:['seq','proposalId'],
  save:['seq','proposalId','requestId','confirmed','acceptDuplicate'],undo:['seq','proposalId','requestId','confirmed','acceptDuplicate']
@@ -47,7 +47,16 @@ const expiry=()=>Date.now()+30*60_000;
 // Never evict a live chat's cancellation to admit a replay. IDs are released
 // with the chat on close/expiry. Saving uses its own durable receipt path.
 const maxTurnIds=2048;
+type TurnReceipt={
+ id:string;seq:number;local:boolean;consent?:string;groupId?:string;
+ targets:{id:string;version:number}[];
+ references:{kind:'asset';assetId:string;version:number}[];
+ result?:Record<string,unknown>;
+};
 export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
+ // One in-memory receipt per live conversation. Never keep a request body,
+ // upload, raw stream or a second copy of the historical result groups.
+ const receipts=new WeakMap<Conversation,TurnReceipt>();
  const sessions=new Map<string,Conversation>(),rates=new Map<string,number[]>();
  const writes=new Map<Conversation,{signature:string;result:Promise<ReturnType<typeof view>&{receipt:{assetId:string;version:number}}>}>();
  let running=0,draining=false;
@@ -111,6 +120,7 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
      const id=idOf(b.requestId);
      // Stop can arrive before the original POST (or after its socket closed).
      if(c.turnIds.size<maxTurnIds)c.turnIds.add(id);
+     if(receipts.get(c)?.id===id)receipts.delete(c);
      if(c.run?.id===id){c.run.controller.abort();c.run=undefined;}
      return {stopped:true,seq:c.seq};
     }
@@ -159,7 +169,9 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
      rate('turn:'+owner,30);
      // Reserve synchronously, before the first asynchronous read or dispatch.
      c.turnIds.add(id);
-     const run={id,controller:new AbortController()};
+     receipts.delete(c);
+     const seq=c.seq;
+     const run:Run={id,controller:new AbortController()};
      c.run=run;running++;
      const started=performance.now();
      const elapsed=()=>Math.round(performance.now()-started);
@@ -203,10 +215,25 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
        const elapsedMs=elapsed();
        const turnId=rememberTurn(c,next,b,result,elapsedMs);
        Object.assign(c,next,{expires:c.expires});
-       emit({event:'done',...result,...parked(next),groups,turnId,elapsedMs,requestId:id});
+       const done={event:'done',...result,...parked(next),turnId,elapsedMs,requestId:id};
+       const targets=Array.isArray(result.targets)?result.targets.map(({id,version})=>({id,version})):[];
+       receipts.set(c,{id,seq,local:c.local,consent:run.consent,targets,references:[],result:done,
+        groupId:typeof result.groupId==='string'?result.groupId:undefined});
+       emit({...done,groups});
       })
       .catch(error=>{
        const detail=failure(run.controller.signal.reason??error);
+       // A socket closing is not a user stop. Only a known, interrupted
+       // attempt can be offered for manual retry, after a fresh grant check.
+       if(c.run===run&&c.seq===seq&&[408,502,503].includes(detail.status)){
+        const references=Array.isArray(b.inputs)?b.inputs.flatMap(item=>
+         typeof item?.assetId==='string'&&Number.isSafeInteger(item.version)?
+          [{kind:'asset' as const,assetId:item.assetId,version:item.version}]:[]):[];
+        const target=record(b.target);
+        const targets=typeof target.id==='string'&&typeof target.version==='number'?[{id:target.id,version:target.version}]:[];
+        receipts.set(c,{id,seq,local:c.local,consent:run.consent,targets,references,
+         groupId:typeof b.groupId==='string'?b.groupId:undefined});
+       }
        writeEvent({event:'error',...detail,requestId:id,elapsedMs:elapsed(),
         workSummary:interruption(stage,detail.status,run.controller.signal.aborted)});
       })
@@ -236,6 +263,31 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
       const saved=await result;
       const groups=c.groups?.length?await db.serialized!('capture:'+owner,tx=>refresh(tx,c)):[];
       return {...saved,groups};
+     }
+     // A lost terminal frame must not cause a second model dispatch or a
+     // restore (which would rotate the proposal and advance the sequence).
+     if(op==='state'&&Object.hasOwn(b,'requestId')){
+      const receipt=receipts.get(c);
+      if(!receipt||receipt.id!==idOf(b.requestId)||b.seq!==receipt.seq||c.projectionLimited||
+         Object.hasOwn(b,'restore')||Object.hasOwn(b,'proposalId')||
+         c.seq!==(receipt.result?.seq??receipt.seq)||c.local!==receipt.local)throw stale();
+      const groups=await db.serialized!('capture:'+owner,async tx=>{
+       const current=await refresh(tx,c);
+       if(receipt.consent!==undefined){
+        const permission=await preference(tx,owner);
+        if(permission.state!=='allowed'||permission.revision!==receipt.consent)throw denied();
+       }
+       await recheckSources(tx,owner,receipt.references);
+       for(const target of receipt.targets)await readTarget(tx,owner,target.id,target.version);
+       if(receipt.groupId){
+        const group=current.find(g=>g.groupId===receipt.groupId);
+        if(!group||group.matches.some(m=>m.unavailable))throw stale();
+       }
+       return current;
+      });
+      // Restriction, close and stop can race the final database read.
+      if(sessions.get(c.id)!==c||receipts.get(c)!==receipt||c.local!==receipt.local)throw stale();
+      return receipt.result?{completed:true,result:{...receipt.result,groups}}:{completed:false};
      }
      // A generic 409 is not authority to reveal a working version. Require
      // the exact live editor proposal and independently recheck every grant.

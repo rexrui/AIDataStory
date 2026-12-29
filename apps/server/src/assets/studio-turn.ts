@@ -256,6 +256,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const revision=field(b.revision);
  const key=process.env.ARK_API_KEY?.trim();
  const remoteAllowed=!implicit&&!reference&&!selected&&!mode&&!!key&&!locating&&!c.local&&!privateReference&&b.remote===true;
+ if(remoteAllowed)run.consent=revision;
  let sent=false;
  const check=async(conn:Db)=>{
   current();

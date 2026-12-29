@@ -43,7 +43,7 @@ async function reference(db:Db,owner:string,id?:string,version?:number){
  return row;
 }
 
-export async function recheckSources(db:Db,owner:string,sources:Source[]){
+export async function recheckSources(db:Db,owner:string,sources:Pick<Source,'kind'|'assetId'|'version'>[]){
  for(const source of sources)if(source.kind==='asset')await reference(db,owner,source.assetId,source.version);
 }
 
