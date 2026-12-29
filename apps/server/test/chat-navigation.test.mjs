@@ -21,15 +21,15 @@ function fixture(modern){
  return {start,exit};
 }
 
-for(const modern of [true,false])test('only same-tab assistant asset exits collapse the destination '+(modern?'(navigation)':'(click)'),()=>{
+for(const modern of [true,false])test('only same-tab assistant asset and account exits collapse the destination '+(modern?'(navigation)':'(click)'),()=>{
  const {start,exit}=fixture(modern);
- for(const path of ['/workspace/example','/assets/example','/workspace/example?read=1']){
+ for(const path of ['/workspace/example','/assets/example','/workspace/example?read=1','/login','/login?asset=example','/register','/recover']){
   start(path);assert.equal(exit(),true);assert.equal(exit(),false);
   start(path,{target:'_blank'});assert.equal(exit(),false);
   start(path,{hasAttribute:()=>true});assert.equal(exit(),false);
   start(path).preventDefault();assert.equal(exit(),false);
  }
- for(const path of ['/login','/settings#assistant-settings','https://other.test/assets/example','/workspace']){
+ for(const path of ['/login-extra','https://other.test/login','/settings#assistant-settings','https://other.test/assets/example','/workspace']){
   start(path);assert.equal(exit(),false);
  }
  if(modern){

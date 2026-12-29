@@ -21,7 +21,7 @@ export async function resolve(db:Db,actor:string,ref:Ref,lock=false){
  return {status:200 as const,row};
 }
 // Resolve each visible page with at most two reads, even across multi-turn comparisons.
-export async function hydrate(db:Db,actor:string,turns:Trail[]){
+export async function hydrate(db:Db,actor:string,turns:Trail[],publicUsage?:Ref){
  const refs=turns.flatMap(t=>[...(t.search?.items.slice(0,t.search.shown)??[]),...(t.source?[t.source]:[])]);
  const rows=new Map<string,Row>();
  const key=(r:Ref)=>(r.team??String(r.public))+':'+r.id+':'+r.revision;
@@ -32,7 +32,8 @@ export async function hydrate(db:Db,actor:string,turns:Trail[]){
       r.content->>'summary' AS summary,a.owner_id=$1 AS mine,
       (SELECT name FROM topics WHERE id=${pub?'a.published_topic_id':"r.content->>'topic'"}) AS topic,
       ${publishedTagsSql} AS tags,
-      CASE WHEN a.owner_id=$1 AND a.id=ANY($3::uuid[]) THEN left(r.content->>'body',30000) ELSE '' END AS body`+from(pub)+' AND a.id=ANY($2::uuid[])',[actor,ids,turns.flatMap(t=>t.source?[t.source.id]:[])]);
+      CASE WHEN a.id=$4 AND r.id=$5 THEN left(coalesce(nullif(r.content->>'workflow',''),r.content->>'body'),1200)
+           WHEN a.owner_id=$1 AND a.id=ANY($3::uuid[]) THEN left(r.content->>'body',30000) ELSE '' END AS body`+from(pub)+' AND a.id=ANY($2::uuid[])',[actor,ids,turns.flatMap(t=>t.source?[t.source.id]:[]),pub?publicUsage?.id??null:null,pub?publicUsage?.revision??null:null]);
    for(const row of result.rows)rows.set(key({...row,public:pub}),row);
  }
  const teamIds=refs.filter(r=>r.team).map(r=>r.id);

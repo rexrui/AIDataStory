@@ -107,6 +107,18 @@ export function proposalState(turn,latest,now=Date.now()){
  return 'active';
 }
 
+export function publicResultLink(href,page){
+ if(page.pathname!=='/discover'||!/^\/assets\/[a-f0-9-]{36}$/.test(href))return href;
+ const safe=new URLSearchParams();
+ for(const [key,value] of new URLSearchParams(page.search)){
+  if(!/^(?:view|mode|q|tag|type|topic|sort|status|saved|days|scope|feed|deleted|limit)$/.test(key))continue;
+  if(/(?:[a-z]+:\/\/|\/\/|(?:^|[?&])from=|[\r\n])/i.test(value))continue;
+  safe.set(key,value);
+ }
+ const from='/discover'+(safe.size?'?'+safe:'');
+ return from.length<=1010?href+'?from='+encodeURIComponent(from):href;
+}
+
 export function guestReply({context,invalidated,...turn}){
  // A single missing source invalidates comparisons across the whole guest transcript.
  if(turn.results?.some(item=>item.unavailable)||invalidated===true&&!context&&turn.results){
@@ -151,16 +163,17 @@ export function composerKey(event,composing,locked){
  if(!event.shiftKey||event.ctrlKey||event.metaKey)return 'send';
 }
 
-// Only a committed, same-tab asset hand-off changes the next page's launch state.
+// Only a committed, same-tab asset or account hand-off changes the next page's launch state.
 export function trackAssetExit(dialog,win){
  let pending;
- function asset(link){
+ function destination(link){
   return link&&dialog.contains(link)&&(!link.target||link.target.toLowerCase()==='_self')&&
-   !link.hasAttribute('download')&&link.origin===win.location.origin&&/^\/(assets|workspace)\/[^/]+$/.test(link.pathname);
+   !link.hasAttribute('download')&&link.origin===win.location.origin&&
+   /^\/(?:(?:assets|workspace)\/[^/]+|login|register|recover)$/.test(link.pathname);
  }
  if(win.navigation&&win.NavigateEvent&&'sourceElement' in win.NavigateEvent.prototype){
   win.navigation.addEventListener('navigate',event=>{
-   pending=!event.hashChange&&asset(event.sourceElement?.closest('a[href]'))?event:null;
+   pending=!event.hashChange&&destination(event.sourceElement?.closest('a[href]'))?event:null;
   });
  }else{
   // Older browsers lack NavigateEvent. Discard a cancelled attempt on the next interaction.
@@ -168,7 +181,7 @@ export function trackAssetExit(dialog,win){
   for(const type of ['click','keydown','submit','pageshow'])win.addEventListener(type,reset,true);
   dialog.addEventListener('click',event=>{
    if(event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey&&
-      asset(event.target.closest('a[href]')))pending=event;
+      destination(event.target.closest('a[href]')))pending=event;
   });
  }
  return ()=>{
@@ -177,7 +190,7 @@ export function trackAssetExit(dialog,win){
  };
 }
 
-export function mountChat({trigger,data,state,resumeStudio,remember,invalidate}){
+export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,invalidate}){
  const {csrf,account}=data,guest=account==='guest',labels=data;
  const dialog=node('dialog');
  dialog.id='capture-chat';
@@ -232,10 +245,11 @@ export function mountChat({trigger,data,state,resumeStudio,remember,invalidate})
  document.body.append(dialog);
  const get=s=>dialog.querySelector(s);
  const settings=get('.chat-options'),menu=get('.chat-menu'),room=get('.chat-room'),latest=get('.chat-latest');
- let closed=false,context,blocked=false;
+ let closed=false,context,pendingResults,blocked=false;
  const memoryKey=account+':'+state.tab;
  let port;
- try{port=new SharedWorker('/assistant-memory.mjs',{extendedLifetime:true}).port;}catch{}
+ // Account pages neither consume nor replace the previous guest draft.
+ if(!accountForm)try{port=new SharedWorker('/assistant-memory.mjs',{extendedLifetime:true}).port;}catch{}
  const restoreMemory=port?new Promise(resolve=>{
   port.onmessage=e=>resolve(e.data);port.postMessage({key:memoryKey,action:'read'});
   setTimeout(resolve,500);
@@ -261,7 +275,7 @@ export function mountChat({trigger,data,state,resumeStudio,remember,invalidate})
  }
  function forgetGuestResults(){
    chat={turns:[]};
-   context=undefined;
+   context=pendingResults=undefined;
    port?.postMessage({key:memoryKey,action:'clear'});
  }
  async function request(path,data){
@@ -491,7 +505,8 @@ export function mountChat({trigger,data,state,resumeStudio,remember,invalidate})
          else{
            const link=node('a','',item.title);
            link.title=item.version?'打开来源 · 修订 '+item.version:'打开来源';
-           link.href=item.href;
+           link.href=publicResultLink(item.href,location);
+           link.addEventListener('click',()=>{link.href=publicResultLink(item.href,location);});
            const meta=node('div','result-meta');
            meta.append(node('span','',String(item.n).padStart(2,'0')),node('small','',item.type+' · '+(item.href.startsWith('/workspace/')?'我的资产':'公开')));
            box.append(meta,link,node('p','',item.summary||'暂无摘要'));
@@ -520,7 +535,8 @@ export function mountChat({trigger,data,state,resumeStudio,remember,invalidate})
        }
      }
      if(turn.card)response.append(proposal(turn,latestCard));
-     log.append(node('div','chat-user',turn.text),response);
+     if(turn.text)log.append(node('div','chat-user',turn.text));
+     log.append(response);
    }
    material?.show();studio?.show();
    const last=log.lastElementChild;
@@ -911,12 +927,27 @@ export function mountChat({trigger,data,state,resumeStudio,remember,invalidate})
  };
  toggle.hidden=guest;entry.maxLength=guest?2000:40000;
  toggle.onclick=()=>{showMenu(false);showHistory(side.hidden);if(side.hidden)entry.focus();};
+ // Restore only the signed selection. Never replay a question or cache result text.
+ async function restoreResults(saved){
+   const token=generation;
+   try{
+     const {context:next,turn}=guestReply(await request('/guest',{restore:true,context:saved}));
+     if(closed||generation!==token)return;
+     context=next;
+     chat={turns:[turn]};
+   }catch{
+     if(closed||generation!==token)return;
+     forgetGuestResults();
+     chat={turns:[{reply:'无法核对上次的公开结果，请重新查询。'}]};
+   }
+ }
  async function restore(){
   if(initialized)return;
   initialized=true;
   const previous=await restoreMemory;
   if(closed)return;
-  context=previous?.context;
+  if(guest&&previous?.context)await restoreResults(previous.context);
+  if(closed)return;
   if(!guest&&/^[a-f0-9-]{36}$/.test(state.id)){
    chat.id=state.id;await reloadChat();
   }
@@ -942,6 +973,12 @@ export function mountChat({trigger,data,state,resumeStudio,remember,invalidate})
    if(visible&&!side.hidden)refresh();
   },
   async refresh(){
+   if(guest&&pendingResults){
+    const saved=pendingResults;pendingResults=undefined;
+    waiting=true;ready();
+    try{await restoreResults(saved);}
+    finally{waiting=false;if(!closed){render();ready();}}
+   }
    if(!dialog.open)return;
    if(!guest&&!waiting){
      await readChoice();
@@ -956,10 +993,17 @@ export function mountChat({trigger,data,state,resumeStudio,remember,invalidate})
    if(closed)return;
    const leaving=assetExit()&&dialog.open;
    // Never restore live Studio DOM from the browser's back-forward cache.
-   if(persisted){studio?.clear();if(!leaving)return;}
+   if(persisted){
+    studio?.clear();
+    if(guest){
+     pendingResults=sending?undefined:context;
+     context=undefined;chat={turns:[]};log.replaceChildren();
+    }
+    if(!leaving)return;
+   }
    if(!persisted)promptText=undefined;
    remember({id:chat.id,studioId:studio?.resumeId(),top:dialog.open?log.scrollTop:state.top,...(leaving?{open:false,assetExit:true}:{})});
-   port?.postMessage({key:memoryKey,action:'save',value:{context:guest&&sending?undefined:context,id:chat.id,text:entry.value,inserted}});
+   port?.postMessage({key:memoryKey,action:'save',value:{context:guest&&sending?undefined:context??pendingResults,id:chat.id,text:entry.value,inserted}});
    if(!persisted){dialog.close();dialog.hidden=true;}
   },
   clear(){
