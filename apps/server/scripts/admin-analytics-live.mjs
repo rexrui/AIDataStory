@@ -42,7 +42,7 @@ try{
   await tab.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
   await tab.goto(origin+'/admin/analytics');
   await tab.locator('.an-number').first().waitFor();
-  assert.deepEqual((await tab.locator('.an-number').allTextContents()).map(Number),[3,1,2,8]);
+  assert.deepEqual((await tab.locator('.an-number').allTextContents()).map(parseFloat),[3,1,2,8]);
   await tab.locator('button.an-rank-row').filter({hasText:'资产详情'}).click();
   await tab.locator('.an-people tbody tr').filter({hasText:'AlphaDemo'}).locator('button').click();
   await tab.locator('.an-timeline').waitFor();
@@ -55,7 +55,7 @@ try{
   await tab.locator('form[action="/logout"] button').click();
   assert.equal((await logout).status(),303);
   await tab.waitForURL(origin+'/discover');
-  assert.equal((await tab.goto(origin+'/admin/analytics')).status(),401);
+  assert.equal((await tab.request.get(origin+'/admin/analytics')).status(),401);
   console.log('PASS admin dashboard: 3 visitors, 8 views, 2 filtered people, 2/3 matched, logout revoked access');
 }finally{
   signal.restore();
