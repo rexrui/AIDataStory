@@ -62,9 +62,10 @@ test('Studio local dialog, visible revisions, stable selection and suspended sav
  const second=(await turn('第二个怎么用')).matches[0];assert.match(second.excerpt,/母版/);
  const pub=await turn('再看公开库');assert.equal(pub.matches[0].href,'/assets/'+p);
  assert.match((await turn('把第一个的简介改短')).message,/只读/);
- assert.equal((await turn('只看团队')).matches[0].href,'/assets/'+id);
+ const teamList=await turn('只看团队');assert.equal(teamList.matches[0].href,'/assets/'+id);
  await appendEvent(db,'remove',other,{member:account});await appendEvent(db,'assign',other,{team,member:account});
- assert.equal((await turn('打开第一个')).matches[0].unavailable,true);
+ const revoked=await turn('打开第一个');assert.equal(revoked.matches[0].unavailable,true);
+ assert.deepEqual(revoked.groups.find(g=>g.groupId===teamList.groupId).matches,[{n:1,unavailable:true}]);
  assert.equal((await turn('清除筛选')).matches.length,4);
  assert.equal((await turn('找火山口潜水课件')).matches.length,0);
  const fresh=await session();await fresh(q);
@@ -221,4 +222,100 @@ test('draft usage, ambiguous update and reloading cannot discard edits or reuse 
   await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[saved.receipt.assetId]);
   assert.notEqual((await post('state',{chatId,restore:true})).statusCode,200);
  }
+});
+
+test('historical groups bind numbers to the original visible revision, not to a new list or a namesake',async t=>{
+ const db=await openDb({dataDir:'memory://'}),origin='https://dialog.test',app=createApp(db,{origin});
+ const auth=identityStore(db),store=assetStore(db),key=process.env.ARK_API_KEY;
+ t.after(async()=>{if(key===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=key;await app.close();await db.close();});
+ process.env.ARK_API_KEY='synthetic';
+ const wire=[];
+ t.mock.method(globalThis,'fetch',async(_,init)=>{wire.push(init.body);return Response.json({output:[]});});
+ const token=await auth.register('viewer@example.test','viewer','fixture','viewer'),account=(await auth.actor(token)).id;
+ const author=(await auth.actor(await auth.register('owner@example.test','owner','fixture','owner'))).id;
+ const {revision}=await choose(db,account,true);
+ const content=(title,body)=>contentFrom('skill',{title,body,summary:'概要 '+title,topic:'office'});
+ const add=(title,body,owner=author,publish=true)=>store.create(owner,'skill',content(title,body),'draft',publish);
+ for(let i=1;i<=6;i++)await add('PPT 方案'+i,'先列提纲 '+i);
+ for(let i=1;i<=4;i++)await add('营销活动'+i,'先设计活动 '+i);
+ await add('PPT 私有','不可见',author,false);
+ const post=(op,data={},cookie=token)=>app.inject({url:'/workspace/assistant/studio/'+op,method:'POST',
+  headers:{origin,cookie:'ads_session='+cookie},payload:{protocol:3,csrf:csrfFor(cookie),account,...data}});
+ const {chatId}=(await post('open')).json();
+ let seq=0;
+ const step=async(text,extra={},status=200)=>{
+  const response=await post('turn',{chatId,seq,text,requestId:randomUUID(),revision,remote:true,...extra});
+  const events=response.body.trim().split('\n').map(s=>JSON.parse(s)),last=events.at(-1);
+  assert.equal(last.status??response.statusCode,status,response.body);
+  if(status===200){
+   assert.equal(last.event,'done');assert.equal(last.seq,++seq);
+   assert.ok(Array.isArray(last.groups));
+  }
+  return last;
+ };
+ await step('你好');
+ const slides=await step('帮我查询PPT资产'),ads=await step('帮我查询营销相关资产');
+ const first=slides.groupId,second=ads.groupId;
+ assert.ok(first&&second&&first!==second);
+ const all=(await step('你好')).groups;
+ assert.deepEqual(all,[{groupId:first,matches:slides.matches},{groupId:second,matches:ads.matches}]);
+ assert.deepEqual(all.map(g=>g.matches.length),[5,4]);
+ const original=slides.matches[1],other=ads.matches[1];
+ assert.notEqual(original.href,other.href);
+ const natural=await step('上次 PPT 里的第二个怎么用？');
+ assert.equal(natural.groupId,first);assert.equal(natural.matches[0].href,original.href);
+ assert.match(natural.matches[0].excerpt,/先列提纲/);
+ assert.doesNotMatch(JSON.stringify(natural.groups),/先列提纲|先设计活动|不可见/);
+ assert.equal((await step('营销里的第二个怎么用？')).matches[0].href,other.href);
+ const compare=await step('比较前两条',{groupId:first});
+ assert.equal(compare.groupId,first);assert.deepEqual(compare.matches.map(m=>m.href),slides.matches.slice(0,2).map(m=>m.href));
+ const more=await step('展开更多',{groupId:first});
+ assert.equal(more.groupId,first);assert.equal(more.matches.length,6);
+ assert.deepEqual((await step('',{regenerate:true})).matches,more.matches);
+ await step('第二个怎么用',{groupId:randomUUID()},409);
+ const otherLogin=await auth.issue(account,'');
+ assert.equal((await post('state',{chatId},otherLogin)).statusCode,409);
+ assert.equal((await post('turn',{chatId,seq,requestId:randomUUID(),groupId:first,text:'第一个怎么用'},otherLogin)).statusCode,409);
+ const unknown=(await post('open')).json();
+ await step('第二个怎么用',{chatId:unknown.chatId,seq:0,groupId:first},409);
+ const ambiguous=await step('上次 财务 的第二个怎么用？');
+ assert.ok(!ambiguous.matches);assert.match(ambiguous.message,/指定/);
+ assert.equal((await step('',{regenerate:true})).message,ambiguous.message);
+ await step('打开营销第一项');
+ await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[original.href.split('/').at(-1)]);
+ await add(original.title,'同名替补');
+ const state=(await post('state',{chatId})).json();
+ assert.deepEqual(state.groups[0].matches[1],{n:2,unavailable:true});
+ assert.deepEqual(state.groups[0].matches[2],slides.matches[2]);
+ assert.deepEqual(state.groups[1].matches,ads.matches);
+ const revoked=await step('上次 PPT 里的第二个怎么用？');
+ for(const result of [revoked,await step('',{regenerate:true})]){
+  assert.equal(result.groupId,first);
+  assert.deepEqual(result.matches,[{n:2,unavailable:true}]);
+  for(const hidden of [original.title,original.href,'同名替补'])assert.ok(!JSON.stringify(result).includes(hidden));
+ }
+ await step('',{regenerate:true,groupId:second},409);
+ const partial=await step('比较前两个',{groupId:first});
+ assert.ok(partial.matches.every(m=>!m.excerpt));assert.match(partial.message,/不可用/);
+ const noHit=await step('找未命中内容');
+ assert.deepEqual(noHit.matches,[]);assert.equal(noHit.groups.length,2);
+ assert.equal((await step('第二个怎么用',{groupId:second})).matches[0].href,other.href);
+ await store.update(author,other.href.split('/').at(-1),1,content(other.title,'替换内容'),'draft',true);
+ const revised=await step('第二个怎么用',{groupId:second});
+ assert.deepEqual(revised.matches,[{n:2,unavailable:true}]);
+ assert.deepEqual(revised.groups[1].matches[1],{n:2,unavailable:true});
+ const owned=await add('培训手册','仅本人可见',account,false);
+ const mine=await step('查找我的培训手册');
+ assert.equal(mine.matches[0].href,'/workspace/'+owned);
+ await store.update(account,owned,1,content('培训手册','另一版本'),'draft',false);
+ const changed=await step('第一个怎么用',{groupId:mine.groupId});
+ assert.deepEqual(changed.matches,[{n:1,unavailable:true}]);
+ assert.deepEqual(changed.groups.at(-1).matches,changed.matches);
+ assert.doesNotMatch(JSON.stringify(changed),/仅本人可见|另一版本|替换内容/);
+ const replacement=await step('你好帮我查询PPT资产');
+ assert.notEqual(replacement.groupId,first);assert.ok(replacement.matches.length);
+ assert.match((await step('上次 PPT 里的第二个怎么用？')).message,/选择|指定|重新查找/);
+ assert.equal(wire.length,0);
+ t.diagnostic(JSON.stringify({before:all.map(g=>g.matches.map(m=>m.n)),
+  after:changed.groups.map(g=>g.matches.map(m=>m.unavailable?null:m.n)),modelCalls:wire.length}));
 });

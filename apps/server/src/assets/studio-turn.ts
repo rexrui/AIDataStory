@@ -1,5 +1,5 @@
 import {dialogIntent} from '../../../web/studio-dialog.mjs';
-import {lookupStudio,DisplayedTitles} from './studio-search.js';
+import {lookupStudio,mentionedGroup} from './studio-search.js';
 import type {Db} from '../db.js';
 import {active,dispatch,preference} from './chat-consent.js';
 import {arkEndpoint} from './assist.js';
@@ -24,6 +24,10 @@ function anonymize(c:Conversation,mask:Redactions){
   }
  }
 }
+const phases={
+ search:'正在查找可见资产…',read:'正在读取材料…',plan:'正在整理要求…',
+ draft:'正在整理预览…',answer:'正在准备回答…',verify:'正在核对权限和版本…'
+};
 type Options={db:Db;cookie?:string;conversation:Conversation;run:Run;body:Record<string,unknown>;emit:(event:object)=>void};
 export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Options){
  const {owner}=c;
@@ -31,6 +35,9 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const current=()=>{
   signal.throwIfAborted();
   if(c.run!==run||c.expires<=Date.now())throw stale();
+ };
+ const phase=(stage:keyof typeof phases)=>{
+  current();emit({event:'phase',stage,message:phases[stage]});
  };
  const submitted=b.inputs===undefined?[]:b.inputs;
  if(!Array.isArray(submitted)||submitted.length>5||submitted.some(x=>!x||typeof x!=='object'))throw new Invalid('请一次选择最多五份材料。');
@@ -40,12 +47,23 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const instruction=retry?(c.aside||c.last!):field(b.text,40000);
  // Local interludes never become planner history or consume the draft.
  const plain=!inputs.length&&!b.target&&!b.type&&!b.create&&!b.removeSource;
- const direct=dialogIntent(instruction);
- const hits=c.displayed?.match(instruction);
- const named=!!hits?.size;
- const prior=c.search??(named?c.displayed?.last:undefined);
- const reference=named||!!c.search&&/(?:刚才|刚刚|上面|先前|刚|之前)(?:所)?(?:选|提到|说|展示|列出|推荐|查到|找到|搜到)/.test(instruction);
- const intent=direct??(reference||c.search?.focus&&/^(?:只|把|将|帮我|请|修改|编辑|改短|精简|更新|用途|摘要|简介|标题)/.test(instruction)&&/编辑|修改|改为|改成|精简|改短|缩短/.test(instruction)?'follow':undefined);
+ const rest=instruction.replace(/^(?:你好呀?|您好|嗨)[，,！!。\s]*/,'');
+ const direct=rest!==instruction&&dialogIntent(rest)==='search'?'search':dialogIntent(instruction);
+ const hits=c.displayed?.match(instruction)??new Set<string>();
+ const named=hits.size>0;
+ const previousLookup=retry?c.lookupRetry:undefined;
+ if(retry&&b.groupId!==undefined&&b.groupId!==previousLookup?.groupId)throw stale();
+ const groupId=previousLookup?.groupId??(b.groupId===undefined?undefined:idOf(b.groupId));
+ const groups=c.groups??[];
+ const pinned=groups.find(g=>g.groupId===groupId);
+ if(groupId&&!pinned)throw stale();
+ if(groupId&&!plain)throw new Invalid('请单独选择查询结果。');
+ const numbered=/第\s*(?:\d+|[一二两三四五六七八九十])|前[两二2]/.test(instruction);
+ const mentioned=!pinned&&plain&&(direct==='follow'||named||numbered)&&direct!=='search'?
+  mentionedGroup(groups,instruction,hits):undefined;
+ const prior=pinned??mentioned??c.search??(named?c.displayed?.last:undefined);
+ const reference=!!pinned||mentioned!==undefined||named||!!c.search&&/(?:刚才|刚刚|上面|先前|刚|之前)(?:所)?(?:选|提到|说|展示|列出|推荐|查到|找到|搜到)/.test(instruction);
+ const intent=previousLookup?.mode??(pinned&&direct!=='more'&&direct!=='filter'?'follow':direct)??(reference||c.search?.focus&&/^(?:只|把|将|帮我|请|修改|编辑|改短|精简|更新|用途|摘要|简介|标题)/.test(instruction)&&/编辑|修改|改为|改成|精简|改短|缩短/.test(instruction)?'follow':undefined);
  const follow=intent==='follow'&&(reference||(!!c.search||!c.draft&&!c.sources.length)&&!/拆|第.+功能|第.+页/.test(instruction));
  const mode=(intent==='follow'&&!follow)||(intent==='source'&&(c.sources.length||c.draft)&&!c.search)?undefined:intent;
  if(inputs.length&&mode&&['search','filter','more','follow'].includes(mode)&&!/材料|文件|附件|文中|图片|图中|文档|这份|PDF|整理成|提炼|沉淀/i.test(instruction)){
@@ -57,13 +75,18 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   if(!await active(db,owner,cookie))throw denied();
   current();
  }
- function interrupt(message:string,extra:object={}){
+ function interrupt(message:string,extra:object={},lookup?:Conversation['lookupRetry']){
+  c.lookupRetry=lookup;
   c.seq++;
   c.paused=!!(c.proposal||c.pending||c.target);
   c.aside=instruction;
   return {...view(c),message,interlude:true,localResult:true,...extra};
  }
  const protectProposal=()=>interrupt('当前预览仍在。请返回原稿继续编辑，或另开对话选择要更新的工作版。本轮未保存。');
+ if(aside==='follow'&&mentioned===null){
+  await guard();
+  return interrupt('请指定原查询组和编号，或重新查找资产。');
+ }
  if(c.proposal&&(existingRequest(instruction)||b.target&&!c.pending)){
   await guard();
   if(inputs.length)throw new Invalid('请先处理当前预览，再带附件选择其他工作版。');
@@ -89,7 +112,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   await recheckSources(db,owner,c.sources);
   if(c.target)await readTarget(db,owner,c.target.id,c.target.version);
   current();
-  c.seq++;c.paused=false;c.aside=undefined;c.search=undefined;
+  c.seq++;c.paused=false;c.aside=undefined;c.search=undefined;c.lookupRetry=undefined;
   return {...view(c),review:!!c.proposal,message:c.proposal?'已返回原稿，请核对后再保存。':'当前没有可恢复的预览。'};
  }
  if(aside==='hello'||aside==='identity'){
@@ -98,17 +121,27 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
    /谢/.test(instruction)?'不客气！':'你好，有什么想了解的？');
  }
  if(aside){
-  emit({event:'phase',message:'正在查找可见资产…'});
-  const result=await lookupStudio(db,owner,instruction,aside,prior,hits);
+  phase('search');
+  const baseline=previousLookup&&prior?{...prior,focus:previousLookup.focus}:prior;
+  const result=await lookupStudio(db,owner,instruction,aside,baseline,hits);
+  phase('verify');
   await guard();
   const {search,edit,copy,message,...extra}=result;
-  if(search&&!search.failed)(c.displayed??=new DisplayedTitles()).remember(search);
+  if(search?.groupId){
+   const updated=groups.map(g=>g.groupId===search.groupId?search:g);
+   if(!updated.includes(search))updated.push(search);
+   c.groups=updated.slice(-12);
+  }
   c.search=search;c.talk=undefined;
+  // Repeat the resolved selection, not the latest list or the next page.
+  // A failed follow-up still belongs to the group that the caller selected.
+  const source=search?.groupId??(search?.failed&&aside!=='search'?prior?.groupId:undefined);
+  const again=source?{groupId:source,mode:search?.failed||aside==='follow'?aside:'list',focus:baseline?.focus}:undefined;
   if(copy&&!c.proposal&&!c.pending&&!c.sources.length){
    inputs=[{assetId:copy.id,version:copy.version}];
    b={...b,type:copy.type,create:true};
   }else{
-   if(!edit)return interrupt(message,{...extra,listing:true,scope:search?.scope,filterType:search?.type});
+   if(!edit)return interrupt(message,{...extra,groupId:search?.groupId,listing:true,scope:search?.scope,filterType:search?.type},again);
    if(c.proposal||c.pending||c.sources.length)return interrupt('当前还有材料或预览，请先返回原稿处理，或新建对话再编辑。');
    selected={id:edit.id,version:edit.version!};
   }
@@ -181,7 +214,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  await verify();
  let calls=0;
  const declineImage=/(?:别|不要|禁止|无需|勿|停止|取消|拒绝|不能|不可)(?:再|继续|自动)?识别/.test(instruction.replace(/\s/g,''));
- const remote:Remote={signal,imageAllowed:b.imageAllowed===true&&!declineImage,
+ const remote:Remote={signal,phase,imageAllowed:b.imageAllowed===true&&!declineImage,
   delta:async chunk=>{
    await verify();current();
    emit({event:'delta',text:mask.clean(chunk)});
@@ -212,8 +245,12 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const inherited=retry?c.lastAdded:!reset?c.pending?.addedSourceIds:undefined;
  const addedSourceIds=(inherited??[]).filter(id=>sources.some(s=>s.id===id));
  if(inputs.length){
-  emit({event:'phase',message:'正在读取材料…'});
+  phase('read');
   const added=await readSources(db,owner,inputs as Input[],mask,remote,sources);
+  current();
+  const readable=added.filter(s=>s.pages.length).length,unreadable=added.length-readable;
+  if(added.length)emit({event:'phase',stage:'read',readable,unreadable,
+   message:readable+' 份材料可读'+(unreadable?'，'+unreadable+' 份未读取':'')+'。'});
   if(transcription&&type&&added[0]?.kind==='text')added[0].name='用户输入';
   addedSourceIds.push(...added.map(s=>s.id));
   sources=sources.concat(added);
@@ -235,18 +272,19 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const prefixNotice=withheld?'图片未发送，本次未读取图片。仅使用可读内容。':imageNotice;
  const locate=async(query:string)=>{
   if(c.proposal){await verify();return protectProposal();}
+  phase('search');
   const items=await findTargets(db,owner,query.slice(0,240),type);
   await verify();current();
   c.pending={text:clean,type,addedSourceIds};c.sources=sources;c.mask=mask;c.seq++;c.proposal=undefined;
   return {...view(c),targets:items,imageNotice:!!imageNotice,message:prefixNotice+(items.length?'请选择要更新的工作版。':'没有找到可编辑的工作版。请换个名称，或选择新建。')};
  };
  if(locating&&!question)return locate(text.match(/[《「“"]([^》」”"]+)[》」”"]/)?.[1]??'');
- emit({event:'phase',message:remoteAllowed?'正在整理…':'正在站内整理…'});
  // A request to inspect only missing images has no observations to plan from.
  const imageOnly=missing.length>0&&missing.length===added.length&&
   (!clean||(/图|照片|识别|OCR/i.test(clean)&&!/[：:\n]|整理|生成|修改|提炼|创建|补充|追加|改为|更新/.test(clean)));
  const result=imageOnly?{plan:{action:'clarify' as const},message:'',local:true,suggestions:[],draft:undefined}:await planTurn({text:transcription&&type?mask.clean(command):clean,sources,addedSourceIds,previous,target:requestTarget,type:type??target?.type,history,
   action:question&&!existingRequest(command)?'answer':target?'update':separate?'create':undefined},remote);
+ if(result.draft)phase('verify');
  await verify();current();
  if(result.plan.action==='update'&&!target&&!separate)return locate(result.plan.query??'');
  if(result.plan.action==='search'){
@@ -276,7 +314,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   draft.values={...previous.values,...draft.values};
  }
  await verify();current();
- c.aside=undefined;c.paused=false;c.search=undefined;c.talk=undefined;
+ c.aside=undefined;c.lookupRetry=undefined;c.paused=false;c.search=undefined;c.talk=undefined;
  if(selected)c.local=true;
  // Model context is redacted and Unicode-normalized. An append must not
  // rewrite an existing paragraph. Restore it only in the owner's local view.

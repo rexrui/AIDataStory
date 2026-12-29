@@ -925,6 +925,7 @@ async function answer(remote:Remote,ctx:Ready,plan:Plan){
 
 export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
  check(remote);
+ if(input.action!=='answer')remote.phase?.('plan');
  const ctx=prepare(input);
  const blocked=refuses(input.text)||input.history.some(t=>refuses(t.user));
  let local=blocked||!remote.send||ctx.sources.some(s=>s.kind==='asset');
@@ -945,6 +946,7 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
  if(plan.action==='search')return respond('正在查找可见资产。');
  if(plan.action==='update'&&!input.target)return respond('请选择要更新的工作版。');
  if(plan.action==='answer'){
+  remote.phase?.('answer');
   if(!local)try{return await answer(remote,ctx,plan);}
   catch(error){if(!(error instanceof Unavailable))throw error;local=true;}
   if(ctx.pages.length){
@@ -960,6 +962,7 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
  const {pages,subject}=focus(ctx.data.text,input.previous,scoped);
  if(subject==='')return respond('无法确定所指的功能，请补充功能名称或编号。');
  if(input.sources.length&&!pages.length&&!input.previous&&!input.target)return respond('材料中没有可核对的文字，请补充文字、选取可读页或手动填写。');
+ remote.phase?.('draft');
  const fallback=extract(type,pages,ctx,subject);
  if(subject&&adding.test(ctx.data.text)&&plan.action!=='create'){
   const body=input.previous?.values.body??input.target?.values.body??'';

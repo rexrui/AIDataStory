@@ -394,3 +394,81 @@ test('anonymous inspections keep business facts but not labelled codes in transp
   }
  }
 });
+
+test('studio NDJSON reports actual stages and stops an in-flight answer without a late commit',{timeout:15000},async t=>{
+ const db=await openDb({dataDir:'memory://'}),origin='https://stream.test',app=createApp(db,{origin});
+ const key=process.env.ARK_API_KEY;
+ process.env.ARK_API_KEY='test-double';
+ t.after(async()=>{
+  if(key===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=key;
+  await app.close();await db.close();
+ });
+ const auth=identityStore(db),token=await auth.register('stream@example.test','stream','fixture','stream');
+ const {id:account}=await auth.actor(token),{revision}=await choose(db,account,true);
+ const post=(op,data={})=>app.inject({url:'/workspace/assistant/studio/'+op,method:'POST',
+  headers:{origin,cookie:'ads_session='+token},payload:{protocol:3,csrf:csrfFor(token),account,...data}});
+ const events=r=>r.body.trim().split('\n').map(line=>JSON.parse(line));
+ const trace=list=>list.map(e=>e.stage??e.event);
+ let slow=false,aborted=false,cancelled=false,calls=0;
+ const waiting=Promise.withResolvers(),started=Promise.withResolvers(),release=Promise.withResolvers();
+ const packet=(type,delta)=>new TextEncoder().encode('data: '+JSON.stringify({type,delta})+'\n\n');
+ t.mock.method(globalThis,'fetch',async(_,init)=>{
+  calls++;
+  init.signal.addEventListener('abort',()=>{aborted=true;});
+  if(calls===3){
+   started.resolve(init.signal);
+   await release.promise;
+   return Response.json({output:[{content:[{type:'output_text',text:'迟到的回答。'}]}]});
+  }
+  const frames=[packet('response.reasoning.delta','内部过程'),packet('response.output_text.delta','先检查假设。'),
+   packet('response.output_text.delta','再核对数据。'),packet('response.completed')];
+  return new Response(new ReadableStream({
+   pull(controller){
+    if(slow&&frames.length===2){waiting.resolve();return;}
+    controller.enqueue(frames.shift());
+   },
+   cancel(){if(slow)cancelled=true;}
+  },{highWaterMark:0}),{headers:{'Content-Type':'text/event-stream'}});
+ });
+ const {chatId}=(await post('open')).json();
+ const turn=(seq,text,extra={})=>post('turn',{seq,text,chatId,requestId:randomUUID(),revision,remote:true,...extra});
+ const search=events(await turn(0,'查找排班资产'));
+ assert.deepEqual(trace(search),['start','search','verify','done']);
+ const hello=events(await turn(1,'你好呀'));
+ assert.deepEqual(trace(hello),['start','done']);
+ const draft=events(await turn(2,'整理为 AI App',{remote:false,inputs:[{text:'排班台\n排班员核对排班明细。'},{withheldImage:true}]}));
+ assert.deepEqual(trace(draft),['start','read','read','plan','draft','verify','done']);
+ assert.equal(draft[2].readable,1);assert.equal(draft[2].unreadable,1);
+ assert.doesNotMatch(JSON.stringify(draft.slice(0,-1)),/排班|明细|内部过程/);
+ assert.equal(calls,0);
+ const answer=events(await turn(3,'怎么判断一个假设是否合理？'));
+ assert.deepEqual(trace(answer),['start','answer','delta','delta','done']);
+ assert.equal(answer.filter(e=>e.event==='delta').map(e=>e.text).join(''),answer.at(-1).message);
+ assert.doesNotMatch(JSON.stringify(answer),/内部过程/);
+ slow=true;
+ const requestId=randomUUID(),pending=turn(4,'怎么核对数据？',{requestId}).then(events);
+ await waiting.promise;
+ assert.equal((await post('stop',{chatId,requestId})).json().seq,4);
+ const stopped=await pending;
+ assert.deepEqual(trace(stopped),['start','answer','delta','error']);
+ assert.equal(stopped.at(-1).status,408);
+ assert.doesNotMatch(JSON.stringify(stopped),/再核对数据|内部过程/);
+ assert.ok(aborted&&cancelled);
+ const state=(await post('state',{chatId})).json();
+ assert.equal(state.seq,4);assert.ok(state.paused);assert.equal(state.draft,undefined);
+ const restored=events(await turn(4,'返回原稿')).at(-1);
+ assert.equal(restored.proposalId,draft.at(-1).proposalId);
+ assert.deepEqual(restored.draft,draft.at(-1).draft);assert.deepEqual(restored.sources,draft.at(-1).sources);
+ const earlyId=randomUUID(),early=turn(5,'怎么检查进展？',{requestId:earlyId}).then(events);
+ const upstream=await started.promise;
+ assert.equal((await post('stop',{chatId,requestId:earlyId})).json().seq,5);
+ assert.ok(upstream.aborted);
+ release.resolve();
+ const beforeFirst=await early;
+ assert.deepEqual(trace(beforeFirst),['start','answer','error']);assert.equal(beforeFirst.at(-1).status,408);
+ const afterStop=(await post('state',{chatId})).json();
+ assert.equal(afterStop.seq,5);assert.deepEqual(afterStop.draft,restored.draft);assert.equal(calls,3);
+ assert.doesNotMatch(JSON.stringify([beforeFirst,afterStop]),/迟到的回答/);
+ assert.deepEqual((await db.query('SELECT (SELECT count(*)::int FROM assets) AS assets,(SELECT count(*)::int FROM asset_revisions) AS revisions')).rows,[{assets:0,revisions:0}]);
+ t.diagnostic(JSON.stringify({search:trace(search),draft:trace(draft),answer:trace(answer),stopped:trace(stopped),beforeFirst:trace(beforeFirst),seq:afterStop.seq,aborted,cancelled}));
+});
