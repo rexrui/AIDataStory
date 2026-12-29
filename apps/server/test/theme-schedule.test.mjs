@@ -34,3 +34,23 @@ test('editor still prevents early submission while scripts are loading',()=>{
  events.submit({target:{id:'studio-edit'},preventDefault(){prevented=true;},stopImmediatePropagation(){}});
  assert.ok(prevented);
 });
+
+test('all three delivered shell styles and both scripts use light-only, versioned resources',async t=>{
+ const {default:Fastify}=await import('fastify');
+ const {createHash}=await import('node:crypto');
+ const {registerShellResources,shellScript,shellStyles,discoveryScript}=await import('../dist/identity/shell-resources.js');
+ const app=Fastify();
+ t.after(()=>app.close());
+ registerShellResources(app);
+ for(const url of [...Object.values(shellStyles),shellScript,discoveryScript]){
+  const response=await app.inject(url);
+  assert.equal(response.statusCode,200);
+  assert.equal(url.split('?v=')[1],createHash('sha256').update(response.rawPayload).digest('hex').slice(0,20));
+  assert.match(response.headers['cache-control'],/immutable/);
+  const stale=await app.inject(url.split('?')[0]+'?v=previous');
+  assert.doesNotMatch(stale.headers['cache-control']??'',/immutable/);
+  assert.deepEqual(stale.rawPayload,response.rawPayload);
+  assert.doesNotMatch(response.body,/manualTheme|theme-switch|data-theme-choice|app-theme-change|data-theme=dark|color-scheme:\s*dark/);
+  if(url.includes('.css?'))assert.match(response.body,/color-scheme:only light;background:var\(--ui-bg\)/);
+ }
+});
