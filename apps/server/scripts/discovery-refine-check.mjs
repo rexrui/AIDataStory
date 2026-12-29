@@ -26,6 +26,31 @@ try{for(const width of [1920,1440,760,390,320]){
  await p.goto(base+'/discover?view=list');await p.locator('#discovery[data-ready=true]').waitFor();
  await p.locator('#list-summary').getByText('36 条资产',{exact:false}).waitFor();
  assert.equal(await p.locator('.asset-row').count(),24);
+ const ball=p.getByRole('button',{name:'打开 AI 资产助手',exact:true});
+ const clearDock=async stage=>{
+  await p.waitForTimeout(220);
+  const blocked=await ball.evaluate(el=>{
+   const hint=el.querySelector('span');
+   const boxes=[el,hint].filter(n=>getComputedStyle(n).visibility==='visible'&&+getComputedStyle(n).opacity>0).map(n=>n.getBoundingClientRect());
+   return [...document.querySelectorAll('#list-panel :is(.catalog-heading,button,summary,a)')].filter(n=>{
+    const r=n.getBoundingClientRect();
+    return r.width&&r.height&&boxes.some(b=>b.left<r.right&&b.right>r.left&&b.top<r.bottom&&b.bottom>r.top);
+   }).map(n=>n.className);
+  });
+  assert.deepEqual(blocked,[],stage+' '+width);
+ };
+ await clearDock('intro');
+ if(width===1440){
+  await p.locator('[data-assistant-toggle]:not(.intro)').waitFor();
+  await clearDock('rest');
+  const position=await ball.boundingBox();
+  await ball.hover();await clearDock('hover');
+  assert.deepEqual(await ball.boundingBox(),position);
+  await p.mouse.move(0,0);
+  await ball.focus();await p.keyboard.press('Tab');await p.keyboard.press('Shift+Tab');
+  assert.ok(await ball.evaluate(el=>el===document.activeElement));
+  await clearDock('keyboard');
+ }
  await checkLight(p,'light');
  assert.equal(await p.locator('html').getAttribute('data-theme'),'light');
  assert.equal(await p.locator('#main').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(245, 248, 250)');
@@ -82,6 +107,21 @@ try{for(const width of [1920,1440,760,390,320]){
   const r=el.getBoundingClientRect();
   return r.top>=0&&el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
  }));
+ await clearDock('return');
+ const dock=await ball.boundingBox();
+ await ball.hover();await clearDock('return hover');
+ assert.deepEqual(await ball.boundingBox(),dock);
+ const locate=p.locator('.catalog-actions [data-locate]').nth(5);
+ if(width===1440){
+  assert.ok(await locate.evaluate(el=>{
+   const r=el.getBoundingClientRect();
+   return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+  }));
+  await locate.click();
+  await p.locator('#inspector:not([hidden])').waitFor();
+  await p.keyboard.press('Escape');
+  await p.getByRole('button',{name:'列表',exact:true}).click();
+ }
  const recheck=p.waitForResponse(r=>r.url().includes('/discovery-data?'));
  await p.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
  await recheck;

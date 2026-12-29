@@ -22,7 +22,8 @@ body [data-assistant-toggle][aria-expanded=true]{display:none}
 #capture-chat.floating .chat-top button{cursor:pointer}
 #capture-chat .chat-menu [hidden]{display:none}
 body [data-assistant-toggle].moving,#capture-chat.floating.moving{transition:none;transform:none;cursor:grabbing}
-body [data-assistant-toggle].moving span{visibility:hidden}
+body [data-assistant-toggle]:is(.moving,.hint-blocked) span{visibility:hidden;pointer-events:none}
+body:has(#discovery #list-panel:not([hidden])) [data-assistant-toggle] span{pointer-events:none}
 @media(max-width:767px){
  html[data-theme] body .header .real-identity{max-width:112px;overflow:hidden}
 }
