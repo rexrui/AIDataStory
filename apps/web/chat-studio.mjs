@@ -204,14 +204,14 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   const response=await submit(op,data,signal);
   if(op==='part'||op==='complete'||op==='turn'){
    if(op==='part'&&response.status===413&&data.index===0)
-    throw Object.assign(Error('服务未接收附件，文件已保留。请确认服务版本或缩小文件后重试。'),{status:413});
+    throw Object.assign(Error('服务未接收附件，文件已保留。请确认服务版本或缩小文件后重试。'),{status:413,firstRejected:true});
    if(response.status===404&&['part','complete'].includes(op)&&!response.headers.get('content-type')?.includes('json'))
-    throw Object.assign(Error('服务暂不支持分片上传，请刷新后重试。'),{status:415});
+    throw Object.assign(Error('服务暂不支持分片上传，请刷新后重试。'),{status:415,firstRejected:op==='part'&&data.index===0});
    if(checkTurnResponse(response)&&op!=='part')return response;
   }
   const v=await response.json().catch(()=>null);
   if(op==='part'&&response.status===404&&v?.statusCode===404)
-   throw Object.assign(Error('服务暂不支持分片上传，请刷新后重试。'),{status:415});
+   throw Object.assign(Error('服务暂不支持分片上传，请刷新后重试。'),{status:415,firstRejected:op==='part'&&data.index===0});
   if(op==='part'&&response.ok&&!v)throw Error('分片确认格式异常，请核对本轮结果。');
   if(!response.ok||!v)throw Object.assign(Error(typeof v?.error==='string'?v.error:'请求失败，请核对登录状态和文件大小。'),{duplicate:v?.duplicate,status:response.status});
   return v;
@@ -237,19 +237,35 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
  let pendingUpload,releasePending;
  function releaseUpload(){
   if(!pendingUpload)return;
-  const {chatId,requestId,cancel}=pendingUpload;
-  pendingUpload=undefined;cancel?.();
-  const release=async()=>{
+  const {chatId,requestId,cancel,stop}=pendingUpload;
+  pendingUpload=undefined;
+  const task={release:async()=>{
    try{
-    const reply=await post('stop',{chatId,requestId});
-    if(!reply.stopped)return false;
-   }catch(error){
-    if(![401,403,404,410].includes(error.status))return false;
+    // A lost complete response can already have a committed result.
+    // Only an explicit stop may interrupt a run or remove its receipt.
+    const reply=await post(stop?'stop':'abandon',{chatId,requestId});
+    if((stop?reply.stopped:reply.released)!==true)return false;
+   }catch{
+    return false;
    }
-   releasePending=undefined;
+   if(releasePending===task)releasePending=undefined;
    return true;
-  };
-  releasePending={release,done:release()};
+  }};
+  releasePending=task;task.done=task.release();
+  cancel?.(task.done);
+ }
+ async function waitForRelease(){
+  const task=releasePending;
+  if(!task)return true;
+  if(await (task.done??=task.release()))return true;
+  task.done=undefined;
+  notice('尚未确认原上传已释放。请核对服务版本和连接后重试。');
+  return false;
+ }
+ async function prepareLeave(){
+  if(recovery?.upload&&!releasePending)pendingUpload=recovery.upload;
+  releaseUpload();
+  return waitForRelease();
  }
  entry.addEventListener('input',()=>releaseUpload());
  function draw(){
@@ -762,14 +778,14 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   if(!flight||flight.controller.signal.aborted)return;
   resetImagePermission();
   const {chatId,requestId,controller}=flight;
-  controller.abort();if(chatId){pendingUpload={chatId,requestId};releaseUpload();}
+  controller.abort();if(chatId){pendingUpload={chatId,requestId,stop:true};releaseUpload();}
  }
  function warnLoss(e){e.preventDefault();e.returnValue='';}
  function clear(detach=false){
   releaseUpload();
   window.removeEventListener('beforeunload',warnLoss);
   revision++;conflict=undefined;editing?.abort();epoch++;stop();const chatId=state?.chatId;
-  if(chatId&&!detach)void post('close',{chatId}).catch(()=>{});
+  if(chatId&&!detach&&!recovery&&!releasePending)void post('close',{chatId}).catch(()=>{});
   recovery=proposalTurn=undefined;restricted=false;state=undefined;batch.forEach(release);batch=[];documentView?.card.remove();documentView=undefined;
   feed.hidden=panel.inert=false;groups.clear();indexGroups();projections.clear();exitGroup=undefined;selection=undefined;feed.replaceChildren();feed.remove();actions.replaceChildren();place();draw();
  }
@@ -780,15 +796,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
  async function execute(intent,text,choice,valid){
   if(intent.check&&intent.check===recovery)return intent.check(valid);
   if(pendingUpload&&pendingUpload.requestId!==intent.undeliveredId)releaseUpload();
-  if(releasePending){
-   const task=releasePending;
-   if(!await (task.done??=task.release())){
-    task.done=undefined;
-    if(valid())notice('尚未确认旧上传已停止。请稍后重试。');
-    return {keep:true};
-   }
-   if(!valid())return {keep:true};
-  }
+  if(releasePending&&(!await waitForRelease()||!valid()))return {keep:true};
   if(recovery){notice('请先核对上次中断的结果，避免重复提交。');return {keep:true};}
   if(conflict){notice('请先核对并取回本页修改。');return {keep:true};}
   if(!intent.hold&&failedMaterial()){notice(failedMaterial());return {keep:true};}
@@ -878,7 +886,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   progress.hidden=false;
   let received='',finished=false,lastStage='';
   const began=performance.now();
-  let submitted,transfer;
+  let submitted,transfer,completing=false;
   const tick=()=>{
    const seconds=Math.floor((performance.now()-began)/1000);
    timing.hidden=seconds<1;
@@ -937,7 +945,10 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    submitted={chatId,seq:state.seq,requestId,remote:!intent.site&&!local&&choice?.state==='allowed',revision:choice?.revision};
    const response=await sendStudioTurn({csrf,protocol:3,account,...submitted,text:intent.paste?'提炼 Skill':text,
     inputs,local,imageAllowed,...intent.extra},{
-     post,signal:controller.signal,resume:intent.resume,
+     post:(op,...args)=>{
+      if(op==='complete')completing=true;
+      return post(op,...args);
+     },signal:controller.signal,resume:intent.resume,
      describe:info=>{transfer=info;},
      progress:line=>{waiting.remove();label.textContent=line;}
     });
@@ -977,7 +988,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    batch.forEach(release);batch=[];draw();display(next,!received,answer,bubble);
   }catch(error){
    if(current()){
-    if((transfer||intent.resume)&&error.status&&!controller.signal.aborted){
+    if((transfer||intent.resume)&&error.status&&!error.firstRejected&&!controller.signal.aborted){
      pendingUpload={chatId:submitted.chatId,requestId};releaseUpload();
     }
     if([401,403,404].includes(error.status)&&!controller.signal.aborted){
@@ -1036,7 +1047,9 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
         const reason=resume?'已确认 '+resume.next+'/'+resume.total+' 片，尚未开始处理':receipt.notReceived?'服务未收到本轮请求':'本轮未提交';
         failure.replaceChildren(el('span',reason+'。'),retry);
         if(resume){
-         pendingUpload={chatId:submitted.chatId,requestId,cancel:()=>{
+         pendingUpload={chatId:submitted.chatId,requestId,cancel:async done=>{
+          failure.replaceChildren(el('span','正在释放原上传…'));
+          if(!await done){failure.firstChild.textContent='未能确认释放原上传，请重试。';return;}
           failure.replaceChildren(el('span','原上传已取消，请核对新内容后发送。'));
          }};
          failure.append(btn('放弃上传',releaseUpload));
@@ -1070,6 +1083,13 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
        return {keep:true};
       }
      };
+     // Only a confirmed switch abandons an unresolved batch. Editing the
+     // composer, opening history or canceling the switch must keep it intact.
+     if(transfer)check.upload={chatId:submitted.chatId,requestId};
+     if(completing){
+      check.receipt={...submitted,transfer:1};
+      check.original=original;
+     }
      recovery=check;
      failure.append(btn('核对本轮结果',()=>run({kind:'studio',skip:true,check}),'studio-recover'));
     }else failure.append(retry);
@@ -1084,12 +1104,28 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    send.type='submit';send.onclick=null;send.textContent='↑';send.setAttribute('aria-label','发送消息');
   }
  }
- // The tab remembers only an opaque conversation ID. Never hydrate
- // cached content or replay a request after navigation.
- function resumeId(){return state?.seq||state?.paused||state?.proposalId||groups.size?state.chatId:undefined;}
- async function restore(chatId,groupId){
+ // A lost first completion has no prior turn to reopen. Park only the
+ // receipt coordinates, never a copy of the attachment or its response.
+ const pendingReceipt=()=>recovery?.receipt;
+ function resumeId(){return state?.seq||state?.paused||state?.proposalId||groups.size||pendingReceipt()?state.chatId:undefined;}
+ async function restore(chatId,groupId,receipt){
   const start=epoch;
   try{
+   if(receipt){
+    const checked=await post('state',receipt).catch(error=>{
+     if(error.status===409&&receipt.seq>0)return null; // Restore earlier turns independently.
+     throw error;
+    });
+    if(epoch!==start||state||flight)return;
+    if(checked?.running){notice('本轮仍在处理中，请稍后从历史重新核对。');return 'running';}
+    if(checked?.completed===true){
+     const result=checked.result;
+     if(result?.event!=='done'||result.chatId!==chatId||result.requestId!==receipt.requestId||result.seq!==receipt.seq+1)
+      throw Error('未收到匹配的回执');
+    }else if(!receipt.seq){
+     notice('没有可恢复的已完成结果。');return 'expired';
+    }
+   }
    const next=await post('state',{chatId,restore:true});
    if(epoch!==start||state||flight)return;
    const live=new Map((next.groups||[]).map(g=>[g.groupId,g]));
@@ -1137,5 +1173,5 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    return 'retry';
   }
  }
- return {reading:watch,dismissPicker,hasConflict:()=>!!conflict,hasFile,active,intent,execute,recheck,exitGroup:leaving=>leaving?exitGroup:selection?.groupId,resumeId,restore,forgetSuggestions,clear,show,stop,place,running:()=>!!flight};
+ return {reading:watch,prepareLeave,pendingReceipt,pendingText:()=>entry.value===recovery?.original?'':entry.value,dismissPicker,hasConflict:()=>!!conflict,hasFile,active,intent,execute,recheck,exitGroup:leaving=>leaving?exitGroup:selection?.groupId,resumeId,restore,forgetSuggestions,clear,show,stop,place,running:()=>!!flight};
 }

@@ -247,5 +247,81 @@ try{
  assert.equal(standalone[0].chatId,standalone[1].chatId);
  assert.equal(complete,1);
  console.log('topic creation canceled then continued in a new chat with no inherited upload');
+ // The same account has one upload reservation. Leaving a failed upload
+ // must release that exact reservation, even without a prior receipt check.
+ await page.unroute('**/studio/part');
+ const create=page.locator('.chat-top .chat-new');
+ let proceed=true;
+ page.on('dialog',d=>proceed?d.accept():d.dismiss());
+ const events=[];
+ page.on('request',r=>{
+  if(/\/studio\/(abandon|stop|close)$/.test(r.url())){
+   const {chatId,requestId}=r.postDataJSON();
+   events.push({op:r.url().split('/').pop(),chatId,requestId});
+  }
+ });
+ for(const mode of ['prior','firstAck','history','completeLost','completeNeverSent','priorDone']){
+  await create.click();await page.locator('.studio-card').waitFor({state:'detached'});
+  if(['prior','history','priorDone'].includes(mode)){
+   await input.fill('你好');await input.press('Enter');
+   await page.locator('.studio-answer').waitFor();
+  }
+  const final=['completeLost','completeNeverSent','priorDone'].includes(mode);
+  const delivered=mode==='completeLost'||mode==='priorDone';
+  const path=final?'**/studio/complete':'**/studio/part';
+  let original;
+  const interrupt=async route=>{
+   const body=route.request().postDataJSON();
+   if(!final&&mode!=='firstAck'&&body.index===0)return route.continue();
+   const {protocol,account,csrf,chatId,requestId,seq,remote,revision}=body;
+   original={protocol,account,csrf,chatId,requestId,seq,remote,revision,transfer:1};
+   if(delivered||mode==='firstAck'){
+    const response=await route.fetch();
+    assert.equal(response.status(),200);
+    if(delivered)assert.equal(JSON.parse((await response.text()).trim().split('\n').at(-1)).event,'done');
+   }
+   await route.abort();
+  };
+  await page.route(path,interrupt);
+  await picker.setInputFiles(other);await input.fill(command);await input.press('Enter');
+  await recover.waitFor();await page.unroute(path,interrupt);
+  events.length=0;
+  if(mode==='prior'){
+   proceed=false;await create.click();proceed=true;
+   assert.equal(await chips.count(),1);assert.equal(events.length,0);
+   await page.route('**/studio/abandon',r=>r.fulfill({status:404,body:'unsupported'}),{times:1});
+   await create.click();await page.locator('.chat-status').filter({hasText:'未确认'}).waitFor();
+   assert.equal(await chips.count(),1);assert.ok(await recover.isVisible());
+   assert.deepEqual(events.map(e=>e.op),['abandon']);events.length=0;
+  }
+  const released=page.waitForResponse(r=>r.url().endsWith('/studio/abandon'));
+  if(mode==='history'){
+   await page.locator('.chat-history').click();
+   await page.locator('.chat-list .chat-pick').first().click();
+  }else await create.click();
+  assert.equal((await (await released).json()).released,true);
+  await recover.waitFor({state:'detached'});
+  assert.deepEqual(events,[{op:'abandon',chatId:original.chatId,requestId:original.requestId}]);
+  if(mode==='history'){
+   await page.locator('.studio-card').waitFor();
+   if(await page.locator('#chat-side').isVisible())await page.locator('.chat-history').click();
+   await create.click();
+  }
+  await picker.setInputFiles({...other,name:'replacement.txt'});
+  await input.fill(command);await input.press('Enter');await page.locator('.studio-card').waitFor();
+  const check=await page.request.post(origin+'/workspace/assistant/studio/state',{headers:{origin},data:original});
+  if(delivered){
+   assert.equal(check.status(),200);
+   const receipt=await check.json();
+   assert.equal(receipt.completed,true);assert.equal(receipt.result.requestId,original.requestId);
+   const count=complete;
+   await page.locator('.chat-history').click();
+   await page.locator('.chat-list .chat-pick').filter({hasText:'待核对'}).first().click();
+   await page.locator('.chat-user[data-turn-id="'+receipt.result.turnId+'"]').waitFor();
+   await page.locator('.studio-card').waitFor();
+   assert.equal(await input.inputValue(),'');assert.equal(complete,count);
+  }else assert.equal(check.status(),409);
+  console.log('isolated upload release',mode);
+ }
  await page.context().close();
 }finally{await browser.close();await app.close();await db.close();}

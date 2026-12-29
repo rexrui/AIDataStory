@@ -602,22 +602,29 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
   return !studio?.active()&&!studio?.hasFile()&&!entry.value.trim()||
    confirm('切换对话后可从本页历史重开有效预览。未提交的附件将移除，是否继续？');
  }
+ async function leaveConfirmed(){
+  if(!studio)return true;
+  waiting=true;ready();
+  try{return await studio.prepareLeave()&&!closed;}
+  finally{waiting=false;ready();}
+ }
  function park(){
   const id=studio?.resumeId();
   if(!id)return;
   const count=log.querySelectorAll('.chat-user').length;
-  const kind=log.querySelector('.studio-card')?'资产整理':log.querySelector('.studio-results')?'资产查询':'日常对话';
-  parked.set(id,{text:entry.value,selection:[entry.selectionStart,entry.selectionEnd],timeline:timeline.snapshot(),top:log.scrollTop,at:Date.now(),number:activeNumber||++serial,count,kind});
+  const receipt=studio.pendingReceipt();
+  const kind=receipt?'待核对':log.querySelector('.studio-card')?'资产整理':log.querySelector('.studio-results')?'资产查询':'日常对话';
+  parked.set(id,{receipt,text:studio.pendingText(),selection:[entry.selectionStart,entry.selectionEnd],timeline:timeline.snapshot(),top:log.scrollTop,at:Date.now(),number:activeNumber||++serial,count,kind});
   activeNumber=undefined;
   studio.clear(true);
  }
  async function resumeParked(id){
-  if(waiting||!parked.has(id)||!mayLeave())return;
+  if(waiting||!parked.has(id)||!mayLeave()||!await leaveConfirmed())return;
   const prior=parked.get(id);
   waiting=true;ready();
   try{
    select({turns:[]});
-   const result=await studio.restore(id);
+   const result=await studio.restore(id,undefined,prior.receipt);
    if(closed)return;
    if(result===true){
     timeline.restore(prior.timeline);
@@ -652,7 +659,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
  }
  async function openRow(row,remove){
    if(waiting)return;
-   if(!remove&&!mayLeave())return;
+   if(!remove&&(!mayLeave()||!await leaveConfirmed()))return;
    if(remove&&!confirm('删除「'+row.title+'」及全部消息和卡片？此操作无法撤销。'))return;
    waiting=true;ready();
    try{
@@ -1068,9 +1075,9 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
   else if(large&&!zoom.hidden)zoom.click();
   else close();
  };
- get('.chat-new').onclick=()=>{
+ get('.chat-new').onclick=async()=>{
   if(waiting)return;
-  if(!mayLeave()){
+  if(!mayLeave()||!await leaveConfirmed()){
     entry.focus();return;
   }
   if(!chat.id)inserted=base=undefined;

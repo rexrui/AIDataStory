@@ -20,7 +20,8 @@ export function documentCard(state,act,ask,notice,openEditor){
  const keys=documentKeys(draft.type,values,before);
  const compact=true;
  const card=el('article','','studio-card studio-compact');
- const open=el('a',state.saved?'进入正式工作版':'打开编辑','studio-open');
+ const pausedEdit=state.paused&&target&&!values.title;
+ const open=el('a',state.saved?'进入正式工作版':pausedEdit?'继续编辑':'打开编辑','studio-open');
  open.href=target?'/workspace/'+encodeURIComponent(target.id):'/workspace/new?type='+encodeURIComponent(draft.type);
  open.onclick=e=>{
   e.preventDefault();
@@ -47,10 +48,10 @@ export function documentCard(state,act,ask,notice,openEditor){
   if(changed.length)body.append(el('small','仅修改 '+changed.map(k=>names[k]).join('、')+' · 其余字段不变'));
  }
  const title=el('h3');
- const link=el('a',values.title||'待补名称','studio-title-link');
+ const link=el('a',values.title||(pausedEdit?'已暂停的修改':'待补名称'),'studio-title-link');
  link.href=open.href;link.onclick=e=>{e.preventDefault();if(!selecting())open.click();};
  title.append(link);
- body.append(title,el('p',state.paused?'对话已转到其他话题，请打开编辑核对内容。':values.summary||'待补摘要'));
+ body.append(title,el('p',pausedEdit?'基于工作版 v'+target.version:state.paused?'对话已转到其他话题，请打开编辑核对内容。':values.summary||'待补摘要'));
  if(state.paused){
   const foot=el('footer');foot.append(open);card.append(body,foot);
   return {card,compact,compare:()=>notice('请先返回原稿。')};
