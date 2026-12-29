@@ -18,7 +18,7 @@ export function workspaceHandoff(app:FastifyInstance,db:Db,context:Context,sessi
  const tickets=new WeakMap<Conversation,Ticket>();
  function live(c:Conversation,req:FastifyRequest,owner:string,seq:unknown,proposal:string){
   return sessions.get(c.id)===c&&c.owner===owner&&c.session===digest(sessionToken(req.headers.cookie))&&
-   c.seq===seq&&!!proposal&&c.proposal===proposal&&c.expires>Date.now()&&!c.run&&!c.paused&&!c.pending&&!!c.draft;
+   c.seq===seq&&!!proposal&&c.proposal===proposal&&c.expires>Date.now()&&!c.run&&!c.pending&&!!c.draft;
  }
  async function verify(tx:Db,c:Conversation,req:FastifyRequest,owner:string,allowConflict=false){
   if(!await active(tx,owner,req.headers.cookie))throw stale();
@@ -83,7 +83,7 @@ export function workspaceHandoff(app:FastifyInstance,db:Db,context:Context,sessi
       if(!ok||!projection)return false;
       tickets.delete(c);
       Object.assign(c,projection);
-      c.saved=true;c.seq++;c.proposal=proposal;
+      c.paused=false;c.saved=true;c.seq++;c.proposal=proposal;
       c.previous=c.undo=c.confirmation=c.origin=c.last=c.lastAdded=undefined;
       return true;
      }finally{c.busy=false;}

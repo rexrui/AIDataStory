@@ -122,6 +122,12 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
      if(!await active(tx,owner,req.headers.cookie)||sessions.get(c.id)!==c)throw denied();
      await recheckSources(tx,owner,state.sources);
     };
+    // A paused conversation exposes only a freshly authorized workspace link.
+    // Never add document contents or sources to the unrelated turn.
+    const parked=(s:Conversation)=>s.paused&&s.proposal&&s.draft&&!s.pending&&s.draftTurnId?
+     {parkedPreview:{chatId:s.id,seq:s.seq,proposalId:s.proposal,turnId:s.draftTurnId,
+      saved:!!s.saved,paused:true,sources:[],target:s.target&&{id:s.target.id,version:s.target.version},
+      draft:{type:s.draft.type,values:{title:s.draft.values.title}}}}:{};
     const refresh=async(tx:Db,state:Conversation)=>{
      await authorize(tx,state);
      if(state.target)await readTarget(tx,owner,state.target.id,state.target.version);
@@ -179,7 +185,7 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
      void studioTurn({db,conversation:next,run,body:b,cookie:req.headers.cookie,emit})
       .then(async data=>{
        run.controller.signal.throwIfAborted();
-       const groups=next.groups?.length?await db.serialized!('capture:'+owner,tx=>refresh(tx,next)):[];
+       const groups=next.groups?.length||next.paused&&next.proposal?await db.serialized!('capture:'+owner,tx=>refresh(tx,next)):[];
        run.controller.signal.throwIfAborted();
        if(!live()||sessions.get(c.id)!==c)throw stale();
        checkedListing(data,groups);
@@ -196,7 +202,7 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
        const elapsedMs=elapsed();
        const turnId=rememberTurn(c,next,b,result,elapsedMs);
        Object.assign(c,next,{expires:c.expires});
-       emit({event:'done',...result,groups,turnId,elapsedMs,requestId:id});
+       emit({event:'done',...result,...parked(next),groups,turnId,elapsedMs,requestId:id});
       })
       .catch(error=>{
        const detail=failure(run.controller.signal.reason??error);
@@ -267,7 +273,7 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
       replaceDraft(c,c.origin.draft);c.target=c.origin.target;c.undo=c.origin.undo;
       c.origin=undefined;c.parent=undefined;c.previous=undefined;
      }
-     return {...view(c),groups,...(restore?{turns:restoredTurns(c,groups)}:{})};
+     return {...view(c),...parked(c),groups,...(restore?{turns:restoredTurns(c,groups)}:{})};
     }catch(error){
      if(error instanceof StudioError&&error.confirmation)c.confirmation=error.confirmation;
      throw error;
