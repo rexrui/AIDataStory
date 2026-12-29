@@ -190,7 +190,7 @@ export function mountAssetBody({form,source,label,display,note=false,sync,isPlai
   outlineFrame=requestAnimationFrame(drawOutline);
  }
  const update=()=>{heading.value=String([1,2,3,4,5,6].find(level=>editor.isActive('heading',{level}))||(editor.state.selection.empty||editor.isActive('paragraph')?0:'mixed'));for(const [b,active]of controls)b.setAttribute('aria-pressed',String(editor.isActive(active)));tableTools.hidden=!editor.isActive('table');};
- editor=new Editor({element:canvas,injectCSS:false,extensions:[...(note||temporary?[]:[documentImage(form)]),StarterKit.configure({heading:{levels:[1,2,3,4,5,6]},link:{openOnClick:false}}),TableKit.configure({table:{resizable:false}}),Placeholder.configure({placeholder:note?'输入 / 插入内容，输入 [[ 引用文档或资产…':'写下资产的用法、场景或步骤，输入 / 插入内容…'})],content:display||plainHTML(source.value),editorProps:{...editorProps,attributes:{id:'document-editor',role:'textbox','aria-label':label,'aria-multiline':'true',class:'document-prose'},handleKeyDown:(_view,e)=>slashKey(e)},onUpdate:()=>{sync();update();suggest();},onSelectionUpdate:()=>{update();if(!slash.hidden)suggest();},onBlur:()=>setTimeout(hideSlash,180)});
+ editor=new Editor({element:canvas,injectCSS:false,parseOptions:{preserveWhitespace:true},extensions:[...(note||temporary?[]:[documentImage(form)]),StarterKit.configure({heading:{levels:[1,2,3,4,5,6]},link:{openOnClick:false}}),TableKit.configure({table:{resizable:false}}),Placeholder.configure({placeholder:note?'输入 / 插入内容，输入 [[ 引用文档或资产…':'写下资产的用法、场景或步骤，输入 / 插入内容…'})],content:display||plainHTML(source.value),editorProps:{...editorProps,attributes:{id:'document-editor',role:'textbox','aria-label':label,'aria-multiline':'true',class:'document-prose'},handleKeyDown:(_view,e)=>slashKey(e)},onUpdate:()=>{sync();update();suggest();},onSelectionUpdate:()=>{update();if(!slash.hidden)suggest();},onBlur:()=>setTimeout(hideSlash,180)});
  if(!temporary)editor.registerPlugin(new Plugin({filterTransaction:protectsReferences}));
  selectionTools(editor,toolbar,button,container);
  editor.on('update',scheduleOutline);
@@ -206,7 +206,8 @@ if(root&&form){
  const preview=root.querySelector('[data-editor-preview]');
  const markdown=preview?.hasAttribute('data-markdown');
  let originalMarkdown=markdown?source.value:undefined;
- const display=markdown?preview.querySelector('.document-prose').innerHTML:initial;
+ // A renderer newline after <br> is layout whitespace, not another break.
+ const display=markdown?preview.querySelector('.document-prose').innerHTML.replace(/<br>\n/g,'<br>'):initial;
  htmlInput=document.createElement('input');htmlInput.type='hidden';htmlInput.name='bodyHtml';form.append(htmlInput);
  const sync=()=>{if(internal||!editor)return;originalMarkdown=undefined;internal=true;source.value=editor.getText({blockSeparator:'\n'});htmlInput.value=editor.getHTML();count.textContent=source.value.length.toLocaleString()+' / 40,000 字';source.dispatchEvent(new Event('input',{bubbles:true}));internal=false;};
  const {editor:instance,shell,toolbar,canvas,count,mode,tableTools,hideSlash,drawOutline,scheduleOutline,update}=
@@ -261,7 +262,7 @@ if(root&&form){
   if(plainMode)htmlInput.value=source.value===baseline?editor.getHTML():plainLinks.size?restoreLinks():'';
   else{
    internal=true;
-   editor.commands.setContent(plainHTML(source.value),{emitUpdate:false});
+   editor.commands.setContent(plainHTML(source.value),{emitUpdate:false,parseOptions:{preserveWhitespace:true}});
    htmlInput.value=editor.getHTML();
    scheduleOutline();
    internal=false;
@@ -283,7 +284,7 @@ if(root&&form){
    source.focus();
   }else{
    if(source.value!==baseline){
-    editor.commands.setContent(restoreLinks(),{emitUpdate:false});
+    editor.commands.setContent(restoreLinks(),{emitUpdate:false,parseOptions:{preserveWhitespace:true}});
     htmlInput.value=editor.getHTML();
    }
    pruneImages();

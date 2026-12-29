@@ -15,10 +15,11 @@ function button(text,onclick){
 function proposalBody(form,mount,signal){
  const source=form.elements.body,container=form.closest('dialog');
  const label=source.labels[0].textContent;
- const asDocument=value=>/^(?:#{1,6} |[-*>] |\d+\. |```|\|.*\|)|\*\*[^\n]+\*\*/m.test(value)
-  ?toHTML(value,new Map(),true)
+ const structured=value=>/^(?:#{1,6} |[-*>] |\d+\. |```|\|.*\|)|\*\*[^\n]+\*\*/m.test(value);
+ const asDocument=value=>structured(value)
+  ?toHTML(value,new Map(),true).replace(/<br>\n/g,'<br>')
   :{type:'doc',content:value.split('\n').map(text=>({type:'paragraph',content:text?[{type:'text',text}]:[]}))};
- let plain=false,changed=false,timer,lossy=false;
+ let plain=false,changed=false,timer,lossy=false,lineMode=!structured(source.value),baseline;
  const surface=mount({form,source,label,container,temporary:true,display:asDocument(source.value),
   isPlain:()=>plain,sync:()=>{
    changed=true;clearTimeout(timer);timer=setTimeout(flush,200);
@@ -46,7 +47,8 @@ function proposalBody(form,mount,signal){
   else if(doc.content.content.every(p=>p.type.name==='paragraph'&&p.content.content.every(n=>n.isText&&!n.marks.length)))
    source.value=doc.content.content.map(n=>n.textContent).join('\n');
   else{
-   const draft=draftFromHTML(editor.getHTML());
+   const lineParagraphs=lineMode&&doc.content.content.every(p=>p.type.name==='paragraph'&&p.content.content.every(n=>n.isText));
+   const draft=draftFromHTML(editor.getHTML(),{lineParagraphs});
    source.value=draft.markdown;lossy=draft.lossy;
   }
   measure();
@@ -56,14 +58,23 @@ function proposalBody(form,mount,signal){
   flush();
   plain=!plain;
   if(!plain){
-   editor.commands.setContent(asDocument(source.value),{emitUpdate:false});
+   if(source.value!==baseline){
+    lineMode=!structured(source.value);
+    editor.commands.setContent(asDocument(source.value),{emitUpdate:false,parseOptions:{preserveWhitespace:true}});
+   }
    surface.update();
-  }else{surface.hideSlash();tableTools.hidden=true;}
+  }else{
+   baseline=source.value;
+   surface.hideSlash();tableTools.hidden=true;
+  }
   source.hidden=!plain;canvas.hidden=plain;
   for(const item of toolbar.querySelectorAll('button,select'))if(item!==toggle&&item!==more)item.disabled=plain;
   toggle.textContent=plain?'富文本':'纯文本';
   surface.drawOutline();
-  if(plain)source.focus();else editor.commands.focus();
+  if(plain)source.focus();
+  // Match setContent's previous end caret without rebuilding a rich document
+  // or leaving the old range selected for the next keystroke.
+  else editor.commands.focus('end');
  });
  const more=button('更多',()=>{
   const expanded=toolbar.classList.toggle('expanded');

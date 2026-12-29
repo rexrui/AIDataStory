@@ -42,7 +42,7 @@ function prepareDraft(value,images){
  if(html.length<=htmlLimit)return {html,missing:remaining.size>0};
 }
 
-export function draftFromHTML(html){
+export function draftFromHTML(html,{lineParagraphs=false}={}){
  const images=new Map();
  let lossy=false;
  const service=new TurndownService({
@@ -89,7 +89,15 @@ export function draftFromHTML(html){
    Array.from(node.querySelectorAll('col[style]')).some(col=>/(?:^|;)\s*width\s*:/i.test(col.getAttribute('style'))))lossy=true;
   return '\n\n'+text.trim()+'\n\n';
  }});
- const markdown=service.turndown(html);
+ // Turndown collapses whitespace *before* its text rules. The input is
+ // serialized editor HTML. Protect only text runs, never tag attributes.
+ // For a plain-line document each paragraph boundary is exactly one LF.
+ const runs=[];
+ const prefix='\uE000'+crypto.randomUUID().replaceAll('-','');
+ const hold=value=>prefix+runs.push(value)+'\uE001';
+ const protectedHTML=html.replace(/<[^>]*>|[ \t]{2,}|\t/g,value=>value.startsWith('<')?value:hold(value));
+ const input=lineParagraphs?protectedHTML.replaceAll('</p><p>',()=>hold('\n')):protectedHTML;
+ const markdown=service.turndown(input).replace(new RegExp(prefix+'(\\d+)\uE001','g'),(_,index)=>runs[index-1]);
  return {markdown,images,lossy};
 }
 export function mountMarkdown({editor,toolbar,form,button,getSource}){
@@ -151,7 +159,7 @@ export function mountMarkdown({editor,toolbar,form,button,getSource}){
    if(result.invalidReference){notice.textContent='引用不能作为代码、图片或纯文本应用，请恢复链接或移除引用。';return;}
    const warning=(result.missing?'原有图片引用缺失或无效，应用后会丢失图片。':'')+(draft.lossy?'部分原有格式会改变。':'');
    if(warning&&!confirm(warning+'仍要应用？'))return;
-   editor.commands.setContent(result.html);
+   editor.commands.setContent(result.html.replace(/<br>\n/g,'<br>'),{parseOptions:{preserveWhitespace:true}});
   }
   dialog.close();editor.commands.focus();
  }));
