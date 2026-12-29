@@ -282,7 +282,7 @@ test('IB21-09 fresh start registers 016 and restart is stable', async t => {
   const db = await openDb({ dataDir: dir });
   const health = await verifyTagSchema(db);
   assert.equal(health.ok, true, health.issues.join('; '));
-  assert.equal(health.version, '022-ads-ext-team-events.sql');
+  assert.equal(health.version, '023-ads-ext-visit-events.sql');
   const ledger = (await db.query('SELECT count(*)::int n FROM ads_schema_migrations')).rows[0].n;
   await db.close();
   const again = await openDb({ dataDir: dir });
@@ -334,4 +334,15 @@ test('IB21-11 real CLI reads unified candidates and rejects bad ids', { skip: pr
   const check = await cli(['asset', 'check', '--file', badFile, '--json']);
   assert.equal(check.code, 2, check.stderr);
   assert.equal(JSON.parse(check.stderr).error.code, 'TAG_INVALID');
+});
+
+test('visit bridge starts empty and rejects a missing lookup index without repair', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'visit-bridge-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const db = await openDb({ dataDir: dir });
+  try {
+    assert.equal((await db.query('SELECT 1 FROM ads_ext_visit_events LIMIT 1')).rows.length, 0);
+    await db.query('DROP INDEX ads_ext_visit_events_idx1');
+  } finally { await db.close(); }
+  await assert.rejects(openDb({ dataDir: dir, migrate: false }), /Visit ledger/);
 });
