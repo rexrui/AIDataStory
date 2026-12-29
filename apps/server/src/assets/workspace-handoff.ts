@@ -4,6 +4,7 @@ import type {Db} from '../db.js';
 import {digest,equalHex,sessionToken} from '../identity/security.js';
 import {active} from './chat-consent.js';
 import {recheckSources} from './studio-sources.js';
+import {draftFor} from './documents.js';
 import {working} from './chat-intent.js';
 import {readTarget} from './studio-storage.js';
 import {savedProjection,stale,type Conversation} from './studio-state.js';
@@ -26,7 +27,9 @@ export function workspaceHandoff(app:FastifyInstance,db:Db,context:Context,sessi
   if(c.target&&allowConflict){
    const latest=await working(tx,owner,c.target.id);
    if(!latest)throw stale();
-   if(latest.version!==c.target.version)return true;
+   // A concurrent recovery draft blocks this write, not access to the
+   // submitter's own text. Never project the other tab's draft here.
+   return latest.version!==c.target.version||!!await draftFor(tx,owner,c.target.id);
   }
   if(c.target)await readTarget(tx,owner,c.target.id,c.target.version);
  }

@@ -52,8 +52,27 @@ test('native workspace saves a long proposal once, updates its card and protects
  const existing=(await bridge(updated)).json().path;
  const markup=(await app.inject({url:existing,headers})).body;
  const ticket=markup.match(/name="handoff" value="([^"]+)"/)[1];
- assert.ok(await assetStore(db).update(account,docId,1,contentFrom('ai_app',{title:'并发更新',body}),'draft',false));
  const payload={handoff:ticket,csrf,type:'ai_app',seq:'studio:0',docId,version:1,title:'保留手改',action:'save'};
+ const recover=await app.inject({url:'/workspace/snapshot',method:'POST',headers,payload:{
+  csrf,type:'ai_app',seq:'0',docId,version:1,title:'另一页未提交的恢复稿'
+ }});
+ assert.equal(recover.statusCode,200);
+ const verify=()=>app.inject({url:'/workspace/assistant/editor/check',method:'POST',headers,payload:{csrf,id:docId,handoff:ticket}});
+ assert.equal((await verify()).statusCode,412);
+ const recoveryConflict=await app.inject({url:'/workspace/assistant/editor/submit/'+docId,method:'POST',headers,payload});
+ assert.equal(recoveryConflict.statusCode,409);
+ assert.match(recoveryConflict.body,/<textarea readonly[^>]*>\s*保留手改<\/textarea>/);
+ assert.doesNotMatch(recoveryConflict.body,/另一页未提交的恢复稿/);
+ assert.equal((await assetStore(db).owned(account,docId))[0].version,1);
+ assert.equal((await db.query('SELECT content FROM document_drafts WHERE doc_id=$1',[docId])).rows[0].content.title,'另一页未提交的恢复稿');
+ assert.equal((await bridge(updated)).statusCode,409);
+ await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[docId]);
+ assert.equal((await verify()).statusCode,409);
+ const hidden=await app.inject({url:'/workspace/assistant/editor/submit/'+docId,method:'POST',headers,payload});
+ assert.doesNotMatch(hidden.body,/保留手改|另一页未提交的恢复稿/);
+ await db.query('UPDATE assets SET hidden_at=NULL WHERE id=$1',[docId]);
+ await db.query('DELETE FROM document_drafts WHERE doc_id=$1',[docId]);
+ assert.ok(await assetStore(db).update(account,docId,1,contentFrom('ai_app',{title:'并发更新',body}),'draft',false));
  const conflict=await app.inject({url:'/workspace/assistant/editor/submit/'+docId,method:'POST',headers,payload});
  assert.equal(conflict.statusCode,409);
  assert.match(conflict.body,/保留手改/);

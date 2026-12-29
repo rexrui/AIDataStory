@@ -27,7 +27,7 @@ try{
   await p.context().addCookies([{url:origin,name:'ads_session',value:token}]);
   await p.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort());
   await p.addInitScript(theme=>localStorage.setItem('aidatastory.manualTheme.v1',theme),width>500?'light':'dark');
-  // Exercise the browser fallback without Navigation API as well as traverseTo.
+  // Exercise the browser fallback without Navigation API as well as entry-key validation.
   if(width===390)await p.addInitScript(()=>Object.defineProperty(window,'navigation',{value:undefined}));
   const calls=[],saves=[];
   p.on('response',r=>{if(r.url().endsWith('/studio/save'))saves.push([r.status(),!!r.request().postDataJSON().acceptDuplicate]);});
@@ -77,7 +77,26 @@ try{
    assert.equal(await p.locator('#field-audience').inputValue(),preview.audience);
    assert.equal(await count(),initial);
    assert.ok(await p.locator('.rich-toolbar [title]').count()>=13);
-   await p.locator('.studio-return').click();await card.waitFor();
+   const back=p.locator('.studio-return');
+   if(selector==='.studio-open'){
+    const field=p.locator('#field-summary');
+    await field.fill('尚未提交的手改');
+    p.off('dialog',acceptDialog);
+    for(const accept of [false,true]){
+     const warning=p.waitForEvent('dialog',{timeout:2500});
+     const click=back.click({noWaitAfter:true});
+     const dialog=await warning;
+     assert.equal(dialog.type(),'beforeunload');
+     if(accept)await dialog.accept();else await dialog.dismiss();
+     await click;
+     if(!accept){
+      assert.equal(await field.inputValue(),'尚未提交的手改');
+      assert.equal(await count(),initial);
+     }
+    }
+    p.on('dialog',acceptDialog);
+   }else await back.click();
+   await card.waitFor();
    assert.equal(await entry.inputValue(),'待发输入');
    assert.deepEqual(await entry.evaluate(e=>[e.selectionStart,e.selectionEnd]),[1,2]);
    assert.equal(await count(),initial);

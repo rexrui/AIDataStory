@@ -74,7 +74,7 @@ async function verify(){
   if(checked.status===403||checked.status===409){invalidate();throw Error();}
   if(checked.status===412){
    const message=document.querySelector('.studio-feedback,.reading-notice');
-   if(message)message.textContent='工作版已变化，当前修改未保存。请复制修改后核对最新版本。';
+   if(message)message.textContent='工作版已变化或另有恢复稿，当前修改未保存。请复制修改后核对。';
   }else if(!checked.ok)throw Error();
  }
  const stamp=document.documentElement.dataset.teamStamp;
@@ -245,8 +245,13 @@ if(account){
    back.type='button';back.className='studio-return';back.textContent='返回原对话';
    back.onclick=()=>{
     if(expired||read().returnKey!==state.returnKey)return;
-    if(paired&&nav.traverseTo)nav.traverseTo(state.returnKey).finished.catch(()=>{});
-    else history.go(-(paired?chain.length:depth));
+    // Chromium may reuse a pending traverseTo for the same key after a
+    // cancelled beforeunload. Request a fresh traversal on each user click.
+    if(paired){
+     const current=nav.entries();
+     if(nav.currentEntry.key!==here||current[nav.currentEntry.index-chain.length]?.key!==state.returnKey)return;
+    }
+    history.go(-(paired?chain.length:depth));
    };
    routeForm.addEventListener('submit',e=>{
     const submit=e.submitter;
