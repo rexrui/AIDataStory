@@ -71,3 +71,18 @@ body:has(>.site-header+#visit-preferences:not([hidden])) {display:grid;grid-temp
  .site-header+#visit-preferences:not([hidden])~.viewport .hero-actions {margin-top:4cqh}
  .site-header+#visit-preferences:not([hidden])~.viewport .hero-bottom {bottom:3cqh}
 }
+/* In phone landscape the two groups fit side by side under the site header. */
+@media(min-width:640px) and (max-width:900px) and (max-height:490px){
+ .site-header:has(#visit-settings)~.viewport .hero-copy {
+  display:grid;grid-template-columns:38% minmax(0,1fr);column-gap:16px;align-items:center;
+  top:calc(50% + 12px);bottom:auto;transform:translateY(-50%);
+ }
+ .site-header+#visit-preferences:not([hidden])~.viewport .hero-copy {top:calc(50% - 20px)}
+ .site-header:has(#visit-settings)~.viewport .hero h1 {grid-row:1/4;font-size:5.6vw;margin:0}
+ .site-header:has(#visit-settings)~.viewport .hero-subtitle {font-size:16px;margin-bottom:4px}
+ .site-header:has(#visit-settings)~.viewport .hero-description {line-height:1.4}
+ .site-header:has(#visit-settings)~.viewport .hero-actions {margin-top:8px}
+ .site-header+#visit-preferences {display:flex;align-items:center;gap:8px;padding:6px 12px;font-size:13px;line-height:18px}
+ .site-header+#visit-preferences[hidden] {display:none}
+ .site-header+#visit-preferences button:not([data-dismiss]) {padding:0 10px}
+}

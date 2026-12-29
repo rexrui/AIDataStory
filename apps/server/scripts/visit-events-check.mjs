@@ -53,9 +53,9 @@ async function check(){
  const signal=maintenanceSignal(mock,retentionIO);
  try{
   await app.listen({host:'127.0.0.1',port});
-  for(const [width,height] of [[1448,826],[1448,960],[390,844],[320,700]]){
+  for(const [width,height] of [[1448,826],[1448,960],[1024,720],[390,844],[320,700],[844,390]]){
    const before=await count();
-   const p=await browser.newPage({viewport:{width,height},isMobile:width<=390,hasTouch:width<=390,colorScheme:width===1448?'dark':'light'});
+   const p=await browser.newPage({viewport:{width,height},isMobile:width<=900,hasTouch:width<=900,colorScheme:width===1448?'dark':'light'});
    p.setDefaultTimeout(4500);
    const faults=[];
    let views=0;
@@ -73,12 +73,14 @@ async function check(){
     if(!await panel.isVisible())await toggle.click();
     await panel.waitFor({state:'visible'});
     assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    if(process.env.ADS_EVIDENCE&&await p.locator('.site-header').count())
+     await p.screenshot({path:process.env.ADS_EVIDENCE+'/open-'+width+'-'+height+'.png'});
     assert.equal(await p.evaluate(()=>{
      const box=q=>document.querySelector(q).getBoundingClientRect();
      const t=box('#visit-settings'),b=box('.brand'),a=box('.account-entry'),strip=box('#visit-preferences');
      return t.left>=b.right-1&&t.right<=a.left+1&&t.height>=44&&strip.top>=t.bottom-1&&
        strip.bottom<=box('main').top+1&&(!document.querySelector('.site-header')||
-       box('.hero-actions').bottom+8<=box('.hero-caption').top);
+       strip.bottom<=box('.hero h1').top+1&&box('.hero-actions').bottom+8<=box('.hero-caption').top);
     }),true,'panel or header overlap at '+width);
    };
    const hit=async(name,action,status)=>{
@@ -89,6 +91,7 @@ async function check(){
    await toggle.waitFor();
    assert.equal(await p.locator('html').getAttribute('data-theme'),'dark');
    assert.equal((await p.context().cookies()).length,0);
+   if(process.env.ADS_EVIDENCE)await p.screenshot({path:process.env.ADS_EVIDENCE+'/first-'+width+'-'+height+'.png'});
    await reveal();
    if(process.env.ADS_EVIDENCE)await p.screenshot({path:process.env.ADS_EVIDENCE+'/home-'+width+'-'+height+'.png'});
    await hit('choice',()=>panel.locator('[data-deny]').click(),200);
