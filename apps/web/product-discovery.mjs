@@ -126,7 +126,7 @@ function save(){
  const q=state.query,url=new URL(location.href);
  url.searchParams.delete('cursor');
  for(const [key,value] of Object.entries({mode,q:q.text,tag:q.tag,status:statusFilter.value,saved:saved.value,days:days.value,type:q.type+(q.subtype?':'+q.subtype:''),topic:q.topic,view:state.view,sort:sort.value==='relevance'?'':sort.value})){if(value)url.searchParams.set(key,value);else url.searchParams.delete(key);}
- history.replaceState(null,'',url);
+ history.replaceState(history.state,'',url);
  for(const a of document.querySelectorAll('.feed-tabs a')){
   const tab=new URL(a.href);
   for(const field of ['mode','limit','q','type','topic','tag','sort','view','days','status','saved']){
@@ -303,7 +303,7 @@ function setView(view,id=null){
 const reset=()=>{
  if(onlyDeleted){
   onlyDeleted=false;
-  const u=new URL(location.href);u.searchParams.delete('deleted');history.replaceState(null,'',u);
+  const u=new URL(location.href);u.searchParams.delete('deleted');history.replaceState(history.state,'',u);
   $('deleted-filter')?.setAttribute('aria-pressed','false');
  }
  statusFilter.disabled=false;statusFilter.value='';days.value='';saved.value='';
@@ -314,7 +314,7 @@ if(deletedFilter)deletedFilter.onclick=()=>{
  onlyDeleted=!onlyDeleted;statusFilter.value='';statusFilter.disabled=onlyDeleted;
  deletedFilter.setAttribute('aria-pressed',String(onlyDeleted));
  const url=new URL(location.href);if(onlyDeleted)url.searchParams.set('deleted','1');else url.searchParams.delete('deleted');
- url.searchParams.delete('restored');history.replaceState(null,'',url);
+ url.searchParams.delete('restored');history.replaceState(history.state,'',url);
  change({});
 };
 $('search-form').onsubmit=e=>{e.preventDefault();change({text:search.value.trim(),tag:tag.value.trim()});};

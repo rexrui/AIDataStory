@@ -928,7 +928,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
  function close(){
   promptText=undefined;
   remember({open:false,top:log.scrollTop});
-  showMenu(false);consent.hidden=true;dialog.close();trigger.setAttribute('aria-expanded','false');trigger.focus({preventScroll:true});
+  studio?.dismissPicker(false);showMenu(false);consent.hidden=true;dialog.close();trigger.setAttribute('aria-expanded','false');trigger.focus({preventScroll:true});
  }
  get('.chat-close').onclick=close;
  dialog.oncancel=e=>e.preventDefault();
@@ -944,6 +944,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
   if(!menu.hidden){showMenu(false);more.focus();}
   else if(!consent.hidden)showConsent(false);
   else if(!settings.hidden||drawer)returnToChat();
+  else if(studio?.dismissPicker())return;
   else close();
  };
  get('.chat-new').onclick=()=>{

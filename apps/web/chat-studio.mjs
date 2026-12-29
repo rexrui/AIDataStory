@@ -57,6 +57,16 @@ export function stopActivation(stop){
  return event=>{event.preventDefault();stop();};
 }
 
+// A local-only instruction is not permission to ignore a separate reading veto.
+function refusesReading(line){
+ return /(?:不|别|勿|禁止|拒绝|停止|无需|严禁|不得|禁)[^,。;!?]{0,12}(?:读(?:取|入|附件|文件|材料)|阅读|识别|查看附件|解析|提取|使用附件)/.test(line);
+}
+export function localProposalType(text){
+ const line=text.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'');
+ if(refusesReading(line)||/(?:不|别|勿|禁止|拒绝|取消|停止|无需|严禁|不得)(?:要|能|再|继续|允许|用|去|帮我|把材料|对材料)*(?:处理|使用|整理|生成|转成|建卡|沉淀|提炼|改成)/.test(line))return null;
+ const match=line.match(/(?:不对|转成|改成|沉淀|我要|生成|提炼|整理[成为]).*?(?:AI)?(App|Skill|提示词|智能体|工具)/i);
+ if(match)return {app:'ai_app',skill:'skill',提示词:'prompt',工具:'tool',智能体:'agent'}[match[1].toLowerCase()];
+}
 export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,legacy}){
  const get=s=>dialog.querySelector(s),room=get('.chat-room'),picker=get('.material-picker');
  const send=get('[type=submit]'),bottom=get('.chat-bottom'),attach=get('.material-attach');
@@ -192,8 +202,15 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   clearTimeout(debounce);menu.hidden=true;search++;
   if(match)debounce=setTimeout(()=>options(false,match[1]).catch(e=>notice(e.message)),200);
  });
+ function dismissPicker(focus=true){
+  clearTimeout(debounce);search++;
+  if(menu.hidden)return false;
+  menu.hidden=true;
+  if(focus)attach.focus({preventScroll:true});
+  return true;
+ }
  attach.onclick=()=>{
-  if(!menu.hidden){menu.hidden=true;return;}
+  if(dismissPicker())return;
   menu.hidden=false;
   menu.replaceChildren(btn('添加文件或图片',()=>{menu.hidden=true;picker.click();}),btn('@ 引用资产',()=>options(false).catch(e=>notice(e.message))),
    btn('更新已有资产',()=>options(true).catch(e=>notice(e.message))));
@@ -217,11 +234,13 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
  entry.addEventListener('input',()=>{if(selection&&!entry.value.includes(selection.ref))selection=undefined;});
  function intent(text){
   if(conflict||unapplied&&!refusesRemote(text))return {kind:'studio',skip:true};
+  if((batch.length||state?.sources?.length)&&refusesReading(text.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'')))
+   return {kind:'studio',hold:true,noRead:true,bind:!batch.length&&refusesRemote(text)};
   const file=batch[0]?.file,old=legacy.intent(text);
   const route=materialIntent(text,file,active()?'skill':null);
   if(refusesRemote(text)&&!batch.length&&dialogIntent(text)==='search'&&!/本机|本地|离线|不上传|不提交|设备端/.test(text))return {kind:'studio',site:'search',skip:true,local:true};
   if(refusesRemote(text)||batch.length&&route?.kind==='hold')return {kind:'studio',hold:true,bind:!batch.length&&route.restrictActive};
-  if(batch.length===1&&route?.kind==='markdown'&&!/(?:维护|创建|沉淀|整理成).*(?:app|应用|智能体|工具|提示词|skill)/i.test(text))return {kind:'studio',markdown:true};
+  if(batch.length===1&&route?.kind==='markdown'&&!/(?:维护|创建|沉淀|整理[成为]).*(?:app|应用|智能体|工具|提示词|skill)/i.test(text))return {kind:'studio',markdown:true};
   if(!batch.length&&selection&&text.includes(selection.ref)&&(selection.ref!=='第'||dialogIntent(text)==='follow'))return {kind:'studio',site:'follow',skip:true,extra:{groupId:selection.groupId}};
   const site=!batch.length&&(dialogIntent(text)||state?.matches?.some(item=>
    item.title?.normalize('NFKC').split('|').some(name=>name.trim()&&text.normalize('NFKC').toLowerCase().includes(name.trim().toLowerCase())))&&'follow');
@@ -554,14 +573,15 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    resetImagePermission();
    if(intent.bind&&state){
     if(!await restrict())return {keep:true};
-    if(/(?:不对|转成|改成|沉淀|我要|生成|提炼|整理成).*(?:(?:AI\s*)?App|Skill|提示词|智能体|工具)/i.test(text)){
-     const type=/app/i.test(text)?'ai_app':/skill/i.test(text)?'skill':/提示词/.test(text)?'prompt':/工具/.test(text)?'tool':'agent';
+    const type=localProposalType(text);
+    if(type===null){notice('已限制外发，未继续处理材料。');return {keep:true};}
+    if(type){
      text='转成 '+type;intent={extra:{type},skip:true};
     }else return;
    }else{
     for(const item of batch)item.local=true;
     notice(batch.some(i=>i.preview)&&refusesRemote(text)?'未提交。图片未发送。已保留输入。':'未提交。已保留输入。');
-    if(batch.length&&refusesRemote(text)&&!/本机|本地|离线|不上传|不提交|不出端|设备端/.test(text)){
+    if(!intent.noRead&&batch.length&&refusesRemote(text)&&!/本机|本地|离线|不上传|不提交|不出端|设备端/.test(text)){
      const pending=batch.slice();
      dialog.querySelector('.chat-status').append(btn('仅在站内继续',()=>{
       if(text!==entry.value||pending.length!==batch.length||pending.some((v,i)=>v!==batch[i]))return notice('输入已变化，请重新确认。');
@@ -604,6 +624,14 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   const tick=()=>timing.textContent=Math.floor((performance.now()-began)/1000)+' 秒';
   const delay=setTimeout(()=>{progress.hidden=false;tick();follow();},500);
   const slow=setInterval(tick,1000);
+  function settleScroll(){
+   const top=log.scrollTop,reading=scrolled;
+   requestAnimationFrame(()=>{
+    if(epoch!==start||flight||reading!==scrolled)return;
+    log.scrollTop=reading?top:log.scrollHeight;
+    latest.hidden=!reading;
+   });
+  }
   function finish(status){
    tick();label.textContent=status;progress.open=false;waiting.remove();
    if(!steps.childElementCount)steps.append(el('li','未收到处理阶段信息'));
@@ -660,17 +688,19 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    });
    controller.signal.throwIfAborted();
    if(!current())return {keep:true};
+   if(received)settleScroll();
    finished=true;selection=undefined;latest.hidden=!scrolled;
    answer.textContent=next.matches?.length?next.message.replace('已显示 ','找到 '):next.message||received;
    finish('已完成');
    if(next.local&&!state.local)answer.prepend('仅在站内处理。');
-   batch.forEach(release);batch=[];draw();display(next,true,answer,bubble);
+   batch.forEach(release);batch=[];draw();display(next,!received,answer,bubble);
   }catch(error){
    if(current()){
     if(intent.site&&!controller.signal.aborted){
      actions.replaceChildren();
      if(error.status===409||error.status===403)reconcile({});
     }
+    if(received)settleScroll();
     finish(controller.signal.aborted?'已停止':'回复中断');
     if(!received)answer.remove();
     else answer.append(el('p',label.textContent+' · 以上仅为部分回复'));
@@ -708,5 +738,5 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    if(epoch===start)notice('暂时无法恢复，请核对登录和权限后重新查询。');
   }
  }
- return {hasConflict:()=>!!conflict,hasFile,active,intent,execute,recheck,exitGroup:()=>exitGroup,resumeId,restore,forgetSuggestions,clear,show,stop,place,running:()=>!!flight};
+ return {dismissPicker,hasConflict:()=>!!conflict,hasFile,active,intent,execute,recheck,exitGroup:()=>exitGroup,resumeId,restore,forgetSuggestions,clear,show,stop,place,running:()=>!!flight};
 }

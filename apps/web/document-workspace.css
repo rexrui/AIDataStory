@@ -196,7 +196,7 @@ body:has(.studio-editor.is-focused)>.header{display:none}
 #main .detail-view #community .reuse-strip{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
 #main .detail-view #community .reuse-strip form{margin:0}
 #main .rich-editor-shell{overflow:visible;border:0;border-radius:0}
-#main .rich-toolbar{position:sticky;z-index:4;top:var(--bar);padding:7px;gap:3px;background:var(--doc-bg);border-radius:7px;border:1px solid var(--doc-line)}
+#main .rich-toolbar{position:sticky;z-index:4;top:var(--command-height,var(--bar));padding:7px;gap:3px;background:var(--doc-bg);border-radius:7px;border:1px solid var(--doc-line)}
 #main .rich-toolbar :is(button,select){font-size:13px!important;min-width:30px;min-height:32px!important;line-height:1.4}
 #main .rich-toolbar button:disabled{opacity:.42;cursor:not-allowed}
 #main .rich-toolbar :is(button,select):focus-visible{outline:2px solid var(--doc-accent);outline-offset:1px}

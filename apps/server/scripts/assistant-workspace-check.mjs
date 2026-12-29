@@ -31,6 +31,19 @@ try{
   const panel=p.locator('#capture-chat'),entry=panel.locator('.chat-compose textarea');
   const click=locator=>mobile?locator.tap():locator.click();
   if(!mobile){await click(panel.locator('.chat-more'));await click(panel.locator('.chat-zoom'));}
+  if(member){
+   const plus=panel.locator('.material-attach'),picker=panel.locator('.studio-picker');
+   await entry.fill('保留未发送文字');
+   const large=await panel.evaluate(el=>el.classList.contains('large'));
+   await click(plus);await picker.waitFor();
+   await plus.dispatchEvent('keydown',{key:'Escape',isComposing:true});
+   assert.ok(await picker.isVisible());
+   await p.keyboard.press('Escape');
+   assert.ok(await panel.isVisible()&&!await picker.isVisible());
+   assert.ok(await plus.evaluate(el=>document.activeElement===el));
+   assert.equal(await panel.evaluate(el=>el.classList.contains('large')),large);
+   assert.equal(await entry.inputValue(),'保留未发送文字');
+  }
   const groups=panel.locator(member?'.studio-results':'.chat-results');
   for(const text of ['你好','帮我查询PPT资产','帮我查询营销相关资产','你好']){
    await entry.fill(text);await click(panel.locator('.chat-compose [type=submit]'));

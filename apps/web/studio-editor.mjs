@@ -130,6 +130,19 @@ export async function openStudioEditor({state,csrf,account,apply,signal,onStale,
   const controls=Array.from(form.elements).filter(el=>el.name);
   const buffer=pending.get(state);
   const retained=buffer?.proposalId===proposalId&&buffer.account===account?buffer:null;
+  const title=form.elements.namedItem('title'),limit=title.maxLength,guide=form.querySelector('#title-guide');
+  const normal=guide.textContent;
+  // Native maxlength silently discards the tail of a paste before validation.
+  title.removeAttribute('maxlength');
+  title.setAttribute('aria-describedby',guide.id);
+  function checkTitle(){
+   const n=title.value.length,tooLong=n>limit;
+   const warning='名称最多 '+limit+' 字，当前 '+n+' 字，请缩短后再应用。';
+   title.setCustomValidity(tooLong?warning:'');
+   title.setAttribute('aria-invalid',String(tooLong));
+   guide.textContent=tooLong?warning:normal+' · '+n+'/'+limit;
+   return !tooLong;
+  }
   const initial=new Map();
   for(const field of controls){
    const value=original[field.name]??'';
@@ -137,6 +150,7 @@ export async function openStudioEditor({state,csrf,account,apply,signal,onStale,
    field.value=value;initial.set(field,field.value);
    if(retained?.patch[field.name]!==undefined)field.value=retained.patch[field.name];
   }
+  checkTitle();
   let surface;
   const changes=()=>{
    surface?.flush();
@@ -173,10 +187,11 @@ export async function openStudioEditor({state,csrf,account,apply,signal,onStale,
   form.addEventListener('keydown',event=>{
    if(event.key==='Enter'&&!event.isComposing&&event.target.tagName==='INPUT')event.preventDefault();
   });
-  form.oninput=event=>{event.target.setCustomValidity?.('');status.textContent='有未应用修改 · 仅保留在本页';};
+  form.oninput=event=>{event.target.setCustomValidity?.('');checkTitle();status.textContent='有未应用修改 · 仅保留在本页';};
   form.onsubmit=async event=>{
    event.preventDefault();
    if(saving||closing||shielded)return;
+   if(!checkTitle()){title.reportValidity();return;}
    const patch=changes();
    if(patch.body?.length>40000){status.textContent='正文超过 4 万字符，请精简后再应用。';return;}
    if(surface?.lossy()&&!confirm('部分格式无法保留在 Markdown 中，仍要应用到会话吗？'))return;
