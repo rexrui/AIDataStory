@@ -1149,3 +1149,116 @@ test('an unreadable file names its original input slot and blocks the entire bat
  assert.equal(wire.mock.callCount(),0);
  assert.deepEqual(await snapshot(),before);
 });
+
+test('material purpose edit uses only the selected target and the new purpose, never a protected field',async t=>{
+ const {db,store,account,contentFrom,post,turn,key,save,snapshot,read}=await editorSession(t);
+ const content={...contentFrom('ai_app',{title:'轮值复核 | Checks',topic:'office',audience:'排班员',summary:'最初用途。',
+  url:'https://example.test/check',body:'保留原文。'}),bodyHtml:'<p><strong>保留原文。</strong></p>',
+  attachment:{id:randomUUID(),name:'keep.txt',size:1,objectKey:'file-test'}};
+ const id=await store.create(account,'ai_app',content,'private',true);
+ const before=await read(id),initial=await snapshot();
+ const prior=process.env.ARK_API_KEY;
+ process.env.ARK_API_KEY='test-double';
+ t.after(()=>{if(prior===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=prior;});
+ const {revision}=await choose(db,account,true);
+ const calls=[];
+ const summary='按班次汇总门店提交的巡检记录。';
+ const inputs=[{text:'名称：另一个标题\n用途：'+summary+'\n正文：替换整份文档。\n受众：主管'}];
+ t.mock.method(globalThis,'fetch',async(_,init)=>{
+  const data=JSON.parse(JSON.parse(init.body).input[1].content);
+  calls.push(data);
+  const value=data.stage==='plan'?{action:'create',type:'skill'}:{
+   values:{summary:'替换整份文档。',title:'另一个标题',body:'替换整份文档。',audience:'主管'},
+   evidence:['title','body','audience','summary'].map(field=>({field,source:'S1',page:1,
+    quote:field==='title'?'另一个标题':field==='audience'?'主管':'替换整份文档。'}))};
+  return Response.json({output:[{content:[{type:'output_text',text:JSON.stringify(value)}]}]});
+ });
+ const text='请按这份回访材料更新现有工作版的用途，正文别动。';
+ const chooseTarget=async()=>turn(await post('open'),'用途改为门店周报',{target:{id,version:1}});
+ const reject=async(card,text,pattern,extra={})=>{
+  const state=await post('state',{chatId:card.chatId});
+  const n=calls.length;
+  const failure=await post('turn',{chatId:card.chatId,seq:card.seq,requestId:randomUUID(),text,inputs,remote:true,revision,...extra},400);
+  assert.match(failure.error,pattern);
+  const after=await post('state',{chatId:card.chatId});
+  assert.deepEqual(after,{...state,local:after.local});
+  assert.equal(calls.length,n);
+ };
+ await reject(await post('open'),text,/打开/);
+ const card=await chooseTarget();
+ assert.equal(card.draft.values.summary,'门店周报');
+ assert.ok(card.bodyLocked);
+ await reject(card,text,/核对目标/,{target:{id:randomUUID(),version:1}});
+ for(const veto of ['不要读取附件','禁止上传','附件别读','禁止解析','不使用材料','禁止外发，同时不要读取这份材料']){
+  await reject(card,text+veto+'。',/未读取/);
+ }
+ for(const protection of ['用途也不要改','同时改标题','换成另一份资产','重写正文']){
+  await reject(card,text+protection+'。',/核对/);
+ }
+ const local=await turn(card,'按材料调整该资产的用途，正文别动，禁止外发。',{inputs,remote:true,revision});
+ assert.ok(local.local);assert.equal(local.draft.values.summary,summary);
+ const manual=await post('edit',{...key(local),values:{summary:'手动保留的用途'}});
+ await reject(manual,text,/手动/);
+ const clean=await chooseTarget();
+ await reject(clean,text,/核对/,{inputs:[{text:'星期四。仅供参考。'}],remote:false});
+ await reject(clean,text,/核对/,{inputs:[{text:'用途：汇总差旅清单。\n用途：核对审批记录。'}],remote:false});
+ assert.equal(calls.length,0);
+ const original=await post('edit',{...key(clean),values:{title:'核对台 | Review',audience:'轮值负责人'}});
+ const updated=await turn(original,text,{inputs,remote:true,revision});
+ assert.deepEqual(calls.map(c=>c.stage),['plan','draft']);
+ assert.doesNotMatch(JSON.stringify(calls),/核对台|轮值负责人|保留原文|门店周报/);
+ assert.equal(updated.target.id,id);
+ assert.deepEqual(updated.draft.values,{...original.draft.values,summary});
+ assert.deepEqual(updated.draft.manual,original.draft.manual);
+ assert.notEqual(updated.proposalId,original.proposalId);
+ assert.equal(updated.draft.evidence.length,1);
+ assert.equal(updated.draft.evidence[0].source,updated.sources[0].id);
+ assert.equal(updated.draft.evidence[0].field,'summary');
+ assert.ok(updated.draft.evidence[0].quote.includes(summary));
+ assert.match(updated.workSummary,/用途依据第 1 页/);
+ const again=await turn(updated,'',{regenerate:true});
+ assert.deepEqual(again.draft,updated.draft);
+ assert.equal(again.turnId,updated.turnId);
+ assert.deepEqual(await snapshot(),initial);
+ assert.deepEqual(await read(id),before);
+ await post('save',save(original),409);
+ await post('save',save(local),409);
+ const concurrent=await chooseTarget();
+ const saved=await post('save',save(again));
+ assert.equal(saved.receipt.assetId,id);
+ const latest=await read(id);
+ assert.deepEqual(latest.content,{...before.content,...original.draft.values,summary});
+ assert.equal(latest.published_revision_id,before.published_revision_id);
+ assert.equal(latest.version,before.version+1);
+ assert.deepEqual(await snapshot(),{...initial,revisions:initial.revisions+1,receipts:initial.receipts+1});
+ t.diagnostic(JSON.stringify({initial,after:await snapshot(),unchangedPublic:latest.published_revision_id===before.published_revision_id,
+  phases:calls.map(c=>c.stage),onlyPurposeChanged:true}));
+ const count=calls.length;
+ await post('turn',{chatId:concurrent.chatId,seq:concurrent.seq,text,inputs,remote:true,revision,requestId:randomUUID()},409);
+ assert.equal(calls.length,count);
+});
+
+test('material purpose edit handles reversed clauses, direct wording and retained manual text',async t=>{
+ const {store,account,contentFrom,post,turn,key,snapshot}=await editorSession(t);
+ const id=await store.create(account,'ai_app',contentFrom('ai_app',{title:'值班表',body:'原稿'}),'draft',false);
+ const initial=await snapshot();
+ const text='请按这份回访材料更新现有工作版的用途，正文别动。';
+ const summary='汇总班次和调休时段。';
+ const inputs=[{text:'用途：'+summary+'\n正文：另一篇。'}];
+ const body='  ① 保留。\n\n  第二段！\n';
+ const chooseTarget=async()=>{
+  const draft=await turn(await post('open'),'用途改为门店周报',{target:{id,version:1}});
+  return post('edit',{...key(draft),values:{body}});
+ };
+ for(const instruction of [text,'按这份材料更新现有工作版的用途，正文别动','正文别动，按附件修改已有资产的简介','正文保持不变；完善工作版摘要','按材料调整该资产的用途，正文别动']){
+  const current=await chooseTarget();
+  const result=await turn(current,instruction,{inputs});
+  assert.deepEqual(result.draft.values,{...current.draft.values,summary});
+  assert.equal(result.target.id,id);assert.equal(result.saved,false);
+ }
+ const current=await chooseTarget();
+ const direct=await turn(current,'用途改为汇总门店信息，正文别动',{inputs});
+ assert.deepEqual(direct.draft.values,{...current.draft.values,summary:'汇总门店信息'});
+ assert.equal(direct.draft.values.body,body);
+ assert.deepEqual(await snapshot(),initial);
+});

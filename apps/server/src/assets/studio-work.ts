@@ -21,6 +21,8 @@ function basis(sources:Source[],draft:Draft){
   const parts:string[]=[];
   if(cover&&draft.type==='ai_app')parts.push('第 '+cover.page+' 页标明 AI App');
   if(origin)parts.push('名称取自第 '+origin.page+' 页');
+  const purpose=refs.find(e=>e.field==='summary');
+  if(purpose)parts.push('用途依据第 '+purpose.page+' 页');
   if(pages.length)parts.push('正文依据第 '+pages.slice(0,5).join('、')+' 页'+(pages.length>5?'等':''));
   if(parts.length)facts.push('材料 '+(i+1)+' '+parts.join('，')+'。');
  }
@@ -39,6 +41,7 @@ function changes(previous:Draft|undefined,draft:Draft){
  });
  if(changed.length!==1)return '';
  if(changed[0]==='title')return '按照本轮要求只修改名称，保留其他字段。';
+ if(changed[0]==='summary')return '只调整用途，保留其他字段。';
  if(changed[0]==='body')return '按照本轮要求只修改正文，保留其他字段。';
  return '';
 }
@@ -49,7 +52,7 @@ export function resultWork(sources:Source[],result:Result,draft:Draft|undefined,
  const read=pages?(result.partial?'回答仅使用首批片段，涉及':result.answerPages?'已向模型提供':'可读范围为')+pages+'。':'';
  const missing=sources.some(s=>!s.pages.length)?'有材料没有可读内容，可补充文字。':'';
  if(draft){
-  const hidden=draft.type==='ai_app'&&!draft.values.url&&sources.flatMap((s,i)=>
+  const hidden=result.plan.action!=='update'&&draft.type==='ai_app'&&!draft.values.url&&sources.flatMap((s,i)=>
    projectedPages(s).filter(p=>hiddenEntry.test(p.text)).map(p=>'材料 '+(i+1)+' 第 '+p.page+' 页'))[0];
   return limit+read+basis(sources,draft)+changes(previous,draft)+missing+'已整理一张 '+types[draft.type]+' 预览，尚未保存。'+
    (hidden?hidden+'的入口已按脱敏规则隐藏，请在正式编辑页核对后补入。':'请在正式编辑页核对内容。');

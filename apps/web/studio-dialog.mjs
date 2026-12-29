@@ -27,3 +27,12 @@ export function inlineCommand(text){
  const body=match[2].trim();
  if(body)return {kind:match[1],body};
 }
+
+// Route the same selected-version operation in the browser and the server.
+// This is a field constraint only. Never strip clauses from permission checks.
+export function summaryOperation(text){
+ return text.match(/(?:更新|修改|改写|调整|补充|完善)\s*(?:(?:现有|当前|已有|这个|这份|该)\s*)?(?:工作版|资产)\s*的?\s*(?:用途|摘要|简介)(?=\s*(?:[，,。；;！!\n]|$))/)?.[0];
+}
+export function summaryEdit(text){
+ return !!summaryOperation(text)&&/(?:^|[，,。；;！!\n])\s*正文\s*(?:保持原样|保持不变|别动|别改|不要动|不要改|不要修改|不动|不变|不改动?)(?=\s*(?:[，,。；;！!\n]|$))/.test(text);
+}

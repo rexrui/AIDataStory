@@ -6,7 +6,7 @@ import type {Db} from '../db.js';
 import {active,dispatch,preference} from './chat-consent.js';
 import {arkEndpoint} from './assist.js';
 import {field,Invalid,record,Redactions} from './extract-review.js';
-import {inlineRecord,intake,restyle,requestedType,existingRequest,materialQuestion,materialTopic,refusesReading} from './studio-intent.js';
+import {inlineRecord,purposeEdit,intake,restyle,requestedType,existingRequest,materialQuestion,materialTopic,refusesReading} from './studio-intent.js';
 import {readSources,recheckSources} from './studio-sources.js';
 import {findTargets,readTarget} from './studio-storage.js';
 import {planTurn} from './studio-planner.js';
@@ -54,6 +54,12 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const instruction=retry?(c.aside||c.last!):field(b.text,40000);
  if((inputs.length||c.sources.length)&&refusesReading(instruction))
   throw new Invalid('按要求未读取材料。请移除附件，或新建对话单独提问。');
+ const purposeOnly=(inputs.length>0||retry&&!!c.lastAdded?.length)&&purposeEdit(instruction);
+ if(purposeOnly){
+  if(!c.target||c.pending||c.paused||b.target!==undefined||b.type!==undefined||b.groupId!==undefined||b.create||b.removeSource!==undefined)
+   throw new Invalid('请先单独打开要更新的本人工作版，核对目标后再发送材料。');
+  if(c.draft?.manual?.includes('summary'))throw new Invalid('用途已手动编辑，已保留原稿。请先核对用途。');
+ }
  // A fresh capture must not inherit a selected working version or use
  // the previous sources. Reject before planning, returning no old content.
  if(!retry&&(c.pending||c.target||c.proposal||c.draft||c.sources.length||b.target)&&inlineCommand(instruction))
@@ -84,7 +90,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const reference=!!pinned||mentioned!==undefined||named||!!c.search&&/(?:刚才|刚刚|上面|先前|刚|之前)(?:所)?(?:选|提到|说|展示|列出|推荐|查到|找到|搜到)/.test(instruction);
  const intent=previousLookup?.mode??(pinned&&direct!=='more'&&direct!=='filter'?'follow':direct)??(reference||c.search?.focus&&/^(?:只|把|将|帮我|请|修改|编辑|改短|精简|更新|用途|摘要|简介|标题)/.test(instruction)&&/编辑|修改|改为|改成|精简|改短|缩短/.test(instruction)?'follow':undefined);
  const follow=intent==='follow'&&(reference||(!!c.search||!c.draft&&!c.sources.length)&&!/拆|第.+功能|第.+页/.test(instruction));
- const mode=inline||materialFollow||(intent==='follow'&&!follow)||(intent==='source'&&(c.sources.length||c.draft)&&!c.search)?undefined:intent;
+ const mode=purposeOnly||inline||materialFollow||(intent==='follow'&&!follow)||(intent==='source'&&(c.sources.length||c.draft)&&!c.search)?undefined:intent;
  if(inputs.length&&mode&&['search','filter','more','follow'].includes(mode)&&!/材料|文件|附件|文中|图片|图中|文档|这份|PDF|整理成|提炼|沉淀/i.test(instruction)){
   throw new Invalid('请先单独查找资产，或说明如何处理附件。附件仍在输入区。');
  }
@@ -111,7 +117,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   await guard();
   return interrupt('请指定原查询组和编号，或重新查找资产。');
  }
- if(c.proposal&&(existingRequest(instruction)||b.target&&!c.pending)){
+ if(!purposeOnly&&c.proposal&&(existingRequest(instruction)||b.target&&!c.pending)){
   await guard();
   if(inputs.length)throw new Invalid('请先处理当前预览，再带附件选择其他工作版。');
   return protectProposal();
@@ -227,7 +233,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const transcription=!inputs.length&&!c.pending&&c.sources.some(s=>s.kind==='image'&&!s.pages.length)?
   text.match(/^(?:图中(?:的)?文字|图中数据|图片文字|手填文字)\s*[:：]\s*([\s\S]+?[。！？；;\n])\s*((?:请|帮我|据此|根据以上|用这些|把这些|整理|生成|创建|提炼)[^。！？\n]*[。！？]?)$/):null;
  const command=transcription?.[2]??text;
- const type=requestedType(command,b.type)??(replace?c.draft?.type:c.pending?.type);
+ const type=purposeOnly?c.target!.type:requestedType(command,b.type)??(replace?c.draft?.type:c.pending?.type);
  if(transcription&&type&&!retry)inputs=[{text:transcription[1]}];
  const split=!replace&&!!c.draft&&type==='skill'&&/拆|单独|另存/.test(text);
  const chosen=b.target===undefined?selected:record(b.target);
@@ -351,7 +357,10 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  // Keep the direct answer path for explicit questions and typed contexts.
  // Otherwise let the planner resolve the material question after authorization.
  const questionAction=implicit||directQuestion||type||target?'answer':undefined;
- const result=imageOnly?{plan:{action:'clarify' as const},message:'',local:true,suggestions:[],draft:undefined}:await planTurn({text:transcription&&type?mask.clean(command):clean,sources,addedSourceIds,previous,target:requestTarget,type:type??target?.type,history,
+ if(purposeOnly&&(!added.length||missing.length))throw new Invalid('缺少可核对的新材料。请核对并补充用途，原稿已保留。');
+ const result=imageOnly?{plan:{action:'clarify' as const},message:'',local:true,suggestions:[],draft:undefined}:await planTurn({
+  text:transcription&&type?mask.clean(command):clean,sources:purposeOnly?added:sources,addedSourceIds,
+  previous,target:requestTarget,type:type??target?.type,history,purposeOnly,
   action:question&&!existingRequest(command)?questionAction:target?'update':separate?'create':undefined},remote);
  if(result.draft)phase('verify');
  await verify();current();
@@ -362,6 +371,8 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  }
  const draft=result.draft&&checkedDraft(result.draft,sources,mask);
  if(draft&&((type&&type!==draft.type)||(target&&target.type!==draft.type)))throw new Invalid('资产类型不一致，请核对目标。');
+ if(purposeOnly&&(!draft?.values.summary||!draft.evidence.some(e=>e.field==='summary'&&addedSourceIds.includes(e.source))))
+  throw new Invalid('材料中未找到明确且一致的用途，已保留原稿。请核对用途或补充说明。');
  if(draft&&previous?.type===draft.type&&!drop&&!split&&!separate){
   // An attachment is not authority to replace a manual field. The owner
   // can still edit it directly or request the change in a follow-up.
@@ -381,6 +392,8 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
    sources.some(s=>s.id===e.source&&s.pages.some(p=>p.page===e.page&&p.text.includes(e.quote)))
   ).slice(0,60-draft.evidence.length));
   draft.values={...previous.values,...draft.values};
+  // Keep punctuation, whitespace, hand edits and protected values byte-for-byte.
+  if(purposeOnly)draft.values={...c.draft!.values,summary:draft.values.summary};
  }
  await verify();current();
  c.aside=undefined;c.lookupRetry=undefined;c.paused=false;c.search=undefined;c.talk=undefined;c.talkContext=undefined;

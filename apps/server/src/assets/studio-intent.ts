@@ -1,4 +1,4 @@
-import {inlineCommand} from '../../../web/studio-dialog.mjs';
+import {inlineCommand,summaryEdit,summaryOperation} from '../../../web/studio-dialog.mjs';
 import {isType,type AssetType} from './model.js';
 import {Invalid} from './extract-review.js';
 
@@ -50,7 +50,34 @@ export function materialQuestion(text:string){
 }
 
 export function refusesReading(text:string){
- return /(?:别|不要|禁止|不能|不得|勿|不允许|不准|不必|不用|无需|不)(?:再|去|直接|擅自)?(?:读(?:取)?|看|解析|使用)(?:这[些份个张]?|我的|上传的|任何)*(?:附件|文件|材料|文档|原文|图片|[，。！？,.!?]|$)/.test(text.replace(/[\s\p{Cf}]/gu,''));
+ const line=text.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'');
+ return /(?:别|不要|禁止|不能|不可|不得|勿|不允许|不准|不必|不用|无需|拒绝|不)(?:再|去|直接|擅自)?(?:读(?:取)?|看|解析|使用)(?:这[些份个张]?|我的|上传的|任何)*(?:附件|文件|材料|文档|原文|图片|[。!?,;、]|$)/.test(line)||
+  /禁读|(?:别|不要|禁止|不能|不可|不得|勿|不允许|不准|拒绝|不)(?:再|直接|擅自)?(?:把[^。!?,;]{0,12})?(?:上传|上载)/.test(line);
+}
+
+// A mention of a protected field is not an instruction to rewrite it.
+// Accept one unambiguous operation on the selected asset, not a new lookup.
+export function purposeEdit(text:string){
+ const line=text.normalize('NFKC').replace(/\n/g,';').replace(/[\s\p{Cf}]/gu,'');
+ if(!summaryEdit(line)&&!summaryOperation(line)){
+  // Direct field literals use the existing patch parser. Unrecognised
+  // material edits with a body constraint must not become a broad rewrite.
+  if(!/正文/.test(line)||!/(?:修改|改写|调整|更新|完善|补充).{0,30}(?:用途|简介|摘要)/.test(line))return false;
+ }
+ const parts=line.split(/[,。;!]+/).filter(Boolean);
+ let operations=0;
+ for(const part of parts){
+  const command=part.replace(/^(?:请|帮我|麻烦|只|仅)*(?:(?:按(?:照)?|依据|根据|参考|结合|用)[^?《》「」“”]{0,24}(?:材料|资料|文档|文件|附件|PDF))?(?:只|仅)?/i,'');
+  if(summaryOperation(command)===command&&
+     !/不|别|勿|禁|另[一外]|换用|删除|同时/.test(part)){operations++;continue;}
+  if(/^(?:请)?(?:先)?(?:(?:仅|只)(?:在)?(?:站内|本地)(?:处理)?|(?:不要|别|不|禁止|不能|不得|勿)(?:外发|发给模型|发送到外部|调用模型|保存))$/.test(part))continue;
+  const clause=part.replace(/^(?:请|把|让)*/,'');
+  const hold=clause.replace(/(?:保持(?:原样|不变|不动)|保留原样|照旧|(?:别|请勿|不要|不|禁止|不能|勿|不得)(?:动|变|改动?|修改|变化|更新|改写|替换|覆盖))/,'');
+  if(hold!==clause&&/^(?:(?:正文|受众|标题|名称|链接|入口|其他字段|其余字段|其他|其余|内容|附件|引用)(?:和|与|、|及|都|也)?)+$/.test(hold))continue;
+  throw new Invalid('修改范围不明确，已保留原稿。请核对目标和要更新的字段。');
+ }
+ if(operations!==1)throw new Invalid('请核对用途的修改要求，原稿已保留。');
+ return true;
 }
 
 export function materialTopic(text:string){

@@ -181,8 +181,8 @@ function prepare(input:Planning){
   return {type:draft.type,values};
  }
  const data={text:clean(input.text),type:input.type,action:input.action,anonymous,
-  previous:context(input.previous),target:context(input.target),
-  history:input.history.slice(-6).map(t=>({user:clean(t.user).slice(0,600),assistant:clean(t.assistant).slice(0,600)}))};
+  previous:input.purposeOnly?undefined:context(input.previous),target:input.purposeOnly?undefined:context(input.target),
+  history:input.purposeOnly?[]:input.history.slice(-6).map(t=>({user:clean(t.user).slice(0,600),assistant:clean(t.assistant).slice(0,600)}))};
  const added=sources.filter(s=>input.addedSourceIds?.includes(s.id)&&(s.kind!=='image'||s.pages.length>0));
  return {clean,pages,data,sources,added};
 }
@@ -1107,10 +1107,36 @@ function localAnswer(ctx:Ready,pages=ctx.pages):AnswerCheck{
  return {text:(formula||note||'可核对的材料摘录如下。')+'\n'+lines.join('\n'),refs,calculated:!!formula};
 }
 
+// Scope the evidence as well as the values. A title, incidental number or
+// arbitrary first sentence does not establish a new purpose for an old draft.
+function materialPurpose(ctx:Ready){
+ const candidates=new Map<string,{summary:string;ref:Evidence}>();
+ let labelled=false;
+ for(const page of ctx.pages){
+  for(const line of page.text.split('\n')){
+   const text=useful(line);
+   const explicit=text.match(/^(?:应用)?(?:简介|摘要|用途(?:说明)?|功能概述)\s*:\s*(.+)$/);
+   if(explicit&&!labelled){labelled=true;candidates.clear();}
+   if(!explicit&&(labelled||!/^.{0,40}(?:用于|用它|帮助|支持|用来|为.{2,18}提供|面向.{2,18}提供).{3,}/.test(text)))continue;
+   const sentence=firstSentence({page,text},true);
+   const summary=(explicit?.[1]??sentence.replace(/\n/g,'')).trim();
+   if(summary.length<4||/【|未明确|未确定|尚未|待定|不详|待补|未知|暂无|[?]$/.test(summary))return;
+   const ref=evidence(ctx,ctx.pages,'summary',page.source,page.page,explicit?text:sentence);
+   if(!ref)return;
+   candidates.set(compact(summary),{summary,ref});
+   if(labelled&&candidates.size>1)return;
+  }
+ }
+ if(candidates.size===1)return [...candidates.values()][0];
+}
+
 export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
  check(remote);
  if(input.action!=='answer')remote.phase?.('plan');
  const ctx=prepare(input);
+ const purpose=input.purposeOnly?materialPurpose(ctx):undefined;
+ if(input.purposeOnly&&(!input.target||!purpose))
+  throw new StudioError(400,'材料中未找到明确且一致的用途，已保留原稿。请核对用途或补充说明。');
  const blocked=refuses(input.text)||input.history.some(t=>refuses(t.user));
  let local=blocked||!remote.send||ctx.sources.some(s=>s.kind==='asset');
  let model:Record<string,unknown>={};
@@ -1161,7 +1187,7 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
    const groups=batches(pages);
    for(const [i,group] of groups.entries()){
     const payload={...ctx.data,action:plan.action,type,subject,pages:group,part:i+1,parts:groups.length};
-    const raw=await request(remote,'draft',instructions(type),payload);
+    const raw=await request(remote,'draft',instructions(type)+(purpose?'本轮只能摘录用途原句到 summary 并提供对应原文依据，不要生成其他字段。':''),payload);
     const piece=modelDraft(type,parse(raw),ctx,group,review);
     if(!Object.keys(piece.values).length)throw new Unavailable();
     merge(generated,piece,true);
@@ -1176,6 +1202,15 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
  if(!pages.length&&!input.previous&&!input.target&&ctx.data.text){
   const note=ctx.data.text.split(/[:\n]/).slice(1).join('\n').trim();
   if(note){fallback.values.summary=note.slice(0,240);fallback.values.body=note.slice(0,fields.body);}
+ }
+ if(purpose){
+  // Prefer the original wording when the model quoted a different field.
+  const accepted=generated.values.summary&&compact(generated.values.summary)===compact(purpose.summary)&&
+   generated.evidence.some(e=>e.field==='summary'&&e.source===purpose.ref.source&&e.page===purpose.ref.page);
+  const summary=accepted?generated.values.summary:purpose.summary;
+  if(!accepted)local=true;
+  return respond('只建议修改用途，其他字段保持原样。请核对用途和依据，确认后才会更新工作版。',
+   {type,values:{summary},evidence:[purpose.ref]});
  }
  // A partial answer can support a new addition, never a replacement of
  // the full body. Preserve the original validated patch for selective edits.

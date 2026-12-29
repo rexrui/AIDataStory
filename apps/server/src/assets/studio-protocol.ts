@@ -17,7 +17,7 @@ export type Result={
 };
 export type Remote={phase?:(stage:'plan'|'draft'|'answer')=>void;imageAllowed?:boolean;signal:AbortSignal;send?:(body:unknown)=>Promise<Response>;delta:(text:string)=>Promise<void>};
 // Computed by the session, never taken from the browser or forwarded as opaque IDs.
-export type Planning={addedSourceIds?:string[];text:string;sources:Source[];previous?:Draft;target?:Draft;type?:AssetType;action?:Plan['action'];history:{user:string;assistant:string}[]};
+export type Planning={purposeOnly?:boolean;addedSourceIds?:string[];text:string;sources:Source[];previous?:Draft;target?:Draft;type?:AssetType;action?:Plan['action'];history:{user:string;assistant:string}[]};
 export class StudioError extends Error{
  constructor(readonly status:number,message:string,readonly confirmation?:string){super(message);}
 }
