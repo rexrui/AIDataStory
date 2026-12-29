@@ -211,3 +211,30 @@ test('events carry no client metadata and rate limiting does not block ordinary 
  await post('choice',{proof:body.proof,allow:false},cookie);
  await post('view',body,cookie,403);
 });
+
+test('administrative reviews never acquire a visit proof through shared product routes',async t=>{
+ const {db,get,grant,post,rows}=await setup(t),store=identityStore(db);
+ const token=await store.register('review@example.test','审核示例','unused','ReviewExample');
+ const {id}=await store.actor(token);
+ await db.query("UPDATE users SET role='admin' WHERE id=$1",[id]);
+ const {cookie}=await grant('/discover',profile(token));
+ const {assetStore}=await import('../dist/assets/store.js');
+ const {contentFrom}=await import('../dist/assets/model.js');
+ const item=await assetStore(db).create(id,'ai_app',contentFrom('ai_app',{title:'示例排班',summary:'排班记录',topic:'office',body:'按周排班'}),'draft',false);
+ const path='/workspace/'+item;
+ for(const [url,page] of [['/discover','discover'],['/discover?scope=mine','workspace'],['/workspace','workspace'],[path,'edit'],[path+'?read=1','asset']]){
+  const res=await get(url,cookie);
+  assert.equal(res.statusCode,200);
+  assert.ok(res.body.includes('data-visit-page="'+page+'"'),page);
+  await post('view',{proof:proof(res.body),view:0},cookie);
+ }
+ await db.query('UPDATE assets SET deleted_at=now() WHERE id=$1',[item]);
+ for(const url of ['/discover?duplicates=1','/discover?view=list&duplicates=1&done=1',
+   '/discover?deleted=1','/discover?scope=mine&deleted=1&view=list','/workspace?status=deleted',path,path+'?read=1']){
+  const res=await get(url,cookie);
+  assert.equal(res.statusCode,200,url.split('?')[0]);
+  assert.equal(Boolean(proof(res.body)),false,'management page received a visit proof');
+  assert.doesNotMatch(res.body,/id="visit-settings"|src="\/visit-events.mjs/);
+ }
+ assert.equal((await rows()).length,5);
+});
