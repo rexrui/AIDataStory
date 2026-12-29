@@ -1,0 +1,44 @@
+[Unit]
+Description=Expire AIDataStory visit events and refresh collection heartbeat
+After=time-sync.target postgresql.service
+
+[Service]
+Type=oneshot
+User=ads_visit_gc
+Group=ads_visit_gc
+RuntimeDirectory=aidatastory-retention
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+EnvironmentFile=/etc/aidatastory-retention/database.env
+UnsetEnvironment=DATABASE_URL PGHOST PGPORT PGUSER PGPASSWORD PGPASSFILE PGSERVICE PGOPTIONS
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/aidatastory-retention/prune.py
+ExecStopPost=:/usr/bin/sh -c 'if [ "$SERVICE_RESULT" != success ]; then /usr/bin/rm -f -- /run/aidatastory-retention/ok; fi'
+TimeoutStartSec=110s
+TimeoutStopSec=5s
+KillMode=control-group
+Restart=no
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/run/aidatastory-retention
+InaccessiblePaths=-/etc/aidatastory -/etc/aidatastory-retention -/var/lib/aidatastory -/var/lib/aidatastory-release -/opt/aidatastory -/var/lib/pgsql -/var/lib/postgresql -/run/dbus
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0
+TasksMax=12
+MemoryMax=128M
+CPUQuota=50%
+StandardOutput=journal
+StandardError=journal
