@@ -1121,3 +1121,31 @@ test('a new inline capture never inherits a selected target, pending choice, dra
  assert.equal(wire.mock.callCount(),0);
  assert.deepEqual(await snapshot(),before);
 });
+
+test('an unreadable file names its original input slot and blocks the entire batch until manual resubmission',async t=>{
+ const {post,turn,snapshot,db,account}=await editorSession(t);
+ const prior=process.env.ARK_API_KEY;
+ process.env.ARK_API_KEY='test-double';
+ t.after(()=>{if(prior===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=prior;});
+ const {revision}=await choose(db,account,true);
+ const wire=t.mock.method(globalThis,'fetch',async()=>{throw Error('unexpected call');});
+ const before=await snapshot();
+ const good={filename:'fixture.md',data:Buffer.from('名称：预约助手\n用途：整理场地预约。').toString('base64')};
+ const bad={filename:'private-name.pdf',data:Buffer.from('%PDF-broken').toString('base64')};
+ const text='整理为 AI App';
+ for(const inputs of [[good,bad],[bad,good]]){
+  const open=await post('open');
+  const failed=await post('turn',{chatId:open.chatId,seq:open.seq,requestId:randomUUID(),text,inputs,remote:true,revision},400);
+  assert.equal(failed.error,'第 '+(inputs.indexOf(bad)+1)+' 份材料无法读取，请移除或替换后重新发送。');
+  assert.doesNotMatch(JSON.stringify(failed),/private-name|fixture|预约助手/);
+  const state=await post('state',{chatId:open.chatId});
+  assert.equal(state.seq,open.seq);
+  assert.deepEqual(state.sources,[]);
+  assert.ok(!state.proposalId);
+  const card=await turn(open,text,{inputs:[good]});
+  assert.equal(card.sources.length,1);
+  assert.equal(card.draft.values.title,'预约助手');
+ }
+ assert.equal(wire.mock.callCount(),0);
+ assert.deepEqual(await snapshot(),before);
+});
