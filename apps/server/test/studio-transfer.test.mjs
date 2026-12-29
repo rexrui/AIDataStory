@@ -50,21 +50,10 @@ test('transfer reservations are bounded by account, total bytes, count and absol
  pool.clear();
 });
 
-test('part and complete share turn security, cancellation, one reservation and result recovery',async t=>{
+async function fixture(t){
  const origin='https://transfer.test',root='/workspace/assistant/studio/';
  const db=await openDb({dataDir:'memory://'}),app=createApp(db,{origin});
- const oldKey=process.env.ARK_API_KEY;
- process.env.ARK_API_KEY='test-double';
- t.after(async()=>{
-  if(oldKey===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=oldKey;
-  await app.close();await db.close();
- });
- let started=Promise.withResolvers(),end=Promise.withResolvers();
- const wire=t.mock.method(globalThis,'fetch',async()=>{
-  started.resolve();
-  await end.promise;
-  return new Response('data: {"type":"response.output_text.delta","delta":"已核对。"}\n\ndata: {"type":"response.completed"}\n\n',{headers:{'Content-Type':'text/event-stream'}});
- });
+ t.after(async()=>{await app.close();await db.close();});
  const store=identityStore(db),token=await store.register('transfer@example.test','transfer','fixture','transfer');
  const {id:account}=await store.actor(token),auth={account,csrf:csrfFor(token),protocol:3};
  const {revision}=await choose(db,account,true);
@@ -78,6 +67,104 @@ test('part and complete share turn security, cancellation, one reservation and r
  const open=async()=>({...auth,chatId:(await post('open')).chatId,seq:0,requestId:randomUUID(),remote:true,revision});
  const counts=async()=>(await db.query('SELECT (SELECT count(*)::int FROM assets) assets,(SELECT count(*)::int FROM asset_revisions) revisions,'+
   '(SELECT count(*)::int FROM document_drafts) drafts,(SELECT count(*)::int FROM document_uploads) uploads')).rows[0];
+ const abandon=async({chatId,requestId})=>{
+  assert.deepEqual(await post('abandon',{chatId,requestId}),{released:true});
+ };
+ return {app,db,origin,token,auth,account,store,post,open,counts,abandon};
+}
+
+test('abandon fences only the original upload and releases the account slot before switching',async t=>{
+ const {db,token,account,store,post,open,counts,abandon}=await fixture(t);
+ const before=await counts(),wire=t.mock.method(globalThis,'fetch',async()=>assert.fail('unexpected request'));
+ const first={...await open(),remote:false};
+ const prior=await post('turn',{...first,text:'你好'});
+ const key={...first,seq:prior.seq,requestId:randomUUID()},next={...await open(),remote:false};
+ const body={text:'生成 AI App',inputs:[{text:'排班台，记录班次并核对人员安排。'}]};
+ const old=pack(key,body,piece),fresh=pack(next,body,piece);
+ const id={chatId:key.chatId,requestId:key.requestId};
+ // First ACK lost. An unrelated release must not evict this partial upload.
+ await post('part',old.parts[0]);
+ await abandon({...id,chatId:next.chatId});
+ await abandon({...id,requestId:randomUUID()});
+ await post('part',fresh.parts[0],429);
+ await post('abandon',{...id,csrf:''},403);
+ await post('abandon',{...id,protocol:4},403);
+ await post('abandon',{...id,requestId:'invalid'},400);
+ await post('abandon',{...id,seq:key.seq},400);
+ await post('abandon',id,403,token,'https://other.test');
+ const session=await store.issue(account,'');
+ await post('abandon',{...id,csrf:csrfFor(session)},409,session);
+ const peer=await store.register('peer@example.test','peer','fixture','peer');
+ await post('abandon',{...id,csrf:csrfFor(peer),account:(await store.actor(peer)).id},409,peer);
+ await post('part',fresh.parts[0],429);
+ // No state lookup required before abandoning. Repeating after the switch
+ // must not release the replacement. Previous history is still available.
+ await abandon(key);
+ await post('part',fresh.parts[0]);
+ await abandon(key);
+ await post('part',old.parts[1],409);
+ await post('complete',old.manifest,409);
+ await post('state',{...key,transfer:1},409);
+ assert.deepEqual(await post('state',{...first,transfer:1}),{completed:true,result:prior});
+ assert.deepEqual(await post('state',{...next,transfer:1}),{completed:false,uploading:true,next:1});
+ await post('part',fresh.parts[1]);
+ const done=await post('complete',fresh.manifest);
+ assert.equal(done.event,'done');
+ assert.equal(done.draft.type,'ai_app');
+ assert.equal(done.seq,1);
+ await abandon(next);
+ assert.deepEqual(await post('state',{...next,transfer:1}),{completed:true,result:done});
+ // A switch before the server even sees the first packet is also final.
+ const early={...key,requestId:randomUUID()};
+ await abandon(early);
+ await post('part',pack(early,body).parts[0],409);
+ // Pause a real authorization read while the first part or the complete
+ // operation is awaiting it. The late continuation must lose its old lease.
+ for(const op of ['part','complete']){
+  const k={...key,requestId:randomUUID()},p=pack(k,body);
+  if(op==='complete')await post('part',p.parts[0]);
+  const entered=Promise.withResolvers(),resume=Promise.withResolvers();
+  const query=db.query.bind(db);
+  const spy=t.mock.method(db,'query',async(sql,...rest)=>{
+   if(sql.includes("op='consent'")){
+    spy.mock.restore();
+    entered.resolve();
+    await resume.promise;
+   }
+   return query(sql,...rest);
+  });
+  const late=post(op,op==='part'?p.parts[0]:p.manifest,409);
+  const replacement={...k,requestId:randomUUID()};
+  try{
+   await Promise.race([entered.promise,late.then(()=>assert.fail('missing grant check'))]);
+   await abandon(k);
+   await post('part',pack(replacement,body).parts[0]);
+  }finally{resume.resolve();}
+  await late;
+  assert.equal((await post('state',{...replacement,transfer:1})).next,1);
+  await abandon(replacement);
+  await post('complete',p.manifest,409);
+ }
+ assert.equal((await post('state',{chatId:key.chatId})).seq,prior.seq);
+ await store.revoke(token);
+ await post('abandon',id,403);
+ assert.equal(wire.mock.callCount(),0);
+ assert.deepEqual(await counts(),before);
+});
+
+test('part and complete share turn security, cancellation, one reservation and result recovery',async t=>{
+ const {app,db,origin,token,auth,account,store,post,open,counts,abandon}=await fixture(t);
+ const oldKey=process.env.ARK_API_KEY;
+ process.env.ARK_API_KEY='test-double';
+ t.after(async()=>{
+  if(oldKey===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=oldKey;
+ });
+ let started=Promise.withResolvers(),end=Promise.withResolvers();
+ const wire=t.mock.method(globalThis,'fetch',async()=>{
+  started.resolve();
+  await end.promise;
+  return new Response('data: {"type":"response.output_text.delta","delta":"已核对。"}\n\ndata: {"type":"response.completed"}\n\n',{headers:{'Content-Type':'text/event-stream'}});
+ });
  const before=await counts();
  const key=await open(),{requestId,chatId}=key;
  const progress={...key,transfer:1};
@@ -126,6 +213,7 @@ test('part and complete share turn security, cancellation, one reservation and r
   await post('state',key,409);
   await post('state',{...progress,remote:false},409);
   await post('state',{...progress,revision:randomUUID()},409);
+  await abandon(key);
   assert.deepEqual(await post('state',progress),{completed:false,running:true});
   await post('complete',manifest,409);
   await post('turn',{...key,...body},409);
@@ -134,7 +222,10 @@ test('part and complete share turn security, cancellation, one reservation and r
  assert.equal(result.event,'done');
  assert.equal(result.seq,1);
  assert.deepEqual(result.sources.map(s=>s.kind),['text','file']);
- for(let i=0;i<2;i++)assert.deepEqual(await post('state',key),{completed:true,result});
+ for(let i=0;i<2;i++){
+  await abandon(key);
+  assert.deepEqual(await post('state',key),{completed:true,result});
+ }
  await post('complete',manifest,409);
  await post('turn',{...key,...body},409);
  assert.equal(wire.mock.callCount(),1);
@@ -145,11 +236,13 @@ test('part and complete share turn security, cancellation, one reservation and r
  const pending=post('turn',{...direct,...body});
  await Promise.race([started.promise,pending.then(()=>assert.fail('missing direct upstream'))]);
  try{
+  await abandon(direct);
   await post('state',direct,409);
   assert.deepEqual(await post('state',{...direct,transfer:1}),{completed:false,running:true});
   await post('turn',{...direct,...body},409);
  }finally{end.resolve();}
  const finished=await pending;
+ await abandon(direct);
  assert.deepEqual(await post('state',direct),{completed:true,result:finished});
  assert.deepEqual(await post('state',{...direct,transfer:1}),{completed:true,result:finished});
  assert.equal(wire.mock.callCount(),2);
@@ -189,6 +282,8 @@ test('part and complete share turn security, cancellation, one reservation and r
  await post('part',revoked.parts[1],403);
  await post('complete',revoked.manifest,409);
  await post('state',key,409);
+ await abandon(direct);
+ await post('state',{...direct,transfer:1},403);
  const local=pack({...await open(),revision:undefined,remote:false},body);
  await post('part',local.parts[0]);
  await post('close',{chatId:local.manifest.chatId});

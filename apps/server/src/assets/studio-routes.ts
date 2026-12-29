@@ -18,7 +18,7 @@ import {confirm,conflictView,denied,editDraft,fromTarget,idOf,replaceDraft,resto
 
 type Context=(r:FastifyRequest)=>Promise<{actor?:{id:string};token:string;csrf:string}>;
 const allowed={
- part:[...transferKeys,'index','data'],complete:transferKeys,
+ part:[...transferKeys,'index','data'],complete:transferKeys,abandon:['requestId'],
  open:[],close:[],state:['restore','seq','proposalId','requestId','remote','revision','transfer'],targets:['query','type'],references:['query'],local:[],stop:['requestId'],
  turn:['seq','requestId','groupId','text','inputs','remote','revision','imageAllowed','local','regenerate','type','target','create','removeSource'],
  edit:['seq','proposalId','values','revert'],parent:['seq','proposalId'],
@@ -173,11 +173,15 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
      c.local=true;c.run?.controller.abort();
      if(op==='local'){transfers.expire();return {local:true};}
     }
-    if(op==='stop'){
+    if(op==='abandon'||op==='stop'){
      const id=idOf(b.requestId);
-     // Stop can arrive before the original POST (or after its socket closed).
-     if(c.turnIds.size<maxTurnIds)c.turnIds.add(id);
+     // Fence a late first packet too. No await here: either this invalidates
+     // the pending lease or complete has already reserved the turn below.
      if(transfers.current(c)?.id===id)transfers.drop(c);
+     else if(c.turnIds.size<maxTurnIds)c.turnIds.add(id);
+     // Leaving an upload is not a stop. Acceptance may be unknown to the
+     // browser, so keep any live run and its receipt intact and undisclosed.
+     if(op==='abandon')return {released:true};
      if(receipts.get(c)?.id===id)receipts.delete(c);
      if(c.run?.id===id){c.run.controller.abort();c.run=undefined;}
      return {stopped:true,seq:c.seq};
