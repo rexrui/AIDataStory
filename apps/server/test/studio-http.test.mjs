@@ -920,10 +920,12 @@ test('explicit inline capture preserves the supplied body after chat, without pr
  const {turn,post,snapshot}=await editorSession(t);
  const before=await snapshot();
  const wire=t.mock.method(globalThis,'fetch',async()=>{throw Error('unexpected call');});
- for(const [prefix,type] of [['帮我记录一个 Prompt：','prompt'],['整理成 Prompt：','prompt'],['新建一个 Skill:','skill'],['请录入工具\n','tool'],['禁止外发，创建一个 AI App：','ai_app']]){
+ for(const [prefix,type] of [['帮我记录一个 Prompt：','prompt'],['整理成 Prompt：','prompt'],['新建一个 Skill:','skill'],['请录入工具\n','tool'],['禁止外发，创建一个 AI App：','ai_app'],
+  ['帮我快速录入一个 AI App 资产：','ai_app'],['只在站内处理，帮我记下一份提示词：','prompt'],['仅站内，请快速录入智能体资产：','agent']]){
   const body='请列出 4 项检查，另附 2 个例子。';
   const first=await turn(await post('open'),'你好');
   const result=await turn(first,prefix+body,{remote:true});
+  if(prefix.includes('站内')||prefix.includes('禁止外发'))assert.equal(result.local,true);
   assert.equal(result.draft.type,type);
   assert.equal(result.draft.values.body,body);
   assert.equal(result.draft.values.title,'列出 4 项检查');

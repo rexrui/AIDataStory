@@ -1,3 +1,4 @@
+import {inlineCommand} from '../../../web/studio-dialog.mjs';
 import {isType,type AssetType} from './model.js';
 import {Invalid} from './extract-review.js';
 
@@ -63,9 +64,8 @@ export function materialTopic(text:string){
 // A type name in a question, or a colon inside a request to edit an existing
 // asset, is not a request to create one. Only the leading command is parsed.
 export function inlineRecord(text:string){
- const match=text.trim().match(/^(?:(?:只在站内处理|不要外发|不能外发|禁止外发)[，,。 ]*)?(?:请(?:你)?\s*)?(?:帮我\s*)?(?:记录|记下|新建|创建|录入|整理成|整理为)\s*(?:一个|一条|一份)?\s*(AI\s*App|App|AI\s*应用|应用|Prompt|提示词|Skill|技能|Tool|工具|Agent|智能体)(?:资产)?[ \t]*[:：\n]\s*([\s\S]+)$/i);
- if(!match||refusesReading(text)||/(?:先别|先不|不要|禁止|无需)(?:保存|建稿|创建|记录)/.test(text))return;
- const type=match[1]==='应用'?'ai_app':requestedType(match[1]);
- const body=match[2].trim();
- if(type&&body&&!existingRequest(body))return {type,body};
+ const match=inlineCommand(text);
+ if(!match||refusesReading(text)||existingRequest(match.body))return;
+ const type=match.kind==='应用'?'ai_app':requestedType(match.kind);
+ if(type)return {type,body:match.body};
 }
