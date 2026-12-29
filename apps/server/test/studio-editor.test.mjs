@@ -4,8 +4,11 @@ import {randomUUID} from 'node:crypto';
 import {createApp} from '../dist/app.js';
 import {openDb} from '../dist/db.js';
 import {identityStore} from '../dist/identity/store.js';
+import {assetStore} from '../dist/assets/store.js';
+import {contentFrom} from '../dist/assets/model.js';
 import {csrfFor} from '../dist/identity/security.js';
-test('opening and applying a long proposal rotates confirmation without creating a document or revision',async t=>{
+
+test('native workspace saves a long proposal once, updates its card and protects concurrent edits',async t=>{
  const db=await openDb({dataDir:'memory://'}),origin='https://editor.test',app=createApp(db,{origin});
  t.after(async()=>{await app.close();await db.close();});
  const auth=identityStore(db),token=await auth.register('tester@example.test','tester','fixture','tester');
@@ -44,4 +47,72 @@ test('opening and applying a long proposal rotates confirmation without creating
  assert.equal(state.saved,true);
  assert.equal(state.target.id,docId);
  assert.equal(state.draft.values.body,body);
+ assert.equal((await bridge(state)).json().path,'/workspace/'+docId);
+ const updated=(await post('edit',{chatId,seq:state.seq,proposalId:state.proposalId,values:{title:'修订'}})).json();
+ const existing=(await bridge(updated)).json().path;
+ const markup=(await app.inject({url:existing,headers})).body;
+ const ticket=markup.match(/name="handoff" value="([^"]+)"/)[1];
+ assert.ok(await assetStore(db).update(account,docId,1,contentFrom('ai_app',{title:'并发更新',body}),'draft',false));
+ const payload={handoff:ticket,csrf,type:'ai_app',seq:'studio:0',docId,version:1,title:'保留手改',action:'save'};
+ const conflict=await app.inject({url:'/workspace/assistant/editor/submit/'+docId,method:'POST',headers,payload});
+ assert.equal(conflict.statusCode,409);
+ assert.match(conflict.body,/保留手改/);
+ assert.equal((await assetStore(db).owned(account,docId))[0].content.title,'并发更新');
+ await post('close',{chatId});
+ const revoked=await app.inject({url:'/workspace/assistant/editor/submit/'+docId,method:'POST',headers,payload});
+ assert.equal(revoked.statusCode,409);
+ assert.doesNotMatch(revoked.body,/保留手改/);
+});
+
+test('one-use workspace navigation is typed, isolated and rechecked before submission',async t=>{
+ const db=await openDb({dataDir:'memory://'}),origin='https://workspace.test',app=createApp(db,{origin});
+ t.after(async()=>{await app.close();await db.close();});
+ const auth=identityStore(db),token=await auth.register('owner@example.test','owner','fixture','owner');
+ const other=await auth.register('second@example.test','second','fixture','second');
+ const account=(await auth.actor(token)).id,headers={origin,cookie:'ads_session='+token},csrf=csrfFor(token);
+ const post=(op,payload={})=>app.inject({method:'POST',url:'/workspace/assistant/'+op,headers,payload:{account,csrf,protocol:3,...payload}});
+ for(const [type,extra] of Object.entries({
+  prompt:{},skill:{},tool:{permissions:'只读目录',dependencies:'演示系统',risks:'不修改',subtype:'cli'},
+  agent:{goal:'核对清单',bounds:'不代签',workflow:'先核对再报送'},ai_app:{url:'https://example.test/visit',audience:'分店主管'}
+ })){
+  const {chatId,seq}=(await post('studio/open')).json();
+  const turn=await post('studio/turn',{chatId,seq,type,text:'整理为 '+type,remote:false,requestId:randomUUID(),inputs:[{text:'巡检时记录日期与结论。'}]});
+  const draft=JSON.parse(turn.body.trim().split('\n').at(-1));
+  assert.equal(draft.draft?.type,type);
+  const values={...extra,title:'巡检'+type,body:'  起点 '+type+'\n\n中间  双空格\n结尾  '};
+  const card=(await post('studio/edit',{chatId,seq:draft.seq,proposalId:draft.proposalId,values})).json();
+  const request={chatId,seq:card.seq,proposalId:card.proposalId};
+  assert.equal((await post('editor',{...request,csrf:'invalid'})).statusCode,403);
+  const {path}=(await post('editor',request)).json();
+  assert.ok(path.startsWith('/workspace/new?type='+type+'&handoff='));
+  const ordinary=await app.inject({url:'/workspace/new?type='+type,headers});
+  assert.doesNotMatch(ordinary.body,/data-handoff|中间  双空格/);
+  for(const url of [path+'&resume=1',path+'&revision=1',path.replace('/new?','/'+randomUUID()+'?')]){
+   const denied=await app.inject({url,headers});
+   assert.equal(denied.statusCode,409);
+   assert.doesNotMatch(denied.body,/中间  双空格/);
+  }
+  assert.equal((await app.inject({url:path,headers:{origin,cookie:'ads_session='+other}})).statusCode,409);
+  const page=await app.inject({url:path,headers});
+  assert.equal(page.statusCode,200);
+  assert.match(page.body,/id="studio-edit" autocomplete="off" data-handoff/);
+  assert.match(page.body,/action="\/workspace\/assistant\/editor\/submit\/new"/);
+  assert.match(page.body,/name="seq" value="studio:0"/);
+  assert.match(page.body,/data-rich-source/);
+  for(const value of Object.values(values))assert.ok(page.body.includes(value),type+' '+value);
+  const docId=page.body.match(/name="docId" value="([^"]+)"/)[1];
+  const handoff=page.body.match(/name="handoff" value="([^"]+)"/)[1];
+  const form={...values,handoff,type,seq:'studio:0',docId,visibility:'draft',action:'save'};
+  const submit=changes=>post('editor/submit/new',{...form,...changes});
+  for(const changes of [{docId:randomUUID()},{type:'invalid'},{visibility:'public'},{action:' '},{action:'publish'},{action:'withdraw'}]){
+   assert.equal((await submit(changes)).statusCode,changes.type?400:409);
+  }
+  assert.equal((await post('editor/check',{handoff})).statusCode,204);
+  await post('studio/edit',{...request,values:{title:'已改'}});
+  assert.equal((await submit({})).statusCode,409);
+  assert.equal((await post('editor/check',{handoff})).statusCode,409);
+ }
+ for(const table of ['assets','asset_revisions','document_drafts','document_uploads']){
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM '+table)).rows[0].n,0);
+ }
 });
