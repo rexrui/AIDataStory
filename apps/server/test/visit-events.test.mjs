@@ -1,0 +1,186 @@
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import test from 'node:test';
+import {createApp} from '../dist/app.js';
+import {openDb} from '../dist/db.js';
+import {identityStore} from '../dist/identity/store.js';
+import {csrfFor,digest} from '../dist/identity/security.js';
+import {maintenanceSignal} from '../scripts/visit-events-check.mjs';
+import {retentionIO,visitPolicy} from '../dist/assets/visit-store.js';
+
+const origin='https://visits.test',host='visits.test';
+const marketingDir=new URL('../../../outputs/aidatastory-homepage/',import.meta.url).pathname;
+const proof=html=>html.match(/ data-visit-proof="([^"]+)"/)?.[1];
+const idCookie=res=>res.cookies.find(c=>c.name==='ads_visit');
+const profile=token=>'ads_session='+token;
+const on=value=>'ads_visit='+value+'; ads_visit_choice=yes';
+
+async function setup(t){
+ const signal=maintenanceSignal(t.mock,retentionIO);
+ t.after(()=>signal.restore());
+ assert.equal(visitPolicy.status().active,true);
+ const db=await openDb({dataDir:'memory://'});
+ const app=createApp(db,{origin,marketingDir,additionalOrigins:['https://alias.test']});
+ t.after(async()=>{await app.close();await db.close();});
+ const rows=async()=>(await db.query('SELECT * FROM ads_ext_visit_events ORDER BY created_at,id')).rows;
+ const get=(url,cookie='',headers={})=>app.inject({url,headers:{host,cookie,...headers}});
+ const request=(op,payload,cookie='',headers={})=>app.inject({method:'POST',url:'/visits/'+op,headers:{host,origin,cookie,...headers},payload});
+ const post=async(op,payload,cookie='',expected=op==='view'?204:200,headers={})=>{
+  const res=await request(op,payload,cookie,headers);
+  assert.equal(res.statusCode,expected,op+' status '+res.statusCode);
+  assert.match(res.headers['cache-control'],/no-store/);
+  return res;
+ };
+ const grant=async(url,cookie='')=>{
+  const r=await get(url,cookie);
+  const res=await post('choice',{allow:true,proof:proof(r.body)},cookie);
+  const c=idCookie(res);
+  assert.ok(c.httpOnly&&c.secure&&c.sameSite==='Lax'&&c.maxAge<=2592000);
+  assert.ok(!res.body.includes(c.value));
+  return {cookie:[cookie,on(c.value)].filter(Boolean).join('; '),value:c.value,body:{proof:res.json().proof,view:0}};
+ };
+ return {app,db,rows,get,post,grant,disable:()=>{signal.invalidate();assert.equal(visitPolicy.status().reason,'retention');}};
+}
+
+test('visit collection stays silent by default, excludes sensitive routes and only serves public SRI resources',async t=>{
+ const {get,post,rows,disable}=await setup(t);
+ const home=await get('/');
+ const discover=await get('/discover?view=list');
+ assert.match(home.body,/data-theme="dark"/);
+ assert.match(discover.body,/data-theme="light"/);
+ assert.equal(home.cookies.length+discover.cookies.length,0);
+ for(const [name,page] of [['mjs',home],['css',discover]]){
+  const resource=await get('/visit-events.'+name);
+  assert.equal(resource.statusCode,200);
+  assert.ok(page.body.includes('integrity="sha256-'+createHash('sha256').update(resource.rawPayload).digest('base64')+'" referrerpolicy="no-referrer"'));
+  assert.doesNotMatch(resource.body,/ads_session|Authorization|document\.title|location\.(href|search|hash|pathname)|localStorage/);
+ }
+ assert.match(home.body,/data-visit-page="home"/);
+ assert.match(discover.body,/data-visit-page="discover"/);
+ for(const url of ['/login','/register','/recover','/settings','/admin/analytics','/workspace','/assets/not-an-id','/healthz','/cli/README.md','/api/v1/assets','/discover?scope=mine']){
+  assert.equal(proof((await get(url)).body),undefined,url);
+ }
+ for(const headers of [{authorization:'Bearer fixture'},{'sec-purpose':'prefetch'},{'sec-fetch-dest':'iframe'}]){
+  assert.equal(proof((await get('/discover','',headers)).body),undefined);
+ }
+ const first=proof(home.body);
+ await post('view',{proof:first,view:0},'',403);
+ const declined=await post('choice',{proof:first,allow:false});
+ assert.equal(idCookie(declined).value,'');
+ await post('choice',{proof:first,allow:true},'',409);
+ disable();
+ assert.doesNotMatch((await get('/')).body,/visit-events/);
+ await post('choice',{proof:proof(discover.body),allow:true},'',503);
+ assert.deepEqual(await rows(),[]);
+});
+
+test('only an opted-in display is counted and retries share a row, withdrawal invalidates all old tabs',async t=>{
+ const {get,post,rows,grant,disable}=await setup(t);
+ const {body,cookie,value}=await grant('/discover?view=list');
+ assert.deepEqual(await rows(),[]);
+ await post('view',body,'ads_visit='+value+'; ads_visit_choice=no',403);
+ for(const headers of [{origin:'https://other.test'},{origin:'https://alias.test'},{'sec-fetch-site':'cross-site'},{authorization:'Bearer test'},{'x-api-key':'test'}])
+  await post('view',body,cookie,403,headers);
+ for(const payload of [[body],{...body,page:'home'},{...body,subject:'spoof'},{...body,url:'private'},{...body,view:'0'},{...body,view:-1},{...body,view:64}])
+  await post('view',payload,cookie,400);
+ await post('view',{...body,proof:body.proof.replace('discover','home')},cookie,403);
+ await post('view?unexpected=1',body,cookie,400);
+ await post('view',{...body,proof:'x'.repeat(513)},cookie,413);
+ assert.deepEqual(await rows(),[]);
+ await Promise.all([post('view',body,cookie),post('view',body,cookie)]);
+ assert.equal((await rows()).length,1);
+ await post('view',{...body,view:1},cookie);
+ const entry=await get('/',cookie);
+ assert.match(entry.body,/data-choice="on"/);
+ await post('view',{proof:proof(entry.body),view:0},cookie);
+ const first=await rows();
+ assert.equal(first.length,3);
+ assert.ok(first.every(r=>r.kind==='guest'&&r.subject===digest(value)));
+ assert.deepEqual(first.map(r=>r.page).sort(),['discover','discover','home']);
+ await post('choice',{proof:body.proof,allow:false},cookie);
+ await post('view',{proof:proof(entry.body),view:1},cookie,403);
+ const fresh=await grant('/');
+ assert.notEqual(digest(fresh.value),digest(value));
+ await post('view',fresh.body,fresh.cookie);
+ disable();
+ const paused=await get('/',fresh.cookie);
+ assert.match(paused.body,/data-choice="paused"/);
+ await post('view',{...fresh.body,view:1},fresh.cookie,503);
+ await post('choice',{proof:proof(paused.body),allow:false},fresh.cookie);
+ assert.equal((await rows()).length,4);
+});
+
+test('session changes cannot relabel a guest or another account and logout clears consent',async t=>{
+ const {app,db,get,post,rows,grant}=await setup(t);
+ const store=identityStore(db);
+ const a=await store.register('a@example.test','First','fixture','ExampleOne');
+ const b=await store.register('b@example.test','Second','fixture','ExampleTwo');
+ const guest=await grant('/');
+ await post('view',guest.body,guest.cookie);
+ const mixed=profile(a)+'; '+guest.cookie;
+ await post('view',guest.body,mixed,403);
+ assert.match((await get('/discover',mixed)).body,/data-choice="off"/);
+ const member=await grant('/discover?scope=mine',profile(a));
+ await post('view',member.body,member.cookie);
+ const next=await store.issue((await store.actor(a)).id,'');
+ for(const switched of [profile(b),profile(next),''])await post('view',member.body,switched+'; '+on(member.value),403);
+ const again=await grant('/workspace/new?type=prompt',profile(next));
+ await post('view',again.body,again.cookie);
+ const first=await rows();
+ assert.equal(first.length,3);
+ const members=first.filter(r=>r.kind==='user');
+ assert.equal(members.length,2);
+ assert.equal(members[0].subject,(await store.actor(a)).id);
+ assert.equal(members[1].subject,members[0].subject);
+ assert.deepEqual(members.map(r=>r.page).sort(),['create','workspace']);
+ const logout=await app.inject({method:'POST',url:'/logout',headers:{host,origin,cookie:member.cookie},payload:{csrf:csrfFor(a)}});
+ assert.equal(logout.statusCode,303);
+ for(const name of ['ads_session','ads_visit','ads_visit_choice'])assert.equal(logout.cookies.find(c=>c.name===name)?.value,'');
+ await post('view',{...member.body,view:1},member.cookie,403);
+ await store.revoke(next);
+ await post('view',{...again.body,view:1},again.cookie,403);
+ assert.equal((await rows()).length,3);
+});
+
+test('revocation wins against a queued write and a late consent response',async t=>{
+ const {db,get,post,grant,rows}=await setup(t);
+ const current=await grant('/');
+ // Hold the append just before its transaction. Revocation itself must not
+ // wait for the analytics lock, and the transaction must recheck consent.
+ const serialize=db.serialized.bind(db);
+ const hold=Promise.withResolvers(),entered=Promise.withResolvers();
+ const append=t.mock.method(db,'serialized',async(key,work)=>{
+  if(key==='ads_ext_visit_events'){
+   append.mock.restore();
+   entered.resolve();
+   await hold.promise;
+  }
+  return serialize(key,work);
+ });
+ const pending=post('view',current.body,current.cookie,503);
+ try{
+  await Promise.race([entered.promise,pending.then(()=>assert.fail('missing append'))]);
+  await post('choice',{proof:current.body.proof,allow:false},current.cookie);
+ }finally{hold.resolve();}
+ await pending;
+ const first=proof((await get('/')).body);
+ const late=await post('choice',{proof:first,allow:true});
+ // Simulate rejecting before the positive response sets the HTTP-only cookie.
+ await post('choice',{proof:first,allow:false});
+ await post('view',{proof:late.json().proof,view:0},on(idCookie(late).value),403);
+ await post('choice',{proof:first,allow:true},'',409);
+ assert.deepEqual(await rows(),[]);
+});
+
+test('events carry no client metadata and rate limiting does not block ordinary navigation or withdrawal',async t=>{
+ const {grant,get,post,rows}=await setup(t);
+ const {body,cookie}=await grant('/');
+ // Retry an identical delivery under a full quota without manufacturing a
+ // page visit for each retry.
+ for(let i=0;i<60;i++)await post('view',body,cookie);
+ await post('view',body,cookie,429);
+ assert.equal((await rows()).length,1);
+ assert.equal((await get('/discover',cookie)).statusCode,200);
+ await post('choice',{proof:body.proof,allow:false},cookie);
+ await post('view',body,cookie,403);
+});
