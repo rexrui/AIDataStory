@@ -68,3 +68,16 @@ svg{display:block;width:18px;height:18px;fill:none;stroke:currentColor;stroke-wi
  .document-prose{scroll-margin-block:70px 96px}
  [role=status]{padding-inline:14px}
 }
+.history-tools{display:inline-flex;gap:4px}
+.document-prose :is(h1,h2,h3,h4,h5,h6){text-wrap:balance}
+@media(max-width:899px){
+ :host>dialog[aria-label="编辑资产"]{height:var(--editor-height,100dvh);top:var(--editor-top,0px)}
+ .rich-toolbar:not(.expanded)>:not(.more,select,.rich-bold,.rich-italic,.mode){display:none}
+ .rich-toolbar:not(.expanded) .mode{margin-left:auto}
+ .rich-toolbar .mode{white-space:nowrap}
+ .rich-toolbar select{width:92px;min-height:44px}
+ button[data-apply]{position:absolute}
+ .doc-lead small{display:block;text-wrap:balance}
+}
+@media(max-width:370px){.rich-toolbar:not(.expanded)>.rich-italic{display:none}}
+@media(max-width:314px){.rich-toolbar:not(.expanded)>.rich-bold{display:none}}

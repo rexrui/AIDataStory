@@ -68,7 +68,10 @@ function proposalBody(form,mount,signal){
   more.textContent=expanded?'收起':'更多';
  });
  more.className='more';more.setAttribute('aria-expanded','false');
- toolbar.prepend(more);toolbar.append(toggle);
+ toggle.className='mode';
+ const historyTools=node('span','');historyTools.className='history-tools';
+ historyTools.append(toolbar.querySelector('[title="撤销"]'),toolbar.querySelector('[title="重做"]'));
+ toolbar.prepend(more);toolbar.append(historyTools,toggle);
  source.addEventListener('input',()=>{if(plain){lossy=false;measure();}});
  signal.addEventListener('abort',()=>{clearTimeout(timer);editor.destroy();},{once:true});
  surface.drawOutline();surface.update();measure();
@@ -237,6 +240,18 @@ export async function openStudioEditor({state,csrf,account,apply,signal}){
   window.addEventListener('pageshow',e=>{if(e.persisted)void resume();},listen);
   document.addEventListener('visibilitychange',()=>document.hidden?suspend():void resume(),listen);
   window.addEventListener('online',()=>void resume(),listen);
+  if(window.visualViewport){
+   const viewport=window.visualViewport;
+   const resize=()=>{
+    dialog.style.setProperty('--editor-height',viewport.height+'px');
+    dialog.style.setProperty('--editor-top',viewport.offsetTop+'px');
+    const field=root.activeElement;
+    if(viewport.height<innerHeight-80&&field?.matches('textarea,input,[contenteditable]'))
+     field.scrollIntoView({block:'nearest'});
+   };
+   viewport.addEventListener('resize',resize,listen);
+   viewport.addEventListener('scroll',resize,listen);resize();
+  }
   document.body.setAttribute('data-studio-editing','');
   push();dialog.showModal();form.elements.namedItem('title').focus({preventScroll:true});
   if(retained){main.scrollTop=retained.scroll;main.parentElement.scrollTop=retained.mobile;form.elements.body.scrollTop=retained.body;}
