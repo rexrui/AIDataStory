@@ -11,9 +11,9 @@ import {retentionIO,visitPolicy} from '../dist/assets/visit-store.js';
 const origin='https://visits.test',host='visits.test';
 const marketingDir=new URL('../../../outputs/aidatastory-homepage/',import.meta.url).pathname;
 const proof=html=>html.match(/ data-visit-proof="([^"]+)"/)?.[1];
-const idCookie=res=>res.cookies.find(c=>c.name==='ads_visit');
+const idCookie=res=>res.cookies.find(c=>/^ads_visit_[0-9a-f-]{36}$/.test(c.name)&&c.value);
 const profile=token=>'ads_session='+token;
-const on=value=>'ads_visit='+value+'; ads_visit_choice=yes';
+const on=(value,generation)=>'ads_visit_'+generation+'='+value+'; ads_visit_choice=yes.'+generation;
 
 async function setup(t){
  const signal=maintenanceSignal(t.mock,retentionIO);
@@ -37,7 +37,9 @@ async function setup(t){
   const c=idCookie(res);
   assert.ok(c.httpOnly&&c.secure&&c.sameSite==='Lax'&&c.maxAge<=2592000);
   assert.ok(!res.body.includes(c.value));
-  return {cookie:[cookie,on(c.value)].filter(Boolean).join('; '),value:c.value,body:{proof:res.json().proof,view:0}};
+  const {generation,proof:issued}=res.json();
+  assert.match(generation,/^[a-f0-9-]{36}$/);
+  return {cookie:[cookie,on(c.value,generation)].filter(Boolean).join('; '),value:c.value,generation,body:{proof:issued,view:0}};
  };
  return {app,db,rows,get,post,grant,disable:()=>{signal.invalidate();assert.equal(visitPolicy.status().reason,'retention');}};
 }
@@ -66,7 +68,7 @@ test('visit collection stays silent by default, excludes sensitive routes and on
  const first=proof(home.body);
  await post('view',{proof:first,view:0},'',403);
  const declined=await post('choice',{proof:first,allow:false});
- assert.equal(idCookie(declined).value,'');
+ assert.equal(idCookie(declined),undefined);
  await post('choice',{proof:first,allow:true},'',409);
  disable();
  assert.doesNotMatch((await get('/')).body,/visit-events/);
@@ -76,9 +78,26 @@ test('visit collection stays silent by default, excludes sensitive routes and on
 
 test('only an opted-in display is counted and retries share a row, withdrawal invalidates all old tabs',async t=>{
  const {get,post,rows,grant,disable}=await setup(t);
- const {body,cookie,value}=await grant('/discover?view=list');
+ const prior=proof((await get('/')).body);
+ const {body,cookie,value,generation}=await grant('/discover?view=list');
+ await post('choice',{proof:prior,allow:false},cookie,403);
+ await post('view',body,on(value,'00000000-0000-0000-0000-000000000000'),403);
  assert.deepEqual(await rows(),[]);
- await post('view',body,'ads_visit='+value+'; ads_visit_choice=no',403);
+ const stale=await grant('/');
+ const combined=cookie+'; ads_visit_'+stale.generation+'='+stale.value;
+ const cleanup=await get('/discover',combined);
+ assert.match(cleanup.body,/data-choice="on"/);
+ assert.equal(cleanup.cookies.length,1);
+ assert.ok(cleanup.cookies[0].name==='ads_visit_'+stale.generation&&!cleanup.cookies[0].value);
+ await post('view',stale.body,stale.cookie,403);
+ // A late/expired credential is cleared by the HTML response. Its fresh
+ // proof must work with the cookies that survive that very response.
+ const expired=await get('/discover',stale.cookie);
+ assert.match(expired.body,/data-choice="off"/);
+ assert.equal(expired.cookies.length,1);
+ const renewed=await post('choice',{proof:proof(expired.body),allow:true},'ads_visit_choice=yes.'+stale.generation);
+ assert.notEqual(renewed.json().generation,stale.generation);
+ await post('view',body,'ads_visit_'+generation+'='+value+'; ads_visit_choice=no',403);
  for(const headers of [{origin:'https://other.test'},{origin:'https://alias.test'},{'sec-fetch-site':'cross-site'},{authorization:'Bearer test'},{'x-api-key':'test'}])
   await post('view',body,cookie,403,headers);
  for(const payload of [[body],{...body,page:'home'},{...body,subject:'spoof'},{...body,url:'private'},{...body,view:'0'},{...body,view:-1},{...body,view:64}])
@@ -123,7 +142,7 @@ test('session changes cannot relabel a guest or another account and logout clear
  const member=await grant('/discover?scope=mine',profile(a));
  await post('view',member.body,member.cookie);
  const next=await store.issue((await store.actor(a)).id,'');
- for(const switched of [profile(b),profile(next),''])await post('view',member.body,switched+'; '+on(member.value),403);
+ for(const switched of [profile(b),profile(next),''])await post('view',member.body,switched+'; '+on(member.value,member.generation),403);
  const again=await grant('/workspace/new?type=prompt',profile(next));
  await post('view',again.body,again.cookie);
  const first=await rows();
@@ -135,7 +154,7 @@ test('session changes cannot relabel a guest or another account and logout clear
  assert.deepEqual(members.map(r=>r.page).sort(),['create','workspace']);
  const logout=await app.inject({method:'POST',url:'/logout',headers:{host,origin,cookie:member.cookie},payload:{csrf:csrfFor(a)}});
  assert.equal(logout.statusCode,303);
- for(const name of ['ads_session','ads_visit','ads_visit_choice'])assert.equal(logout.cookies.find(c=>c.name===name)?.value,'');
+ for(const name of ['ads_session','ads_visit_'+member.generation,'ads_visit_choice'])assert.equal(logout.cookies.find(c=>c.name===name)?.value,'');
  await post('view',{...member.body,view:1},member.cookie,403);
  const denied=await app.inject({method:'POST',url:'/logout',headers:{host,origin,cookie:profile(b)+'; ads_visit_choice=no'},payload:{csrf:csrfFor(b)}});
  assert.equal(denied.statusCode,303);
@@ -170,8 +189,13 @@ test('revocation wins against a queued write and a late consent response',async 
  const late=await post('choice',{proof:first,allow:true});
  // Simulate rejecting before the positive response sets the HTTP-only cookie.
  await post('choice',{proof:first,allow:false});
- await post('view',{proof:late.json().proof,view:0},on(idCookie(late).value),403);
+ await post('view',{proof:late.json().proof,view:0},on(idCookie(late).value,late.json().generation),403);
  await post('choice',{proof:first,allow:true},'',409);
+ const active=proof((await get('/')).body);
+ const approved=await post('choice',{proof:active,allow:true});
+ const activeCookie=on(idCookie(approved).value,approved.json().generation);
+ await post('choice',{proof:active,allow:false},activeCookie);
+ await post('view',{proof:approved.json().proof,view:0},activeCookie,403);
  assert.deepEqual(await rows(),[]);
 });
 

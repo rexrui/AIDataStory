@@ -7,6 +7,7 @@ import {pathToFileURL} from 'node:url';
 import {openDb} from '../dist/db.js';
 import {createApp} from '../dist/app.js';
 import {mock} from 'node:test';
+import {identityStore} from '../dist/identity/store.js';
 import {retentionIO} from '../dist/assets/visit-store.js';
 
 // Only simulate the maintenance process's filesystem observations. The
@@ -53,6 +54,8 @@ async function check(){
  const signal=maintenanceSignal(mock,retentionIO);
  try{
   await app.listen({host:'127.0.0.1',port});
+  if(process.env.ADS_VISIT_PROMPT_ONLY!=='1')await switchedAccounts(browser,db,origin,count);
+  if(process.env.ADS_VISIT_SWITCH_ONLY==='1')return;
   for(const [width,height] of [[1448,826],[1448,960],[1024,720],[390,844],[320,700],[844,390]]){
    if(process.env.ADS_VISIT_PROMPT_ONLY==='1'&&width!==1448)continue;
    const before=await count();
@@ -125,11 +128,11 @@ async function check(){
    await panel.waitFor({state:'hidden'});
    await p.goto(origin+'/discover');
    await toggle.waitFor();
-   assert.equal((await p.context().cookies()).some(c=>c.name==='ads_visit'),false);
+   assert.equal((await p.context().cookies()).some(c=>/^ads_visit_[0-9a-f-]{36}$/.test(c.name)),false);
    assert.equal(await panel.isVisible(),false);
    if(width===1448&&height===826){
     await hit('view',async()=>{await reveal();await panel.locator('[data-allow]').click();},204);
-    await p.context().clearCookies({name:'ads_visit'});
+    await p.context().clearCookies({name:/^ads_visit_[0-9a-f-]{36}$/});
     await p.reload();
     await toggle.waitFor();
     assert.equal(await panel.isVisible(),true,'expired grant allows a new choice');
@@ -148,4 +151,98 @@ async function check(){
   await app.close();
   await db.close();
  }
+}
+
+// A tab from an earlier login must not even change the new tab's veto,
+// whether the old tab already opted in or has never opened its settings.
+async function switchedAccounts(browser,db,origin,count){
+ const context=await browser.newContext({viewport:{width:1448,height:826}});
+ context.setDefaultTimeout(4000);
+ const store=identityStore(db);
+ const before=await count();
+ const login=async code=>{
+  const value=await store.register(code+'@example.test',code,'fixture',code);
+  await context.clearCookies();
+  await context.addCookies([{name:'ads_session',value,url:origin,httpOnly:true,sameSite:'Lax'}]);
+ };
+ await context.route('**/*',route=>{
+  const r=route.request(),url=new URL(r.url());
+  if(url.origin!==origin||r.method()==='POST'&&!['/visits/choice','/visits/view'].includes(url.pathname))return route.abort();
+  return route.continue();
+ });
+ const page=async(path)=>{
+  const p=await context.newPage();
+  await p.goto(origin+path);
+  await p.locator('#visit-settings').waitFor();
+  return p;
+ };
+ const action=async(p,button)=>{
+  await p.bringToFront();
+  if(!await p.locator('#visit-preferences').isVisible())await p.locator('#visit-settings').click();
+  await p.locator('#visit-preferences ['+button+']').click();
+ };
+ const visit=async(p,perform)=>{
+  const [res]=await Promise.all([p.waitForResponse(r=>r.url()===origin+'/visits/view'),perform()]);
+  assert.equal(res.status(),204);
+ };
+ const marker=async()=> (await context.cookies()).find(c=>c.name==='ads_visit_choice')?.value;
+ await login('VisitOne');
+ // Discovery revalidates on focus and may replace its stale document.
+ // The original homepage stays mounted, so it also tests trusted clicks.
+ const held=await page('/'),blank=await page('/'),former=await page('/'),late=await page('/');
+ // Buffer the real loopback response outside the browser's cookie jar.
+ // Fetching through context.request here would apply Set-Cookie too early.
+ const ready=Promise.withResolvers(),release=Promise.withResolvers();
+ await late.route(origin+'/visits/choice',async route=>{
+  const req=route.request(),headers=await req.allHeaders();
+  const actual=await fetch(origin+'/visits/choice',{method:'POST',redirect:'error',
+   headers:{origin,cookie:headers.cookie,'content-type':'application/json'},body:req.postData()});
+  const payload=await actual.text(),grant=actual.headers.get('set-cookie');
+  ready.resolve(actual.status);
+  await release.promise;
+  await route.fulfill({status:actual.status,headers:{'content-type':'application/json','set-cookie':grant},body:payload});
+ });
+ const grantCount=async()=> (await context.cookies()).filter(c=>/^ads_visit_[0-9a-f-]{36}$/.test(c.name)&&c.httpOnly).length;
+ await action(late,'data-allow');
+ assert.equal(await ready.promise,200);
+ assert.equal(await grantCount(),0);
+ await visit(former,()=>action(former,'data-allow'));
+ await login('VisitTwo');
+ const active=await page('/discover');
+ await visit(active,()=>action(active,'data-allow'));
+ const generation=await marker();
+ assert.ok(generation?.startsWith('yes.'));
+ assert.equal(await grantCount(),1);
+ const delivered=late.waitForResponse(r=>r.url()===origin+'/visits/choice');
+ release.resolve();
+ await (await delivered).finished();
+ assert.equal(await grantCount(),2,'both independently named cookies reached the browser');
+ assert.ok(await marker()===generation);
+ for(const button of ['data-deny','data-allow']){
+  await action(former,button);
+  const [stale]=await Promise.all([blank.waitForResponse(r=>r.url()===origin+'/visits/choice'),action(blank,button)]);
+  assert.equal(stale.status(),403);
+  // Exercise a separate stale document without moving it to the foreground.
+  const [background]=await Promise.all([held.waitForResponse(r=>r.url()===origin+'/visits/choice'),
+   held.evaluate(name=>document.querySelector('#visit-preferences ['+name+']').click(),button)]);
+  assert.equal(background.status(),403);
+  assert.ok(await marker()===generation);
+  console.log('Old approval unchanged, foreground and background unauthorised stale actions',button,stale.status(),background.status());
+ }
+ await active.bringToFront();
+ assert.equal(await active.locator('#visit-settings small').textContent(),'已开启');
+ await visit(active,()=>active.reload());
+ assert.equal(await grantCount(),1,'next navigation collects the stale response');
+ console.log('Delayed grant delivered after account switch, current selector and credential preserved, old cookie collected');
+ await context.setOffline(true);
+ await Promise.all([active.waitForEvent('requestfailed',{predicate:r=>r.url()===origin+'/visits/choice'}),
+  action(active,'data-deny')]);
+ assert.ok(await marker()==='no','immediate offline veto');
+ await context.setOffline(false);
+ await active.reload();
+ await active.locator('#visit-settings').waitFor();
+ assert.equal(await active.locator('#visit-settings small').textContent(),'未开启');
+ assert.equal(await count(),before+3);
+ await context.close();
+ console.log('Old tabs isolated, second account still active, offline withdrawal effective');
 }

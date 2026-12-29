@@ -11,7 +11,11 @@ function mount(){
   document.cookie='ads_visit_choice='+value+'; Path=/; SameSite=Lax; Max-Age=2592000'+(location.protocol==='https:'?'; Secure':'');
   return marker()===value;
  }
- let proof=script.dataset.visitProof,allowed=script.dataset.choice==='on'&&marker()==='yes';
+ // Each approval gets a fresh opaque generation. No account, session or
+ // visitor ID is available to this script, even when the user opts in.
+ let proof=script.dataset.visitProof,generation=script.dataset.visitGeneration;
+ const matches=()=>!!generation&&marker()==='yes.'+generation;
+ let allowed=script.dataset.choice==='on'&&matches();
  let epoch=0,view=0,sent=false,away=false;
  const toggle=document.createElement('button');
  toggle.id='visit-settings';
@@ -79,7 +83,7 @@ function mount(){
   message.textContent='统计设置已改变，请刷新页面后再设置。';
   render();
  }
- if(channel)channel.onmessage=invalidate;
+ if(channel)channel.onmessage=()=>{if(!matches())invalidate();};
 
  async function post(op,fields){
   const r=await fetch('/visits/'+op,{method:'POST',mode:'same-origin',credentials:'same-origin',cache:'no-store',
@@ -89,14 +93,15 @@ function mount(){
   if(op==='choice'){
    const result=await r.json();
    if(typeof result.proof!=='string'||!result.proof)throw Error();
-   return result.proof;
+   if(fields.allow&&(typeof result.generation!=='string'||!/^[a-f0-9-]{36}$/.test(result.generation)))throw Error();
+   return result;
   }
  }
  function display(){
   if(away||document.visibilityState!=='visible'||document.prerendering)return;
   rememberDisplay();
   if(!allowed)return;
-  if(marker()!=='yes'){invalidate();return;}
+  if(!matches()){invalidate();return;}
   if(sent)return;
   sent=true;
   const current=epoch;
@@ -105,21 +110,32 @@ function mount(){
   });
  }
  async function choose(yes){
-  const current=++epoch;
+  if(generation&&!matches()){invalidate();return;}
+  const current=++epoch,initial=marker();
   allowed=false;
   allow.disabled=true;
-  // A withdrawal supersedes even a pending affirmative response. The
-  // non-identifying browser veto also works offline and across tabs.
   deny.disabled=!yes;
   message.textContent='正在更新…';
   try{
-   if(!setMarker(yes?'pending':'no'))throw Error();
-   resetPrompt();
-   channel?.postMessage('invalidate');
+   // Only an exact generation may veto offline. Unapproved or stale pages
+   // must pass the server's session and proof check before changing shared
+   // state. A pending approval has no positive marker and cannot send views.
+   const veto=!yes&&matches();
+   if(veto){
+    if(!setMarker('no'))throw Error();
+    generation=undefined;
+    resetPrompt();
+    channel?.postMessage('invalidate');
+   }
    const next=await post('choice',{allow:yes});
    if(current!==epoch)return;
-   if(yes&&(marker()!=='pending'||!setMarker('yes')))throw Error();
-   proof=next;
+   if(!veto){
+    if(marker()!==initial||!setMarker(yes?'yes.'+next.generation:'no'))throw Error();
+    resetPrompt();
+    channel?.postMessage('invalidate');
+   }
+   proof=next.proof;
+   generation=next.generation;
    allowed=yes;
    message.textContent='';
    show(false);
@@ -145,7 +161,7 @@ function mount(){
  document.addEventListener('prerenderingchange',display);
  // A stale affirmative marker without its matching grant is not consent.
  // Remember only a displayed prompt, never the compact entry alone.
- let first=!paused&&!allowed&&marker()!=='no'&&marker()!=='pending';
+ let first=!paused&&!allowed&&marker()!=='no';
  try{if(sessionStorage.getItem(promptKey))first=false;}catch{first=false;}
  const roomy=home?matchMedia('(min-width: 1200px) and (min-height: 900px)').matches:
   !document.querySelector('.studio-editor,[data-document-reader]')&&innerHeight>=620;
