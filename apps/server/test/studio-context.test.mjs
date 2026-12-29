@@ -5,6 +5,8 @@ import {createApp} from '../dist/app.js';
 import {openDb} from '../dist/db.js';
 import {identityStore} from '../dist/identity/store.js';
 import {csrfFor} from '../dist/identity/security.js';
+import {assetStore} from '../dist/assets/store.js';
+import {contentFrom} from '../dist/assets/model.js';
 import {choose} from '../dist/assets/chat-consent.js';
 import {dialogIntent,explicitCreation,freshAttachment} from '../../web/studio-dialog.mjs';
 
@@ -21,8 +23,11 @@ async function session(t){
  t.mock.method(globalThis,'fetch',async(_,init)=>{
   const data=JSON.parse(JSON.parse(init.body).input[1].content);
   calls.push(data);
-  if(data.text.includes('失败'))return new Response(null,{status:503});
-  const text=data.stage==='answer'?'合成回答。':JSON.stringify(data.stage==='plan'?{action:'answer'}:{values:{},evidence:[]});
+  if(data.text.includes('失败')||data.stage==='draft'&&data.text.includes('分组'))return new Response(null,{status:503});
+  const text=data.stage==='answer'?'合成回答。':JSON.stringify(data.stage==='plan'?
+   data.text.includes('分组')?{action:'create',type:'ai_app'}:{action:'answer'}:
+   data.text.includes('采纳')?{values:{summary:'核对库存。'},evidence:[{field:'summary',source:'S1',page:1,quote:'核对库存。'}]}:
+   {values:{},evidence:[]});
   return Response.json({output:[{content:[{type:'output_text',text}]}]});
  });
  const store=identityStore(db),token=await store.register('studio@example.test','studio','fixture','studio');
@@ -36,7 +41,7 @@ async function session(t){
  };
  const turn=({chatId,seq},text,extra)=>post('turn',{chatId,seq,requestId:randomUUID(),text,remote:true,revision,...extra});
  const guest=async(text,context)=>(await app.inject({url:'/workspace/chats/guest',method:'POST',headers:{origin},payload:{text,context}})).json();
- return {db,post,turn,guest,calls};
+ return {db,post,turn,guest,calls,auth:store};
 }
 
 test('model identity uses a public alias only, usage follows the requested committed turn',async t=>{
@@ -66,6 +71,9 @@ test('model identity uses a public alias only, usage follows the requested commi
  s=await turn(s,question);
  assert.ok(s.message.includes('第 '+lookup+' 轮'));
  assert.match(s.message,/查询.*未调用大模型/);
+ const wrong=await turn(s,'上一轮查询PPT资产时用了模型吗？');
+ assert.match(wrong.message,/无法确认/);
+ s=wrong;
  assert.match((await turn(s,'上次检索器材时用了模型吗？')).message,/无法确认/);
  assert.equal(calls.length,0);
  const g=await guest('你用的什么模型');
@@ -154,4 +162,44 @@ test('another attachment never silently joins an earlier draft or a pending topi
  assert.equal(typed.draft.type,'ai_app');
  assert.match(typed.draft.values.body,/23/);
  assert.equal((await db.query('SELECT count(*)::int AS n FROM assets')).rows[0].n,0);
+});
+
+test('a reply can adopt a plan but fall back locally for a failed draft, or adopt a verified draft alone',async t=>{
+ const {post,turn,calls}=await session(t);
+ const inputs=[{text:'库存整理台\n用途：核对库存。'}];
+ const plan=await turn(await post('open'),'帮我维护这个资产，按分组展示',{inputs});
+ assert.equal(plan.draft.type,'ai_app');
+ assert.match((await turn(plan,'上一轮有没有调用模型')).message,/2 次请求.*采用 1 次.*规划.*失败.*1 次/);
+ const draft=await turn(await post('open'),'整理为 AI App，采纳原文',{inputs});
+ assert.equal(draft.draft.values.summary,'核对库存。');
+ assert.match((await turn(draft,'上一轮有没有用大模型')).message,/2 次请求.*采用 1 次.*整理预览.*未采用 1 次/);
+ assert.deepEqual(calls.map(c=>c.stage),['plan','draft','plan','draft']);
+});
+
+test('no completed turn means no evidence even when an older turn succeeded',async t=>{
+ const {post,turn,calls}=await session(t);
+ const first=await turn(await post('open'),'为什么要记录工作？');
+ const failed=await turn(first,'不要读取附件',{inputs:[{text:'待处理的附件'}]});
+ assert.equal(failed.event,'error');
+ const answer=await turn(first,'上一轮用过模型吗');
+ assert.match(answer.message,/无法确认/);
+ assert.deepEqual(calls.map(c=>c.stage),['answer']);
+});
+
+test('acknowledging keeps an existing proposal intact but cannot expose a withdrawn source',async t=>{
+ const {post,turn,db,auth,calls}=await session(t);
+ const author=(await auth.actor(await auth.register('author@example.test','author','fixture','author'))).id;
+ const id=await assetStore(db).create(author,'skill',contentFrom('skill',{title:'展厅核对',topic:'office',body:'每日核对展品数量。'}),'draft',true);
+ const {items}=await post('references',{query:'展厅核对'});
+ const inputs=[{assetId:id,version:items[0].version}];
+ const card=await turn(await post('open'),'整理为 AI App',{inputs,remote:false});
+ assert.ok(card.proposalId);
+ const reply=await turn(card,'哦');
+ assert.equal(reply.proposalId,card.proposalId);
+ assert.deepEqual(reply.draft,card.draft);
+ await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[id]);
+ const denied=await turn(reply,'嗯');
+ assert.equal(denied.event,'error');
+ assert.doesNotMatch(JSON.stringify(denied),/展厅|展品/);
+ assert.equal(calls.length,0);
 });

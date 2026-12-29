@@ -81,7 +81,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const implicit=materialFollow&&plain&&!(retry&&c.lastAdded?.length);
  const rest=instruction.replace(/^(?:你好呀?|您好|嗨)[，,！!。\s]*/,'');
  const intakeRequest=intake(instruction)&&!b.groupId&&!b.target;
- const direct=inline||materialFollow?undefined:intakeRequest&&(inputs.length||c.sources.length||!c.search)?undefined:rest!==instruction&&dialogIntent(rest)==='search'?'search':dialogIntent(instruction)??
+ const direct=incoming||inline||materialFollow?undefined:intakeRequest&&(inputs.length||c.sources.length||!c.search)?undefined:rest!==instruction&&dialogIntent(rest)==='search'?'search':dialogIntent(instruction)??
   (/第\s*[一二两三四五六七八九十]{2,3}\s*[个条项份款]/.test(instruction)?'follow':undefined);
  const hits=c.displayed?.match(instruction)??new Set<string>();
  const named=hits.size>0;
@@ -99,7 +99,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const reference=!!pinned||mentioned!==undefined||named||!!c.search&&/(?:刚才|刚刚|上面|先前|刚|之前)(?:所)?(?:选|提到|说|展示|列出|推荐|查到|找到|搜到)/.test(instruction);
  const intent=previousLookup?.mode??(pinned&&direct!=='more'&&direct!=='filter'?'follow':direct)??(reference||c.search?.focus&&/^(?:只|把|将|帮我|请|修改|编辑|改短|精简|更新|用途|摘要|简介|标题)/.test(instruction)&&/编辑|修改|改为|改成|精简|改短|缩短/.test(instruction)?'follow':undefined);
  const follow=intent==='follow'&&(reference||(!!c.search||!c.draft&&!c.sources.length)&&!/拆|第.+功能|第.+页/.test(instruction));
- const mode=purposeOnly||inline||materialFollow||(intent==='follow'&&!follow)||(intent==='source'&&(c.sources.length||c.draft)&&!c.search)?undefined:intent;
+ const mode=incoming||purposeOnly||inline||materialFollow||(intent==='follow'&&!follow)||(intent==='source'&&(c.sources.length||c.draft)&&!c.search)?undefined:intent;
  if(inputs.length&&mode&&['search','filter','more','follow'].includes(mode)&&!/材料|文件|附件|文中|图片|图中|文档|这份|PDF|整理成|提炼|沉淀/i.test(instruction)){
   throw new Invalid('请先单独查找资产，或说明如何处理附件。附件仍在输入区。');
  }

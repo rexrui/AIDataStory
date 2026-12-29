@@ -37,10 +37,12 @@ export function usageReply(raw:string,turns:{activity?:Activity}[],guest=false){
  const number=text.match(/第(\d+|[一二三四五六七八九十])轮/)?.[1];
  const position=number?Number(number)||'一二三四五六七八九十'.indexOf(number)+1:undefined;
  const match=(a?:Activity)=>!!a?.lookup&&(!topic||a.lookup===queryKey(topic));
- const turn=position!==undefined?turns[position-1]:topic!==undefined?
+ const lastOnly=/上一轮|上轮|上一个回答|上一条/.test(text);
+ const turn=position!==undefined?turns[position-1]:topic!==undefined&&!lastOnly?
   turns.findLast(t=>match(t.activity)):turns.at(-1);
  const activity=turn?.activity;
- if(!activity||topic!==undefined&&!match(activity)||guest&&!!position)
+ if(!activity||topic!==undefined&&!match(activity)||guest&&(!!position||lastOnly||topic===undefined)||
+   !number&&/第.{1,6}轮/.test(text))
   return '没有找到可核实的对应轮次，无法确认当时是否调用了模型。本次核对没有调用模型。';
  const label=guest?'这次公开资产查询':('第 '+(turns.indexOf(turn!)+1)+' 轮'+(activity.lookup?'的资产查询':''));
  const {calls}=activity;

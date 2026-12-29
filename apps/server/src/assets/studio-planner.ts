@@ -191,7 +191,7 @@ type Ready=ReturnType<typeof prepare>;
 
 const planPrompt='只返回 JSON {"action":"create|edit|update|search|answer|clarify","type":"ai_app|skill|prompt|tool|agent","query":"仅查找时给出名称"}。'+
  '明确类型优先。维护一个应用是 create，改当前预览用 edit，指向已存资产用 update 并先定位。查询资产用 search，提问用 answer。意图不明用 clarify。';
-function intent(input:Planning,model:Record<string,unknown>,pages:Page[]):Plan{
+function intent(input:Planning,model:Record<string,unknown>,pages:Page[],accept?:()=>void):Plan{
  const line=input.text.normalize('NFKC').split(/[:\n]/)[0].trim();
  const choice=[...line.matchAll(/ai\s*[_-]?\s*app|\bapp\b|ai\s*应用|应用|skill|技能|prompt|提示词|工具|tool|智能体|agent/gi)].at(-1);
  const name=choice&&!/(?:不是|不要|排除|不做)\s*$/u.test(line.slice(0,choice.index))?choice[0].toLowerCase():'';
@@ -202,11 +202,12 @@ function intent(input:Planning,model:Record<string,unknown>,pages:Page[]):Plan{
  const headings=collecting?pages.flatMap(p=>p.text.split('\n').slice(0,8)):[];
  const app=headings.some(h=>appHeading.test(h)||/^(?:AI\s*App|应用名称|应用入口)(?:\s*:|$)/i.test(h))&&
   !headings.some(h=>/^(?:工具|智能体|技能|Tool|Agent|Skill|Prompt)(?:名称)?\s*[:|]/i.test(h));
- const type=input.target?.type??explicit??input.previous?.type??(app?'ai_app':undefined)??(isType(modelType)?modelType:undefined);
+ const fixed=input.target?.type??explicit??input.previous?.type??(app?'ai_app':undefined);
+ const type=fixed??(isType(modelType)?modelType:undefined);
  const action=string(model.action) as Plan['action'];
  const existing=/(?:更新|修改|维护|编辑|完善|补充|替换).{0,30}(?:已有|现有|之前|原有|上次|那个|已保存|库里|我的|《|「|“)|^(?:请|帮我|请帮我)?更新/i.test(line);
  const editing=/改成|改为|改叫|改一下|更短|短一点|修改|去掉|去除|拿掉|移除|删|补|换成|精简|匿名|不对|拆成|拆出|增加|追加|并入|合并|合进|整合|调整|缩短|保留|重新(?:生成|整理|编写)|主要给|主要面向|算例|分母|来除|提醒|空着|留空|入口|再加|把【已遮蔽】/.test(line);
- let selected:Plan['action'];
+ let selected:Plan['action'],fromModel=false;
  if(/^(?:请|帮我|请帮我)?(?:简单|简要|详细)?(?:解释|介绍一下|说明一下|回答|请问|为什么|如何|怎么用)/.test(line)&&!editing)selected='answer';
  else if(input.action)selected=input.action;
  else if(!input.type&&input.sources.length&&materialQuestion(input.text))selected='answer';
@@ -217,7 +218,7 @@ function intent(input:Planning,model:Record<string,unknown>,pages:Page[]):Plan{
  else if(input.previous&&editing)selected='edit';
  else if(explicit&&(/维护|生成|沉淀|创建|新建|整理|录成|录为|建一个|制作|提炼|我要|做成|做个|写|登记|放在|转换|转成/.test(line)||input.sources.length&&name===line.toLowerCase()))selected=input.previous?'edit':'create';
  else if(collecting)selected=type?(input.previous?'edit':'create'):'clarify';
- else if(actions.includes(action))selected=action;
+ else if(actions.includes(action)){selected=action;fromModel=true;}
  else if(input.previous&&(explicit||editing))selected='edit';
  else if(explicit&&input.sources.length)selected='create';
  else selected=input.sources.length?'clarify':'answer';
@@ -228,8 +229,11 @@ function intent(input:Planning,model:Record<string,unknown>,pages:Page[]):Plan{
   const quoted=line.match(/[《「“"]([^》」”"]{1,120})[》」”"]/u)?.[1];
   const query=string(model.query);
   const fallback=selected==='search'?line.replace(/^.*?(?:查找|找找|找一下|搜索|搜一下|搜搜|列出)\s*/,'').slice(0,120):'';
-  plan.query=quoted??(query&&line.includes(query)&&query.length<=120?query:fallback);
+  const proposed=query&&line.includes(query)&&query.length<=120?query:undefined;
+  plan.query=quoted??proposed??fallback;
+  if(!quoted&&proposed)fromModel=true;
  }
+ if(fromModel&&selected===action||!fixed&&type&&selected!=='answer'&&selected!=='clarify')accept?.();
  return plan;
 }
 
@@ -1141,22 +1145,20 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
   throw new StudioError(400,'材料中未找到明确且一致的用途，已保留原稿。请核对用途或补充说明。');
  const blocked=refuses(input.text)||input.history.some(t=>refuses(t.user));
  let local=blocked||!remote.send||ctx.sources.some(s=>s.kind==='asset');
- let model:Record<string,unknown>={};
+ let model:Record<string,unknown>={},acceptPlan:(()=>void)|undefined;
  if(!local&&input.action!=='answer'){
   try{
    const pages=ctx.pages.slice(0,20).map(p=>({...p,text:p.text.slice(0,320)}));
    model=parse(await request(remote,'plan',planPrompt,{...ctx.data,pages}));
    if(!actions.includes(string(model.action) as Plan['action']))throw new Unavailable();
-   const accept=parsed(remote);
-   const before=intent(input,{},ctx.pages),after=intent(input,model,ctx.pages);
-   if(before.action!==after.action||before.type!==after.type||before.query!==after.query)accept();
+   acceptPlan=parsed(remote);
   }catch(error){
    if(!(error instanceof Unavailable))throw error;
    model={};local=true;
   }
  }
  check(remote);
- const plan=intent(input,model,ctx.pages);
+ const plan=intent(input,model,ctx.pages,acceptPlan);
  const respond=(message:string,draft?:Draft):Result=>({plan,message,local,suggestions:recommendations(plan,ctx,draft),...(draft?{draft}:{})});
  if(plan.action==='search')return respond('正在查找可见资产。');
  if(plan.action==='update'&&!input.target)return respond('请选择要更新的工作版。');
