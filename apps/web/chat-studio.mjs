@@ -307,7 +307,8 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   if(!batch.length&&quickEntry(text)){
    const line=text.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'');
    if(refusesReading(line))return {kind:'studio',hold:true,noRead:true};
-   return {kind:'studio',skip:true,local:true};
+   const separate=!!(state?.draft||state?.target||state?.selectTarget||state?.parkedPreview||state?.sources?.length||state?.proposalId||state?.paused);
+   return {kind:'studio',skip:true,local:true,separate};
   }
   if(batch.length&&attachmentQuestion(text))return {kind:'studio',skip:restricted||state?.local||batch.some(i=>i.ref)};
   const file=batch[0]?.file,old=legacy.intent(text);
@@ -565,6 +566,15 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   if(documentView&&panel.hidden){
    const user=[...feed.querySelectorAll('.chat-user')].find(b=>b.dataset.turnId===proposalTurn);
    let ref=user?.nextElementSibling;
+   if(preview.saved&&ref?.matches('details.studio-progress')){
+    const title=ref.querySelector('summary'),record=ref.querySelector('.work-summary');
+    if(title&&record){
+     title.textContent=title.textContent.replace(/^查看处理依据/,'生成预览时的处理依据');
+     record.textContent=record.textContent.replace(/，尚未保存。|,尚未保存。/,'，生成时尚未保存。')
+      .replace('请在正式编辑页核对后补入。','当时提示在正式编辑页核对后补入。')
+      .replace('请在正式编辑页核对内容。','当时提示在正式编辑页核对内容。');
+    }
+   }
    while(ref&&ref!==actions&&!ref.matches('.chat-user'))ref=ref.nextElementSibling;
    documentView.card.remove();
    if(user)documentView.card.dataset.originTurn=user.dataset.turnId;
@@ -688,6 +698,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
     return {keep:true};
    }
   }
+  if(intent.separate)return {keep:true,separate:resumeId()};
   if(intent.markdown){
    legacy.choose(batch[0].file,true);
    const result=await legacy.execute({kind:'markdown'},text,choice,valid);

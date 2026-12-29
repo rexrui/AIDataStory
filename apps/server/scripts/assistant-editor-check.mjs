@@ -102,6 +102,28 @@ try{
    assert.equal(await count(),initial);
   }
   if(asset){
+   const text='帮我快速录入一个 Prompt：请用三句话总结本周任务。';
+   const prior=calls.filter(op=>op==='turn').length;
+   const separate=panel.locator('.chat-separate');
+   await entry.fill(text);await entry.press('Enter');await separate.waitFor();
+   await panel.locator('.chat-status').getByText('取消',{exact:true}).click();
+   assert.equal(await entry.inputValue(),text);assert.ok(await card.isVisible());
+   await entry.press('Enter');await separate.click();
+   assert.equal(await entry.inputValue(),text);assert.equal(await card.count(),0);
+   assert.equal(calls.filter(op=>op==='turn').length,prior);
+   const sent=p.waitForRequest(r=>r.url().endsWith('/studio/turn'));
+   await entry.press('Enter');
+   const payload=(await sent).postDataJSON();
+   assert.equal(payload.text,text);assert.equal(payload.remote,false);
+   assert.ok(!payload.target&&!payload.proposalId&&!payload.groupId);
+   assert.deepEqual(payload.inputs,[]);assert.equal(payload.seq,0);
+   await card.waitFor();assert.equal(await card.count(),1);
+   assert.match(await card.locator('.studio-open').getAttribute('href'),/new\?type=prompt/);
+   if(!await panel.locator('#chat-side').isVisible())await panel.locator('.chat-history').click();
+   await panel.locator('.chat-pick').filter({hasText:'资产整理'}).first().click();
+   await panel.getByText(preview.title,{exact:true}).first().waitFor();
+   assert.equal(await card.locator('.studio-open').getAttribute('href'),'/workspace/'+asset);
+   assert.equal(await count(),initial);
    await db.query('UPDATE assets SET deleted_at=now() WHERE id=$1',[asset]);
    await p.context().close();continue;
   }
@@ -148,6 +170,7 @@ try{
   await p.locator('.studio-return').click();await card.waitFor();
   assert.equal(await entry.inputValue(),'未发送内容');
   assert.match(await panel.innerText(),/工作版已保存/);
+  assert.match(await panel.locator('.studio-progress summary').first().innerText(),/生成预览时的处理依据/);
   assert.deepEqual(saves,width===1415?[[200,false]]:[[409,false],[409,false],[200,true]]);
   await card.locator('a.studio-open').click();await p.waitForURL(origin+href);
   for(const size of width===390?[320,390]:[width]){

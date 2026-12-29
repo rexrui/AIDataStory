@@ -806,7 +806,22 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
        }
      }
      const result=await (intent.kind==='studio'?studio:material).execute(intent,text,choice,valid);
-     if(!valid()||result?.keep)return;
+     if(!valid())return;
+     if(result?.separate){
+       status.replaceChildren('已保留原稿。另录只带入这句话，不会自动发送。',button('在新对话录入',()=>{
+         if(waiting||!valid()||studio.resumeId()!==result.separate)return;
+         if(entry.value!==text||studio.hasFile()||studio.hasConflict()){
+           status.textContent='输入或材料已变化，请核对后再试。';return;
+         }
+         // Move this input only. The original draft stays in the verified history.
+         entry.value='';inserted=base=selectedGroup=undefined;
+         showMenu(false);select({turns:[]});
+         entry.value=text;entry.setSelectionRange(text.length,text.length);
+         ready();entry.focus({preventScroll:true});
+         if(!side.hidden)refresh();
+       },'chat-separate'),button('取消',()=>{status.replaceChildren();entry.focus();}));
+     }
+     if(result?.keep)return;
      if(!['owned','save'].includes(intent.kind)||material.intent(text)?.kind==='save'){
        entry.value='';inserted=base=undefined;drafts.delete(chat.id);
      }
