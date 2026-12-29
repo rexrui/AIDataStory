@@ -80,7 +80,7 @@ function proposalBody(form,mount,signal){
  surface.drawOutline();surface.update();measure();
  return {flush,lossy:()=>lossy};
 }
-export async function openStudioEditor({state,csrf,account,apply,signal}){
+export async function openStudioEditor({state,csrf,account,apply,signal,onStale}){
  if(active||signal?.aborted)return;
  active=true;
  const life=new AbortController(),listen={signal:life.signal};
@@ -234,7 +234,7 @@ export async function openStudioEditor({state,csrf,account,apply,signal}){
     if(restorePrompt)prompt.showModal();
    }catch(error){
     if(token!==generation||life.signal.aborted)return;
-    if(error===stale){pending.delete(state);close();return;}
+    if(error===stale){pending.delete(state);onStale?.();close();return;}
     note.textContent='暂时无法核对会话。编辑内容已隐藏，联网后可重试。';retry.hidden=false;
    }
   }
@@ -262,6 +262,7 @@ export async function openStudioEditor({state,csrf,account,apply,signal}){
   closing=true;
   shield.close();prompt.close();dialog.close();
  }catch(error){
+  if(error===stale){pending.delete(state);onStale?.();}
   if(!signal?.aborted)throw error;
  }finally{
   life.abort();host.remove();document.body.removeAttribute('data-studio-editing');

@@ -71,6 +71,15 @@ test('guest search keeps public order, verifies displayed versions and never rep
  assert.match((await send('第一个怎么用',missing.context)).reply,/没有公开使用说明/);
  assert.deepEqual(await snapshot(),before);
  await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[first.results[1].href.split('/').pop()]);
+ // A single displayed list is itself the first entry in the new protocol.
+ const single=await send('你好',first.context,[first.context]);
+ assert.deepEqual(single.revoked,[[2]]);assert.ok(!single.context);
+ const stillVisible=await send('第一个怎么用',first.context,[first.context]);
+ assert.ok(stillVisible.context);assert.deepEqual(stillVisible.results,[first.results[0]]);
+ assert.equal((await send('第一个怎么用',first.context)).context,undefined);
+ const independent=await send('第二个怎么用',other.context,[first.context,other.context]);
+ assert.deepEqual(independent.results,[other.results[1]]);
+ assert.doesNotMatch(JSON.stringify(independent),/PPT 练习/);
  const revoked=await send('上次 PPT 里的第二个怎么用？',other.context,[first.context]);
  const checked=await send('你好',other.context,[first.context,other.context]);
  assert.deepEqual(checked.revoked,[[2],[]]);assert.equal(checked.context,other.context);

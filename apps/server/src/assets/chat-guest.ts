@@ -73,7 +73,7 @@ export function guestChat(app:FastifyInstance,db:Db){
   let {reply}=decision;
   if(!search?.public)return {...changes,reply};
   const results=visible(get,search);
-  if(stale(search)&&(!search.focus||results.some(row=>row.unavailable)))return {...changes,reply:'来源已变更或不可用，请重新查询。',results,more:false};
+  if(stale(search)&&(!previous.length||!search.focus||results.some(row=>row.unavailable)))return {...changes,reply:'来源已变更或不可用，请重新查询。',results,more:false};
   if(usage){
    const row=get(usage),body=row?.body?.trim();
    const label='第'+n+'条';

@@ -392,7 +392,11 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   locked=true;
   try{
    const {openStudioEditor,hasPendingEditor}=await import('./studio-editor.mjs');
-   await openStudioEditor({state:previous,csrf,account,signal:life.signal,apply:async values=>{
+   await openStudioEditor({state:previous,csrf,account,signal:life.signal,onStale:()=>{
+    if(previous!==state)return;
+    clear(true);
+    notice('当前稿件已变化或不可用，请重新核对。');
+   },apply:async values=>{
     if(previous!==state||life.signal.aborted)throw Error('预览已变化，请重新打开。');
     let next;
     try{
