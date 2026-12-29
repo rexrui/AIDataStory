@@ -4,7 +4,7 @@ import {digest} from '../identity/security.js';
 import type {Db} from '../db.js';
 import {Redactions,Invalid,field,record} from './extract-review.js';
 import {contentKeys,fields,isType,uuid,type AssetType} from './model.js';
-import {StudioError,type Draft,type Source,type Snapshot,type Target,type Values} from './studio-protocol.js';
+import {learnDraft,StudioError,type Draft,type Source,type Snapshot,type Target,type Values} from './studio-protocol.js';
 import {readTarget,saveDraft} from './studio-storage.js';
 
 export type Run={id:string;controller:AbortController};
@@ -13,7 +13,7 @@ export type Conversation={
  local:boolean;sources:Source[];history:{user:string;assistant:string}[];mask:Redactions;
  groups?:Results[];lookupRetry?:{groupId:string;mode:string;focus?:number};
  talk?:{user:string;assistant:string};search?:Results;displayed?:DisplayedTitles;paused?:boolean;aside?:string;
- run?:Run;busy?:boolean;draft?:Draft;proposal?:string;target?:Snapshot;
+ run?:Run;busy?:boolean;saved?:boolean;draft?:Draft;proposal?:string;target?:Snapshot;
  previous?:Draft;undo?:Snapshot;confirmation?:string;last?:string;lastAdded?:string[];
  anonymous?:boolean;origin?:{draft:Draft;target?:Snapshot;undo?:Snapshot};parent?:{title:string;assetId?:string};pending?:{addedSourceIds:string[];text:string;type?:AssetType};
 };
@@ -26,9 +26,11 @@ export function idOf(input:unknown){
 export function valuesFor(type:AssetType,input:unknown){
  const data=record(input),values:Values={};
  for(const key of Object.keys(data)){
-  if(!contentKeys(type).some(k=>k===key)||typeof data[key]!=='string')throw new Invalid('字段与资产类型不符。');
+  const value=data[key];
+  if(!contentKeys(type).some(k=>k===key)||typeof value!=='string')throw new Invalid('字段与资产类型不符。');
   const k=key as keyof Values;
-  values[k]=field(data[k],fields[k]);
+  const trimmed=field(value,fields[k]);
+  values[k]=k==='body'?value:trimmed;
  }
  return values;
 }
@@ -56,12 +58,26 @@ export function view(c:Conversation){
  if(c.paused)return {chatId:c.id,seq:c.seq,local:c.local,paused:true,sources:[]};
  const display=(s:Snapshot)=>c.anonymous?cleanDraft(fromTarget(s),c.mask)!.values:fromTarget(s).values;
  return {chatId:c.id,seq:c.seq,proposalId:c.proposal,local:c.local,draft:c.draft,parent:c.parent,
+  saved:!!(c.saved&&c.target&&c.proposal&&c.draft),bodyLocked:!!c.target?.bodyLocked,
   target:c.target&&{...project(c.target),title:display(c.target).title},before:c.target?display(c.target):c.previous?.values,
   status:c.target?.status,files:c.target?.files??0,undoValues:!c.anonymous&&c.undo?display(c.undo):undefined,canUndo:!!c.undo&&!c.anonymous,canRevert:!!c.previous,selectTarget:!!c.pending,
   sources:c.sources.map(({id,name,kind,pages,warnings})=>({id,name,kind,count:pages.length,warnings}))};
 }
 export function replaceDraft(c:Conversation,draft:Draft){
- c.previous=c.draft;c.draft=draft;c.proposal=randomUUID();c.confirmation=undefined;c.seq++;
+ c.saved=false;c.previous=c.draft;c.draft=draft;c.proposal=randomUUID();c.confirmation=undefined;c.seq++;
+}
+export function restoreSaved(c:Conversation,latest:Snapshot){
+ if(!c.saved||!c.draft||latest.id!==c.target?.id||latest.version<=c.target.version)throw stale();
+ const draft=fromTarget(latest);
+ learnDraft(c.mask,draft.type,draft.values);
+ c.target=latest;c.draft=c.anonymous?cleanDraft(draft,c.mask):draft;
+ // An older patch, undo, or generation must not replay over a formal edit.
+ c.undo=undefined;c.previous=undefined;c.history=[];c.talk=undefined;
+ c.origin=undefined;c.parent=undefined;c.last=undefined;c.lastAdded=undefined;
+}
+export function protectBody(target:Snapshot|undefined,body:string|undefined){
+ if(target?.bodyLocked&&body!==undefined&&body!==target.content.body)
+  throw new StudioError(422,'请在工作区编辑富文本或引用正文。');
 }
 export function editDraft(c:Conversation,data:Record<string,unknown>){
  if(c.paused||!c.draft||!c.proposal||data.proposalId!==c.proposal||data.seq!==c.seq)throw stale();
@@ -70,6 +86,7 @@ export function editDraft(c:Conversation,data:Record<string,unknown>){
   replaceDraft(c,c.previous);
  }else{
   const patch=valuesFor(c.draft.type,data.values);
+  protectBody(c.target,patch.body);
   if(!Object.keys(patch).length)throw new Invalid('没有可修改的字段。');
   const previous=c.draft;
   const evidence=previous.evidence.filter(e=>!Object.hasOwn(patch,e.field)||patch[e.field]===previous.values[e.field]);

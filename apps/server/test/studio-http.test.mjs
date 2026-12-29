@@ -472,3 +472,156 @@ test('studio NDJSON reports actual stages and stops an in-flight answer without 
  assert.deepEqual((await db.query('SELECT (SELECT count(*)::int FROM assets) AS assets,(SELECT count(*)::int FROM asset_revisions) AS revisions')).rows,[{assets:0,revisions:0}]);
  t.diagnostic(JSON.stringify({search:trace(search),draft:trace(draft),answer:trace(answer),stopped:trace(stopped),beforeFirst:trace(beforeFirst),seq:afterStop.seq,aborted,cancelled}));
 });
+
+async function editorSession(t){
+ const {assetStore}=await import('../dist/assets/store.js');
+ const {contentFrom}=await import('../dist/assets/model.js');
+ const db=await openDb({dataDir:'memory://'}),origin='https://editor.test',app=createApp(db,{origin});
+ t.after(async()=>{await app.close();await db.close();});
+ const store=assetStore(db),auth=identityStore(db),token=await auth.register('editor@example.test','editor','fixture','editor');
+ const account=(await auth.actor(token)).id;
+ const post=async(op,data={},status=200,session=token)=>{
+  const r=await app.inject({url:'/workspace/assistant/studio/'+op,method:'POST',
+   headers:{origin,cookie:'ads_session='+session},payload:{protocol:3,csrf:csrfFor(session),account,...data}});
+  const result=JSON.parse(r.body.trim().split('\n').at(-1));
+  assert.equal(result.status&&result.event==='error'?result.status:r.statusCode,status,r.body.slice(-300));
+  if(status===200&&op!=='references')assert.ok(Array.isArray(result.groups));
+  else assert.ok(!result.draft&&!result.groups&&!result.target&&!result.receipt);
+  return result;
+ };
+ const turn=(card,text,extra={})=>post('turn',{chatId:card.chatId,seq:card.seq,text,requestId:randomUUID(),...extra});
+ const key=({chatId,seq,proposalId})=>({chatId,seq,proposalId});
+ const save=card=>({...key(card),confirmed:true,requestId:randomUUID()});
+ const snapshot=async()=>(await db.query("SELECT (SELECT count(*)::int FROM assets) AS assets,"+
+  "(SELECT count(*)::int FROM asset_revisions) AS revisions,(SELECT count(*)::int FROM asset_events) AS events,"+
+  "(SELECT count(*)::int FROM document_drafts) AS drafts,(SELECT count(*)::int FROM document_uploads) AS uploads,"+
+  "(SELECT count(*)::int FROM assistant_requests WHERE op='save-draft') AS receipts")).rows[0];
+ const read=async id=>(await db.query('SELECT a.version,a.published_revision_id,r.content FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id WHERE a.id=$1',[id])).rows[0];
+ return {db,auth,store,contentFrom,account,post,turn,key,save,snapshot,read};
+}
+
+test('temporary editor keeps exact text in the proposal, confirms once, and never rebases unsaved edits',async t=>{
+ const {auth,store,account,post,turn,key,save,snapshot,read}=await editorSession(t);
+ const initial=await snapshot();
+ const opened=await post('open'),{chatId}=opened;
+ const first=await turn(opened,'整理成 AI App',{local:true,inputs:[{text:'管理台\n调度员核实每日明细，再分配任务。'},{withheldImage:true}]});
+ assert.ok(first.proposalId);
+ const visible=await post('state',{chatId});
+ assert.deepEqual(key(visible),key(first));
+ const title='回访'.repeat(60),body='\n　首段，Ａ列。\r\n'+Array.from({length:80},(_,i)=>'  '+i+' 号\n'+'逐字保留空格及缩进。'.repeat(8)).join('\n\n')+'\n\t尾段  \n ';
+ const values={title,body,summary:'待分配的任务',audience:'调度员',topic:'office'};
+ for(const invalid of [{title:title+'超限'},{body:' '.repeat(40000)+'x'},{body:'前\0后'},{bodyHtml:'<p>文本</p>'}])
+  await post('edit',{...key(first),values:invalid},400);
+ const edit=await post('edit',{...key(first),values});
+ assert.equal(edit.draft.values.body.length,body.length);
+ for(const [k,v] of Object.entries(values))assert.equal(edit.draft.values[k],v);
+ assert.equal(edit.saved,false);assert.equal(edit.bodyLocked,false);assert.ok(edit.draft.manual.includes('body'));
+ assert.notEqual(first.proposalId,edit.proposalId);assert.equal(edit.seq,first.seq+1);
+ assert.deepEqual(edit.sources,first.sources);assert.ok(edit.local);
+ await post('edit',{...key(first),values:{body:'迟到'}},409);
+ await post('save',save(first),409);
+ await post('save',{...save(edit),confirmed:false},400);
+ const rotated=await post('state',{chatId,restore:true});
+ assert.notEqual(rotated.proposalId,edit.proposalId);assert.deepEqual(rotated.draft,edit.draft);
+ await post('save',save(edit),409);
+ const pause=await turn(rotated,'你好');
+ assert.ok(pause.paused);assert.ok(!pause.draft);
+ const returned=await turn(pause,'返回原稿');
+ assert.deepEqual(returned.draft,edit.draft);assert.deepEqual(returned.sources,first.sources);
+ const review=await turn(returned,'保存吧');
+ assert.ok(review.review&&!review.receipt);assert.deepEqual(review.draft,returned.draft);
+ const before=await snapshot();
+ assert.deepEqual(before,initial);
+ const request=save(review);
+ const [saved,concurrent]=await Promise.all([post('save',request),post('save',request)]);
+ const retry=await post('save',request);
+ assert.deepEqual(concurrent.receipt,saved.receipt);assert.deepEqual(retry.receipt,saved.receipt);
+ assert.ok(saved.saved&&retry.saved);
+ const id=saved.receipt.assetId,stored=await read(id);
+ assert.equal(stored.version,1);assert.equal(stored.published_revision_id,null);
+ for(const [k,v] of Object.entries(values))assert.equal(stored.content[k],v);
+ const after=await snapshot();
+ assert.deepEqual(after,{...initial,assets:1,revisions:1,receipts:1});
+ t.diagnostic(JSON.stringify({before,after,bodyLength:body.length,exact:true}));
+ const otherLogin=await auth.issue(account,'');
+ await post('state',{chatId,restore:true},409,otherLogin);
+ await post('save',request,409,otherLogin);
+ assert.ok(await store.update(account,id,1,{...stored.content,summary:'工作版新用途'},'draft',false));
+ await post('state',{chatId},409);
+ await post('edit',{...key(saved),values:{summary:'旧用途'}},409);
+ await post('save',request,409);
+ const latest=await post('state',{chatId,restore:true});
+ assert.equal(latest.target.id,id);assert.equal(latest.target.version,2);
+ assert.ok(latest.saved);assert.equal(latest.draft.values.summary,'工作版新用途');assert.equal(latest.draft.values.body,body);
+ assert.ok(!latest.canUndo&&!latest.canRevert&&latest.local);
+ assert.notEqual(latest.proposalId,saved.proposalId);
+ assert.deepEqual(latest.sources,first.sources);
+ const unsaved=await post('edit',{...key(latest),values:{summary:'临时用途',audience:''}});
+ assert.equal(unsaved.draft.values.body,body);assert.equal(unsaved.draft.values.audience,'');assert.equal(unsaved.saved,false);
+ assert.ok(await store.update(account,id,2,{...stored.content,summary:'其他标签写入'},'draft',false));
+ await post('state',{chatId,restore:true},409);
+ await post('save',save(unsaved),409);
+ assert.equal((await read(id)).content.summary,'其他标签写入');
+ assert.deepEqual(await snapshot(),{...after,revisions:3});
+});
+
+test('temporary editor protects rich content, keeps the public revision and rechecks groups on receipt replay',async t=>{
+ const {db,store,account,contentFrom,post,turn,key,save,snapshot,read}=await editorSession(t);
+ const content={...contentFrom('ai_app',{title:'巡检班次 | Inspection',topic:'office',audience:'调度员',summary:'核对班次。登记出勤。',body:'保留段落'}),
+  bodyHtml:'<p><strong>保留段落</strong></p>',
+  attachment:{id:randomUUID(),name:'internal.txt',size:1,objectKey:'synthetic-key'}};
+ const id=await store.create(account,'ai_app',content,'private',true);
+ const other=await store.create(account,'skill',contentFrom('skill',{title:'排版指引',body:'另一个列表'}),'draft',false);
+ const original=await read(id),initial=await snapshot();
+ assert.ok(original.content.bodyHtml);
+ const first=await turn(await post('open'),'查找巡检班次');
+ const second=await turn(first,'查找排版指引');
+ const card=await turn(second,'把第一个的简介改短，正文别动',{groupId:first.groupId});
+ const {chatId}=card;
+ assert.equal(card.target.id,id);assert.ok(card.bodyLocked&&!card.saved);assert.equal(card.files,1);
+ assert.doesNotMatch(JSON.stringify(card),/bodyHtml|objectKey|synthetic-key|internal\.txt|<strong>|refs/);
+ await post('edit',{...key(card),values:{body:''}},422);
+ const edit=await post('edit',{...key(card),values:{summary:'仅核对班次'}});
+ assert.equal(edit.bodyLocked,true);assert.deepEqual(edit.groups,card.groups);
+ assert.deepEqual(await snapshot(),initial);assert.deepEqual(await read(id),original);
+ const request=save(edit),saved=await post('save',request);
+ assert.ok(saved.saved&&saved.bodyLocked);assert.equal(saved.receipt.assetId,id);
+ assert.deepEqual(saved.groups[0].matches,[{n:1,unavailable:true}]);
+ assert.equal(saved.groups[1].matches[0].href,'/workspace/'+other);
+ const applied=await read(id);
+ assert.deepEqual(applied.content,{...original.content,summary:'仅核对班次'});
+ assert.equal(applied.published_revision_id,original.published_revision_id);
+ assert.deepEqual((await db.query('SELECT content FROM asset_revisions WHERE id=$1',[original.published_revision_id])).rows[0].content,original.content);
+ const after=await snapshot();
+ assert.deepEqual(after,{...initial,revisions:initial.revisions+1,receipts:1});
+ await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[other]);
+ const replay=await post('save',request);
+ assert.deepEqual(replay.receipt,saved.receipt);assert.deepEqual(replay.groups[1].matches,[{n:1,unavailable:true}]);
+ assert.ok(!JSON.stringify(replay).includes(other));assert.deepEqual(await snapshot(),after);
+ await db.query("INSERT INTO document_drafts(owner_id,doc_id,base_version,kind,content,visibility) VALUES ($1,$2,2,'ai_app','{}','draft')",[account,id]);
+ await post('state',{chatId,restore:true},409);await post('save',request,409);
+ assert.deepEqual(await read(id),applied);
+ t.diagnostic(JSON.stringify({initial,after,publicUnchanged:true,richUnchanged:true,replayed:replay.groups.map(g=>g.matches[0].unavailable)}));
+});
+
+test('a withdrawn reference blocks editor reopening, late edits, confirmation and receipt replay',async t=>{
+ const {db,auth,store,contentFrom,post,turn,key,save,snapshot}=await editorSession(t);
+ const author=(await auth.actor(await auth.register('author@example.test','author','fixture','author'))).id;
+ const id=await store.create(author,'skill',contentFrom('skill',{title:'月度核对',topic:'office',body:'先统计台账，再核对当月明细。'}),'draft',true);
+ const {items}=await post('references',{query:'月度核对'});
+ const input={assetId:id,version:items[0].version};
+ const preview=async title=>{
+  const card=await turn(await post('open'),'整理为 AI App',{inputs:[input]});
+  assert.equal(card.local,true);
+  return post('edit',{...key(card),values:{title,body:'处理库存数字。'}});
+ };
+ const saved=await preview('库存管理台'),pending=await preview('另一应用'),request=save(saved);
+ await post('save',request);
+ const before=await snapshot();
+ await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[id]);
+ await post('state',{chatId:pending.chatId},404);
+ await post('state',{chatId:saved.chatId,restore:true},404);
+ await post('edit',{...key(pending),values:{body:'迟到'}},404);
+ await post('save',save(pending),404);await post('save',request,404);
+ assert.deepEqual(await snapshot(),before);
+});

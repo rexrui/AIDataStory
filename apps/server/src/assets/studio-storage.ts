@@ -28,23 +28,37 @@ export async function findTargets(db:Db,owner:string,query:string,type?:AssetTyp
       a.updated_at DESC,a.id LIMIT 10`,[owner,type??null,query.trim()])).rows;
 }
 
-async function current(db:Db,owner:string,id:string,version:number,lock:boolean){
+async function editable(db:Db,owner:string,id:string,lock:boolean){
   if(!uuid.test(owner)||!uuid.test(id))throw unavailable();
   const a=await working(db,owner,id,lock);
   if(!a)throw unavailable();
-  if(a.version!==version)throw conflict();
   if(await draftFor(db,owner,id))throw new StudioError(409,'有未完成的编辑，请先在工作区处理。');
+  return a;
+}
+
+async function current(db:Db,owner:string,id:string,version:number,lock:boolean){
+  const a=await editable(db,owner,id,lock);
+  if(a.version!==version)throw conflict();
   return a;
 }
 
 // A snapshot is a text projection. Never hand object keys, raw HTML or private bindings to the planner.
 function snapshot(a:Asset):Snapshot{
   const content=contentFrom(a.type,Object.fromEntries(contentKeys(a.type).map(k=>[k,a.content[k]])),undefined,true);
-  return {id:a.id,type:a.type,version:a.version,title:content.title,content,status:a.working_status,files:fileList(a.content).length};
+  return {id:a.id,type:a.type,version:a.version,title:content.title,content,status:a.working_status,
+    bodyLocked:!!(a.content.bodyHtml||a.content.refs?.length),files:fileList(a.content).length};
 }
 
 export async function readTarget(db:Db,owner:string,id:string,version:number):Promise<Snapshot>{
   return snapshot(await current(db,owner,id,version,false));
+}
+
+// Only a saved, unmodified card can follow its owner's formal editor forward.
+// Normal previews and all writes still require the exact expected version.
+export async function readSavedTarget(db:Db,owner:string,previous:Snapshot):Promise<Snapshot>{
+  const a=await editable(db,owner,previous.id,false);
+  if(a.type!==previous.type||a.version<previous.version)throw conflict();
+  return snapshot(a);
 }
 
 // Called inside the proposal/receipt transaction. Undo supplies the prior text with the latest target.

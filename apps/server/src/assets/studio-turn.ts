@@ -8,7 +8,7 @@ import {requestedType,existingRequest} from './studio-intent.js';
 import {readSources,recheckSources} from './studio-sources.js';
 import {findTargets,readTarget} from './studio-storage.js';
 import {planTurn} from './studio-planner.js';
-import {checkedDraft,cleanDraft,denied,fromTarget,idOf,replaceDraft,stale,view,type Conversation,type Run} from './studio-state.js';
+import {checkedDraft,cleanDraft,denied,fromTarget,idOf,protectBody,replaceDraft,stale,view,type Conversation,type Run} from './studio-state.js';
 import {learnDraft,StudioError,type Input,type Remote,type Source,type Draft} from './studio-protocol.js';
 
 function scrub(sources:Source[],mask:Redactions){
@@ -101,19 +101,24 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
   return interrupt(body?.trim()?'当前预览中的使用说明：\n'+c.mask.clean(body).slice(0,600):
    '当前预览没有说明具体用法。你指的是这份预览，还是已有工作版？');
  }
- if(plain&&c.paused&&/^(?:确认)?保存(?:吧|草稿)?[。！! ]*$/.test(instruction)){
+ const review=plain&&/^(?:帮我|请)?(?:确认)?(?:保存|保存吧|存为草稿|保存草稿)[。！! ]*$/.test(instruction.trim());
+ if(review&&c.paused){
   await guard();return interrupt('尚未保存，请先返回原稿核对差异。');
  }
  if(aside==='pause'||aside==='source'){
   await guard();
   return interrupt(aside==='pause'?'已暂停，本轮没有保存或删除内容。':'请先用 @ 选择一项资产，或粘贴、上传要介绍的材料。');
  }
- if(aside==='resume'){
+ if(review&&!c.proposal){
+  await guard();return interrupt('当前没有可确认的预览，本轮未保存。');
+ }
+ if(aside==='resume'||review){
   await guard();
   await recheckSources(db,owner,c.sources);
   if(c.target)await readTarget(db,owner,c.target.id,c.target.version);
   current();
   c.seq++;c.paused=false;c.aside=undefined;c.search=undefined;c.lookupRetry=undefined;
+  if(review)return {...view(c),review:true,localResult:true,message:'请核对保存目标和差异，确认后才会保存工作版。'};
   return {...view(c),review:!!c.proposal,message:c.proposal?'已返回原稿，请核对后再保存。':'当前没有可恢复的预览。'};
  }
  if(aside==='hello'||aside==='identity'){
@@ -344,6 +349,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  const message=(imageOnly?imageNotice:prefixNotice)+mask.clean(result.message)+(citedPages.length?'\n可核对的原文\n'+citedPages.join('\n'):'');
  c.history=[...history,{user:clean,assistant:message}].slice(-12);
  if(draft){
+  protectBody(target,draft.values.body);
   c.target=target;
   replaceDraft(c,draft);
   if(anonymous&&!wasAnonymous||split||separate||chosen||c.previous?.type!==draft.type)c.previous=undefined;

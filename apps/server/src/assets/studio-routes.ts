@@ -11,8 +11,8 @@ import {requestedType} from './studio-intent.js';
 import {studioTurn} from './studio-turn.js';
 import {DisplayedTitles,groupViews} from './studio-search.js';
 import {recheckSources,searchReferences} from './studio-sources.js';
-import {findTargets,readTarget} from './studio-storage.js';
-import {confirm,denied,editDraft,fromTarget,idOf,replaceDraft,stale,view,type Conversation} from './studio-state.js';
+import {findTargets,readSavedTarget,readTarget} from './studio-storage.js';
+import {confirm,denied,editDraft,fromTarget,idOf,replaceDraft,restoreSaved,stale,view,type Conversation} from './studio-state.js';
 
 type Context=(r:FastifyRequest)=>Promise<{actor?:{id:string};token:string;csrf:string}>;
 const allowed={
@@ -112,9 +112,12 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
     const signature=writing?digest(JSON.stringify([op,...allowed[op].map(k=>[Object.hasOwn(b,k),b[k]])])):'';
     // Each response gets a fresh projection. In particular never replay
     // card metadata from an earlier or concurrent save receipt.
-    const refresh=async(tx:Db,state:Conversation)=>{
+    const authorize=async(tx:Db,state:Conversation)=>{
      if(!await active(tx,owner,req.headers.cookie)||sessions.get(c.id)!==c)throw denied();
      await recheckSources(tx,owner,state.sources);
+    };
+    const refresh=async(tx:Db,state:Conversation)=>{
+     await authorize(tx,state);
      if(state.target)await readTarget(tx,owner,state.target.id,state.target.version);
      return groupViews(tx,owner,state.groups);
     };
@@ -173,18 +176,14 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
     }
     c.busy=true;
     try{
-     const authorize=async(tx:Db)=>{
-      if(!await active(tx,owner,req.headers.cookie))throw denied();
-      await recheckSources(tx,owner,c.sources);
-     };
      if(writing){
       const write=async()=>{
        const result=await db.serialized!('capture:'+owner,async tx=>{
-        await authorize(tx);
+        await authorize(tx,c);
         return confirm(tx,c,b,op==='undo');
        });
        if(result.saved){
-        c.undo=c.target;c.target=result.saved;c.previous=undefined;c.confirmation=undefined;
+        c.saved=true;c.undo=c.target;c.target=result.saved;c.previous=undefined;c.confirmation=undefined;
         c.seq++;c.proposal=randomUUID();
         if(op==='undo')c.draft=fromTarget(c.target);
        }
@@ -196,9 +195,17 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
       const groups=c.groups?.length?await db.serialized!('capture:'+owner,tx=>refresh(tx,c)):[];
       return {...saved,groups};
      }
-     const groups=await db.serialized!('capture:'+owner,tx=>refresh(tx,c));
-     if(op==='state'&&b.restore===true){
+     const restore=op==='state'&&b.restore===true;
+     const savedTarget=restore&&c.saved&&c.draft&&!c.pending&&c.target;
+     const {groups,latest}=await db.serialized!('capture:'+owner,async tx=>{
+      if(!savedTarget)return {groups:await refresh(tx,c),latest:undefined};
+      await authorize(tx,c);
+      const latest=await readSavedTarget(tx,owner,savedTarget);
+      return {groups:await groupViews(tx,owner,c.groups),latest};
+     });
+     if(restore){
       if(sessions.get(c.id)!==c)throw stale();
+      if(latest&&latest.version!==c.target?.version)restoreSaved(c,latest);
       c.seq++;c.confirmation=undefined;
       if(c.proposal)c.proposal=randomUUID();
      }
