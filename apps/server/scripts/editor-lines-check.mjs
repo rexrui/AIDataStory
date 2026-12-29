@@ -1,3 +1,4 @@
+import {checkLight} from './fixed-light.mjs';
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
 import {openDb} from '../dist/db.js';
@@ -56,7 +57,7 @@ try{
  for(const width of [1440,390,320]){
   await page.setViewportSize({width,height:860});
   for(const theme of ['light','dark']){
-   await page.locator('[data-theme-choice='+theme+']').click();
+   await checkLight(page,theme);
    await body.scrollIntoViewIfNeeded();await select('中间');
    const bubble=page.locator('.line-tools:visible');await bubble.waitFor();
    const box=await bubble.boundingBox();

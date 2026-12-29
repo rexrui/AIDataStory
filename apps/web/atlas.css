@@ -141,7 +141,6 @@ body:has(#graph-panel:not([hidden])) .header a[aria-current]{background:#25271b;
  #main #discovery #asset-list .catalog-actions{width:auto;flex-direction:column}
 }
 html[data-theme=light] #graph-panel{--label-bg:#ffffffed}
-html[data-theme=dark] #graph-panel{--label-bg:#191d20eb}
 #discovery #results.focused #inspector:focus{outline:none}
 #discovery #results.focused #inspector:focus-visible{box-shadow:inset 3px 0 0 var(--ui-accent)!important}
 /* A compact atlas key. The heading, legend and controls leave the sky free. */
@@ -158,9 +157,8 @@ html[data-theme] #discovery #graph-panel .topology-legend button{
 }
 #discovery #graph-panel .topology-legend button span{margin-left:auto;font-variant-numeric:tabular-nums;color:var(--ui-muted)}
 #discovery #graph-panel .topology-legend button[data-type]::before{
- content:'';width:7px;height:7px;border-radius:50%;background:var(--night);box-shadow:0 0 0 3px color-mix(in srgb,var(--night) 12%,transparent)
+ content:'';width:7px;height:7px;border-radius:50%;background:var(--day);box-shadow:0 0 0 3px color-mix(in srgb,var(--day) 12%,transparent)
 }
-html[data-theme=light] #discovery #graph-panel .topology-legend button[data-type]::before{background:var(--day);box-shadow:0 0 0 3px color-mix(in srgb,var(--day) 12%,transparent)}
 html[data-theme] #discovery #graph-panel .topology-legend button:is(:hover,[aria-pressed=true]){background:var(--ui-soft)!important;border-color:var(--ui-line)!important;color:var(--ui-accent)!important}
 #discovery #graph-panel .map-tools{border-radius:12px;gap:4px;z-index:4}
 #discovery #graph-panel .map-tools button{font-size:14px;padding-inline:10px}
@@ -255,7 +253,6 @@ body:has(.atlas-scroll)>.header{flex:none}
  --halo:color-mix(in srgb,var(--ui-accent) 17%,transparent);
  --ease:240ms cubic-bezier(.22,.72,.25,1);
 }
-html[data-theme=dark] .atlas-capture{--ui-accent:#6ce1cc;--ui-on-accent:#102a25}
 html[data-theme] #main .atlas-capture{box-shadow:0 10px 32px #0a282d1c,0 2px 6px #0a282d12}
 html[data-theme] #main .atlas-capture:is(:focus-within,[aria-busy=true]){
  border-color:var(--ui-accent)!important;
@@ -403,7 +400,7 @@ html[data-theme] .atlas-library .atlas-info p{display:block;color:var(--ui-muted
 #main .workspace-actions a{display:flex;align-items:center;justify-content:center;flex:1;min-height:36px;font-weight:600}
 #main .workspace-actions a:hover{text-decoration:underline}
 @container (max-width:1050px){
- #main :is(#discovery #asset-list,.atlas-library) .catalog-grid{grid-template-columns:var(--catalog-columns,minmax(0,1.2fr) minmax(0,1.1fr) 72px minmax(0,.8fr) 68px 71px 84px 86px);gap:8px;padding-inline:8px}
+ #main :is(#discovery #asset-list,.atlas-library) .catalog-grid{grid-template-columns:var(--catalog-columns,minmax(var(--catalog-name-min,0px),1.2fr) minmax(0,1.1fr) 72px minmax(0,.8fr) 68px 71px 84px 86px);gap:8px;padding-inline:8px}
 }
 @container (max-width:799px){
  #main :is(#discovery #asset-list,.atlas-library) .catalog-heading{display:none}
@@ -569,7 +566,6 @@ html[data-theme=light] #discovery select.catalog-filter{color-scheme:light}
 }
 
 #main .catalog-entry mark{background:#ffeba6;color:#583600;font-weight:750}
-html[data-theme=dark] #main .catalog-entry mark{background:#635422;color:#fff1ad}
 #main .catalog-entry .catalog-description:has(mark){-webkit-line-clamp:2}
 #community .usage-panel{display:flex;flex-wrap:wrap;justify-content:space-between;gap:16px;align-items:start;padding:18px 0;border-bottom:1px solid var(--ui-line);line-height:1.8;font-size:14px}
 .usage-panel>div:first-child{flex:1 1 240px}

@@ -1,3 +1,4 @@
+import {checkLight} from './fixed-light.mjs';
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
 const {chromium}=await import(pathToFileURL(process.env.ADS_PLAYWRIGHT_MODULE).href);
@@ -13,11 +14,11 @@ try{
   assert.equal(await p.locator('html').getAttribute('data-theme'),'light');
   await p.clock.fastForward(20000);
   assert.equal(await p.locator('html').getAttribute('data-theme'),'light');
-  await p.getByRole('group',{name:'外观主题'}).getByRole('button',{name:'暗色',exact:true}).click();
-  assert.equal(await p.getByRole('group',{name:'外观主题'}).getByRole('button').count(),2);
+  await checkLight(p,'dark');
+  assert.equal(await p.locator('.theme-switch').count(),0);
   await p.reload();
-  assert.equal(await p.locator('html').getAttribute('data-theme'),'dark');
-  await p.getByRole('button',{name:'亮色',exact:true}).click();
+  assert.equal(await p.locator('html').getAttribute('data-theme'),'light');
+  await checkLight(p,'light');
   await p.clock.fastForward(12*3600000);
   assert.equal(await p.locator('html').getAttribute('data-theme'),'light');
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);

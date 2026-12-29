@@ -11,6 +11,7 @@ try{
  await app.listen({host:'127.0.0.1',port:49416});
  for(const width of [1440,390])for(const theme of ['light','dark']){
   const page=await browser.newPage({viewport:{width,height:850},hasTouch:width===390,isMobile:width===390});
+  await page.emulateMedia({colorScheme:theme});
   page.setDefaultTimeout(6000);
   await page.addInitScript(t=>localStorage.setItem('aidatastory.manualTheme.v1',t),theme);
   const posts=[];
@@ -33,7 +34,7 @@ try{
   console.log(width,login,posts);
   if(process.env.ADS_EVIDENCE)await page.screenshot({path:process.env.ADS_EVIDENCE+'/'+width+'-'+theme+'.png'});
   assert.equal(login.dialog,false);
-  assert.equal(login.theme,theme);
+  assert.equal(login.theme,'light');
   const launcher=page.locator('[data-assistant-toggle]');
   async function check(path){
    await page.waitForURL(url=>url.pathname===path);

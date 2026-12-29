@@ -1,3 +1,4 @@
+import {checkLight} from './fixed-light.mjs';
 import {assetStore} from '../dist/assets/store.js';
 import {contentFrom} from '../dist/assets/model.js';
 import {createServer} from 'node:net';
@@ -33,8 +34,8 @@ try{
  const check=async name=>{
   for(const width of [1440,390,320]){
    await page.setViewportSize({width,height:width===1440?930:840});
-   for(const theme of ['暗色','亮色']){
-    await btn(theme).click();
+   for(const theme of ['dark','light']){
+    await checkLight(page,theme);
     await page.evaluate(()=>window.scrollTo(0,0));
     await page.waitForTimeout(100);
     await auditContrast(page);
@@ -46,7 +47,7 @@ try{
     }
     const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);
     assert.ok(overflow<=1,[name,width,theme,'overflow',overflow].join(' '));
-    if(evidence)await page.screenshot({path:join(evidence,name+'-'+width+'-'+(theme==='暗色'?'dark':'light')+'.png')});
+    if(evidence)await page.screenshot({path:join(evidence,name+'-'+width+'-'+theme+'.png')});
    }
   }
   await page.setViewportSize({width:1440,height:930});

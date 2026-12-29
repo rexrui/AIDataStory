@@ -1,3 +1,4 @@
+import {checkLight} from './fixed-light.mjs';
 // Use the same local Chrome and evidence directory as constellation-check.mjs.
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -45,15 +46,15 @@ try{
   await p.locator('.row-meta').waitFor();
   assert.match(await p.locator('.row-meta').innerText(),/未分类/);
   await p.goto(url+'/discover?view=graph');
-  for(const theme of ['亮色','暗色']){
-   await p.getByRole('button',{name:theme,exact:true}).click();
+  for(const theme of ['light','dark']){
+   await checkLight(p,theme);
    await p.locator('.topic-label:visible').first().waitFor();
    assert.equal(await p.locator('.topic-label:visible').count(),5);
    await p.locator('#fit-view').click();
    await p.locator('[data-topic="office"].topic-label').click({trial:true});
    if(process.env.ADS_STUDIO_EVIDENCE)await p.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/five-'+width+'-'+theme+'.png'});
   }
-  for(const theme of ['亮色','暗色']){
+  for(const theme of ['light','dark']){
    const check=async key=>{
     if(['workspace','discovery','following'].includes(key)){
      const row=p.locator('.catalog-entry').first();
@@ -175,20 +176,20 @@ try{
       return [...el.children].every((cell,i)=>Math.abs(cell.getBoundingClientRect().left-headings[i].getBoundingClientRect().left)<2);
      }),key+' column alignment');
     }
-    assert.equal(await p.locator('html').getAttribute('data-theme'),theme==='亮色'?'light':'dark');
+    assert.equal(await p.locator('html').getAttribute('data-theme'),'light');
     await auditContrast(p);
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),key+' overflows');
     if(process.env.ADS_STUDIO_EVIDENCE)await p.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/'+key+'-'+width+'-'+theme+'.png'});
    };
    await p.context().addCookies([reader]);
    await p.goto(url+'/discover?view=list&feed=following');
-   await p.getByRole('button',{name:theme,exact:true}).click();
+   await checkLight(p,theme);
    assert.equal(await p.locator('.row-meta .asset-topic').innerText(),name);
    assert.match(await p.locator('.catalog-author').innerText(),/示例/,'a real author named 示例 is not a sample badge');
    await check('following');
    await p.context().addCookies([author]);
    await p.goto(url+'/discover?view=graph');
-   await p.getByRole('button',{name:theme,exact:true}).click();
+   await checkLight(p,theme);
    await p.locator('.topic-label:visible').first().waitFor();
    assert.equal(await p.locator('.topic-label').count(),6); // Five configured topics and an uncategorized draft.
    await check('mixed');
@@ -202,7 +203,7 @@ try{
    await p.keyboard.press('Escape');
    for(const [key,path] of [['workspace','/workspace'],['favorites','/favorites'],['author','/authors/'+owner]]){
     await p.goto(url+path);
-    await p.getByRole('button',{name:theme,exact:true}).click();
+    await checkLight(p,theme);
     await p.locator('.asset-topic').filter({hasText:name}).waitFor();
     if(key==='workspace'){
      assert.equal(await p.locator('.atlas-capture,.saved-filters').count(),0);

@@ -1,3 +1,4 @@
+import {checkLight} from './fixed-light.mjs';
 import {createServer} from 'node:net';
 import {randomUUID} from 'node:crypto';
 import {mkdir} from 'node:fs/promises';
@@ -36,14 +37,14 @@ try{
  const field=name=>page.getByLabel(name,{exact:true});
  const ai=page.locator('[data-pending-relations]');
  const check=async name=>{
-  for(const width of [1440,390,320])for(const theme of ['暗色','亮色']){
+  for(const width of [1440,390,320])for(const theme of ['dark','light']){
    await page.setViewportSize({width,height:width===1440?960:840});
-   await button(theme).click();
+   await checkLight(page,theme);
    await ai.evaluate(node=>node.scrollIntoView({block:'center'}));
    await page.waitForTimeout(120);
    await auditContrast(page);
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),name+' '+width);
-   if(dir)await page.screenshot({path:join(dir,'ai-'+name+'-'+width+'-'+(theme==='暗色'?'dark':'light')+'.png')});
+   if(dir)await page.screenshot({path:join(dir,'ai-'+name+'-'+width+'-'+theme+'.png')});
   }
  };
  await page.goto(origin+'/register');

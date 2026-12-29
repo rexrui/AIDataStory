@@ -22,6 +22,7 @@ export function listTail(host,{root=null,start,step}){
   more=!!next;error=false;
   host.hidden=!count;
   skip.hidden=!more;
+  button.classList.toggle('back-to-top',!more);
   button.textContent=more?'加载更多':'返回顶部';
   status.textContent=more?(added?'新增 '+added+' 条，':'')+'已显示 '+count+(total?' / '+total:'')+' 条':
    '已全部显示 · 共 '+count+' 条';

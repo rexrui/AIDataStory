@@ -1,3 +1,4 @@
+import {checkLight} from './fixed-light.mjs';
 // Real rendering, permissions and gesture checks with a sparse, seven-topic sky.
 import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
@@ -67,8 +68,8 @@ try{
   await p.goto('http://127.0.0.1:'+app.server.address().port+'/discover?view=graph');
   await p.locator('.topic-label').first().waitFor();
   const snap=async key=>{if(process.env.ADS_STUDIO_EVIDENCE)await p.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/sky-'+width+'-'+key+'.png'});};
-  for(const theme of ['亮色','暗色']){
-   await p.getByRole('button',{name:theme,exact:true}).click();await settle(p);
+  for(const theme of ['light','dark']){
+   await checkLight(p,theme);await settle(p);
    await snap(theme);await verify(p,7);await auditContrast(p);
   }
   assert.ok(await p.locator('.topology-legend').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'all five type shortcuts must fit without scrolling');
@@ -133,8 +134,8 @@ try{
   p.setDefaultTimeout(4500);
   await p.goto('http://127.0.0.1:'+app.server.address().port+'/discover?view=graph');
   await p.locator('.topic-label:visible').first().waitFor();
-  for(const theme of ['亮色','暗色']){
-   await p.getByRole('button',{name:theme,exact:true}).click();
+  for(const theme of ['light','dark']){
+   await checkLight(p,theme);
    await verify(p,20);await auditContrast(p);
    if(process.env.ADS_STUDIO_EVIDENCE)await p.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/dense-'+width+'-'+theme+'.png'});
   }
@@ -155,8 +156,8 @@ try{
   }else await p.locator('.topic-label:visible').first().click();
   await p.locator('.topic-label').nth(1).waitFor({state:'detached'});
   await p.locator('.topic-label').first().waitFor();
-  for(const theme of ['暗色','亮色']){
-   await p.getByRole('button',{name:theme,exact:true}).click();
+  for(const theme of ['dark','light']){
+   await checkLight(p,theme);
    await verify(p,1);
    if(process.env.ADS_STUDIO_EVIDENCE)await p.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/one-'+width+'-'+theme+'.png'});
   }

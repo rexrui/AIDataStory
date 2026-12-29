@@ -40,6 +40,7 @@ export function discoveryView(assets:ReturnType<typeof discoveryData>,fallback:s
 }){
   const {topics,total,next,mixed,canRecover,onlyDeleted,tabs,notice,account}=context;
   const params=new URLSearchParams(context.query);
+  const listView=params.get('view')==='list';
   if(next)params.set('cursor',next);
   const scope=mixed?'可见':'公开';
   return `<section id="discovery"><div class="searchbar">
@@ -48,7 +49,7 @@ export function discoveryView(assets:ReturnType<typeof discoveryData>,fallback:s
    <div class="input-field"><span aria-hidden="true">⌕</span><span class="sr-only">${mixed?'搜索可见资产':'搜索公开资产'}</span><input id="search-input" maxlength="200" placeholder="搜索资产、子文档或已解析附件" autocomplete="off" aria-label="搜索资产"></div>
    <button class="primary search-submit" type="submit">搜索 <span aria-hidden="true">↗</span></button>
   </form>
-  <div class="view-switch" role="group" aria-label="结果视图"><button id="graph-view" aria-pressed="true">星图</button><button id="list-view" aria-pressed="false">列表</button></div>
+  <div class="view-switch" role="group" aria-label="结果视图"><button id="graph-view" aria-pressed="${!listView}">星图</button><button id="list-view" aria-pressed="${listView}">列表</button></div>
  </div>
  <div class="discovery-filters">${tabs}${notice}<div class="contextbar" data-account="${account}"><div id="context"></div><div class="context-actions"><label><span class="sr-only">筛选主题</span><select id="topic-filter" aria-label="筛选主题"><option value="">全部主题</option></select></label><label class="tag-filter"><span class="sr-only">筛选标签</span><input id="tag-filter" form="search-form" placeholder="标签" maxlength="80"></label>${canRecover?`<button id="deleted-filter" type="button" class="atlas-recovery-filter" aria-pressed="${onlyDeleted}">仅看已删除</button>`:''}<span id="status" role="status" aria-live="polite"></span><button id="reset-query">重置筛选</button></div></div></div>
  <div id="results" tabindex="-1">

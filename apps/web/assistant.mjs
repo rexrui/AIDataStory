@@ -347,11 +347,23 @@ function movable(node,handle,kind){
   try{localStorage.removeItem(pref);}catch{}
   place();
  }
- function avoid(x,y,b){
+ // The hint may appear without a layout event. Keep docking independent
+ // of hover/focus, and decide separately whether the hint has room.
+ const listMode=document.querySelector('#discovery #list-view');
+ const desktopList=()=>listMode?.getAttribute('aria-pressed')==='true'&&matchMedia('(min-width:800px)').matches;
+ function catalogBounds(){
+  const list=document.querySelector('#discovery #asset-list');
+  if(!list?.clientWidth)return null;
+  const selectors=['.asset-symbol','.catalog-heading','button','a','summary','select','input','#more-results'];
+  if(list.clientWidth<800)selectors.push('.catalog-type','.catalog-state');
+  return [...document.querySelectorAll('#discovery :is(#status,#reset-query,.list-heading,.context-actions,#list-panel :is('+selectors.join(',')+'))')]
+   .map(el=>el.getBoundingClientRect()).filter(r=>r.width&&r.height&&r.bottom>0&&r.top<innerHeight);
+ }
+ function avoid(x,y,b,catalog){
   // Test the center and edges, including controls underneath the launcher.
   const samples=[26,6,46];
   const narrow=innerWidth<=480;
-  if(!narrow&&node.matches('.intro,:focus-visible,:hover'))samples.push(...(x===b.left?[68,110]:[-16,-60]));
+  if(!catalog&&!narrow&&node.matches('.intro,:focus-visible,:hover'))samples.push(...(x===b.left?[68,110]:[-16,-60]));
   const controls='button,a,input,textarea,select,summary,[role=button],.line-tools,.doc-command,.map-tools,.rich-toolbar';
   // The setting link only covers the first few words of the explanation.
   const protectedRows=narrow?[...document.querySelectorAll('.team-space label'),document.querySelector('[data-copy-status]'),
@@ -359,6 +371,9 @@ function movable(node,handle,kind){
    .map(el=>el.getBoundingClientRect()).filter(r=>r.right>x&&r.left<x+52&&r.height):[];
   const obstacles=narrow?[...document.querySelectorAll('main input,main textarea,main select,main button,main summary,main a')]
    .map(el=>el.getBoundingClientRect()).filter(r=>r.right>x&&r.left<x+52&&r.height&&r.bottom>b.top&&r.top<b.top+b.h+52):[];
+  for(const r of catalog||[]){
+   if(r.right>x-12&&r.left<x+64)obstacles.push({top:r.top-12,bottom:r.bottom+12});
+  }
   let fallback;
   function free(top){
    if(obstacles.some(r=>r.bottom>top&&r.top<top+52))return false;
@@ -370,7 +385,7 @@ function movable(node,handle,kind){
   if(free(y))return y;
   // A usable gap can be narrower than the scan stride.
   const edges=[b.top,b.top+b.h,...[...obstacles,...protectedRows].flatMap(r=>[Math.floor(r.top)-53,Math.ceil(r.bottom)+1])];
-  if(narrow)for(const top of edges.sort((a,c)=>Math.abs(a-y)-Math.abs(c-y))){
+  if(narrow||obstacles.length)for(const top of edges.sort((a,c)=>Math.abs(a-y)-Math.abs(c-y))){
    if(top>=b.top&&top<=b.top+b.h&&free(top))return top;
   }
   const step=protectedRows.length?12:56;
@@ -390,12 +405,26 @@ function movable(node,handle,kind){
   const b=bounds(),x=b.left+b.w*(saved?.x??1);
   const y=b.top+(saved?b.h*saved.y:Math.min(b.h,(b.h+node.offsetHeight)*.64));
   if(!ball)return put(x,y);
-  const preferred=avoid(x,y,b);
+  if(desktopList()){
+   // The list reserves a gutter on the chosen side. Only a user gesture changes it.
+   node.classList.toggle('at-left',x===b.left);
+   const header=document.querySelector('.header')?.getBoundingClientRect().bottom||0;
+   const top=Math.min(b.top+b.h,Math.max(b.top,header+12));
+   const dockY=clamp(saved?y:b.top+b.h-4,top,b.top+b.h);
+   node.classList.toggle('hint-blocked',dockY<top+44);
+   return put(x,dockY);
+  }
+  const catalog=catalogBounds();
+  const preferred=avoid(x,y,b,catalog);
   const opposite=x===b.left?b.left+b.w:b.left;
-  const alternate=preferred===undefined&&innerWidth<=480?avoid(opposite,y,b):undefined;
+  const alternate=preferred===undefined&&(innerWidth<=480||catalog)?avoid(opposite,y,b,catalog):undefined;
   const side=alternate===undefined?x:opposite;
   node.classList.toggle('at-left',side===b.left);
   put(side,preferred??alternate??y);
+  const hint=node.querySelector('span');
+  const box=hint.getBoundingClientRect();
+  const hide=catalog&&catalog.some(r=>r.right>box.left-6&&r.left<box.right+6&&r.bottom>box.top-6&&r.top<box.bottom+6);
+  node.classList.toggle('hint-blocked',!!hide);
  }
  function schedule(){
   if(!pending)pending=requestAnimationFrame(()=>{pending=0;place();});
@@ -471,10 +500,17 @@ function movable(node,handle,kind){
   sync();
  }else{
   new MutationObserver(schedule).observe(trigger,{attributes:true,attributeFilter:['aria-expanded']});
+  const listPanel=document.querySelector('#discovery #list-panel');
+  if(listPanel){
+   if(listMode)new MutationObserver(place).observe(listMode,{attributes:true,attributeFilter:['aria-pressed']});
+   new ResizeObserver(schedule).observe(listPanel);
+   new MutationObserver(schedule).observe(listPanel,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden','open']});
+  }
   // Wait for scrolling to settle instead of hit-testing a moving document every frame.
   let timer;
   document.addEventListener('scroll',()=>{
-   if(!enabled())return;
+   if(!enabled()||desktopList())return;
+   if(listPanel&&!listPanel.hidden)node.classList.add('hint-blocked');
    clearTimeout(timer);timer=setTimeout(schedule,100);
   },{capture:true,passive:true});
   document.addEventListener('focusin',schedule);
