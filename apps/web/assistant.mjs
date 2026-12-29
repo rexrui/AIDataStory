@@ -359,6 +359,15 @@ function movable(node,handle,kind){
    .map(el=>el.getBoundingClientRect()).filter(r=>r.right>x&&r.left<x+52&&r.height):[];
   const obstacles=narrow?[...document.querySelectorAll('main input,main textarea,main select,main button,main summary,main a')]
    .map(el=>el.getBoundingClientRect()).filter(r=>r.right>x&&r.left<x+52&&r.height&&r.bottom>b.top&&r.top<b.top+b.h+52):[];
+  // Card layouts place type and visibility directly under the right dock.
+  const list=document.querySelector('#discovery #asset-list');
+  if(list?.clientWidth&&list.clientWidth<800){
+   for(const cell of list.querySelectorAll('.catalog-type,.catalog-state')){
+    const r=cell.getBoundingClientRect();
+    if(r.height&&r.right>x-12&&r.left<x+64&&r.bottom>0&&r.top<b.top+b.h+52)
+     obstacles.push({top:r.top-6,bottom:r.bottom+6});
+   }
+  }
   let fallback;
   function free(top){
    if(obstacles.some(r=>r.bottom>top&&r.top<top+52))return false;
@@ -370,7 +379,7 @@ function movable(node,handle,kind){
   if(free(y))return y;
   // A usable gap can be narrower than the scan stride.
   const edges=[b.top,b.top+b.h,...[...obstacles,...protectedRows].flatMap(r=>[Math.floor(r.top)-53,Math.ceil(r.bottom)+1])];
-  if(narrow)for(const top of edges.sort((a,c)=>Math.abs(a-y)-Math.abs(c-y))){
+  if(narrow||obstacles.length)for(const top of edges.sort((a,c)=>Math.abs(a-y)-Math.abs(c-y))){
    if(top>=b.top&&top<=b.top+b.h&&free(top))return top;
   }
   const step=protectedRows.length?12:56;

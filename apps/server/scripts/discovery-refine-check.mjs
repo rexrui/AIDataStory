@@ -18,7 +18,7 @@ for(let i=0;i<36;i++){const type=i%2?'skill':'prompt';await assetStore(db).creat
 const app=createApp(db,{origin:'http://127.0.0.1'});await app.listen({host:'127.0.0.1',port:0});
 const base='http://127.0.0.1:'+app.server.address().port;
 const browser=await chromium.launch({executablePath:process.env.ADS_CHROME});
-try{for(const width of [1920,1440,390,320]){
+try{for(const width of [1920,1440,760,390,320]){
  const p=await browser.newPage({viewport:{width,height:900},reducedMotion:'reduce'}),errors=[];
  p.setDefaultTimeout(6000);
  await p.addInitScript(()=>{localStorage.setItem('aidatastory.manualTheme.v1','dark');Date.now=()=>Date.parse('2026-12-06T12:00:00Z');});
@@ -54,6 +54,15 @@ try{for(const width of [1920,1440,390,320]){
  await p.keyboard.press('Enter');
  await p.getByRole('button',{name:'返回顶部',exact:true}).waitFor();
  assert.equal(await p.locator('.asset-row').count(),36);
+ await p.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight));
+ await p.waitForTimeout(200);
+ if(width<800)assert.ok(await p.evaluate(()=>{
+  const a=document.querySelector('[data-assistant-toggle]').getBoundingClientRect();
+  return [...document.querySelectorAll('#asset-list .catalog-type,#asset-list .catalog-state')].every(el=>{
+   const b=el.getBoundingClientRect();
+   return a.left>=b.right||a.right<=b.left||a.top>=b.bottom||a.bottom<=b.top;
+  });
+ }));
  await tail.hover();
  assert.equal((await style())[0],'rgb(230, 242, 240)');
  const gap=await tail.evaluate(el=>{

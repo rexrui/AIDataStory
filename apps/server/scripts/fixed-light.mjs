@@ -7,6 +7,7 @@ export async function checkLight(page,colorScheme){
  assert.deepEqual(await page.evaluate(()=>[
   document.documentElement.dataset.theme,
   getComputedStyle(document.documentElement).colorScheme.split(' ').sort(),
+  getComputedStyle(document.body).colorScheme.split(' ').sort(),
   getComputedStyle(document.body).backgroundColor
- ]),['light',['light','only'],'rgb(245, 248, 250)']);
+ ]),['light',['light','only'],['light','only'],'rgb(245, 248, 250)']);
 }
