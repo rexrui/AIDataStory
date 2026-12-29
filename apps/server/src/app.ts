@@ -1,3 +1,5 @@
+import {adminAnalytics} from './assets/admin-analytics.js';
+import {visitEvents,visitMarkup} from './assets/visit-events.js';
 import {workspaceHandoff} from './assets/workspace-handoff.js';
 import {StudioError} from './assets/studio-protocol.js';
 import {studioRoutes} from './assets/studio-routes.js';
@@ -79,6 +81,8 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   app.register(multipart,{limits:{fileSize:maxFileBytes,files:1}});
   app.addHook('onRequest',async (req,reply)=>{
     reply.headers({'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'same-origin','content-security-policy':"default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"});
+    if(req.routeOptions.url?.startsWith('/admin/analytics')||req.url.startsWith('/admin/analytics'))
+      reply.headers({'cache-control':'private, no-store','referrer-policy':req.routeOptions.url==='/admin/analytics'?'strict-origin':'no-referrer'});
     if(req.url.startsWith('/workspace')||req.url.startsWith('/assets/')&&req.url.includes('/docs/'))reply.header('content-security-policy',"default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
     if(req.method==='POST'&&managementWrites.has(req.routeOptions.url??'')){
       if(req.headers.origin!==undefined&&!postOrigins.has(req.headers.origin))return machineError(req,reply,'INVALID_ORIGIN');
@@ -90,6 +94,15 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   // Only fixed, same-origin UI files can be revalidated. Never cache API, HTML or user files.
   const stamps=new WeakMap<FastifyRequest,string>();
   app.addHook('onSend',async(req,reply,payload)=>{
+    if(req.method==='GET'&&reply.statusCode===200&&typeof payload==='string'&&reply.getHeader('content-type')?.toString().includes('text/html')){
+      try {
+        const markup=visitMarkup(req);
+        if(markup){
+          if(req.routeOptions.url==='/')reply.header('content-security-policy',String(reply.getHeader('content-security-policy')).replace("style-src 'unsafe-inline'", "connect-src 'self'; style-src 'self' 'unsafe-inline'"));
+          payload=payload.replace('</head>',()=>markup+'</head>');
+        }
+      } catch { /* Optional measurement must not prevent rendering. */ }
+    }
     const stamp=stamps.get(req);
     if(stamp&&typeof payload==='string'&&reply.getHeader('content-type')?.toString().includes('text/html'))
       return payload.replace('<html ',`<html data-team-stamp="${stamp}" `);
@@ -117,6 +130,8 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       stamps.set(req,await scopeStamp(db,actor.id));
     return {token,actor,csrf:token?csrfFor(token):''};
   };
+  visitEvents(app,db,context,postOrigins);
+  adminAnalytics(app,db,context);
   const hydrate:typeof resolveRefs=(conn,viewer,content,edit)=>resolveRefs(conn,viewer,content,edit,postOrigins);
   documents(app,db,files,context,postOrigins);
   knowledge(app,db,context,files,officePreviewDir,postOrigins);
