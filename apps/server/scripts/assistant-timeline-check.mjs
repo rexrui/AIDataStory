@@ -113,5 +113,21 @@ try{
  assert.equal(await page.locator('.turn-tick').count(),1);
  assert.equal(await input.inputValue(),'');
  console.log('recovered one completed request without replay');
+ // Drop the next request before delivery, with a real prior turn.
+ const ids=[];
+ await page.route(origin+'/workspace/assistant/studio/turn',route=>{
+  ids.push(route.request().postDataJSON().requestId);
+  return ids.length===1?route.abort():route.continue();
+ });
+ await input.fill('你是谁');await input.press('Enter');await recover.click();
+ const retry=page.locator('.studio-failure button');await retry.waitFor();
+ assert.equal(turns,2);assert.equal(checks,2);assert.equal(await input.inputValue(),'你是谁');
+ assert.equal(await page.locator('.studio-answer').count(),1);
+ await retry.click();
+ await page.locator('.studio-answer').nth(1).waitFor();
+ await page.waitForFunction(()=>document.querySelector('.chat-compose textarea')?.value==='');
+ assert.equal(turns,3);assert.equal(ids[0],ids[1]);assert.equal(ids.length,2);
+ assert.equal(await page.locator('.turn-tick').count(),2);
+ console.log('undelivered request retried explicitly once with the same id');
  await page.context().close();
 }finally{await browser.close();await app.close();await db.close();}

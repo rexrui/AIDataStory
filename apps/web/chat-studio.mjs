@@ -705,7 +705,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   }
   const start=epoch;
   const current=()=>valid()&&epoch===start;
-  const controller=new AbortController(),requestId=uuid();
+  const controller=new AbortController(),requestId=intent.undeliveredId??uuid();
   flight={controller,requestId};scrolled=false;
   log.dispatchEvent(new Event('turnstart'));
   feed.querySelectorAll('.studio-failure button,.retry-answer').forEach(button=>button.remove());
@@ -778,9 +778,9 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    resetImagePermission();
    waiting.textContent='请求已发起，等待服务响应。';
    label.textContent='思考中…';
-   submitted={chatId,seq:state.seq,requestId};
-   const response=await post('turn',{chatId,seq:state.seq,requestId,text:intent.paste?'提炼 Skill':text,inputs,
-    remote:!intent.site&&!local&&choice?.state==='allowed',revision:choice?.revision,local,imageAllowed,...intent.extra},
+   submitted={chatId,seq:state.seq,requestId,remote:!intent.site&&!local&&choice?.state==='allowed',revision:choice?.revision};
+   const response=await post('turn',{...submitted,text:intent.paste?'提炼 Skill':text,inputs,
+    local,imageAllowed,...intent.extra},
     AbortSignal.any([controller.signal,AbortSignal.timeout(155000)]));
 
    const next=await readEvents(response,event=>{
@@ -837,11 +837,12 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
     const failure=say('','studio-failure');
     failure.append(el('span',reason));
     const files=batch.slice(),original=entry.value;
+    let undeliveredId;
     const retry=btn('重新生成',()=>{
      if(entry.readOnly||locked)return;
      if(original!==entry.value||files.length!==batch.length||files.some((v,i)=>v!==batch[i]))
       return notice('输入或材料已变化，请核对后点击发送。');
-     run({...intent,retryBubble:bubble});
+     run({...intent,undeliveredId,retryBubble:bubble});
     });
     // A broken response may have committed. Only an explicit read can
     // reveal that result or enable a separate retry with a new request id.
@@ -854,8 +855,10 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
        if(!canApply())return {keep:true};
        if(receipt.completed===false){
         recovery=undefined;
-        failure.replaceChildren(el('span','本轮未提交。'),retry);
-        notice('本轮未提交，请核对输入后手动重试。');
+        if(receipt.notReceived)undeliveredId=requestId;
+        const reason=receipt.notReceived?'服务未收到本轮请求':'本轮未提交';
+        failure.replaceChildren(el('span',reason+'。'),retry);
+        notice(reason+'，请核对输入后手动重试。');
         return {keep:true};
        }
        const result=receipt.result;
