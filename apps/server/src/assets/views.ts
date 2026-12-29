@@ -85,10 +85,11 @@ function editorFields(type:AssetType,c:Content,error:string,available:ReadonlyAr
 export function proposalForm(type:AssetType,available:ReadonlyArray<readonly [string,string]>){
   const {writing,properties}=editorFields(type,contentFrom(type,{}),'',available,true);
   return `<form method="dialog" autocomplete="off">
-    <header><button type="button" data-close>← 返回会话</button><strong>${types[type]} · 未保存</strong>
+    <header><button type="button" data-close>← 返回会话</button><strong>${types[type]} · 临时编辑</strong>
       <button type="submit" data-apply>应用到会话</button></header>
     <p role="status">应用后仍需在会话中确认保存。</p>
-    <main>${writing}<section class="fields"><h2>资产属性</h2>${properties}</section></main>
+    <div class="layout"><main><div class="paper">${writing}</div></main>
+     <details id="editor-01"><summary>资产属性</summary>${properties}</details></div>
   </form>`;
 }
 export function editor({type,content:c,review='',knowledge,csrf,current,docId=current?.id??randomUUID(),seq='0',sourceRevision,pending=false,returning=false,error='',notice='',canUpload=false,reselect=false,removeAttachment=false,resumed=false,attachmentAccess='',saveStatus=current?.deleted_at?'':current?.published_revision_id&&!current.hidden_at?'public':current?.working_status,available=topics}:{type:AssetType;content:Content;csrf:string;current?:Asset;docId?:string;review?:string;knowledge?:Knowledge;seq?:string;sourceRevision?:string;pending?:boolean;returning?:boolean;error?:string;notice?:string;canUpload?:boolean;reselect?:boolean;removeAttachment?:boolean;resumed?:boolean;attachmentAccess?:string;saveStatus?:''|'draft'|'private'|'public';available?:ReadonlyArray<readonly [string,string]>}){

@@ -198,7 +198,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     if(!actor)return reply.code(403).send();
     const {type}=req.params as {type:string};
     if(!isType(type))return reply.code(404).send();
-    return {account:actor.id,html:proposalForm(type,choices(await readTopics(db)))};
+    return {account:actor.id,editorURL,html:proposalForm(type,choices(await readTopics(db)))};
   });
   for(const file of ['studio-editor.mjs','studio-editor.css','source-import.mjs','source-import.css','material-skill.mjs','material-skill.css','extract-skill.mjs','extract-skill.css','chat-material.mjs','chat-studio.mjs','studio-dialog.mjs','studio-document.mjs','material-policy.mjs','ai-consent.mjs','assistant.mjs','assistant-memory.mjs','duplicate-review.css','knowledge.css','knowledge.mjs','relationship-ai.mjs','atlas.css','atlas.mjs','capture-chat.mjs','capture-chat.css','catalog-columns.mjs','tag-library.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
   app.get('/document-editor.mjs',async(req,reply)=>{

@@ -41,6 +41,11 @@ test('opening and applying a long proposal rotates confirmation without creating
  const key={chatId,seq:draft.seq,proposalId:draft.proposalId};
  const template=await app.inject({url,headers});
  assert.equal(template.json().account,account);
+ const {editorURL}=template.json();
+ assert.match(editorURL,/^\/document-editor\.mjs\?v=[0-9a-f]{16}$/);
+ const ordinary=await app.inject({url:'/workspace/new?type=ai_app',headers});
+ assert.ok(ordinary.body.includes(editorURL));
+ assert.match((await app.inject({url:editorURL,headers})).body,/mountAssetBody/);
  assert.match(template.headers['cache-control'],/no-store/);
  assert.doesNotMatch(template.json().html,/巡检登记/);
  const body='开头\n'+'检查。'.repeat(4000)+'\n结尾';

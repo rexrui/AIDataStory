@@ -48,7 +48,7 @@ export function formatLines(editor,level){
  editor.view.focus();
 }
 
-export function selectionTools(editor,toolbar,button){
+export function selectionTools(editor,toolbar,button,container=document.body){
  const bar=document.createElement('div');
  bar.className='line-tools';bar.hidden=true;
  bar.setAttribute('role','group');bar.setAttribute('aria-label','选区快捷格式');
@@ -60,10 +60,10 @@ export function selectionTools(editor,toolbar,button){
  for(const [level,label] of ['正文','H1','H2','H3'].entries()){
   bar.append(button('选区'+label,label,()=>formatLines(editor,level)));
  }
- document.body.append(bar);
+ container.append(bar);
  let frame;
  function position(){
-  const range=window.getSelection();
+  const range=editor.view.root.getSelection?.()??window.getSelection();
   bar.hidden=true;
   if(!range?.rangeCount||range.isCollapsed||!editor.view.hasFocus()||
    !editor.view.dom.contains(range.anchorNode)||!editor.view.dom.contains(range.focusNode))return;
