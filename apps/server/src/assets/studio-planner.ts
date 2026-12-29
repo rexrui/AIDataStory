@@ -197,6 +197,7 @@ function intent(input:Planning,model:Record<string,unknown>):Plan{
  let selected:Plan['action'];
  if(/^(?:请|帮我|请帮我)?(?:简单|简要|详细)?(?:解释|介绍一下|说明一下|回答|请问|为什么|如何|怎么用)/.test(line)&&!editing)selected='answer';
  else if(input.action)selected=input.action;
+ else if(!input.type&&input.sources.length&&materialQuestion(input.text))selected='answer';
  else if(input.target||existing)selected='update';
  else if(/(?:查找|找找|找一下|搜索|搜一下|搜搜|列出)/.test(line))selected='search';
  else if(/^(?:什么|为什么|如何|怎么|能否|请问)|[?？]$/.test(line)&&!editing)selected='answer';
@@ -982,7 +983,6 @@ function localAnswer(ctx:Ready){
 
 export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
  check(remote);
- if(!input.action&&!input.type&&input.sources.length&&materialQuestion(input.text))input={...input,action:'answer'};
  if(input.action!=='answer')remote.phase?.('plan');
  const ctx=prepare(input);
  const blocked=refuses(input.text)||input.history.some(t=>refuses(t.user));

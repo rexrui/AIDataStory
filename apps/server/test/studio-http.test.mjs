@@ -779,3 +779,38 @@ test('material questions preserve both uploads for local conversion and a title-
  assert.equal(wire.mock.callCount(),0);
  assert.deepEqual(await snapshot(),initial);
 });
+
+test('authorized material questions plan before answering, while independent questions stay direct on retry',async t=>{
+ const {db,account,post,turn,snapshot}=await editorSession(t);
+ const previous=process.env.ARK_API_KEY;
+ process.env.ARK_API_KEY='test-double';
+ t.after(()=>{if(previous===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=previous;});
+ const packets=[];
+ t.mock.method(globalThis,'fetch',async(_,init)=>{
+  const packet=JSON.parse(JSON.parse(init.body).input[1].content);
+  packets.push(packet);
+  // Even an incorrect suggestion to create an asset cannot override a question.
+  const text=packet.stage==='plan'?JSON.stringify({action:'create',type:'skill'}):'已按问题回答。';
+  return Response.json({output:[{content:[{type:'output_text',text}]}]});
+ });
+ const before=await snapshot(),{revision}=await choose(db,account,true);
+ const permit={remote:true,revision};
+ const inputs=[{text:'收件 50 份，合格 40 份，合格率 80%。'},{text:'分母为收件份数。'}];
+ let current=await post('open');
+ for(const [text,extra,stages] of [
+  ['先讲讲合格率怎么算，别保存。',{inputs},['plan','answer']],
+  ['',{regenerate:true},['plan','answer']],
+  ['怎么写一份提纲？',{},['answer']],
+  ['',{regenerate:true},['answer']]
+ ]){
+  packets.length=0;
+  current=await turn(current,text,{...permit,...extra});
+  assert.deepEqual(packets.map(p=>p.stage),stages);
+  assert.ok(!current.local&&!current.localResult&&!current.proposalId&&!current.draft);
+  assert.equal(current.sources.length,2);
+  if(stages.length===2){
+   for(const p of packets)assert.deepEqual(p.pages.map(page=>page.source),['S1','S2']);
+  }else assert.doesNotMatch(JSON.stringify(packets),/收件|合格率/);
+ }
+ assert.deepEqual(await snapshot(),before);
+});

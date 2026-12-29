@@ -157,7 +157,8 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  }
  const continuing=!!c.talk&&/^(?:再短点|简短些|换个例子解释|用一句话概括|继续解释|再详细点)[。！! ]*$/.test(instruction);
  const attachedQuestion=!b.type&&(inputs.length>0||c.sources.length>0)&&materialQuestion(instruction);
- const question=attachedQuestion||/^(?:请问|如何|怎么|怎样|什么是|为什么|解释|请解释|能否|哪个|哪两|what |how |why )|[?？]$/.test(instruction.trim());
+ const directQuestion=/^(?:请问|如何|怎么|怎样|什么是|为什么|解释|请解释|能否|哪个|哪两|what |how |why )|[?？]$/.test(instruction.trim());
+ const question=directQuestion||attachedQuestion;
  const topic=plain&&attachedQuestion&&materialTopic(instruction);
  // A retry of an independent aside must never acquire the previous attachments.
  // Implicit topic matches can help local retrieval, but cannot expand a model request.
@@ -297,8 +298,11 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  // A request to inspect only missing images has no observations to plan from.
  const imageOnly=missing.length>0&&missing.length===added.length&&
   (!clean||(/图|照片|识别|OCR/i.test(clean)&&!/[：:\n]|整理|生成|修改|提炼|创建|补充|追加|改为|更新/.test(clean)));
+ // Keep the direct answer path for explicit questions and typed contexts.
+ // Otherwise let the planner resolve the material question after authorization.
+ const questionAction=directQuestion||type||target?'answer':undefined;
  const result=imageOnly?{plan:{action:'clarify' as const},message:'',local:true,suggestions:[],draft:undefined}:await planTurn({text:transcription&&type?mask.clean(command):clean,sources,addedSourceIds,previous,target:requestTarget,type:type??target?.type,history,
-  action:question&&!existingRequest(command)?'answer':target?'update':separate?'create':undefined},remote);
+  action:question&&!existingRequest(command)?questionAction:target?'update':separate?'create':undefined},remote);
  if(result.draft)phase('verify');
  await verify();current();
  if(result.plan.action==='update'&&!target&&!separate)return locate(result.plan.query??'');
