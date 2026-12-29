@@ -407,6 +407,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
      next=current;
     }
     if(previous!==state||life.signal.aborted)throw Error('会话已变化。');
+    unapplied=false;
     display(next,false);
    }});
    if(previous===state&&!life.signal.aborted){
