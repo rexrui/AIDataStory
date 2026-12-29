@@ -35,7 +35,7 @@ test('a retyped ordinal stays scoped to the selected group, but unrelated text d
 });
 
 test('quick entry needs an explicit new item and a body',()=>{
- for(const q of ['帮我记录一个 Prompt：请用三句话总结本周任务，缺少数据先提问。','整理成 Prompt：正文','创建一个 Skill: 检查材料','录入 AI App\n逐项检查'])
+ for(const q of ['帮我快速录入一个 AI App 资产：保留 0。','只在站内处理，帮我记下一份提示词：保留 12、34。','帮我记录一个 Prompt：请用三句话总结本周任务，缺少数据先提问。','整理成 Prompt：正文','创建一个 Skill: 检查材料','录入 AI App\n逐项检查'])
   assert.ok(quickEntry(q),q);
  for(const q of ['怎么记录一个 Prompt：给个例子','修改已有 Prompt：正文','先别保存','记录 Prompt：'])
   assert.ok(!quickEntry(q),q);

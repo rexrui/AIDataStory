@@ -1,4 +1,4 @@
-import {dialogIntent} from './studio-dialog.mjs';
+import {dialogIntent,inlineCommand} from './studio-dialog.mjs';
 import {documentCard,fieldLabel} from './studio-document.mjs';
 import {refusesRemote} from './material-policy.mjs';
 import {materialIntent} from './chat-material.mjs';
@@ -82,7 +82,7 @@ export function followsSelection(text,ref){
  return dialogIntent(line)==='follow'&&!/最早|最近那组|上(?:一)?组|第一组|第[一二三四五六七八九十\d]+组/.test(line);
 }
 export function quickEntry(text){
- return /^(?:请帮我|请|帮我)?(?:记录|记下|新建|创建|录入|整理成|整理为)\s*(?:一个|一条)?\s*(?:Prompt|Skill|Tool|Agent|AI\s*App)[ \t]*(?:[:：]|\r?\n)\s*\S/i.test(text.trim());
+ return !!inlineCommand(text);
 }
 export function localProposalType(text){
  const line=text.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'');
