@@ -193,7 +193,7 @@ export function mountTools({editor,toolbar,form,button,state,isPlain,setClean}){
  let timer,writing,epoch=0,conflict=false,submitting=false;
  const tell=message=>{state.textContent=message;state.dataset.dirty='true';};
  async function snapshot(){
-  if(submitting||conflict||form.hasAttribute('data-deleted')||form.hasAttribute('data-pending'))return;
+  if(form.hasAttribute('data-handoff')||submitting||conflict||form.hasAttribute('data-deleted')||form.hasAttribute('data-pending'))return;
   if(writing){timer=setTimeout(snapshot,500);return;}
   const current=epoch;
   const data=new FormData(form);data.delete('attachment');

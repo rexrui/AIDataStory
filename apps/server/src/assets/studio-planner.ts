@@ -1,9 +1,10 @@
 import {refusesRemote as refuses} from '../../../web/material-policy.mjs';
-import {materialQuestion,materialTopic} from './studio-intent.js';
+import {appHeading,furniture,hiddenEntry,pdfLine,projectedPages,mentions,structuredAnswer,workedRate} from './studio-material.js';
+import {intake,materialQuestion,materialTopic} from './studio-intent.js';
 import {arkModel} from './assist.js';
 import {record,Redactions} from './extract-review.js';
 import {contentKeys,fields,isType,subtypes,types,type AssetType} from './model.js';
-import {learnDraft,StudioError,type Draft,type Evidence,type Plan,type Planning,type Remote,type Result,type Values} from './studio-protocol.js';
+import {learnDraft,StudioError,type AnswerCheck,type Draft,type Evidence,type Plan,type Planning,type Remote,type Result,type Values} from './studio-protocol.js';
 
 type Page={source:string;page:number;text:string};
 type Field=keyof Values;
@@ -57,7 +58,12 @@ async function readReply(response:Response,remote:Remote,emit?:(part:string)=>Pr
  async function event(block:string){
   const data=block.split(/\r?\n/).filter(line=>line.startsWith('data:')).map(line=>line.slice(5).trimStart()).join('\n');
   if(!data||data==='[DONE]')return;
-  const obj=record(JSON.parse(data));
+  let obj:Record<string,unknown>;
+  try{obj=record(JSON.parse(data));}
+  catch{
+   if(emit)throw new StudioError(502,'回复格式不完整，请手动重试。');
+   throw new Unavailable();
+  }
   if(['error','response.failed','response.incomplete','response.cancelled'].includes(String(obj.type)))throw new Unavailable();
   if(obj.type==='response.completed'){
    const reply=record(obj.response);
@@ -91,6 +97,7 @@ async function readReply(response:Response,remote:Remote,emit?:(part:string)=>Pr
   }
   check(remote);
   if(!sse)return output(JSON.parse(buffer));
+  if(!done&&emit)throw new StudioError(502,'回复未完整接收，请手动重试。');
   if(!done||!result.trim())throw new Unavailable();
   return result;
  }finally{
@@ -129,7 +136,7 @@ function prepare(input:Planning){
  const mask=new Redactions();
  const sources=input.sources;
  const anonymous=[input.text,...input.history.map(h=>h.user)].some(t=>/匿名|去掉客户|客户名.*(?:拿掉|去掉|删除)|隐去名称|移除客户|去掉【已遮蔽】|把【已遮蔽】/.test(t));
- const raw=sources.flatMap((source,i)=>source.pages.map(p=>({source:'S'+(i+1),page:p.page,text:p.text})));
+ const raw=sources.flatMap((source,i)=>projectedPages(source).map(p=>({source:'S'+(i+1),...p})));
  try{
   const texts=[input.text,...raw.map(p=>p.text),...input.history.flatMap(t=>[t.user,t.assistant])];
   mask.learn(texts.filter(Boolean).join('\n'));
@@ -174,8 +181,8 @@ function prepare(input:Planning){
   return {type:draft.type,values};
  }
  const data={text:clean(input.text),type:input.type,action:input.action,anonymous,
-  previous:context(input.previous),target:context(input.target),
-  history:input.history.slice(-6).map(t=>({user:clean(t.user).slice(0,600),assistant:clean(t.assistant).slice(0,600)}))};
+  previous:input.purposeOnly?undefined:context(input.previous),target:input.purposeOnly?undefined:context(input.target),
+  history:input.purposeOnly?[]:input.history.slice(-6).map(t=>({user:clean(t.user).slice(0,600),assistant:clean(t.assistant).slice(0,600)}))};
  const added=sources.filter(s=>input.addedSourceIds?.includes(s.id)&&(s.kind!=='image'||s.pages.length>0));
  return {clean,pages,data,sources,added};
 }
@@ -183,14 +190,18 @@ type Ready=ReturnType<typeof prepare>;
 
 const planPrompt='只返回 JSON {"action":"create|edit|update|search|answer|clarify","type":"ai_app|skill|prompt|tool|agent","query":"仅查找时给出名称"}。'+
  '明确类型优先。维护一个应用是 create，改当前预览用 edit，指向已存资产用 update 并先定位。查询资产用 search，提问用 answer。意图不明用 clarify。';
-function intent(input:Planning,model:Record<string,unknown>):Plan{
+function intent(input:Planning,model:Record<string,unknown>,pages:Page[]):Plan{
  const line=input.text.normalize('NFKC').split(/[:\n]/)[0].trim();
  const choice=[...line.matchAll(/ai\s*[_-]?\s*app|\bapp\b|ai\s*应用|应用|skill|技能|prompt|提示词|工具|tool|智能体|agent/gi)].at(-1);
  const name=choice&&!/(?:不是|不要|排除|不做)\s*$/u.test(line.slice(0,choice.index))?choice[0].toLowerCase():'';
  const explicit=input.type??(!name?undefined:/app|应用/.test(name)?'ai_app':/skill|技能/.test(name)?'skill':
   /prompt|提示词/.test(name)?'prompt':/tool|工具/.test(name)?'tool':'agent');
  const modelType=string(model.type);
- const type=input.target?.type??explicit??input.previous?.type??(isType(modelType)?modelType:undefined);
+ const collecting=pages.length>0&&intake(line);
+ const headings=collecting?pages.flatMap(p=>p.text.split('\n').slice(0,8)):[];
+ const app=headings.some(h=>appHeading.test(h)||/^(?:AI\s*App|应用名称|应用入口)(?:\s*:|$)/i.test(h))&&
+  !headings.some(h=>/^(?:工具|智能体|技能|Tool|Agent|Skill|Prompt)(?:名称)?\s*[:|]/i.test(h));
+ const type=input.target?.type??explicit??input.previous?.type??(app?'ai_app':undefined)??(isType(modelType)?modelType:undefined);
  const action=string(model.action) as Plan['action'];
  const existing=/(?:更新|修改|维护|编辑|完善|补充|替换).{0,30}(?:已有|现有|之前|原有|上次|那个|已保存|库里|我的|《|「|“)|^(?:请|帮我|请帮我)?更新/i.test(line);
  const editing=/改成|改为|改叫|改一下|更短|短一点|修改|去掉|去除|拿掉|移除|删|补|换成|精简|匿名|不对|拆成|拆出|增加|追加|并入|合并|合进|整合|调整|缩短|保留|重新(?:生成|整理|编写)|主要给|主要面向|算例|分母|来除|提醒|空着|留空|入口|再加|把【已遮蔽】/.test(line);
@@ -203,7 +214,8 @@ function intent(input:Planning,model:Record<string,unknown>):Plan{
  else if(/^(?:什么|为什么|如何|怎么|能否|请问)|[?？]$/.test(line)&&!editing)selected='answer';
  else if(explicit&&/(?:拆成|拆出|拆为)/.test(line))selected='create';
  else if(input.previous&&editing)selected='edit';
- else if(explicit&&(/维护|生成|沉淀|创建|新建|整理|制作|提炼|我要|做成|做个|写|登记|放在|转换|转成/.test(line)||input.sources.length&&name===line.toLowerCase()))selected=input.previous?'edit':'create';
+ else if(explicit&&(/维护|生成|沉淀|创建|新建|整理|录成|录为|建一个|制作|提炼|我要|做成|做个|写|登记|放在|转换|转成/.test(line)||input.sources.length&&name===line.toLowerCase()))selected=input.previous?'edit':'create';
+ else if(collecting&&type)selected=input.previous?'edit':'create';
  else if(actions.includes(action))selected=action;
  else if(input.previous&&(explicit||editing))selected='edit';
  else if(explicit&&input.sources.length)selected='create';
@@ -249,8 +261,25 @@ function evidence(ctx:Ready,pages:Page[],field:Field,source:string,page:number,q
  if(!original.includes(quote)){
   const pos=original.normalize('NFKC').indexOf(quote);
   const fragment=original.slice(pos,pos+quote.length);
-  if(pos<0||ctx.clean(fragment)!==quote)return;
-  quote=fragment;
+  if(pos>=0&&ctx.clean(fragment)===quote)quote=fragment;
+  else{
+   if(row.kind!=='file'||!row.name.toLowerCase().endsWith('.pdf'))return;
+   // A compacted PDF line still cites the exact, already masked source.
+   // Never restore a redacted token even if an adjacent word matched.
+   const lines=original.split('\n'),count=quote.split('\n').length;
+   let found='';
+   if(count>4)return;
+   for(let i=0;i+count<=lines.length;i++){
+    const span=lines.slice(i,i+count),raw=span.join('\n');
+    if(raw.length>240||raw.length<2)continue;
+    const normalized=span.map(pdfLine).join('\n');
+    if(normalized.includes(quote)&&ctx.clean(raw)===raw.normalize('NFKC')&&ctx.clean(normalized)===normalized){
+     found=raw;break;
+    }
+   }
+   if(!found)return;
+   quote=found;
+  }
  }
  return {field,source:row.id,page,quote};
 }
@@ -335,6 +364,7 @@ function modelDraft(type:AssetType,obj:Record<string,unknown>,ctx:Ready,pages:Pa
  const refs=Array.isArray(obj.evidence)?obj.evidence.slice(0,120).map(record):[];
  for(const k of allowed(type)){
   let value=ctx.clean(string(raw[k]));
+  if(k==='title'&&(furniture.test(value)||/^(?:\d{1,4}|ai\s*app)$|【/i.test(value)))continue;
   if(!value||value.length>fields[k]||k==='subtype'&&!Object.hasOwn(subtypes,value))continue;
   const checked:Evidence[]=[];
   for(const ref of refs){
@@ -458,6 +488,41 @@ function calculation(text:string){
  return '';
 }
 
+type SourceLine={page:Page;text:string};
+// A heading is a strong name when a sentence on the same document actually
+// uses it as its subject. A split heading is joined only with this second
+// witness; the witness, not a synthetic concatenation, supplies the quote.
+function coverSubject(rows:SourceLine[]){
+ const first=rows[0].page;
+ const headings=rows.slice(0,6).filter(r=>r.page===first);
+ const found:{name:string;sentence:SourceLine;parts:SourceLine[]}[]=[];
+ for(let i=0;i<headings.length;i++){
+  let name='';
+  for(const part of headings.slice(i,i+3)){
+   if(!/^[\p{L}\p{N} _-]+$/u.test(part.text)||/^\d|^(?:为|面向|适用|用于|请|如何)/.test(part.text))break;
+   name+=part.text;
+   if(name.length<3||name.length>45)continue;
+   const sentence=rows.find(r=>r.page.source===first.source&&r.text.startsWith(name)&&
+    r.text.length>name.length+3&&/[。,:]/.test(r.text));
+   if(sentence)found.push({name,sentence,parts:headings.slice(i,headings.indexOf(part)+1)});
+  }
+ }
+ // Sub-headings can be prefixes of the full name. Two distinct names need
+ // a decision from the user, not an arbitrary pick by line order.
+ const candidates=found.filter(f=>!found.some(o=>o.name!==f.name&&o.name.includes(f.name)));
+ return {match:candidates[0],ambiguous:new Set(candidates.map(c=>c.name)).size>1};
+}
+
+function firstSentence({page,text}:SourceLine,continued=false){
+ const start=page.text.indexOf(text);
+ if(start>=0&&(continued||text.length>=24||/[,，]/.test(text))){
+  const span=page.text.slice(start,start+240);
+  const quote=span.match(/^[^。!?;\n]+(?:\n(?!\s*\d|[^:\n]{1,10}:)[^。!?;\n]+){0,3}[。!?]/)?.[0];
+  if(quote)return quote;
+ }
+ return text.slice(0,240);
+}
+
 function extract(type:AssetType,pages:Page[],ctx:Ready,subject?:string){
  const draft:Draft={type,values:{},evidence:[]};
  const rows=pages.flatMap(page=>page.text.split('\n').map(useful).filter(Boolean).map(text=>({page,text})));
@@ -472,7 +537,7 @@ function extract(type:AssetType,pages:Page[],ctx:Ready,subject?:string){
    const match=row.text.match(pattern);
    if(!match)continue;
    const value=(match[1]??match[0]).trim();
-   if(value.length<2||value.length>fields[key])continue;
+   if(value.length<2||value.length>fields[key]||key==='title'&&(furniture.test(value)||/^(\d+|ai\s*app)$|【/i.test(value)))continue;
    draft.values[key]=value;
    cite(key,row.page,match[0]);
    return;
@@ -486,30 +551,61 @@ function extract(type:AssetType,pages:Page[],ctx:Ready,subject?:string){
   cite('title',rows[0].page,role.name);
  }
  if(!v.title)take('title',/^(?:应用名称|应用名|产品名称|标题|名称|项目名|App名|工具名|智能体名)\s*[:]\s*(.+)$/i);
- const title=rows.slice(0,6).find(r=>r.text.length<=45&&!/[?？:。!！]|(?:第?\d+\s+\S{0,12}(?:概况|概览|简介))|(?:资料|研究室|说明|清单|入口|尚未|待定|待补|未确定|未提供|【|^按|^导出|^适用|^用于)/.test(r.text));
+ if(type==='ai_app'&&!v.title)take('title',appHeading);
+ const source=ctx.sources[Number(rows[0].page.source.slice(1))-1];
+ const pdfApp=type==='ai_app'&&source?.kind==='file'&&/\.pdf$/i.test(source.name)&&!subject;
+ const cover=pdfApp?coverSubject(rows):undefined;
+ const named=cover&&!cover.ambiguous?cover.match:undefined;
+ const title=rows.slice(0,6).find((r,i)=>!furniture.test(r.text)&&
+  (!pdfApp||r.page===rows[0].page&&!/[,;]|^(?:使用场景|功能介绍|场景|概述|简介|流程|目录|操作步骤|概览|封面)$|^(?:为|面向|供|请|如何|首先|选择|查看|核对)|如何|^.{1,14}\s[|/]\s/.test(r.text))&&
+  !(rows[i+1]?.page===r.page&&/^[+-]?\d+(?:\.\d+)?%?$/.test(rows[i+1].text))&&
+  !/^\d{1,3}(?:[.)、]|\s+)/.test(r.text)&&!/^(?:\d+|ai\s*app)(?:\s*\||$)/i.test(r.text)&&r.text.length<=45&&!/[?？:。!！]|(?:第?\d+\s+\S{0,12}(?:概况|概览|简介))|(?:资料|研究室|^说明|清单|入口|尚未|待定|待补|未确定|未提供|【|^按|^导出|^适用|^用于)/.test(r.text));
  if(subject){v.title=subject;cite('title',pages[0],subject);}
- else if(!v.title&&title){v.title=title.text;cite('title',title.page,title.text);}
+ else if(!v.title&&named){v.title=named.name;cite('title',named.sentence.page,named.name);}
+ else if(!v.title&&title&&!cover?.ambiguous){v.title=title.text;cite('title',title.page,title.text);}
  if(type==='tool')take('summary',/[^。;\n]{0,48}(?:传入|输入|接收|参数)[^。;\n]{1,100}(?:返回|输出)[^。;\n]{1,86}/);
  if(type==='agent')take('summary',/[^。;\n]{0,48}(?:负责|职责|目标)[^。;\n]{2,174}/);
  if(!v.summary)take('summary',/^(?:简介|用途|摘要|场景|目标|概述|说明|功能概述|应用简介)\s*[:]\s*(.+)$/);
+ if(!v.summary&&named&&named.name===v.title){
+  const sentence=firstSentence(named.sentence,true);
+  if(/[。!?]$/.test(sentence)){
+   v.summary=sentence.replace(/\n/g,'');
+   cite('summary',named.sentence.page,sentence);
+  }
+ }
+ if(!v.summary)take('summary',/^(?:为|面向|向)[\p{Script=Han}、]{2,24}?提供[^。;]{2,100}。?$/u);
  if(!v.summary){
   const summary=rows.find(r=>r.text.length>=6&&r.text!==v.title&&
    !/资料|研究室|清单|^(?:适用|受众|入口|应用入口|网址|客户|【)|待定|尚未确定/.test(r.text)&&/[，,。:]|生成|处理|核对|查看|用于|导出/.test(r.text));
   if(summary){
    // Keep the actual PDF line break in the citation, not in the synopsis.
-   const {page,text}=summary;
-   const start=page.text.indexOf(text);
-   const span=text.length>=24&&start>=0?page.text.slice(start,start+240):text;
-   const quote=span.match(/^[^。!?]{5,239}[。!?]/)?.[0]??text.slice(0,240);
+   const {page}=summary;
+   const quote=firstSentence(summary);
    v.summary=quote.replace(/\n/g,'');
    cite('summary',page,quote);
   }
  }
- take('audience',/(?:适用人群|适用对象|使用对象|用户群体|受众|面向|适用于|使用者|用户|角色)\s*[:为]?\s*([^。;，,\n]{2,50})/);
+ take('audience',/^(?:为|面向|向)([\p{Script=Han}、]{2,24}?)提供/u);
+ if(!v.audience)take('audience',/(?:适用人群|适用对象|使用对象|用户群体|受众|面向|适用于|使用者|用户|角色)\s*[:为]?\s*([^。;，,\n]{2,50})/);
+ // Require the role on the cover to reappear after the product's verb.
+ // Company imprints and names do not by themselves identify an audience.
+ if(!v.audience&&named&&v.title===named.name){
+  const subject=named.sentence.text.slice(named.name.length);
+  for(const row of rows){
+   if(row.page!==named.parts[0].page)continue;
+   const role=row.text.match(/^(?:供|为|面向)([\p{Script=Han}]{1,16}?(?:员|师|学生|主管|用户|班组|团队|经理|负责人|顾问))/u)?.[1];
+   if(!role||/公司|集团|企业|机构/.test(role)||!subject.replace(/^(?:帮助|支持|方便|让|供|为|面向)/,'').startsWith(role))continue;
+   v.audience=role;
+   cite('audience',row.page,role);
+   cite('audience',named.sentence.page,role);
+   break;
+  }
+ }
+ if(pdfApp&&!v.audience)take('audience',/(?:^|[，,。;])(?:供|为)([\p{Script=Han}、]{2,20}?(?:员|师|生|团队|主管|用户|班组))(?=选择|查看|查询|查找|核对|登记|使用|管理|安排|办理|处理|操作|$)/u);
  if(type==='agent'&&!v.audience)take('audience',/(?:应|按|在|根据|接受)([\p{Script=Han}]{2,15}?)(?:的)?(?:要求|请求|指示|委托)/u);
  if(!v.audience&&allowed(type).includes('audience')){
   const roles=new Set<string>();
-  for(const r of rows)for(const m of r.text.matchAll(/(?:^|[，,。;、])([\p{Script=Han}]{1,8}(?:专员|人员|主管|团队|员工|分析师|管理员|工程师|顾问|设计师|教师|学生|用户))(?=在|用|可|需|通过|和|、|负责|$)/gu)){
+  for(const r of rows)for(const m of r.text.matchAll(/(?:^|[，,。;、])([\p{Script=Han}]{1,8}(?:专员|人员|主管|团队|员工|分析师|管理员|工程师|顾问|设计师|教师|学生|用户))(?=在|,?用|可|需|通过|和|、|负责|$)/gu)){
    roles.add(m[1]);cite('audience',r.page,m[1]);
   }
   if(roles.size)v.audience=[...roles].slice(0,5).join('、');
@@ -519,24 +615,30 @@ function extract(type:AssetType,pages:Page[],ctx:Ready,subject?:string){
  for(const p of pages){
   // Blank lines delimit examples, calculations and independent instructions.
   // Keep internal breaks even when a repeated header is removed.
-  const lines=p.text.split('\n').map(useful).filter(s=>!s||s!==v.title&&!seen.has(s))
+  // Running margins have already been removed from PDF pages. Repeated
+  // row labels can carry different values, so keep them with their cells.
+  const skip=named&&named.name===v.title&&named.parts[0].page===p?named.parts.map(r=>r.text):[];
+  const lines=p.text.replace(new RegExp(hiddenEntry,'gmi'),'').replace(/^参考(?:说明|资料)?\s*:?\s*【(?:凭证|已遮蔽)】[ \t]*$/gmi,'')
+   .split('\n').map(useful).filter(s=>!s||!skip.includes(s)&&s!==v.title&&(!v.title||s.match(appHeading)?.[1]!==v.title)&&(pdfApp||!seen.has(s)))
    .join('\n').trim().split('\n');
   if(!lines[0])continue;
   const label=featureName(p);
-  const section=lines.length>1&&label&&!/[。?!,:;]|(?:概况|概览|简介|封面)$/.test(label)&&label!==v.title;
-  if(label&&lines[0]!==label&&lines[0]?.endsWith(label)&&lines.length>1)lines.shift();
+  const section=lines.length>1&&label&&!(pdfApp&&/^\d+$/.test(lines[1]))&&!skip.includes(label)&&!appHeading.test(label)&&!/[。?!,:;]|(?:概况|概览|简介|封面)$/.test(label)&&label!==v.title;
+  if(label&&!skip.includes(label)&&lines[0]!==label&&lines[0]?.endsWith(label)&&lines.length>1)lines.shift();
   if(section&&lines[0]===label)lines.shift();
   if(!lines.length)continue;
   const detail=prose(lines.join('\n').trim().slice(0,Math.min(4000,Math.floor(32000/pages.length))));
   if(!detail)continue;
   const header=section?String(++index)+'. '+label+'\n':'';
-  parts.push(header+detail);
-  lines.forEach(s=>seen.add(s));
+  const example=type==='ai_app'?workedRate(detail):undefined;
+  parts.push(header+detail+(example?'\n演示算例（仅作说明）\n'+example.formula:''));
+  if(example)cite('body',p,example.sample);
+  if(!pdfApp)lines.forEach(s=>seen.add(s));
   cite('body',p,section?label:lines[0]);
   // Later paragraphs may survive a selective edit even when the opening
   // paragraph is removed. Keep a short original citation for each.
   for(const block of lines.join('\n').split(/\n{2,}/)){
-   for(const fact of block.split('\n').filter(s=>s.length>=5&&detail.includes(s)&&s!==label&&(section||s!==lines[0])).slice(0,3))
+   for(const fact of block.split('\n').filter(s=>s.length>=5&&detail.includes(s)&&s!==label&&(section||s!==lines[0])).slice(0,pdfApp?6:3))
     cite('body',p,fact);
   }
  }
@@ -645,6 +747,7 @@ function withoutExamples(body:string){
     inExample=true;continue;
    }
    if(/^\s*\d+[\d,. ]*\s*(?:÷|\/)\s*[\d,. ]+\s*=/.test(sentence))continue;
+   if(/(?:为|等于|是)\s*(?:0|零)\s*时|(?:无法|不能|不予)计算|每(?:周|月|日)|\d+\s*月\s*\d+\s*[日号]|周[一二三四五六日天]\s*\d+/.test(sentence))inExample=false;
    if(!inExample||!/\d/.test(sentence)){
     if(!(inExample&&/^这(?:是|些是)/.test(sentence)))kept.push(sentence);
     continue;
@@ -697,7 +800,7 @@ function revise(input:Planning,ctx:Ready,plan:Plan,draft:Draft,generated:Draft,r
   result.values[key]=value;
   result.evidence=result.evidence.filter(e=>e.field!==key);
   if(value&&value===draft.values[key])result.evidence.push(...draft.evidence.filter(e=>e.field===key));
-  else if(value)result.evidence.push(...(previous?.evidence??[]).filter(e=>e.field===key&&value.includes(e.quote)));
+  else if(value)result.evidence.push(...(previous?.evidence??[]).filter(e=>e.field===key&&(value.includes(e.quote)||value.includes(pdfLine(e.quote)))));
  }
  if(ctx.data.anonymous){
   for(const key of allowed(draft.type)){
@@ -912,8 +1015,8 @@ async function answer(remote:Remote,ctx:Ready,plan:Plan){
   check(remote);
   message+=visible;
  };
+ const pages=batches(ctx.pages);
  try{
-  const pages=batches(ctx.pages);
   const raw=await request(remote,'answer','只以自然语言直接回答，不输出 JSON、工具调用或推理过程。不确定时说明缺什么。',
    {...ctx.data,pages:pages[0],partial:pages.length>1},emit);
   await emit(!message&&!pending?raw:'',true);
@@ -922,32 +1025,52 @@ async function answer(remote:Remote,ctx:Ready,plan:Plan){
   if(error instanceof Unavailable&&message)throw new StudioError(502,'回复中断，请重新生成。');
   throw error;
  }
- return {plan,local:false,message,suggestions:ctx.pages.length?['提取材料要点','整理成一张资产预览']:['换个例子解释','用一句话概括']};
+ // The check runs over exactly the redacted fragments sent in this batch.
+ // It never consults an unsent section, or makes another model request.
+ const verification=pages[0].length?localAnswer(ctx,pages[0]):undefined;
+ return {plan,local:false,message,check:verification,answerPages:pages[0].map(({source,page})=>({source,page})),
+  partial:pages.length>1,suggestions:ctx.pages.length?['提取材料要点','整理成一张资产预览']:['换个例子解释','用一句话概括']};
 }
 
 // Search only the prepared, redacted pages. Keep the original source/page
 // pair on every excerpt, even when the answer is far from the first page.
-function localAnswer(ctx:Ready){
+function localAnswer(ctx:Ready,pages=ctx.pages):AnswerCheck{
  const question=compact(ctx.data.text);
- const topic=materialTopic(question);
+ const topic=materialTopic(question.split('?')[0]);
+ const structured=structuredAnswer(ctx.data.text,topic,pages);
+ if(structured)return structured;
  const summary=/^(?:概括|要点|说了什么|主要内容|主要说了什么)$/.test(topic);
- const missing='在可读材料中没有找到这个问题的明确依据，请补充相关口径或原文。';
+ const missing={text:'在可读材料中没有找到这个问题的明确依据，请补充相关口径或原文。',refs:[],calculated:false};
  if(!topic&&!summary)return missing;
- const rows=ctx.pages.flatMap(page=>page.text.split(/(?<=[。！？!?；;])|\n/).map(line=>({
+ const rows=pages.flatMap(page=>page.text.split(/(?<=[。！？!?；;])|\n/).map(line=>({
   page,text:line.trim(),key:compact(line)
  })).filter(r=>r.key));
  const math=/怎么算|如何算|怎样算|计算|分子|分母|口径|公式|统计/.test(question);
- const hits=rows.filter(r=>summary||r.key.includes(topic));
+ const hits=rows.filter(r=>summary||(topic.endsWith('率')?mentions(r.key,topic):r.key.includes(topic)));
  if(!hits.length)return missing;
  const selected=new Set<typeof rows[number]>();
+ const ratesByPage=new Map<Page,ReturnType<typeof workedRate>>();
  let formula='';
  for(const row of hits){
   if(!math)break;
+  if(!ratesByPage.has(row.page))ratesByPage.set(row.page,workedRate(row.page.text,topic));
+  const rate=ratesByPage.get(row.page);
+  if(rate&&row.key.includes(rate.base)){
+   formula='演示算例：'+rate.formula+'。';
+   selected.add(row);
+   const related=rows.filter(item=>item.page===row.page);
+   const example=related.find(item=>item.text.includes(rate.sample));
+   const zero=related.find(item=>item.key.includes(rate.base)&&/无法计算|不计算|不能计算/.test(item.key));
+   if(example)selected.add(example);
+   if(zero)selected.add(zero);
+   break;
+  }
   if(row.text.length>400||!row.key.includes('%'))continue;
   // Show a ratio only when two like counts and the stated percentage
   // corroborate one another in a single sentence. Never join numbers across files.
   const value=row.key.replace(/(\d),(?=\d{3}\b)/g,'$1');
-  if(topic.endsWith('率')&&value.replaceAll(topic,'').includes('率'))continue;
+  if(topic.endsWith('率')&&(value.replaceAll(topic,'').includes('率')||
+     ['不','未','非','无'].some(prefix=>value.includes(prefix+topic.slice(0,-1)))))continue;
   const counts=[...value.matchAll(/(?<![\d.+-])(\d+)(人次|人|次|件|份|单|台|笔|条|个|家|户|张)/g)];
   const rates=[...value.matchAll(/(?<![\d.+-])(\d+(?:\.\d+)?)%/g)];
   if(counts.length!==2||counts[0][2]!==counts[1][2]||rates.length!==1)continue;
@@ -963,6 +1086,8 @@ function localAnswer(ctx:Ready){
  for(const row of hits){
   if(selected.size>=4)break;
   selected.add(row);
+  const next=rows[rows.indexOf(row)+1];
+  if(row.key===topic&&next?.page===row.page&&/^\d+(?:\.\d+)?%?$/.test(next.key))selected.add(next);
  }
  if(math){
   for(const row of rows){
@@ -978,13 +1103,40 @@ function localAnswer(ctx:Ready){
   return '材料 '+page.source.slice(1)+' 第 '+page.page+' 页 · '+(start?'…':'')+text.slice(start,start+400)+(text.length>start+400?'…':'');
  });
  const note=math&&!formula&&!lines.some(line=>/分母|÷|除以|无法计算|公式/.test(line))?'材料未提供可核实的完整计算口径。':'';
- return (formula||note||'可核对的材料原文如下。')+'\n'+lines.join('\n');
+ const refs=[...new Set(Array.from(selected,r=>r.page))].map(({source,page})=>({source,page}));
+ return {text:(formula||note||'可核对的材料摘录如下。')+'\n'+lines.join('\n'),refs,calculated:!!formula};
+}
+
+// Scope the evidence as well as the values. A title, incidental number or
+// arbitrary first sentence does not establish a new purpose for an old draft.
+function materialPurpose(ctx:Ready){
+ const candidates=new Map<string,{summary:string;ref:Evidence}>();
+ let labelled=false;
+ for(const page of ctx.pages){
+  for(const line of page.text.split('\n')){
+   const text=useful(line);
+   const explicit=text.match(/^(?:应用)?(?:简介|摘要|用途(?:说明)?|功能概述)\s*:\s*(.+)$/);
+   if(explicit&&!labelled){labelled=true;candidates.clear();}
+   if(!explicit&&(labelled||!/^.{0,40}(?:用于|用它|帮助|支持|用来|为.{2,18}提供|面向.{2,18}提供).{3,}/.test(text)))continue;
+   const sentence=firstSentence({page,text},true);
+   const summary=(explicit?.[1]??sentence.replace(/\n/g,'')).trim();
+   if(summary.length<4||/【|未明确|未确定|尚未|待定|不详|待补|未知|暂无|[?]$/.test(summary))return;
+   const ref=evidence(ctx,ctx.pages,'summary',page.source,page.page,explicit?text:sentence);
+   if(!ref)return;
+   candidates.set(compact(summary),{summary,ref});
+   if(labelled&&candidates.size>1)return;
+  }
+ }
+ if(candidates.size===1)return [...candidates.values()][0];
 }
 
 export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
  check(remote);
  if(input.action!=='answer')remote.phase?.('plan');
  const ctx=prepare(input);
+ const purpose=input.purposeOnly?materialPurpose(ctx):undefined;
+ if(input.purposeOnly&&(!input.target||!purpose))
+  throw new StudioError(400,'材料中未找到明确且一致的用途，已保留原稿。请核对用途或补充说明。');
  const blocked=refuses(input.text)||input.history.some(t=>refuses(t.user));
  let local=blocked||!remote.send||ctx.sources.some(s=>s.kind==='asset');
  let model:Record<string,unknown>={};
@@ -999,7 +1151,7 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
   }
  }
  check(remote);
- const plan=intent(input,model);
+ const plan=intent(input,model,ctx.pages);
  const respond=(message:string,draft?:Draft):Result=>({plan,message,local,suggestions:recommendations(plan,ctx,draft),...(draft?{draft}:{})});
  if(plan.action==='search')return respond('正在查找可见资产。');
  if(plan.action==='update'&&!input.target)return respond('请选择要更新的工作版。');
@@ -1007,7 +1159,10 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
   remote.phase?.('answer');
   if(!local)try{return await answer(remote,ctx,plan);}
   catch(error){if(!(error instanceof Unavailable))throw error;local=true;}
-  if(ctx.pages.length)return respond(localAnswer(ctx));
+  if(ctx.pages.length){
+   const verification=localAnswer(ctx);
+   return {...respond(verification.text),check:verification};
+  }
   return respond(blocked?'已按要求仅在站内处理。':'当前无法使用模型回答这个问题。我仍能帮你查找站内资产、整理已有材料。');
  }
  if(!plan.type||plan.action==='clarify')return respond('想介绍一个应用，还是将操作整理成可以照做的步骤？');
@@ -1032,7 +1187,7 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
    const groups=batches(pages);
    for(const [i,group] of groups.entries()){
     const payload={...ctx.data,action:plan.action,type,subject,pages:group,part:i+1,parts:groups.length};
-    const raw=await request(remote,'draft',instructions(type),payload);
+    const raw=await request(remote,'draft',instructions(type)+(purpose?'本轮只能摘录用途原句到 summary 并提供对应原文依据，不要生成其他字段。':''),payload);
     const piece=modelDraft(type,parse(raw),ctx,group,review);
     if(!Object.keys(piece.values).length)throw new Unavailable();
     merge(generated,piece,true);
@@ -1048,6 +1203,15 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
   const note=ctx.data.text.split(/[:\n]/).slice(1).join('\n').trim();
   if(note){fallback.values.summary=note.slice(0,240);fallback.values.body=note.slice(0,fields.body);}
  }
+ if(purpose){
+  // Prefer the original wording when the model quoted a different field.
+  const accepted=generated.values.summary&&compact(generated.values.summary)===compact(purpose.summary)&&
+   generated.evidence.some(e=>e.field==='summary'&&e.source===purpose.ref.source&&e.page===purpose.ref.page);
+  const summary=accepted?generated.values.summary:purpose.summary;
+  if(!accepted)local=true;
+  return respond('只建议修改用途，其他字段保持原样。请核对用途和依据，确认后才会更新工作版。',
+   {type,values:{summary},evidence:[purpose.ref]});
+ }
  // A partial answer can support a new addition, never a replacement of
  // the full body. Preserve the original validated patch for selective edits.
  let replacement=generated;
@@ -1055,6 +1219,13 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
    e.source===ctx.sources[Number(p.source.slice(1))-1]?.id&&e.page===p.page))){
   replacement={...generated,values:{...generated.values},evidence:generated.evidence.filter(e=>e.field!=='body')};
   delete replacement.values.body;
+ }
+ // A true but clipped first line is not a complete synopsis. Keep the
+ // contiguous sentence and its page citation if the model stopped mid-line.
+ const summary=replacement.values.summary,full=fallback.values.summary;
+ if(summary&&full&&/[。!?]$/.test(full)&&!/[。!?]$/.test(summary)&&
+    compact(full).startsWith(compact(summary))&&fallback.evidence.some(e=>e.field==='summary'&&e.quote.includes('\n'))){
+  replacement={...replacement,values:{...replacement.values,summary:undefined}};
  }
  const combined=merge(fallback,replacement);
  const proposal=type==='prompt'&&blankInput.test(ctx.data.text)?blankPrompt(combined,ctx,pages):combined;
@@ -1078,7 +1249,12 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
  let message=(local?'已在站内整理':'已整理')+'一张 '+types[type]+' 预览。';
  if(input.target)message='请核对 '+types[type]+' 的修改，确认后才会更新工作版。';
  if(subject)message+='本次只处理“'+subject+'”。';
- if(!input.target&&type==='ai_app'&&!draft.values.url)message+='使用入口待补充。';
+ if(!input.target&&type==='ai_app'&&!draft.values.title)message+='无法确定应用名称，请确认后补充。';
+ if(!input.target&&type==='ai_app'&&!draft.values.url){
+  const page=pages.find(p=>hiddenEntry.test(p.text));
+  message+=page?'材料 '+page.source.slice(1)+' 第 '+page.page+' 页的入口已按脱敏规则隐藏，请在正式编辑页核对后补入。':
+   '未找到可核对的使用入口，请在正式编辑页补充。';
+ }
  if(ctx.sources.some(s=>s.warnings.some(w=>w.startsWith('仅解析文字'))))message+='仅解析文字，嵌图可另附截图。';
  if(ctx.sources.some(s=>s.kind==='image'?!s.withheld&&!s.pages.length:
     !s.pages.length||s.kind!=='asset'&&s.warnings.some(w=>!w.startsWith('仅解析文字'))))message+='部分内容无法读取，请核对原件。';

@@ -9,6 +9,9 @@ import {cleanPng,describeImage} from './studio-vision.js';
 
 const limit=20*1024*1024;
 function invalid():never{throw new StudioError(400,'材料格式不正确，请检查后重新添加。');}
+function unreadable(index:number):never{
+ throw new StudioError(400,'第 '+(index+1)+' 份材料无法读取，请移除或替换后重新发送。');
+}
 function overflow():never{throw new StudioError(413,'每批最多 5 份、20 MiB、500 页和 24 万字，请分批处理。');}
 
 // Match discovery's working / public / team precedence. Never expose the
@@ -43,7 +46,7 @@ async function reference(db:Db,owner:string,id?:string,version?:number){
  return row;
 }
 
-export async function recheckSources(db:Db,owner:string,sources:Source[]){
+export async function recheckSources(db:Db,owner:string,sources:Pick<Source,'kind'|'assetId'|'version'>[]){
  for(const source of sources)if(source.kind==='asset')await reference(db,owner,source.assetId,source.version);
 }
 
@@ -55,7 +58,7 @@ type Measured=Source&{[usage]?:{pages:number;bytes:number;fingerprint?:string}};
 function prepare(inputs:Input[],total:number){
  if(!Array.isArray(inputs))return invalid();
  if(inputs.length>5)return overflow();
- return inputs.map(item=>{
+ return inputs.map((item,index)=>{
   if(!item||typeof item!=='object'||Array.isArray(item))return invalid();
   const keys=Object.keys(item).sort().join(',');
   if(keys==='withheldImage'&&'withheldImage' in item&&item.withheldImage===true)return item;
@@ -68,11 +71,11 @@ function prepare(inputs:Input[],total:number){
   if(keys!=='data,filename'||!('filename' in item))return invalid();
   const {filename,data}=item;
   if(typeof filename!=='string'||filename.length>255||/[\\/:\p{Cc}\p{Cf}]/u.test(filename)||
-    !/^.+\.(pdf|pptx|txt|md|png)$/i.test(filename)||typeof data!=='string'||!data)return invalid();
+    !/^.+\.(pdf|pptx|txt|md|png)$/i.test(filename)||typeof data!=='string'||!data)return unreadable(index);
   if(data.length>4*Math.ceil((limit-total)/3))return overflow();
   const bytes=Buffer.from(data,'base64');
   if((total+=bytes.length)>limit)return overflow();
-  if(!bytes.length||bytes.toString('base64')!==data)return invalid();
+  if(!bytes.length||bytes.toString('base64')!==data)return unreadable(index);
   return {filename,bytes};
  });
 }
@@ -119,7 +122,7 @@ export async function readSources(db:Db,owner:string,inputs:Input[],redactions:R
   for(const page of source.pages)chars+=page.text.length;
  }
  if(count>500||bytes>limit||chars>240000)return overflow();
- for(const item of prepare(inputs,bytes)){
+ for(const [index,item] of prepare(inputs,bytes).entries()){
   remote.signal.throwIfAborted();
   const fingerprint='bytes' in item&&!/\.png$/i.test(item.filename)?
    createHash('sha256').update(item.filename.split('.').at(-1)!.toLowerCase()).update(item.bytes).digest('hex'):undefined;
@@ -136,14 +139,15 @@ export async function readSources(db:Db,owner:string,inputs:Input[],redactions:R
   }else if('withheldImage' in item){
    source={id,kind:'image',withheld:true,name:'未发送图片',pages:[],warnings:['本次未发送图片，请粘贴图中文字或数据。']};
   }else if(/\.png$/i.test(item.filename)){
-   const png=await cleanPng(item.bytes);
+   const png=await cleanPng(item.bytes).catch(error=>{
+    if(error instanceof StudioError&&error.status===400)return unreadable(index);
+    throw error;
+   });
    if((imageBytes+=png.length)>limit)return overflow();
    source={id,kind:'image',name:item.filename,pages:[],warnings:[]};
    images.push({source,png});
   }else{
-   const result=await wholeMaterial(item.bytes,item.filename).catch(()=>{
-    throw new StudioError(400,'无法完整读取材料，请检查格式、页数及字数，或粘贴所需文字。');
-   });
+   const result=await wholeMaterial(item.bytes,item.filename).catch(()=>unreadable(index));
    pages=result.pageCount;
    source={id,kind:'file',name:item.filename,pages:result.pages,warnings:/\.(pdf|pptx)$/i.test(item.filename)?[...result.warnings,'仅解析文字，未读取嵌图。可另附截图。']:result.warnings};
   }

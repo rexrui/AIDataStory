@@ -24,6 +24,12 @@ test('assistant launcher embeds the content-addressed dialog script and styleshe
    const dialog=await import('data:text/javascript;base64,'+bytes.toString('base64'));
    assert.equal(typeof dialog.mountChat,'function');
    assert.match(bytes.toString(),/function materialIntent/);
+   assert.match(bytes.toString(),/function mountTimeline/);
+   const bridge=bytes.toString().match(/\/shell-workspace-bridge\.mjs\?v=[a-f0-9]{20}/)?.[0];
+   assert.ok(bridge);
+   const module=await app.inject(bridge);
+   assert.equal(bridge,'/shell-workspace-bridge.mjs?v='+fingerprint(module.rawPayload));
+   assert.deepEqual(module.rawPayload,await readFile(new URL('../../web/studio-editor.mjs',import.meta.url)));
   }
   assert.ok(launcher.body.includes(url),url);
   const current=await app.inject(url);

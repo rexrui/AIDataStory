@@ -1,0 +1,150 @@
+// Run after build with the same isolated Chrome prerequisites as guest-login-check.mjs.
+import {pathToFileURL} from 'node:url';
+const {chromium}=await import(process.env.ADS_PLAYWRIGHT_MODULE?pathToFileURL(process.env.ADS_PLAYWRIGHT_MODULE).href:'playwright');
+import assert from 'node:assert/strict';
+import {createApp} from '../dist/app.js';
+import {openDb} from '../dist/db.js';
+import {identityStore} from '../dist/identity/store.js';
+import {choose} from '../dist/assets/chat-consent.js';
+
+const db=await openDb({dataDir:'memory://'}),port=49981,origin='http://127.0.0.1:'+port,app=createApp(db,{origin});
+// The local stub isolates layout and focus from server rate limits.
+const browser=await chromium.launch({executablePath:process.env.ADS_CHROME});
+try{
+ await app.listen({host:'127.0.0.1',port});
+ for(const width of [1415,390,320]){
+  const touch=width<600;
+  const p=await browser.newPage({viewport:{width,height:830},hasTouch:touch,isMobile:touch});
+  const errors=[];
+  p.on('pageerror',error=>{errors.push(error.message);console.error(error.message);});
+  p.setDefaultTimeout(4000);
+  await p.route('**/*',r=>!r.request().url().startsWith(origin+'/')?r.abort():
+   new URL(r.request().url()).pathname==='/workspace/chats/guest'?r.fulfill({json:{reply:'可继续提问。'}}):r.continue());
+  if(width===390)await p.addInitScript(()=>localStorage.setItem('aidatastory.manualTheme.v1','dark'));
+  await p.goto(origin+'/discover');
+  await p.locator('[data-assistant-toggle]').click();
+  const panel=p.locator('#capture-chat'),input=panel.locator('.chat-compose textarea');
+  if(!touch){await panel.locator('.chat-more').click();await panel.locator('.chat-zoom').click();}
+  const total=touch?12:80;
+  for(let i=0;i<total;i++){
+   await input.fill(i===2?Array.from({length:20},(_,j)=>'段落 '+(j+1)).join('\n'):'你好');
+   await input.press('Enter');
+   await input.evaluate(el=>new Promise((ok,fail)=>{let n=0;const poll=()=>!el.value?ok():n++>200?fail(Error('input remained')):setTimeout(poll,15);poll();}));
+  }
+  const ticks=panel.locator('.turn-tick'),log=panel.locator('.chat-log');
+  assert.equal(await ticks.count(),total);
+  await input.fill('保留输入');
+  if(!touch){
+   const first=ticks.first();
+   const y=await log.evaluate(el=>el.scrollTop);
+   await first.hover();
+   await panel.locator('.turn-preview').waitFor();
+   await panel.locator('.turn-preview .turn-mark').click();
+   await first.focus();
+   await p.mouse.move(width-10,410);
+   await p.waitForTimeout(200);
+   assert.ok(await panel.locator('.turn-preview').isVisible());
+   await first.press('Space');
+   assert.equal(await panel.locator('.turn-preview .turn-mark').getAttribute('aria-pressed'),'false');
+   await first.press('End');await p.keyboard.press('ArrowUp');
+   await p.waitForTimeout(250);
+   assert.ok(await ticks.nth(total-2).evaluate(el=>el===document.activeElement));
+   assert.equal(await log.evaluate(el=>el.scrollTop),y);
+   const focused=el=>el===el.getRootNode().activeElement;
+   const chosen=ticks.nth(total-2),mark=panel.locator('.turn-preview .turn-mark');
+   await p.keyboard.press('Tab');assert.ok(await panel.locator('.turn-preview .turn-target').evaluate(focused));
+   await p.keyboard.press('Tab');assert.ok(await mark.evaluate(focused));
+   await p.keyboard.press('Space');assert.ok(await chosen.evaluate(el=>el.classList.contains('marked')));
+   assert.equal(await ticks.last().getAttribute('aria-current'),'true');
+   await p.keyboard.press('Tab');assert.ok(await log.evaluate(focused));
+   await p.keyboard.press('Shift+Tab');assert.ok(await chosen.evaluate(focused));
+   await p.keyboard.press('Escape');
+   assert.ok(await panel.isVisible()&&!await panel.locator('.turn-preview').isVisible());
+  }
+  for(const i of [0,Math.floor(total/2),total-1,2]){
+   if(touch){
+    await panel.locator('.turn-trigger').tap();
+    await panel.locator('.turn-row .turn-target').nth(i).tap();
+   }else await ticks.nth(i).click();
+   const item=log.locator('.chat-user').nth(i);
+   assert.ok(await item.evaluate(el=>el===document.activeElement&&el.classList.contains('turn-current')));
+   const box=await item.boundingBox(),frame=await log.boundingBox();
+   assert.ok(box.y>=frame.y-1&&box.y<frame.y+frame.height);
+  }
+  const fold=log.locator('.turn-fold:visible');
+  await fold.click();assert.equal(await fold.getAttribute('aria-expanded'),'true');
+  await fold.click();assert.equal(await fold.getAttribute('aria-expanded'),'false');
+  const latest=panel.locator('.chat-latest'),frame=await log.boundingBox();
+  assert.ok((await latest.boundingBox()).y>=frame.y+frame.height-1);
+  await latest.click();
+  assert.equal(await input.inputValue(),'保留输入');
+  assert.ok(await log.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.scrollHeight-el.scrollTop-el.clientHeight<2));
+  assert.deepEqual(errors,[]);
+  console.log({width,total});
+  if(process.env.ADS_SHOTS)await p.screenshot({path:process.env.ADS_SHOTS+'/timeline-'+width+'.png'});
+  await p.context().close();
+ }
+ // A real, locally completed turn with only the last response frame cut.
+ const store=identityStore(db),token=await store.register('turn@example.test','turn','fixture','turn');
+ await choose(db,(await store.actor(token)).id,false);
+ const page=await browser.newPage({viewport:{width:1415,height:830}});
+ page.setDefaultTimeout(6000);
+ await page.context().addCookies([{url:origin,name:'ads_session',value:token}]);
+ await page.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort());
+ await page.goto(origin+'/discover');
+ await page.locator('[data-assistant-toggle]').click();
+ const input=page.locator('.chat-compose textarea');
+ let turns=0,checks=0;
+ page.on('request',r=>{
+  if(r.url().endsWith('/studio/turn'))turns++;
+  if(r.url().endsWith('/studio/state')&&r.postDataJSON().requestId)checks++;
+ });
+ await page.route(origin+'/workspace/assistant/studio/turn',async route=>{
+  const response=await route.fetch(),body=(await response.text()).trimEnd();
+  assert.equal(JSON.parse(body.split('\n').at(-1)).event,'done');
+  await route.fulfill({response,body:body.slice(0,body.lastIndexOf('\n')+25)});
+ },{times:1});
+ await input.fill('你好');await input.press('Enter');
+ const recover=page.locator('.studio-recover');await recover.waitFor();
+ assert.equal(await input.inputValue(),'你好');assert.equal(checks,0);
+ await recover.click();
+ await page.locator('.studio-answer').waitFor();
+ assert.equal(turns,1);assert.equal(checks,1);
+ assert.equal(await page.locator('.turn-tick').count(),1);
+ assert.equal(await input.inputValue(),'');
+ console.log('recovered one completed request without replay');
+ // Drop the next request before delivery, with a real prior turn.
+ const ids=[];
+ await page.route(origin+'/workspace/assistant/studio/turn',route=>{
+  ids.push(route.request().postDataJSON().requestId);
+  return ids.length===1?route.abort():route.continue();
+ });
+ await input.fill('你是谁');await input.press('Enter');await recover.click();
+ const retry=page.locator('.studio-failure button');await retry.waitFor();
+ assert.equal(turns,2);assert.equal(checks,2);assert.equal(await input.inputValue(),'你是谁');
+ assert.equal(await page.locator('.studio-answer').count(),1);
+ await retry.click();
+ await page.locator('.studio-answer').nth(1).waitFor();
+ await page.waitForFunction(()=>document.querySelector('.chat-compose textarea')?.value==='');
+ assert.equal(turns,3);assert.equal(ids[0],ids[1]);assert.equal(ids.length,2);
+ assert.equal(await page.locator('.turn-tick').count(),2);
+ console.log('undelivered request retried explicitly once with the same id');
+ const picker=page.locator('.material-picker'),chips=page.locator('.studio-chip');
+ const valid={name:'guide.txt',mimeType:'text/plain',buffer:Buffer.from('AI App | 清点面板\n清点库存，登记批次和使用情况。')};
+ const command='帮我快速维护这个AI APP资产';
+ await input.fill(command);
+ for(const ext of ['png','pdf']){
+  await picker.setInputFiles([valid,{name:'invalid.'+ext,mimeType:ext==='png'?'image/png':'application/pdf',buffer:Buffer.from('invalid')}]);
+  if(ext==='pdf')await input.press('Enter');
+  await page.locator('.chat-status').filter({hasText:'第 2 份材料无法读取'}).waitFor();
+  assert.equal(await chips.count(),2);assert.equal(await input.inputValue(),command);
+  assert.equal(turns,ext==='png'?3:4);assert.equal(await page.locator('.studio-card').count(),0);
+  await chips.last().getByRole('button',{name:/移除/}).click();
+  if(ext==='png')await chips.first().getByRole('button',{name:/移除/}).click();
+ }
+ assert.equal(turns,4);assert.equal(await chips.count(),1);
+ await input.press('Enter');await page.locator('.studio-card').waitFor();
+ assert.equal(turns,5);
+ console.log('invalid materials retained until manual removal and explicit resubmission');
+ await page.context().close();
+}finally{await browser.close();await app.close();await db.close();}

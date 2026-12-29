@@ -15,21 +15,30 @@ export function documentKeys(type,values,before={}){
  return [...new Set(['title','summary',...fields[type],...Object.keys(values).filter(k=>values[k]||before?.[k])])];
 }
 export function documentCard(state,act,ask,notice,openEditor){
- const {draft,target,seq,parent,sources,before,undoValues}=state;
+ const {draft,target,parent,sources,before,undoValues}=state;
  const values={...target?before:{},...draft.values};
  const keys=documentKeys(draft.type,values,before);
- const compact=state.saved||Object.values(values).some(v=>typeof v==='string'&&v.length>200);
- const card=el('article','','studio-card'+(compact?' studio-compact':''));
- const open=button('打开编辑',()=>editor?editor.focus():openEditor(state),'studio-open');
-
-
+ const compact=true;
+ const card=el('article','','studio-card studio-compact');
+ const open=el('a',state.saved?'进入正式工作版':'打开编辑','studio-open');
+ open.href=target?'/workspace/'+encodeURIComponent(target.id):'/workspace/new?type='+encodeURIComponent(draft.type);
+ open.onclick=e=>{
+  e.preventDefault();
+  if(!card.inert)openEditor(state);
+ };
+ const selecting=()=>{const s=getSelection();return s&&!s.isCollapsed&&card.contains(s.anchorNode)&&s.toString();};
+ card.onclick=e=>{
+  if(!e.target.closest('button,select,textarea,a,details,.studio-compare')&&!selecting())open.click();
+ };
  card.setAttribute('aria-label','资产预览');
  const header=el('header'),type=el('select');
  type.setAttribute('aria-label','资产类型');
  for(const [value,label] of Object.entries(types))type.add(new Option(label,value,false,value===draft.type));
+ type.disabled=!!state.projectionLimited||!!state.paused;
  type.onchange=()=>{const value=type.value;type.value=draft.type;ask('转成 '+types[value]+' 资产',{type:value});};
- header.append(type,el('small',target?'更新工作版 v'+target.version:'新建预览 · v'+seq));
- header.append(el('small',state.saved?'已保存':'未保存'));
+ header.append(type);
+ if(target)header.append(el('small','工作版 v'+target.version));
+ header.append(el('small',state.saved?'工作版已保存':target?'修改未保存':'预览 · 未保存','studio-save-state'));
  card.append(header);
  if(parent)card.append(button('← 返回 '+parent.title,()=>act('parent')));
  const body=el('section','','studio-paper');
@@ -37,65 +46,29 @@ export function documentCard(state,act,ask,notice,openEditor){
   const changed=keys.filter(k=>names[k]&&(before[k]||'')!==(values[k]||''));
   if(changed.length)body.append(el('small','仅修改 '+changed.map(k=>names[k]).join('、')+' · 其余字段不变'));
  }
- let editor;
- function start(row,k,read){
-  if(editor){editor.focus();return;}
-  const input=el('textarea');
-  input.value=values[k]||'';input.rows=k==='body'?10:3;input.setAttribute('aria-label',names[k]);
-  editor=input;
-  row.replaceChildren(input,button('应用',()=>act('edit',{values:{[k]:input.value}}),'chat-primary'),button('取消',()=>{editor=null;read();}));
-  input.focus();
+ const title=el('h3');
+ const link=el('a',values.title||'待补名称','studio-title-link');
+ link.href=open.href;link.onclick=e=>{e.preventDefault();if(!selecting())open.click();};
+ title.append(link);
+ body.append(title,el('p',state.paused?'对话已转到其他话题，请打开编辑核对内容。':values.summary||'待补摘要'));
+ if(state.paused){
+  const foot=el('footer');foot.append(open);card.append(body,foot);
+  return {card,compact,compare:()=>notice('请先返回原稿。')};
  }
- if(compact){
-  body.append(el('h3',values.title||'待补名称'),el('p',values.summary||'待补摘要'));
-  if(sources.some(s=>s.warnings?.length)||/节选|截断|部分内容/.test(values.body||'')){
-   body.append(el('small','材料可能仅含节选，请核对本轮材料和完整正文。'));
-  }
+ open.title=open.textContent+' · '+title.textContent;
+ if(sources.some(s=>s.warnings?.length)||/节选|截断|部分内容/.test(values.body||'')){
+  body.append(el('small','材料可能有节选，请核对原文。'));
  }
- if(!compact)for(const k of keys){
-  if(k==='audience'&&draft.type==='ai_app'){
-   const outline=el('ol','','studio-outline');
-   for(const {title,description} of appOutline(values.body||'')){
-    const item=el('li',title);
-    if(description)item.append(el('span',description));
-    outline.append(item);
-   }
-   if(outline.childElementCount)body.append(outline);
-  }
-  const row=el('div','','studio-field studio-'+k);
-  function read(){
-   const value=values[k];
-   const field=button(value||'待补充',()=>start(row,k,read),'studio-value');
-   field.setAttribute('aria-label','编辑'+names[k]);
-   row.replaceChildren();
-   if(!['title','summary'].includes(k))row.append(el('strong',names[k]));
-   row.append(field);
-   if(!value)return;
-   if(draft.manual?.includes(k)){row.append(el('small','手动编辑'));return;}
-   const refs=draft.evidence.filter(e=>e.field===k&&sources.some(s=>s.id===e.source));
-   if(!refs.length){
-    if(value!==before?.[k])row.append(el('small','建议 · 待确认'));
-    return;
-   }
-   const citations=el('details');
-   citations.append(el('summary','核对原文 · '+[...new Set(refs.map(e=>sources.find(s=>s.id===e.source)?.kind==='text'?'用户输入':'第 '+e.page+' 页'))].join('、')));
-   for(const e of refs){
-    const source=sources.find(s=>s.id===e.source);
-    citations.append(el('small',source.kind==='text'?'用户输入':source.name+' · '+(source.kind==='image'?'图片识别，待核对':'第 '+e.page+' 页')),el('blockquote',e.quote));
-   }
-   if(k==='title'&&value.includes('|')&&!refs.some(e=>e.quote.includes(value.split('|').at(-1).trim())))row.append(el('small','英文拟译 · 待确认'));
-   row.append(citations);
-  }
-  read();
-  if(k==='body'&&draft.type==='ai_app'&&values[k]?.length>200){
-   const expand=el('details','','studio-full');
-   expand.open=matchMedia('(min-width: 721px)').matches;
-   expand.append(el('summary','展开完整说明'),row);body.append(expand);
-  }else body.append(row);
+ if(draft.type==='ai_app'&&!values.url)body.append(el('small',state.workSummary?.includes('入口已按脱敏')?'入口已隐藏，请在工作区补充。':'请在工作区补充入口。'));
+ const citations=el('details');
+ for(const e of draft.evidence||[]){
+  const source=sources.find(s=>s.id===e.source);
+  if(!source)continue;
+  citations.append(el('small',fieldLabel(draft.type,e.field)+' · '+(source.kind==='text'?'用户输入':source.name+' · 第 '+e.page+' 页')),el('blockquote',e.quote));
  }
+ if(citations.childElementCount){citations.prepend(el('summary','核对原文'));body.append(citations);}
  const foot=el('footer'),details=el('section','','studio-compare');
  function compare(undo,confirm=false){
-  if(editor){notice('请先应用或取消当前字段的编辑。');editor.focus();return;}
   details.replaceChildren(el('strong',undo?'撤销后的变化':target?'工作版差异':'核对预览'));
   const old=undo?before:before||{},next=undo?undoValues:values;
   details.append(el('h3',types[draft.type]+' · '+(next.title||target?.title||'未命名')));
@@ -117,20 +90,13 @@ export function documentCard(state,act,ask,notice,openEditor){
   body.hidden=foot.hidden=true;details.hidden=false;details.scrollTop=0;details.scrollIntoView({block:'nearest'});
  }
  details.hidden=true;
- if(!state.saved)foot.append(open);
- if(state.saved&&target)foot.append(Object.assign(el('a','进入正式工作版','studio-working'),{href:'/workspace/'+encodeURIComponent(target.id)}));
+ foot.append(open);
  if(!state.saved&&before)foot.append(button('对比',()=>compare(false)));
  if(state.canRevert)foot.append(button('撤销修改',()=>act('edit',{revert:true})));
  if(state.canUndo)foot.append(button('撤销保存',()=>compare(true,true)));
  if(!state.saved)foot.append(button(target?'更新工作版…':'保存草稿…',()=>compare(false,true),'chat-primary'));
  card.append(body,details,foot);
- function pending(active){
-  card.querySelector('.pending-edit')?.remove();
-  if(active)header.after(el('p','有未应用的修改 · 仅暂存在本页，请继续编辑后应用或放弃。','pending-edit'));
-  open.textContent=active?'继续编辑':'打开编辑';
-  for(const control of card.querySelectorAll('button,select'))if(control!==open)control.disabled=active;
- }
- return {card,compact,compare,pending,editing:()=>!!editor};
+ return {card,compact,compare};
 }
 
 // Only list capabilities marked by the author. Unstructured paragraphs remain in the document.

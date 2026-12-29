@@ -1,18 +1,21 @@
+import type {Turn} from './studio-work.js';
 import type {Results,DisplayedTitles} from './studio-search.js';
 import {randomUUID} from 'node:crypto';
 import {digest} from '../identity/security.js';
 import type {Db} from '../db.js';
 import {Redactions,Invalid,field,record} from './extract-review.js';
-import {contentKeys,fields,isType,uuid,type AssetType} from './model.js';
+import {contentFrom,contentKeys,fields,isType,uuid,type AssetType} from './model.js';
 import {learnDraft,StudioError,type Draft,type Source,type Snapshot,type Target,type Values} from './studio-protocol.js';
 import {readTarget,saveDraft} from './studio-storage.js';
 
-export type Run={id:string;controller:AbortController};
+export type Run={id:string;controller:AbortController;consent?:string};
 export type Conversation={
  id:string;owner:string;session:string;expires:number;seq:number;turnIds:Set<string>;
+ turns?:Turn[];draftTurnId?:string;lastTurnId?:string;
  local:boolean;sources:Source[];history:{user:string;assistant:string}[];mask:Redactions;
  groups?:Results[];lookupRetry?:{groupId:string;mode:string;focus?:number};
- talk?:{user:string;assistant:string};search?:Results;displayed?:DisplayedTitles;paused?:boolean;aside?:string;
+ talk?:{user:string;assistant:string};talkContext?:{user:string;assistant:string};search?:Results;displayed?:DisplayedTitles;paused?:boolean;aside?:string;
+ projectionLimited?:boolean;
  run?:Run;busy?:boolean;saved?:boolean;draft?:Draft;proposal?:string;target?:Snapshot;
  previous?:Draft;undo?:Snapshot;confirmation?:string;last?:string;lastAdded?:string[];
  anonymous?:boolean;origin?:{draft:Draft;target?:Snapshot;undo?:Snapshot};parent?:{title:string;assetId?:string};pending?:{addedSourceIds:string[];text:string;type?:AssetType};
@@ -58,6 +61,7 @@ export function view(c:Conversation){
  if(c.paused)return {chatId:c.id,seq:c.seq,local:c.local,paused:true,sources:[]};
  const display=(s:Snapshot)=>c.anonymous?cleanDraft(fromTarget(s),c.mask)!.values:fromTarget(s).values;
  return {chatId:c.id,seq:c.seq,proposalId:c.proposal,local:c.local,draft:c.draft,parent:c.parent,
+  ...(c.projectionLimited?{projectionLimited:true}:{}),
   saved:!!(c.saved&&c.target&&c.proposal&&c.draft),bodyLocked:!!c.target?.bodyLocked,
   target:c.target&&{...project(c.target),title:display(c.target).title},before:c.target?display(c.target):c.previous?.values,
   status:c.target?.status,files:c.target?.files??0,undoValues:!c.anonymous&&c.undo?display(c.undo):undefined,canUndo:!!c.undo&&!c.anonymous,canRevert:!!c.previous,selectTarget:!!c.pending,
@@ -78,11 +82,31 @@ export function conflictView(c:Conversation,latest:Snapshot){
 export function replaceDraft(c:Conversation,draft:Draft){
  c.saved=false;c.previous=c.draft;c.draft=draft;c.proposal=randomUUID();c.confirmation=undefined;c.seq++;
 }
+// Prepare the entire card before committing a formal save. A legitimate
+// workspace document can exceed the assistant's redaction dictionary.
+export function savedProjection(c:Conversation,latest:Snapshot){
+ const mask=new Redactions(c.mask);
+ const draft=fromTarget(latest);
+ try{
+  learnDraft(mask,draft.type,draft.values);
+  const shown=c.anonymous?cleanDraft(draft,mask)!:draft;
+  const prior=c.draft;
+  if(prior?.type===shown.type){
+   shown.evidence=prior.evidence.filter(e=>prior.values[e.field]===shown.values[e.field]);
+  }
+  return {target:latest,mask,draft:shown,projectionLimited:false};
+ }catch(error){
+  if(!(error instanceof Invalid))throw error;
+  // No excerpts, original title, links or partial dictionary may survive.
+  const title='工作版已保存 · 请在原页查看';
+  const summary='内容超出安全处理范围，请打开正式工作版查看和编辑。';
+  const target={...latest,title,content:contentFrom(latest.type,{title,summary})};
+  return {target,mask:c.mask,draft:fromTarget(target),projectionLimited:true};
+ }
+}
 export function restoreSaved(c:Conversation,latest:Snapshot){
  if(!c.saved||!c.draft||latest.id!==c.target?.id||latest.version<=c.target.version)throw stale();
- const draft=fromTarget(latest);
- learnDraft(c.mask,draft.type,draft.values);
- c.target=latest;c.draft=c.anonymous?cleanDraft(draft,c.mask):draft;
+ Object.assign(c,savedProjection(c,latest));
  // An older patch, undo, or generation must not replay over a formal edit.
  c.undo=undefined;c.previous=undefined;c.history=[];c.talk=undefined;
  c.origin=undefined;c.parent=undefined;c.last=undefined;c.lastAdded=undefined;

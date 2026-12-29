@@ -136,6 +136,7 @@ export function documents(app:FastifyInstance,db:Db,storage:AttachmentStorage|un
   try{
    const {form,upload}=await parseAssetForm(req);
    if(!equalHex(field(form,'csrf'),csrf))return p.code(403).send();
+   if(action==='snapshot'&&Object.hasOwn(form,'handoff'))return p.code(409).send();
    const id=field(form,'docId'),type=field(form,'type'),base=Number(form.version||0),seq=draftToken(form.seq);
    if(!uuid.test(id)||!isType(type)||!seq||!Number.isInteger(base)||base<0||base>=2147483647)return p.code(400).send();
    const current=(await assets.owned(actor.id,id))[0];

@@ -648,3 +648,250 @@ test('material questions retrieve matching evidence beyond the page prefix and n
   assert.doesNotMatch(r.message,/÷|NaN|Infinity/);
  }
 });
+
+test('PDF page furniture, CJK word breaks and masked entry keep exact original evidence',async()=>{
+ const source={...file,pages:[
+  {page:1,text:'PAGE\n晨 星 质 检 台\nAI APP | 晨星质检台\n质 检 人 员 用 它 复 核 货 品 。\n应用入口\n【凭证】\n只标记异常，不自动退货。\n01'},
+  {page:2,text:'PAGE\n验货\n依据批次 09 与 PAGE-17 查找 Green Team。\n02'},
+  {page:3,text:'PAGE\n出货\n按实际检查件数计算合格率。送检件数只供参考。\n算例为送检 350 件，实际检查 250 件，合格 200 件。\n实际检查为 0 时不计算。\n5 月 12 日复核。每周五 13 点汇报。\n03'}
+ ]};
+ const sources=[source];
+ for(const text of ['请快速录入这份资产','帮我维护这个 AI App 资产']){
+  const stages=[];
+  const bad=remote(async body=>{
+   const packet=payload(body);
+   stages.push(packet.stage);
+   assert.doesNotMatch(JSON.stringify(packet.pages),/"PAGE\\n|质 检 人/);
+   return response(packet.stage==='plan'?{action:'search',type:'tool'}:
+    {values:{title:'PAGE'},evidence:[{field:'title',quote:'PAGE',source:'S1',page:2}]});
+  });
+  for(const run of [remote(),bad]){
+   const {draft,message}=await planTurn(input(text,{sources}),run);
+   assert.equal(draft.type,'ai_app');
+   assert.equal(draft.values.title,'晨星质检台');
+   assert.equal(draft.values.audience,'质检人员');
+   assert.match(draft.values.summary,/复核货品/);
+   assert.match(draft.values.body,/批次 09 与 PAGE-17 查找 Green Team/);
+   assert.match(draft.values.body,/200 ÷ 250 = 80%/);
+   assert.doesNotMatch(draft.values.body,/^(?:PAGE|0[1-3])$|【凭证】/m);
+   assert.equal(draft.values.url,undefined);
+   assert.match(message,/第 1 页.*脱敏.*正式编辑页/);
+   assert.deepEqual(new Set(draft.evidence.map(e=>e.page)),new Set([1,2,3]));
+   for(const e of draft.evidence)assert.ok(source.pages[e.page-1].text.includes(e.quote));
+   const renamed=await planTurn(input('只把名字改成夏季质检',{sources,previous:draft}),remote());
+   assert.deepEqual(renamed.draft.values,{...draft.values,title:'夏季质检'});
+   const removed=await planTurn(input('只删算例',{sources,previous:renamed.draft}),remote());
+   assert.match(removed.draft.values.body,/实际检查为 0 时不计算。[\s\S]*5 月 12 日复核。每周五 13 点汇报/);
+   assert.doesNotMatch(removed.draft.values.body,/350|250|200|80%/);
+  }
+  assert.deepEqual(stages,['plan','draft']);
+ }
+ const ask=async pages=>(await planTurn(input('合格率怎么算？先别保存',{sources:[{...source,pages}]}),remote())).message;
+ assert.match(await ask(source.pages),/200 ÷ 250 = 80%[\s\S]+第 3 页/);
+ for(const change of ['实际检查 0 件','实际检查 250 人','实际检查 250 件,实际检查 270 件']){
+  assert.doesNotMatch(await ask([{page:1,text:source.pages[2].text.replace('实际检查 250 件',change)}]),/÷/);
+ }
+ const zero={...source,pages:[{page:1,text:'样本数\n0\n参考说明 【凭证】'}]};
+ assert.match((await planTurn(input('样本数是多少？',{sources:[zero]}),remote())).message,/第 1 页 · 0/);
+});
+
+test('a material answer checks only the model batch, never cites an unsent page or guesses the denominator',async()=>{
+ const first='按检验件数计算合格率。\n示例为检验 125 件，合格 100 件。';
+ const long={...file,pages:[{page:3,text:first+'\n'+'附录。'.repeat(14000)},{page:8,text:'按检验件数计算合格率。\n示例为检验 180 件，合格 36 件。'}]};
+ const wire=[];
+ const fake=remote(async b=>{wire.push(payload(b));return response('请参照说明。');});
+ const result=await planTurn(input('合格率如何计算？',{sources:[long],action:'answer'}),fake);
+ assert.match(result.message,/^请参照说明。.*部分材料/);
+ assert.deepEqual(wire.map(w=>w.stage),['answer']);
+ assert.ok(result.partial&&result.check.calculated);
+ assert.deepEqual(result.check.refs,[{source:'S1',page:3}]);
+ assert.match(result.check.text,/100 ÷ 125 = 80%[\s\S]*第 3 页/);
+ assert.doesNotMatch(result.check.text,/附录|180|第 8 页/);
+ const ambiguous=await planTurn(input('合格率如何计算？',{action:'answer',
+  sources:[{...file,pages:[{page:1,text:first.replace('合格 100','不合格 100')}]}]}),fake);
+ assert.ok(!ambiguous.check.calculated);
+ assert.doesNotMatch(ambiguous.check.text,/÷/);
+});
+
+test('answer SSE accepts a complete final record without newline and rejects a truncated first one',async()=>{
+ const send=raw=>remote(async()=>new Response(raw,{headers:{'content-type':'text/event-stream'}}));
+ const question=input('怎么选择？',{sources:[],action:'answer'});
+ const complete='data: '+JSON.stringify({type:'response.completed',response:{status:'completed',output:[{content:[{type:'output_text',text:'先核对范围。'}]}]}});
+ assert.equal((await planTurn(question,send(complete))).message,'先核对范围。');
+ for(const frame of [complete.slice(0,-3),event('response.reasoning.delta','不可公开')]){
+  await assert.rejects(planTurn(question,send(frame)),e=>e.status===502&&!e.message.includes('不可公开'));
+ }
+ const refused=remote(async()=>new Response('unpublished',{status:403}));
+ await assert.rejects(planTurn(question,refused),e=>e.status===403&&!e.message.includes('unpublished'));
+});
+
+test('repeated PDF margins, ordered instructions and quantitative rules retain evidence and units',async()=>{
+ const pages=[
+  '松风质检板\n为 印 刷 巡 检 员 提 供 设 备 复 查 和 报 表\n入口 【凭证】',
+  '处理流程\n01 值 班 交 接 查看 05 号机组与 PAGE-12 标签。\n02 结果归档 值班组长确认后移交。',
+  '噪声限制\n超过 68 分贝持续满 6 分钟才报警。恢复后重新计时。',
+  '抽样统计\n计划 250 件，复验 200 件，待验 50 件。\n复验件中有 14 件退检，退检率为 7%。\n复验为 0 时不计比例。'
+ ].map((body,i)=>({page:i+1,text:'PAGE | 产品说明 / 发布稿\n'+body+'\n公开演示 / 版本 A '+(i+1)}));
+ const run=(text,p=pages)=>planTurn(input(text,{sources:[{...file,pages:p}]}),remote());
+ const {draft,message}=await run('请帮我建一个应用');
+ assert.equal(draft.values.title,'松风质检板');
+ assert.equal(draft.values.audience,'印刷巡检员');
+ assert.match(draft.values.summary,/提供设备复查和报表/);
+ assert.match(draft.values.body,/01 值班交接 查看 05 号机组与 PAGE-12[\s\S]+02 结果归档/);
+ assert.doesNotMatch(draft.values.body,/发布稿|版本 A|【凭证】/);
+ assert.match(message,/第 1 页.*脱敏/);
+ for(const e of draft.evidence)assert.ok(pages[e.page-1].text.includes(e.quote));
+ assert.match((await run('第 2 道工序由谁负责？')).message,/第 2 页.*值班组长/);
+ const q=await run('68 分贝 6 分钟呢？70 分贝 5 分钟呢？69 分贝满 6 分钟呢？');
+ assert.match(q.message,/不触发.*不触发.*：触发.*\n材料 1 第 3 页/);
+ assert.doesNotMatch((await run('73 分贝 7 小时呢？')).message,/触发/);
+ const ratio=await run('退检率如何计算？复验为零怎么办？');
+ assert.match(ratio.message,/14 ÷ 200 = 7%[\s\S]*第 4 页[\s\S]*0 时不计/);
+ for(const v of ['抽验 200 件','复验 180 件','复验 200 人','复验 200 件，复验 200 件']){
+  const change=pages.map(p=>({...p,text:p.text.replace('复验 200 件',v)}));
+  assert.doesNotMatch((await run('退检率如何计算？',change)).message,/÷/);
+ }
+ const zero=await run('整理成 App',[{page:1,text:'验收口径说明\n本页只列示例。\n未验数\n0'}]);
+ assert.equal(zero.draft.values.title,'验收口径说明');
+ assert.match(zero.draft.values.body,/未验数\n0/);
+});
+
+test('variable page counters normalize only at the margin and opposite metrics never supply a missing ratio',async()=>{
+ const accepted='按送检件数计算合格率。\n示例为送检 50 件，合格 41 件。';
+ const rejected='按送检件数计算不合格率。\n示例为送检 50 件，不合格 9 件。';
+ const ask=async(text,description)=>{
+  const pages=['工件检查台\n查看票据 PAGE-03 和批次 01。',description].map((body,i)=>({
+   page:i+1,text:'PAGE 0'+(i+1)+' | 操作手册\n'+body+'\n附录 | 检查组 '+(i+1)
+  }));
+  return planTurn(input(text,{sources:[{...file,pages}]}),remote());
+ };
+ const both=rejected+'\n'+accepted;
+ const {draft}=await ask(appTurn,both);
+ assert.equal(draft.values.title,'工件检查台');
+ assert.match(draft.values.body,/PAGE-03 和批次 01/);
+ assert.doesNotMatch(draft.values.body,/操作手册|检查组/);
+ const positive=await ask('合格率怎么算？',both);
+ const negative=await ask('不合格率怎么算？',both);
+ assert.match(positive.message,/41 ÷ 50 = 82%[\s\S]*第 2 页/);
+ assert.doesNotMatch(positive.message,/不合格|9 ÷ 50/);
+ assert.match(negative.message,/9 ÷ 50 = 18%[\s\S]*第 2 页/);
+ assert.doesNotMatch(negative.message,/41 ÷ 50/);
+ for(const other of [rejected,'送检 50 件，不合格 9 件，不合格率为 18%。','送检 50 件。\n送检件中有 9 件不合格，不合格率为 18%。']){
+  const absent=await ask('合格率怎么算？',other);
+  assert.match(absent.message,/没有找到/);
+  assert.deepEqual(absent.check.refs,[]);
+ }
+ const insufficient=await ask('合格率怎么算？','合格率以送检数量为分母。\n'+rejected);
+ assert.doesNotMatch(insufficient.message,/÷|不合格|18%/);
+ assert.match(insufficient.message,/送检数量为分母/);
+});
+
+test('repeated split PDF margins cannot replace an attested heading or truncate its description',async()=>{
+ const heading='巡查专刊 / 信息页',foot='公开样张 | 冬季版';
+ const intro='白桦设施看板汇集报修单,供值班员';
+ const pages=[
+  '白桦设施\n看板\n为 值 班 员 查 看 待 办 工 单\n应用概览\n'+intro+'\n安排维修,生成派工单。后句不在摘要。\n03\n工单标识 WX-856。',
+  '维修登记\n02\n开 始 检 查\n工单完成前不能关闭。\n01\n核对结论\n保存原始测量。'
+ ].map((body,i)=>({page:i+1,text:'PAGE\n'+heading+'\n'+body+'\n'+foot+'\n'+(2-i)}));
+ const sources=[{...file,pages}];
+ const stages=[];
+ const simulate=remote(async request=>{
+  const {stage,pages}=payload(request);
+  stages.push(stage);
+  assert.doesNotMatch(JSON.stringify(pages),/专刊|样张/);
+  return response(stage==='plan'?{action:'create',type:'ai_app'}:{
+   values:{title:heading,summary:intro},evidence:[ref('title',heading,'S1',1),ref('summary',intro,'S1',1)]
+  });
+ });
+ for(const run of [remote(),simulate]){
+  const result=await planTurn(input('帮我快速维护这个AI APP资产',{sources}),run);
+  const {values:v,evidence}=result.draft;
+  assert.equal(v.title,'白桦设施看板');
+  assert.equal(v.summary,intro+'安排维修,生成派工单。');
+  assert.equal(v.audience,'值班员');
+  assert.match(v.body,/WX-856[\s\S]+开始检查[\s\S]+不能关闭[\s\S]+核对结论/);
+  assert.doesNotMatch(JSON.stringify(result.draft),/专刊|样张|PAGE/);
+  assert.doesNotMatch(v.body,/^\d+$/m);
+  for(const e of evidence)assert.ok(pages[e.page-1].text.includes(e.quote));
+  assert.ok(evidence.some(e=>e.field==='summary'&&e.page===1&&e.quote.includes('\n安排维修')));
+  assert.ok(evidence.some(e=>e.field==='body'&&e.page===1&&e.quote.includes('WX-856')));
+  assert.ok(evidence.some(e=>e.field==='body'&&e.page===2&&e.quote.includes('不能关闭')));
+ }
+ assert.deepEqual(stages,['plan','draft']);
+ const unnamed=await planTurn(input(appTurn,{sources:[{...file,pages:[
+  {page:1,text:'PAGE\n'+heading+'\n使用场景\n按日期筛选申请。\n'+foot+'\n2'},
+  {page:2,text:'PAGE\n'+heading+'\n核对步骤\n逐条复核申请。\n'+foot+'\n1'}
+ ]}]}),remote());
+ assert.ok(!unnamed.draft.values.title);
+ assert.match(unnamed.message,/名称.*确认/);
+});
+
+test('labelled values and instructions are not page markers even when their values count down',async()=>{
+ const pages=[
+  '装配看板\n型号\n03\n核对批号 BX-017。\n样本数\n0\n步骤 01 核对来源。\n件数\n2',
+  '操作说明\n分区编号\n02\n步骤 02 建立清单。\n步骤\n01\n准备工单。\n型号\n1'
+ ].map((text,i)=>({page:i+1,text:'PAGE\n工艺手册 | 试用\n'+text}));
+ const {draft}=await planTurn(input(appTurn,{sources:[{...file,pages}]}),remote());
+ assert.equal(draft.values.title,'装配看板');
+ assert.match(draft.values.body,/型号\n03\n核对批号 BX-017。\n样本数\n0\n步骤 01 核对来源。\n件数\n2/);
+ assert.match(draft.values.body,/分区编号\n02\n步骤 02 建立清单。\n步骤\n01\n准备工单。\n型号\n1/);
+});
+
+test('an adjacent reverse index is redundant only alongside the same numbered contents entries',async()=>{
+ const numbers='04\n03\n02\n01';
+ const sections='01 采样\n02 质控\n03 整理\n04 复查';
+ const run=async lines=>{
+  const pages=[{page:1,text:'PAGE\n水文台账\n'+lines+'\n采样年份 2024 到 2026。\n样本数\n0'}];
+  return (await planTurn(input(appTurn,{sources:[{...file,pages}]}),remote())).draft.values.body;
+ };
+ const body=await run('目录\n'+numbers+'\n'+sections);
+ assert.ok(!body.includes(numbers));
+ assert.ok(body.includes(sections));
+ assert.match(body,/年份 2024 到 2026。\n样本数\n0/);
+ assert.match(await run('目录\n'+numbers+'\n采样\n质控\n整理\n复查'),/目录\n04 03 02 01\n采样\n质控\n整理\n复查/);
+ for(const block of ['倒计时\n'+numbers,'编号表\n'+numbers,'年份\n2026\n2025\n2024\n2023',numbers+'\n'+sections])
+  assert.ok((await run(block)).includes(block));
+});
+
+test('an explicit ratio uses adjacent labelled counts only with both exact roles and units',async()=>{
+ const rule='复检率为复检件数除以抽检件数。';
+ const ask=async text=>(await planTurn(input('复检率是多少？先别保存。',{sources:[{...file,pages:[{page:3,text}]}]}),remote())).message;
+ assert.match(await ask(rule+'抽检 20 件，复检 9 件。'),/9 ÷ 20 = 45%[\s\S]+第 3 页.*复检件数.*抽检 20 件/);
+ for(const other of ['抽检 20 人，复检 9 件。','抽检 20 件，未复检 9 件。','抽检 0 件，复检 0 件。',
+  '抽检 20 件，复检 9 件，复检 8 件。','抽检 20 件。\n复检 9 件。'])
+  assert.doesNotMatch(await ask(rule+other),/÷|NaN|Infinity/);
+ assert.doesNotMatch(await ask('未'+rule+'抽检 20 件，复检 9 件。'),/÷/);
+});
+
+test('a split PDF page counter distinguishes an imprint from repeated limits, codes and an audience',async()=>{
+ const title='望潮测量台',imprint='北方试验室 · 内部展示';
+ const source=(footer,role='现场测量员')=>({...file,pages:[
+  title+'\n为 '+[...role].join(' ')+' 匹 配 仪 器，准 备 计 划',
+  title+'帮助'+role+'按量程筛选仪器,导出清单。',
+  '01 选择量程 内⻚选取 88 米。\n02 导出 保留编号 HW-229。\n合计\n0'
+ ].map((line,i)=>({page:i+1,text:'仪器资料 / 交流会\n'+line+'\n'+footer+'\nPAGE\n'+(i+1)}))});
+ for(const send of [undefined,async body=>{
+  const {stage,pages}=payload(body);
+  assert.doesNotMatch(JSON.stringify(pages),/北方试验室|PAGE|内⻚/);
+  return response(stage==='plan'?{action:'create',type:'ai_app'}:
+   {values:{title:imprint},evidence:[{field:'title',quote:imprint,source:'S1',page:2}]});
+ }]){
+  const doc=source(imprint);
+  const {draft}=await planTurn(input(appTurn,{sources:[doc]}),remote(send));
+  assert.equal(draft.values.title,title);
+  assert.equal(draft.values.audience,'现场测量员');
+  assert.equal(draft.values.summary,title+'帮助现场测量员按量程筛选仪器,导出清单。');
+  assert.deepEqual(draft.evidence.filter(e=>e.field==='audience').map(e=>e.page),[1,2]);
+  assert.match(draft.values.body,/内页选取 88 米/);
+  assert.match(draft.values.body,/HW-229/);
+  assert.match(draft.values.body,/合计\s*0/);
+  assert.doesNotMatch(draft.values.body,/北方试验室|PAGE|内⻚/);
+  for(const e of draft.evidence)assert.ok(doc.pages[e.page-1].text.includes(e.quote));
+ }
+ for(const note of ['保质期 24 个月','仅限本人使用','编码 TX-01','样品 · 不得转售']){
+  const {draft}=await planTurn(input(appTurn,{sources:[source(note,'海图有限公司')]}),remote());
+  assert.ok(!draft.values.audience);
+  assert.ok(draft.values.body.includes(note));
+  assert.doesNotMatch(draft.values.body,/PAGE/);
+ }
+});

@@ -1,3 +1,5 @@
+import {workspaceHandoff} from './assets/workspace-handoff.js';
+import {StudioError} from './assets/studio-protocol.js';
 import {studioRoutes} from './assets/studio-routes.js';
 import {withIdentity} from './identity/access.js';
 import {activate,appendEvent,unshared,seat,scopeStamp} from './assets/team-access.js';
@@ -37,7 +39,7 @@ import {workspace} from './assets/workspace.js';
 import {recordView,trackDownload} from './community/usage.js';
 import { types,subtypes,fileList,contentKeys,contentFrom, field as assetField, isType, uuid, validate, type AssetType } from './assets/model.js';
 import { attachmentFor, locateAttachment, diskAttachments, parseAssetForm, type AttachmentStorage } from './assets/files.js';
-import { assetDetail, assetList, assetPreview, editor, proposalForm } from './assets/views.js';
+import { assetDetail, assetList, assetPreview, editor } from './assets/views.js';
 import { discoveryView, discoveryData, registerProductAssets } from './assets/discovery.js';
 import { BadQuery, changeTopic, choices, discover, filters, readTopics, type Access } from './discovery/store.js';
 import { topicManager } from './discovery/topic-views.js';
@@ -170,7 +172,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   teamRoutes(app,db,context);
   materialsPage(app,db,context,files);
   extractionPage(app,db,context);
-  studioRoutes(app,db,context);
+  const handoff=workspaceHandoff(app,db,context,studioRoutes(app,db,context));
   communityPage(app,db,context);
   sourcePage(app,db,context);
   accountRoutes(db,app,context,secure,ip=>{if(!allowAuth(ip))return null;hashes++;return ()=>{hashes--;};});
@@ -192,15 +194,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     reply.header('cache-control','private, no-store');
     return {types,subtypes,teamStamp:actor?await scopeStamp(db,actor.id):undefined,account:actor?.id??'guest',csrf:actor?csrf:'',topics:actor?Object.fromEntries(choices(await readTopics(db))):{}};
   });
-  app.get('/workspace/assistant/editor/:type',async(req,reply)=>{
-    reply.header('Cache-Control','private, no-store');
-    const {actor}=await context(req);
-    if(!actor)return reply.code(403).send();
-    const {type}=req.params as {type:string};
-    if(!isType(type))return reply.code(404).send();
-    return {account:actor.id,editorURL,html:proposalForm(type,choices(await readTopics(db)))};
-  });
-  for(const file of ['studio-editor.mjs','studio-editor.css','source-import.mjs','source-import.css','material-skill.mjs','material-skill.css','extract-skill.mjs','extract-skill.css','chat-material.mjs','chat-studio.mjs','studio-dialog.mjs','studio-document.mjs','material-policy.mjs','ai-consent.mjs','assistant.mjs','assistant-memory.mjs','duplicate-review.css','knowledge.css','knowledge.mjs','relationship-ai.mjs','atlas.css','atlas.mjs','capture-chat.mjs','capture-chat.css','catalog-columns.mjs','tag-library.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
+  for(const file of ['studio-editor.mjs','source-import.mjs','source-import.css','material-skill.mjs','material-skill.css','extract-skill.mjs','extract-skill.css','chat-material.mjs','chat-studio.mjs','studio-dialog.mjs','studio-document.mjs','material-policy.mjs','ai-consent.mjs','assistant.mjs','assistant-memory.mjs','duplicate-review.css','knowledge.css','knowledge.mjs','relationship-ai.mjs','atlas.css','atlas.mjs','capture-chat.mjs','chat-timeline.mjs','capture-chat.css','catalog-columns.mjs','tag-library.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
   app.get('/document-editor.mjs',async(req,reply)=>{
     if(req.url===editorURL)reply.header('cache-control','public, max-age=31536000, immutable');
     return reply.type('text/javascript').send(editorBytes);
@@ -404,7 +398,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     if(!uuid.test(id))return;
     return (await assets.owned(actor.id,id))[0]??(actor.role==='admin'?await assets.deleted(id,actor.id):undefined);
   }
-  async function writeAsset(req:FastifyRequest,reply:FastifyReply,id?:string){
+  async function writeAsset(req:FastifyRequest,reply:FastifyReply,id?:string,linked=false){
     const {actor,csrf}=await context(req);
     if(!actor) return reply.redirect('/login',303);
     const current=id?await editable(actor,id):undefined;
@@ -422,6 +416,11 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       const retry=assetField(form,'confirm_duplicate')?assetField(form,'duplicate_action'):'';
       const action=assetField(form,'action')||(['save-draft','restore','publish','save'].includes(retry)?retry:
         current?.deleted_at&&assetField(form,'confirm_duplicate')?'restore':Object.hasOwn(form,'visibility')?'save':'save-draft');
+      if(!linked&&Object.hasOwn(form,'handoff'))return expiredEditor(reply,actor,csrf);
+      const transfer=linked?await handoff(req,actor.id,form.handoff,id):undefined;
+      if(linked&&(!transfer||transfer.docId!==form.docId||!['preview','resume','save'].includes(action)||(!assetField(form,'action')&&retry!=='save')||
+         form.type!==transfer.draft.type||form.seq!=='studio:0'||
+         assetField(form,'visibility')==='public'||form.sourceRevision))return expiredEditor(reply,actor,csrf);
       const recovery=Boolean(current?.deleted_at);
       if(action==='restore'&&!recovery)return notFound(reply);
       if(!(recovery?['restore','preview','resume']:['save','save-draft','preview','resume','publish','withdraw','delete']).includes(action)||(!current&&['withdraw','delete'].includes(action))) return send(reply,page('操作无效',''),400);
@@ -435,7 +434,7 @@ ${esc(String(form[k]))}</textarea></label>`).join('');
           <p>请复制下方未保存的文字，再核对最新工作稿和团队发布状态。附件需重新选择。</p>
           <div class="fields">${copy}</div><a href="${current?'/workspace/'+current.id:'/workspace'}">重新载入</a></section>`,actor,csrf),409);
       };
-      if(current&&expected!==current.version) return conflict();
+      if(transfer?.conflict||current&&(expected!==current.version||transfer&&current.version!==transfer.version)) return conflict();
       if(action==='delete'&&current)return reply.redirect('/workspace/'+current.id+'/delete',303);
       if(current&&action==='withdraw') {
         const target=assetField(form,'target')==='private'?'private':'draft';
@@ -447,11 +446,12 @@ ${esc(String(form[k]))}</textarea></label>`).join('');
       if(Object.hasOwn(form,'visibility')&&!['draft','private','public'].includes(selected)&&!(recovery&&!selected))return send(reply,page('状态无效','<p>请重新选择资产状态。</p>'),400);
       const status=(selected|| (action!=='save-draft'?assetField(form,'saveStatus'):''))==='private'?'private':'draft';
       const publish=action==='publish'||(['save','restore'].includes(action)&&selected==='public');
-      const unpublish=action==='save'&&Boolean(selected)&&!publish&&!!current?.published_revision_id;
+      const unpublish=!transfer&&action==='save'&&Boolean(selected)&&!publish&&!!current?.published_revision_id;
       const docId=assetField(form,'docId');
       const assetId=current?.id??(uuid.test(docId)?docId:randomUUID());
       if(docId&&docId!==assetId)return notFound(reply);
-      const seq=draftToken(form.seq);
+      // Older workspaces reject this nonnumeric sequence before preview or writes.
+      const seq=transfer?'0':draftToken(form.seq);
       if(!seq)return reply.code(400).send();
       const matches=(draft:Awaited<ReturnType<typeof draftFor>>)=>matchesDraft(draft,seq,current?.version??0,type);
       const snapshot=await draftFor(db,actor.id,assetId);
@@ -469,9 +469,14 @@ ${esc(String(form[k]))}</textarea></label>`).join('');
       const submitted=contentFrom(type,form,undefined,action==='resume'||action==='preview');
       // A textarea submits CRLF even when its source uses mixed line endings.
       // Compare the raw field, before trimming, against this exact working revision.
-      if(current&&(action==='save'||action==='save-draft')&&!current.content.bodyHtml&&!form.bodyHtml&&
-         typeof form.body==='string'&&typeof current.content.body==='string'){
-        const original=current.content.body;
+      if(transfer&&current){
+        submitted.license=current.content.license;
+        submitted.releaseNote=current.content.releaseNote;
+      }
+      const originalBody=transfer?.draft.values.body??current?.content.body;
+      if((transfer||current&&(action==='save'||action==='save-draft'))&&!current?.content.bodyHtml&&!form.bodyHtml&&
+         typeof form.body==='string'&&typeof originalBody==='string'){
+        const original=originalBody;
         if(form.body===original||form.body===original.replace(/\r\n?|\n/g,'\r\n'))submitted.body=original;
       }
       const {content,overflow}=prepareBody({...attached(submitted,file?[file]:refs),materials},postOrigins);
@@ -481,7 +486,7 @@ ${esc(String(form[k]))}</textarea></label>`).join('');
       let normalized=content;
       let review:Review={matches:[]};
       const draft=async()=>hydrate(db,actor.id,recovery?{...normalized,materials:undefined}:normalized,true);
-      const render=async(error:string,code:number)=>send(reply,page(current?'编辑资产':'新建资产',editor({type,review:reviewPanel(review,action),content:await draft(),knowledge:current&&!recovery?await connections(db,current.id,actor.id,csrf):undefined,csrf,current,docId:assetId,seq,sourceRevision:source.revision,error,canUpload:!!files,reselect,removeAttachment,resumed:action==='resume',attachmentAccess:assetField(form,'attachmentAccess'),saveStatus:visibility,available}),actor,csrf),code);
+      const render=async(error:string,code:number)=>send(reply,page(current?'编辑资产':'新建资产',editor({type,handoff:transfer?.key,review:reviewPanel(review,action),content:await draft(),knowledge:current&&!recovery?await connections(db,current.id,actor.id,csrf):undefined,csrf,current,docId:assetId,seq,sourceRevision:source.revision,error,canUpload:!!files,reselect,removeAttachment,resumed:action==='resume',attachmentAccess:assetField(form,'attachmentAccess'),saveStatus:visibility,available}),actor,csrf),code);
       if(overflow)return render(referenceLimit,400);
       try{normalized=await normalizeRefs(db,actor.id,content,postOrigins);}
       catch(e){if(e instanceof Error&&e.message===ambiguousReference)return render(ambiguousReference,400);throw e;}
@@ -536,12 +541,14 @@ ${esc(String(form[k]))}</textarea></label>`).join('');
       };
       try {
         const feedback=req.headers.accept?.includes('text/html')?'?saved='+(publish?'published':status)+(unpublish?'&withdrawn=1':''):'';
-        committed=await (db.serialized?db.serialized(assetId,save):save(db));
+        committed=transfer?await transfer.commit(fn=>db.serialized!(assetId,fn),save)
+          :await (db.serialized?db.serialized(assetId,save):save(db));
         if(review.confirmation)return render('',409);
         if(!committed)return conflict();
         if(publish&&!recovery)await afterPublish(actor.id,assetId,current?.published_revision_id);
         return reply.redirect(recovery?'/discover?view=list&restored='+encodeURIComponent(publish?'public':status):'/workspace/'+assetId+feedback,303);
       } catch(error){
+        if(error instanceof StudioError)return expiredEditor(reply,actor,csrf);
         if(error instanceof ReviewUnavailable)return render('查重暂时不可用，内容未提交。请稍后重试。',503);
         if(error===staleWrite)return conflict();
         if(error instanceof TagPolicyError)return render(error.message,400);
@@ -605,9 +612,48 @@ ${esc(String(form[k]))}</textarea></label>`).join('');
     const filled=draft.replace(/(<textarea id="quick-text"[^>]*>)(<\/textarea>)/,(_m,start,end)=>start+'\n'+esc(note)+end);
     return send(reply,page('新建资产',filled+'<template id="atlas-transfer">'+transfer+'</template>',actor,csrf));
   });
+  // A pre-handoff service must reject the entire form, including preview
+  // and duplicate confirmation, even when scripts are unavailable.
+  app.post<{Params:{target:string}}>('/workspace/assistant/editor/submit/:target',{bodyLimit:768*1024},(req,reply)=>{
+    const {target}=req.params;
+    if(target!=='new'&&!uuid.test(target))return notFound(reply);
+    return writeAsset(req,reply,target==='new'?undefined:target,true);
+  });
+  app.post('/workspace/assistant/editor/check',{bodyLimit:4096},async(req,reply)=>{
+    const {actor,csrf}=await context(req);
+    const b=req.body as Record<string,string>;
+    if(!actor||typeof b?.csrf!=='string'||!equalHex(b.csrf,csrf))return reply.code(403).send();
+    const link=await handoff(req,actor.id,b.handoff,b.id);
+    return reply.code(!link?409:link.conflict?412:204).send();
+  });
+  function expiredEditor(reply:FastifyReply,actor:NonNullable<Awaited<ReturnType<typeof context>>['actor']>,csrf:string){
+    return send(reply,page('请重新核对','<p role="alert">会话、来源权限或工作版已变化，未保存修改。若有恢复稿，请先在工作区处理。请返回原对话重新核对。</p>',actor,csrf),409);
+  }
+  async function openProposal(req:FastifyRequest,reply:FastifyReply,actor:NonNullable<Awaited<ReturnType<typeof context>>['actor']>,csrf:string,id?:string){
+    const query=req.query as Record<string,string>;
+    reply.header('Cache-Control','private, no-store');
+    const transfer=await handoff(req,actor.id,query.handoff,id);
+    if(!transfer||Object.keys(query).some(k=>k!=='handoff'&&(id||k!=='type')))return expiredEditor(reply,actor,csrf);
+    const current=id?await editable(actor,id):undefined;
+    if(id&&(!current||current.owner!==actor.id))return expiredEditor(reply,actor,csrf);
+    const type=current?.type??query.type;
+    if(!isType(type)||type!==transfer.draft.type||current&&current.version!==transfer.version)return expiredEditor(reply,actor,csrf);
+    const reloadKey=transfer.consume();
+    if(!reloadKey)return expiredEditor(reply,actor,csrf);
+    const values=transfer.draft.values;
+    const content=current?{...current.content,...values}:contentFrom(type,values,undefined,true);
+    if(current&&(current.content.bodyHtml||current.content.refs?.length))content.body=current.content.body;
+    const markup=editor({type,current,csrf,reloadKey,docId:transfer.docId,handoff:transfer.key,saveStatus:current?.working_status??'draft',
+      content:await hydrate(db,actor.id,content,true),canUpload:!!files,available:choices(await readTopics(db)),
+      notice:'来自助手 · 未保存。首次仅保存本人工作版，公开版不变。对话附件不会自动加入资料。'+
+        (current&&(current.content.bodyHtml||current.content.refs?.length)?'原稿含富文本或引用，已保留原正文，请在此手动修改。':'')});
+    if(!transfer.valid())return expiredEditor(reply,actor,csrf);
+    return send(reply,page(current?'编辑资产':'新建资产',markup,actor,csrf));
+  }
   app.get('/workspace/new',async(req,reply)=>{
     const {actor,csrf}=await context(req);
     if(!actor) return reply.redirect('/login');
+    if(Object.hasOwn(req.query as object,'handoff'))return openProposal(req,reply,actor,csrf);
     const type=(req.query as {type?:string}).type;
     const resume=(req.query as {resume?:string}).resume;
     if(resume){
@@ -623,6 +669,7 @@ ${esc(String(form[k]))}</textarea></label>`).join('');
   app.get('/workspace/:id',async(req,reply)=>{
     const {actor,csrf}=await context(req);
     if(!actor) return reply.redirect('/login');
+    if(Object.hasOwn(req.query as object,'handoff'))return openProposal(req,reply,actor,csrf,(req.params as {id:string}).id);
     const {id}=req.params as {id:string};
     if(!uuid.test(id)) return notFound(reply);
     const current=await editable(actor,id);
