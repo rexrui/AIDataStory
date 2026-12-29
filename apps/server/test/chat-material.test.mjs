@@ -176,7 +176,7 @@ test('attachment edit guards only exempt a standalone field preservation clause'
   for(const deny of ['不读取附件','禁止外发','不要再用原材料'])assert.equal(route(text+'，'+deny),'hold');
  }
  assert.equal(route('把摘要改为新摘要，正文别动附件内容'),'hold');
- for(const q of ['按这份材料更新现有工作版的用途，正文别动','请按这份回访材料更新现有工作版的用途，正文别动。']){
+ for(const q of ['按这份材料更新现有工作版的用途，正文别动','请按这份回访材料更新现有工作版的用途，正文别动。','按材料调整该资产的用途，正文别动']){
   assert.deepEqual(intent(q,{name:'回访.pdf'}),{kind:'file',summaryEdit:true});
   for(const veto of ['禁止读取','别上传','不能外发','不要使用附件','禁止解析'])
    assert.equal(route(q+'，'+veto),'hold');

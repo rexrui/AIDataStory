@@ -61,7 +61,7 @@ export function stopActivation(stop){
 
 // A local-only instruction is not permission to ignore a separate reading veto.
 function refusesReading(line){
- return /(?:不|别|勿|禁止|拒绝|停止|无需|严禁|不得|禁)[^,。;!?]{0,12}(?:读(?:取|入|附件|文件|材料)|阅读|识别|查看附件|解析|提取|使用附件)/.test(line);
+ return /禁读|(?:不|别|勿|禁止|拒绝|停止|无需|严禁|不得|禁)[^,。;!?]{0,12}(?:读(?:取|入|附件|文件|材料|[。!?,;、]|$)|阅读|识别|看(?:附件|文件|材料)|解析|提取|使用(?:附件|文件|材料))/.test(line);
 }
 export function blocksSubmission(text){
  const line=text.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'');

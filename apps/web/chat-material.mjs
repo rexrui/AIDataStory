@@ -1,3 +1,4 @@
+import {summaryEdit as isSummaryEdit} from './studio-dialog.mjs';
 import {refusesRemote} from './material-policy.mjs';
 // Source bytes and unsaved proposals stay in the current panel, never in chat memory.
 const link=/https:\/\/github\.com\/[^\s，。！？、）)<>]+/i;
@@ -33,8 +34,7 @@ export function materialIntent(text,file,active){
  if(!file&&active&&/^(?:取消|放弃|结束)(?:提炼|记录|导入|保存)?$/.test(line))return {kind:'cancel'};
  // A standalone body guard scopes this edit to the selected working
  // version. Keep the original text for every permission check and request.
- const summaryEdit=!!file&&/(?:更新|修改|改写|调整|补充|完善)\s*(?:(?:现有|当前|已有|这个|这份|该)\s*)?(?:工作版|资产)\s*的?\s*(?:用途|摘要|简介)(?=\s*(?:[，,。；;！!\n]|$))/.test(line)&&
-  /(?:^|[，,。；;！!\n])\s*正文\s*(?:保持原样|保持不变|别动|别改|不要动|不要改|不要修改|不动|不变|不改动?)(?=\s*(?:[，,。；;！!\n]|$))/.test(line);
+ const summaryEdit=!!file&&isSummaryEdit(line);
  // Size affects validation only. A failed import must never switch to extraction.
  if(refusesRemote(line))return {kind:'hold',...summaryEdit?{summaryEdit}:{},restrictActive:!file&&active==='skill'&&!independentPaste(line)};
  // In an attachment instruction 识别 is a verb. Preserve a separate 别 or any other denial.
