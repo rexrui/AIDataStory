@@ -53,10 +53,10 @@ export async function readTarget(db:Db,owner:string,id:string,version:number):Pr
   return snapshot(await current(db,owner,id,version,false));
 }
 
-// Only a saved, unmodified card can follow its owner's formal editor forward.
-// Normal previews and all writes still require the exact expected version.
-export async function readSavedTarget(db:Db,owner:string,previous:Snapshot):Promise<Snapshot>{
-  const a=await editable(db,owner,previous.id,false);
+// Used for a read-only comparison, or to restore a saved, unmodified card.
+// Edits and writes still require the exact expected version.
+export async function readSavedTarget(db:Db,owner:string,previous:Snapshot,lock=false):Promise<Snapshot>{
+  const a=await editable(db,owner,previous.id,lock);
   if(a.type!==previous.type||a.version<previous.version)throw conflict();
   return snapshot(a);
 }

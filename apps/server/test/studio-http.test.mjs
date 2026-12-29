@@ -503,8 +503,13 @@ async function editorSession(t){
    headers:{origin,cookie:'ads_session='+session},payload:{protocol:3,csrf:csrfFor(session),account,...data}});
   const result=JSON.parse(r.body.trim().split('\n').at(-1));
   assert.equal(result.status&&result.event==='error'?result.status:r.statusCode,status,r.body.slice(-300));
-  if(status===200&&op!=='references')assert.ok(Array.isArray(result.groups));
-  else assert.ok(!result.draft&&!result.groups&&!result.target&&!result.receipt);
+  if(status!==200){
+   assert.ok(!result.draft&&!result.groups&&!result.target&&!result.receipt&&!result.versionConflict);
+  }else if(result.versionConflict){
+   assert.equal(op,'state');
+   assert.deepEqual(Object.keys(result).sort(),['chatId','proposalId','seq','versionConflict']);
+   assert.match(r.headers['cache-control'],/private, no-store/);
+  }else if(op!=='references')assert.ok(Array.isArray(result.groups));
   return result;
  };
  const turn=(card,text,extra={})=>post('turn',{chatId:card.chatId,seq:card.seq,text,requestId:randomUUID(),...extra});
@@ -526,6 +531,7 @@ test('temporary editor keeps exact text in the proposal, confirms once, and neve
  assert.ok(first.proposalId);
  const visible=await post('state',{chatId});
  assert.deepEqual(key(visible),key(first));
+ await post('state',key(first),409);
  const title='回访'.repeat(60),body='\n　首段，Ａ列。\r\n'+Array.from({length:80},(_,i)=>'  '+i+' 号\n'+'逐字保留空格及缩进。'.repeat(8)).join('\n\n')+'\n\t尾段  \n ';
  const values={title,body,summary:'待分配的任务',audience:'调度员',topic:'office'};
  for(const invalid of [{title:title+'超限'},{body:' '.repeat(40000)+'x'},{body:'前\0后'},{bodyHtml:'<p>文本</p>'}])
@@ -566,6 +572,7 @@ test('temporary editor keeps exact text in the proposal, confirms once, and neve
  await post('save',request,409,otherLogin);
  assert.ok(await store.update(account,id,1,{...stored.content,summary:'工作版新用途'},'draft',false));
  await post('state',{chatId},409);
+ await post('state',key(saved),409);
  await post('edit',{...key(saved),values:{summary:'旧用途'}},409);
  await post('save',request,409);
  const latest=await post('state',{chatId,restore:true});
@@ -599,7 +606,11 @@ test('temporary editor protects rich content, keeps the public revision and rech
  assert.equal(card.target.id,id);assert.ok(card.bodyLocked&&!card.saved);assert.equal(card.files,1);
  assert.doesNotMatch(JSON.stringify(card),/bodyHtml|objectKey|synthetic-key|internal\.txt|<strong>|refs/);
  await post('edit',{...key(card),values:{body:''}},422);
- const edit=await post('edit',{...key(card),values:{summary:'仅核对班次'}});
+ assert.deepEqual(await post('state',key(card)),await post('state',{chatId}));
+ const paused=await turn(card,'你好');
+ await post('state',{...key(card),seq:paused.seq},409);
+ const resumed=await turn(paused,'返回原稿');
+ const edit=await post('edit',{...key(resumed),values:{summary:'仅核对班次'}});
  assert.equal(edit.bodyLocked,true);assert.deepEqual(edit.groups,card.groups);
  assert.deepEqual(await snapshot(),initial);assert.deepEqual(await read(id),original);
  const request=save(edit),saved=await post('save',request);
@@ -642,4 +653,92 @@ test('a withdrawn reference blocks editor reopening, late edits, confirmation an
  await post('edit',{...key(pending),values:{body:'迟到'}},404);
  await post('save',save(pending),404);await post('save',request,404);
  assert.deepEqual(await snapshot(),before);
+});
+
+test('only an exact active proposal can compare a newer working version without rebasing or confirming it',async t=>{
+ const {db,auth,store,account,contentFrom,post,turn,key,save,snapshot,read}=await editorSession(t);
+ const {contentKeys}=await import('../dist/assets/model.js');
+ const base=contentFrom('ai_app',{title:'排班台',summary:'初始用途',topic:'office',audience:'调度员',body:'原工作版正文'});
+ const id=await store.create(account,'ai_app',base,'draft',false);
+ const opened=await post('open'),{chatId}=opened;
+ const proposed=await turn(opened,'标题改成排班复核台',{target:{id,version:1},remote:false});
+ const manual={title:'本页标题',body:'  本页手改正文\n保留结尾  \n',audience:'本页受众'};
+ const draft=await post('edit',{...key(proposed),values:manual});
+ assert.equal(draft.draft.values.body,manual.body);
+ const paused=await turn(draft,'你好');
+ const resumed=await turn(paused,'返回原稿');
+ const current=await post('state',{chatId,restore:true}),probe=key(current),oldConfirm=save(current);
+ assert.notEqual(current.proposalId,resumed.proposalId);
+ assert.deepEqual(current.draft,draft.draft);
+ const newer={...base,title:'另一页标题',body:'\n另一页的正式正文\n  分行保留  \n',summary:'新版用途',audience:'新受众',
+  attachment:{id:randomUUID(),name:'internal.txt',objectKey:'private-binding',size:1},refs:[randomUUID()]};
+ assert.ok(await store.update(account,id,1,newer,'draft',false,false,false,[],true));
+ const initial=await snapshot(),actual=await read(id);
+ assert.equal(actual.version,2);assert.notEqual(actual.content.body,manual.body);
+ const denied=async(data,status=409,session)=>{
+  const result=await post('state',data,status,session);
+  assert.doesNotMatch(JSON.stringify(result),/本页|另一页|新版用途|原工作版|private-binding/);
+ };
+ await denied({chatId});
+ await denied({chatId,restore:true});
+ await post('edit',{...probe,values:manual},409);
+ t.diagnostic(JSON.stringify({ordinaryState:409,restore:409,edit:409,baseVersion:current.target.version,newVersion:actual.version}));
+ const expected={...probe,versionConflict:{id,version:2,
+  values:Object.fromEntries(contentKeys('ai_app').map(k=>[k,actual.content[k]]))}};
+ const first=await post('state',probe);
+ assert.deepEqual(first,expected);
+ assert.doesNotMatch(JSON.stringify(first),/本页|原工作版|private-binding|internal\.txt|bodyHtml|refs/);
+ assert.deepEqual(await post('state',probe),first);
+ await post('save',oldConfirm,409);await post('save',oldConfirm,409);
+ for(const bad of [{chatId,seq:probe.seq},{chatId,proposalId:probe.proposalId},{...probe,seq:probe.seq-1},
+   {...probe,seq:String(probe.seq)},{...probe,proposalId:resumed.proposalId},{...probe,restore:true},
+   {...probe,chatId:(await post('open')).chatId}])await denied(bad);
+ await denied({...probe,target:{id,version:2}},400);
+ await denied(probe,409,await auth.issue(account,''));
+ const other=await auth.register('peer@example.test','peer','fixture','peer');
+ await denied(probe,403,other);
+ await denied({...probe,account:(await auth.actor(other)).id},409,other);
+ assert.deepEqual(await snapshot(),initial);
+ assert.deepEqual(await read(id),actual);
+ const third={...newer,body:'再次保存的第三版'};
+ assert.ok(await store.update(account,id,2,third,'draft',false,false,false,[],true));
+ const refreshed=await post('state',probe);
+ assert.equal(refreshed.versionConflict.version,3);assert.equal(refreshed.versionConflict.values.body,third.body);
+ await denied({chatId});await post('save',oldConfirm,409);
+ await db.query("INSERT INTO document_drafts(owner_id,doc_id,base_version,kind,content,visibility) VALUES ($1,$2,3,'ai_app','{}','draft')",[account,id]);
+ await denied(probe);
+ await db.query('DELETE FROM document_drafts WHERE owner_id=$1 AND doc_id=$2',[account,id]);
+ await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[id]);
+ await denied(probe,404);
+ await db.query('UPDATE assets SET hidden_at=NULL,deleted_at=now() WHERE id=$1',[id]);
+ await denied(probe,404);
+ assert.deepEqual(await snapshot(),{...initial,revisions:initial.revisions+1});
+ t.diagnostic(JSON.stringify({normal:409,compared:[first.versionConflict.version,refreshed.versionConflict.version],
+  distinctBodies:new Set([base.body,manual.body,first.versionConflict.values.body]).size,oldSave:409,initial,after:await snapshot()}));
+});
+
+test('source revision changes and withdrawal block an otherwise valid version comparison',async t=>{
+ const {db,auth,store,contentFrom,account,post,turn,key,save,snapshot}=await editorSession(t);
+ const author=(await auth.actor(await auth.register('other@example.test','other','fixture','other'))).id;
+ const source=contentFrom('skill',{title:'校对依据',topic:'office',body:'按原始清单复核。'});
+ const assetId=await store.create(author,'skill',source,'private',true);
+ const {items}=await post('references',{query:'校对依据'});
+ const base=contentFrom('ai_app',{title:'核对台',body:'核对初始数据。',topic:'office'});
+ const id=await store.create(account,'ai_app',base,'draft',false);
+ const proposal=await turn(await post('open'),'标题改成复核台',{target:{id,version:1},inputs:[{assetId,version:items[0].version}]});
+ const draft=await post('edit',{...key(proposal),values:{body:'本页保留数据'}});
+ assert.ok(draft.local&&draft.sources.some(s=>s.kind==='asset'));
+ assert.ok(await store.update(account,id,1,{...base,body:'新版核对内容'},'draft',false));
+ const exposed=await post('state',key(draft));
+ assert.equal(exposed.versionConflict.values.body,'新版核对内容');
+ assert.ok(await store.update(author,assetId,1,{...source,body:'来源换版'},'private',true));
+ const before=await snapshot();
+ for(const status of [409,404]){
+  if(status===404)await db.query('UPDATE assets SET published_revision_id=NULL WHERE id=$1',[assetId]);
+  const failure=await post('state',key(draft),status);
+  assert.doesNotMatch(JSON.stringify(failure),/保留数据|新版核对内容|校对依据|来源换版/);
+  await post('save',save(draft),status);
+ }
+ assert.deepEqual(await snapshot(),before);
+ t.diagnostic(JSON.stringify({versionChanged:409,permissionLost:404,unchanged:before}));
 });

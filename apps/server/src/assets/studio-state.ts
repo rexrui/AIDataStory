@@ -63,6 +63,18 @@ export function view(c:Conversation){
   status:c.target?.status,files:c.target?.files??0,undoValues:!c.anonymous&&c.undo?display(c.undo):undefined,canUndo:!!c.undo&&!c.anonymous,canRevert:!!c.previous,selectTarget:!!c.pending,
   sources:c.sources.map(({id,name,kind,pages,warnings})=>({id,name,kind,count:pages.length,warnings}))};
 }
+// Project only editable text. Comparison must neither advance the proposal
+// nor teach its redaction dictionary names from the other working version.
+export function conflictView(c:Conversation,latest:Snapshot){
+ const draft=fromTarget(latest);
+ let {values}=draft;
+ if(c.anonymous){
+  const mask=new Redactions(c.mask);
+  learnDraft(mask,draft.type,values);
+  values=cleanDraft(draft,mask)!.values;
+ }
+ return {chatId:c.id,seq:c.seq,proposalId:c.proposal,versionConflict:{id:latest.id,version:latest.version,values}};
+}
 export function replaceDraft(c:Conversation,draft:Draft){
  c.saved=false;c.previous=c.draft;c.draft=draft;c.proposal=randomUUID();c.confirmation=undefined;c.seq++;
 }

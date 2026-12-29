@@ -12,11 +12,11 @@ import {studioTurn} from './studio-turn.js';
 import {DisplayedTitles,groupViews} from './studio-search.js';
 import {recheckSources,searchReferences} from './studio-sources.js';
 import {findTargets,readSavedTarget,readTarget} from './studio-storage.js';
-import {confirm,denied,editDraft,fromTarget,idOf,replaceDraft,restoreSaved,stale,view,type Conversation} from './studio-state.js';
+import {confirm,conflictView,denied,editDraft,fromTarget,idOf,replaceDraft,restoreSaved,stale,view,type Conversation} from './studio-state.js';
 
 type Context=(r:FastifyRequest)=>Promise<{actor?:{id:string};token:string;csrf:string}>;
 const allowed={
- open:[],close:[],state:['restore'],targets:['query','type'],references:['query'],local:[],stop:['requestId'],
+ open:[],close:[],state:['restore','seq','proposalId'],targets:['query','type'],references:['query'],local:[],stop:['requestId'],
  turn:['seq','requestId','groupId','text','inputs','remote','revision','imageAllowed','local','regenerate','type','target','create','removeSource'],
  edit:['seq','proposalId','values','revert'],parent:['seq','proposalId'],
  save:['seq','proposalId','requestId','confirmed','acceptDuplicate'],undo:['seq','proposalId','requestId','confirmed','acceptDuplicate']
@@ -204,6 +204,22 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
       const saved=await result;
       const groups=c.groups?.length?await db.serialized!('capture:'+owner,tx=>refresh(tx,c)):[];
       return {...saved,groups};
+     }
+     // A generic 409 is not authority to reveal a working version. Require
+     // the exact live editor proposal and independently recheck every grant.
+     if(op==='state'&&(Object.hasOwn(b,'seq')||Object.hasOwn(b,'proposalId'))){
+      const target=c.target;
+      if(Object.hasOwn(b,'restore')||c.saved||c.paused||c.pending||!c.proposal||!c.draft||
+         b.seq!==c.seq||b.proposalId!==c.proposal||!target||target.type!==c.draft.type)throw stale();
+      return await db.serialized!('capture:'+owner,async tx=>{
+       await authorize(tx,c);
+       const latest=await readSavedTarget(tx,owner,target,true);
+       if(latest.status!==target.status)throw stale();
+       if(latest.version===target.version)return {...view(c),groups:await groupViews(tx,owner,c.groups)};
+       // A concurrent editor may have held the document lock during the first check.
+       await recheckSources(tx,owner,c.sources);
+       return conflictView(c,latest);
+      });
      }
      const restore=op==='state'&&b.restore===true;
      const savedTarget=restore&&c.saved&&c.draft&&!c.pending&&c.target;
