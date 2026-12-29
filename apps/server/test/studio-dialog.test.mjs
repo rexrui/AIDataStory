@@ -267,6 +267,10 @@ test('historical groups bind numbers to the original visible revision, not to a 
  assert.match(natural.matches[0].excerpt,/先列提纲/);
  assert.doesNotMatch(JSON.stringify(natural.groups),/先列提纲|先设计活动|不可见/);
  assert.equal((await step('营销里的第二个怎么用？')).matches[0].href,other.href);
+ const earlier=await step('比较最早那组的前两个');
+ assert.equal(earlier.groupId,first);assert.match(earlier.message,/对比第 1 和第 2 项/);
+ assert.deepEqual(earlier.matches.map(m=>m.href),slides.matches.slice(0,2).map(m=>m.href));
+ assert.ok(earlier.matches.every(m=>m.excerpt.includes('先列提纲')));
  const compare=await step('比较前两条',{groupId:first});
  assert.equal(compare.groupId,first);assert.deepEqual(compare.matches.map(m=>m.href),slides.matches.slice(0,2).map(m=>m.href));
  const more=await step('展开更多',{groupId:first});
