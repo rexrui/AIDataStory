@@ -96,7 +96,9 @@ export function rememberTurn(before:Conversation,c:Conversation,body:Record<stri
  const input=String(body.text??'');
  const compact=input.length>1600||input.split('\n').length>8?'长问题（仅保留轮次）':'本轮请求';
  const user=previous?.user??snippet(c,input,compact);
- const independent=c.talk?.assistant===message&&c.talk.user===user;
+ // Only the local fixed-response branch may mark a greeting. Never infer
+ // independence from a user's wording or an answer resembling a greeting.
+ const independent=data.fixedGreeting===true||c.talk?.assistant===message&&c.talk.user===user;
  const record='工作记录（仅保留摘要） · '+workSummary;
  const assistant=data.listing||!independent&&(c.sources.length||c.target||c.draft)?record:snippet(c,message,record);
  const turn={id,user,assistant,groupId,workSummary,elapsedMs};

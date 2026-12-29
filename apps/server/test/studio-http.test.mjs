@@ -835,6 +835,22 @@ test('authorized material questions plan before answering, while independent que
  assert.deepEqual(await snapshot(),before);
 });
 
+test('only fixed local replies keep their wording after an attachment preview',async t=>{
+ const {post,turn}=await editorSession(t);
+ let state=await post('open');
+ state=await turn(state,'帮我快速维护这个资产',{inputs:[{text:'AI App | 清点面板\n核对库存和货架编号。\n不可重放的附件内容。'}]});
+ assert.ok(state.proposalId);
+ const replies=[];
+ for(const text of ['你好','谢谢','你是谁']){
+  state=await turn(state,text);
+  replies.push(state.message);
+ }
+ const {turns}=await post('state',{chatId:state.chatId,restore:true});
+ assert.match(turns[0].assistant,/仅保留摘要/);
+ assert.deepEqual(turns.slice(1).map(t=>t.assistant),replies);
+ assert.doesNotMatch(JSON.stringify(turns),/不可重放的附件内容/);
+});
+
 test('mixed turns restore the actual originating groups and preview; retries keep one bookmark',async t=>{
  const {post,turn,snapshot,store,contentFrom,account,db}=await editorSession(t);
  const add=(title,summary='简介')=>store.create(account,'skill',contentFrom('skill',{title,summary,body:'不要重放原文。',topic:'office'}),'draft',false);

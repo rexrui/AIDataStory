@@ -100,7 +100,7 @@ export function workLabel({workSummary,elapsedMs},clock='服务用时'){
  return title+(Number.isFinite(elapsedMs)&&elapsedMs>=1000?' · '+clock+' '+Math.floor(elapsedMs/1000)+' 秒':'');
 }
 function instantGreeting(text,elapsedMs){
- return elapsedMs>=0&&elapsedMs<1000&&/^(你好|您好|嗨|你是谁|hello|hi)[！!。？? ]*$/i.test(text.trim());
+ return elapsedMs>=0&&elapsedMs<1000&&['hello','identity'].includes(dialogIntent(text));
 }
 // Treat model output as text. Only fixed elements are created; links and HTML
 // never become active, and copying uses the original answer without controls.

@@ -166,7 +166,7 @@ export async function studioTurn({db,cookie,conversation:c,run,body:b,emit}:Opti
  if(aside==='hello'||aside==='identity'){
   await guard();
   return interrupt(aside==='identity'?'我是 AIDataStory 助手，可以帮你查资产、解答问题，也能把材料整理成草稿。保存前会请你确认。':
-   /谢/.test(instruction)?'不客气！':'你好，有什么想了解的？');
+   /谢/.test(instruction)?'不客气！':'你好，有什么想了解的？',{fixedGreeting:true});
  }
  if(aside){
   phase('search',aside==='follow'?'正在按原查询组和编号检查可见性。':

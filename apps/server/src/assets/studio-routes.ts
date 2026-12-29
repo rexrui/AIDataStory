@@ -214,6 +214,7 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
        }
        const elapsedMs=elapsed();
        const turnId=rememberTurn(c,next,b,result,elapsedMs);
+       delete result.fixedGreeting;
        Object.assign(c,next,{expires:c.expires});
        const done={event:'done',...result,...parked(next),turnId,elapsedMs,requestId:id};
        const targets=Array.isArray(result.targets)?result.targets.map(({id,version})=>({id,version})):[];
