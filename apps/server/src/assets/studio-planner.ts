@@ -1,5 +1,5 @@
 import {refusesRemote as refuses} from '../../../web/material-policy.mjs';
-import {appHeading,furniture,hiddenEntry,pdfLine,projectedPages,structuredAnswer,workedRate} from './studio-material.js';
+import {appHeading,furniture,hiddenEntry,pdfLine,projectedPages,mentions,structuredAnswer,workedRate} from './studio-material.js';
 import {intake,materialQuestion,materialTopic} from './studio-intent.js';
 import {arkModel} from './assist.js';
 import {record,Redactions} from './extract-review.js';
@@ -976,16 +976,16 @@ function localAnswer(ctx:Ready,pages=ctx.pages):AnswerCheck{
   page,text:line.trim(),key:compact(line)
  })).filter(r=>r.key));
  const math=/怎么算|如何算|怎样算|计算|分子|分母|口径|公式|统计/.test(question);
- const hits=rows.filter(r=>summary||r.key.includes(topic));
+ const hits=rows.filter(r=>summary||(topic.endsWith('率')?mentions(r.key,topic):r.key.includes(topic)));
  if(!hits.length)return missing;
  const selected=new Set<typeof rows[number]>();
  const ratesByPage=new Map<Page,ReturnType<typeof workedRate>>();
  let formula='';
  for(const row of hits){
   if(!math)break;
-  if(!ratesByPage.has(row.page))ratesByPage.set(row.page,workedRate(row.page.text));
+  if(!ratesByPage.has(row.page))ratesByPage.set(row.page,workedRate(row.page.text,topic));
   const rate=ratesByPage.get(row.page);
-  if(rate&&(rate.topic===topic||topic.length>=3&&rate.topic.endsWith(topic))&&row.key.includes(rate.base)){
+  if(rate&&row.key.includes(rate.base)){
    formula='演示算例：'+rate.formula+'。';
    selected.add(row);
    const related=rows.filter(item=>item.page===row.page);
@@ -999,7 +999,8 @@ function localAnswer(ctx:Ready,pages=ctx.pages):AnswerCheck{
   // Show a ratio only when two like counts and the stated percentage
   // corroborate one another in a single sentence. Never join numbers across files.
   const value=row.key.replace(/(\d),(?=\d{3}\b)/g,'$1');
-  if(topic.endsWith('率')&&value.replaceAll(topic,'').includes('率'))continue;
+  if(topic.endsWith('率')&&(value.replaceAll(topic,'').includes('率')||
+     ['不','未','非','无'].some(prefix=>value.includes(prefix+topic.slice(0,-1)))))continue;
   const counts=[...value.matchAll(/(?<![\d.+-])(\d+)(人次|人|次|件|份|单|台|笔|条|个|家|户|张)/g)];
   const rates=[...value.matchAll(/(?<![\d.+-])(\d+(?:\.\d+)?)%/g)];
   if(counts.length!==2||counts[0][2]!==counts[1][2]||rates.length!==1)continue;

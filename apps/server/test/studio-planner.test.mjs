@@ -755,3 +755,33 @@ test('repeated PDF margins, ordered instructions and quantitative rules retain e
  assert.equal(zero.draft.values.title,'验收口径说明');
  assert.match(zero.draft.values.body,/未验数\n0/);
 });
+
+test('variable page counters normalize only at the margin and opposite metrics never supply a missing ratio',async()=>{
+ const accepted='按送检件数计算合格率。\n示例为送检 50 件，合格 41 件。';
+ const rejected='按送检件数计算不合格率。\n示例为送检 50 件，不合格 9 件。';
+ const ask=async(text,description)=>{
+  const pages=['工件检查台\n查看票据 PAGE-03 和批次 01。',description].map((body,i)=>({
+   page:i+1,text:'PAGE 0'+(i+1)+' | 操作手册\n'+body+'\n附录 | 检查组 '+(i+1)
+  }));
+  return planTurn(input(text,{sources:[{...file,pages}]}),remote());
+ };
+ const both=rejected+'\n'+accepted;
+ const {draft}=await ask(appTurn,both);
+ assert.equal(draft.values.title,'工件检查台');
+ assert.match(draft.values.body,/PAGE-03 和批次 01/);
+ assert.doesNotMatch(draft.values.body,/操作手册|检查组/);
+ const positive=await ask('合格率怎么算？',both);
+ const negative=await ask('不合格率怎么算？',both);
+ assert.match(positive.message,/41 ÷ 50 = 82%[\s\S]*第 2 页/);
+ assert.doesNotMatch(positive.message,/不合格|9 ÷ 50/);
+ assert.match(negative.message,/9 ÷ 50 = 18%[\s\S]*第 2 页/);
+ assert.doesNotMatch(negative.message,/41 ÷ 50/);
+ for(const other of [rejected,'送检 50 件，不合格 9 件，不合格率为 18%。','送检 50 件。\n送检件中有 9 件不合格，不合格率为 18%。']){
+  const absent=await ask('合格率怎么算？',other);
+  assert.match(absent.message,/没有找到/);
+  assert.deepEqual(absent.check.refs,[]);
+ }
+ const insufficient=await ask('合格率怎么算？','合格率以送检数量为分母。\n'+rejected);
+ assert.doesNotMatch(insufficient.message,/÷|不合格|18%/);
+ assert.match(insufficient.message,/送检数量为分母/);
+});

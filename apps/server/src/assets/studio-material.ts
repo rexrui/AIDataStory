@@ -23,7 +23,11 @@ export function projectedPages(source:Source){
  const headers=new Map<string,number>(),footers=new Map<string,number>();
  const pages=source.pages.map(({page,text})=>{
   const lines=text.trim().split('\n').map(pdfLine);
-  const top=lines[0],last=lines.at(-1)??'';
+  // Normalize a changing counter only at the top margin, only when
+  // it agrees with this physical page, and still require a repeated heading.
+  const top=lines[0].replace(/^page\s+(\d{1,4})(?=\s|[|:/]|$)/i,
+   (token,n)=>Number(n)===page?'PAGE #':token);
+  const last=lines.at(-1)??'';
   const numbered=last.match(/^(.{2,100}?)\s+(\d{1,4})$/);
   const stem=numbered&&Number(numbered[2])===page&&!/(?:数|数量|合计|金额|得分|编号)\s*:?$/.test(numbered[1])?numbered[1]:'';
   if(stem)footers.set(stem,(footers.get(stem)??0)+1);
@@ -31,7 +35,7 @@ export function projectedPages(source:Source){
   return {page,lines,top,last,stem};
  });
  return pages.map(({page,lines,top,last,stem})=>{
-  const numbered=furniture.test(top)||(headers.get(top)??0)>1;
+  const numbered=furniture.test(lines[0])||(headers.get(top)??0)>1;
   if(numbered)lines.shift();
   if(furniture.test(last)||(footers.get(stem)??0)>1||
      numbered&&/^\d{1,4}$/.test(last)&&Number(last)===page&&
@@ -40,17 +44,35 @@ export function projectedPages(source:Source){
  });
 }
 
+// A substring of a negated label is not evidence for the positive metric.
+// Keep meaningful qualifiers; only a leading period can be omitted on follow-up.
+export function mentions(text:string,term:string){
+ if(!term)return false;
+ let from=0;
+ for(;;){
+  const i=text.indexOf(term,from);
+  if(i<0)return false;
+  if(!i||!/[不未非无]/.test(text[i-1]))return true;
+  from=i+term.length;
+ }
+}
+function sameMetric(label:string,topic:string){
+ return label===topic||label.replace(/^[一二三四五六七八九十百\d]+[日天周月]/,'')===topic;
+}
+
 // Only infer a ratio when a single rule explicitly names the denominator
 // and a single adjacent example labels both like-unit counts unambiguously.
-export function workedRate(text:string){
+export function workedRate(text:string,topic?:string){
  const rules=[...text.matchAll(/按([\p{Script=Han}]{2,14}?)(人|件|次|单|笔|条|个|份|户|家|台|张)数(?:来)?计算((?:[一二三四五六七八九十百\d]+[日天周月])?([\p{Script=Han}]{2,12}?)率)/gu)];
- if(rules.length!==1)return;
- const [rule,base,unit,topic,part]=rules[0];
- const samples=text.slice(rules[0].index!+rule.length).split(/\n\s*\n/)[0].split(/[。\n;!?]/).filter(v=>/示例|算例|举例|例如/.test(v));
+ const matches=topic?rules.filter(m=>sameMetric(m[3],topic)):rules;
+ if(matches.length!==1)return;
+ const [rule,base,unit,metric,part]=matches[0];
+ const next=rules[rules.indexOf(matches[0])+1];
+ const samples=text.slice(matches[0].index!+rule.length,next?.index).split(/\n\s*\n/)[0].split(/[。\n;!?]/).filter(v=>/示例|算例|举例|例如/.test(v));
  if(samples.length!==1||samples[0].length>250||/%|(?:上|前)(?:周|月|期)|约|不足|超过|万/.test(samples[0]))return;
  const clauses=samples[0].replace(/(\d),(?=\d{3}\b)/g,'$1').split(',');
  function number(label:string){
-  const matches=clauses.filter(c=>c.includes(label));
+  const matches=clauses.filter(c=>mentions(c,label));
   if(matches.length!==1)return;
   const segment=matches[0].split(label);
   // Substring matches such as 合格 in 不合格 invert the metric.
@@ -62,7 +84,7 @@ export function workedRate(text:string){
  if(!total||value===undefined||!Number.isSafeInteger(total)||value>total||base.includes(part))return;
  const percent=value/total*100;
  if(Math.abs(percent*100-Math.round(percent*100))>1e-7)return;
- return {topic,base,sample:samples[0],formula:value+' ÷ '+total+' = '+Number(percent.toFixed(2))+'%'};
+ return {topic:metric,base,sample:samples[0],formula:value+' ÷ '+total+' = '+Number(percent.toFixed(2))+'%'};
 }
 
 type Passage={source:string;page:number;text:string};
@@ -71,7 +93,7 @@ const readings=/(?<![\d.+-])(-?\d+(?:\.\d+)?)\s*(°C|度|℃|分贝|%|米|秒)\s
 export function refersToMaterial(text:string){
  return ordinal.test(text)&&/谁|什么|哪|怎么|如何|[?？]/.test(text)||
   !!text.match(readings)&&/[?？]|呢|是否|会不会/.test(text)||
-  /率.{0,10}(?:怎么|如何|怎样|计算|口径|公式|分母|分子)/.test(text);
+  /率.{0,10}(?:怎么|如何|怎样|是多少|有多少|为何|计算方法|计算口径|计算公式|分[母子]是)/.test(text);
 }
 
 function compareReadings(text:string,question:string){
@@ -93,11 +115,13 @@ function compareReadings(text:string,question:string){
 // For a table split across rows require the denominator's label as well as
 // matching units, a unique count and the printed percentage on the same page.
 function tableRatio(lines:string[],topic:string){
- const matching=lines.filter(s=>s.includes(topic)&&s.includes('%'));
+ const matching=lines.filter(s=>mentions(s,topic)&&s.includes('%'));
  if(matching.length!==1)return;
  const row=matching[0];
  const part=row.match(/([\p{Script=Han}]{2,10}?)(人|件|次|单|笔|条|个|份|户|家|台|张|批)(?:次|数)?中(?:有|共|为)?\s*(\d+)\s*\2(?!\d)/u);
  const rate=row.match(/(\d+(?:\.\d+)?)%/);
+ const metric=row.split(/[，,;。]/).find(s=>s.includes('%'));
+ if(!metric||!mentions(metric,topic))return;
  if(!part||!rate||row.split('%').length!==2)return;
  const totals=lines.flatMap(line=>[...line.matchAll(/([\p{Script=Han}]{2,14})\s*(\d+)\s*(人|件|次|单|笔|条|个|份|户|家|台|张|批)/gu)])
   .filter(m=>m[1]===part[1]&&m[3]===part[2]);
