@@ -80,6 +80,5 @@
 .team-space button{padding:10px 18px;border:1px solid transparent;border-radius:10px;background:var(--ui-accent);color:var(--ui-on-accent);font-weight:600;cursor:pointer}
 .team-space button:disabled{background:var(--ui-soft);color:var(--ui-muted);cursor:not-allowed}
 .team-space form:has([name=action]:is([value=disable],[value=remove],[value=withdraw])) button{background:transparent;border-color:currentColor;color:#b32632}
-html[data-theme=dark] .team-space form:has([name=action]:is([value=disable],[value=remove],[value=withdraw])) button{color:#ffacb4}
 .team-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px 16px;font-size:14px;margin-bottom:12px}
 .team-bar a{display:inline-flex;align-items:center;min-height:44px}

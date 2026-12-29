@@ -21,7 +21,8 @@ try{
  for(const width of [1440,1024,390]){
   for(const theme of ['light','dark']){
    const page=await context.newPage();
-   page.setDefaultTimeout(6000);
+   await page.emulateMedia({colorScheme:theme});
+  page.setDefaultTimeout(6000);
    await page.setViewportSize({width,height:940});
    await page.addInitScript(mode=>{
     localStorage.setItem('aidatastory.manualTheme.v1',mode);
@@ -40,7 +41,7 @@ try{
    await page.getByRole('link',{name:'编辑资产',exact:true}).click({noWaitAfter:true});
    const preview=page.locator('[data-editor-preview] h2');
    await preview.waitFor();
-   assert.equal(await page.locator('html').getAttribute('data-theme'),theme);
+   assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
    assert.equal(await page.locator('[data-rich-source]').isVisible(),false);
    assert.equal(await page.locator('#document-editor').count(),0);
    const before=await preview.boundingBox();

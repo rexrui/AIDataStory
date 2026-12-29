@@ -1,3 +1,4 @@
+import {checkLight} from './fixed-light.mjs';
 import {waitForDom} from './wait-for-dom.mjs';
 import assert from 'node:assert/strict';
 import {auditContrast} from './contrast-audit.mjs';
@@ -52,22 +53,22 @@ try{
   await aliasPage.close();
   await page.goto(origin+'/workspace');
   await page.getByRole('heading',{name:'还没有资产'}).waitFor();
-  for(const theme of ['亮色','暗色']){
-   await page.getByRole('group',{name:'外观主题'}).getByRole('button',{name:theme,exact:true}).click();
-   assert.equal(await page.locator('html').getAttribute('data-theme'),theme==='亮色'?'light':'dark');
+  for(const theme of ['light','dark']){
+   await checkLight(page,theme);
+   assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
    await auditContrast(page);
    await waitForDom(page,()=>[...document.querySelectorAll('#main img')].every(i=>i.complete&&i.naturalWidth>0));
-   if(theme==='暗色')assert.equal(await page.locator('.brand-star').evaluate(el=>getComputedStyle(el).color),'rgb(237, 199, 178)');
+   assert.equal(await page.locator('.header .brand .glass-mark').evaluate(el=>getComputedStyle(el).colorScheme),'light');
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-   if(process.env.ADS_STUDIO_EVIDENCE)await page.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/workspace-'+(theme==='亮色'?'light':'dark')+'-'+width+'.png'});
+   if(process.env.ADS_STUDIO_EVIDENCE)await page.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/workspace-'+theme+'-'+width+'.png'});
   }
   await page.getByRole('link',{name:/新建资产/}).click();
   assert.equal(await page.getByLabel('资产状态').inputValue(),'draft');
   await page.getByLabel('名称',{exact:true}).fill('场景演练 | Scenario');
-  assert.equal(await page.locator('.editor-heading .studio-mark').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(43, 51, 55)','dark editor type logo uses dark, high-contrast tile');
-  await page.getByRole('group',{name:'外观主题'}).getByRole('button',{name:'亮色',exact:true}).click();
-  assert.equal(await page.getByLabel('名称',{exact:true}).inputValue(),'场景演练 | Scenario','theme switching preserves unsaved content');
-  await page.getByRole('group',{name:'外观主题'}).getByRole('button',{name:'暗色',exact:true}).click();
+  assert.equal(await page.locator('.editor-heading .studio-mark').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(229, 238, 234)','editor type logo uses a light tile');
+  await checkLight(page,'light');
+  assert.equal(await page.getByLabel('名称',{exact:true}).inputValue(),'场景演练 | Scenario','OS preference change preserves unsaved content');
+  await checkLight(page,'dark');
   await auditContrast(page);
   if(round>=2){
    await page.getByLabel('用途说明').fill('用来验收流程');
@@ -145,7 +146,7 @@ try{
   const controls=await page.locator('.atlas-filter :is(input,select,button):visible').evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect().height));
   assert.ok(controls.length>=3&&controls.every(height=>height>=43),'filter hit targets');
   const captureNote=page.locator('#atlas-note');
-  await page.getByRole('group',{name:'外观主题'}).getByRole('button',{name:width===390?'暗色':'亮色',exact:true}).click();
+  await checkLight(page,width===390?'dark':'light');
   const originalFetch=globalThis.fetch;
   const originalKey=process.env.ARK_API_KEY;
   process.env.ARK_API_KEY='local-test';
@@ -290,9 +291,9 @@ try{
    await deleted.getByRole('button',{name:'在星图定位'}).click();
    await admin.locator('#inspector').getByText('已删除',{exact:true}).waitFor();
    await admin.locator('#universe').scrollIntoViewIfNeeded();
-   // Deleted stars keep a solid status-colored core in both themes.
-   for(const [theme,color] of [['亮色',[184,117,38]],['暗色',[231,219,147]]]){
-    await admin.getByRole('group',{name:'外观主题'}).getByRole('button',{name:theme,exact:true}).click();
+   // Deleted stars keep a solid status-colored core under either OS preference.
+   for(const [theme,color] of [['light',[184,117,38]],['dark',[184,117,38]]]){
+    await checkLight(admin,theme);
     await waitForDom(admin,([r,g,b])=>{
      const c=document.querySelector('#universe'),{width:w,height:h}=c;
      if(w<20||h<20)return false;
@@ -337,7 +338,7 @@ try{
    await admin.locator('nav a[aria-current="page"][href="/admin/reports"]').waitFor();
    await auditContrast(admin);
    await admin.goto(origin+'/admin/tags');
-   for(const theme of ['亮色','暗色']){await admin.getByRole('group',{name:'外观主题'}).getByRole('button',{name:theme,exact:true}).click();await auditContrast(admin);}
+   for(const theme of ['light','dark']){await checkLight(admin,theme);await auditContrast(admin);}
    await admin.getByLabel('新标签',{exact:true}).fill('标签验收'+width);
    await admin.getByRole('button',{name:'新建标签'}).click();
    const tagRow=admin.locator('.tag-library details').filter({hasText:'标签验收'+width});
@@ -356,7 +357,7 @@ try{
    await tagRow.locator('summary').getByText(/已停用/).waitFor();
    await admin.goto(origin+'/admin/topics');
    assert.equal(await admin.locator('.topic-lock').count(),5);
-   for(const theme of ['亮色','暗色']){await admin.getByRole('group',{name:'外观主题'}).getByRole('button',{name:theme,exact:true}).click();await auditContrast(admin);}
+   for(const theme of ['light','dark']){await checkLight(admin,theme);await auditContrast(admin);}
    assert.equal(await admin.getByText('移除主题',{exact:true}).count(),0);
    assert.ok(await admin.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
    await admin.getByLabel('新主题名称').fill('星云编辑验证');
@@ -374,13 +375,13 @@ try{
    await admin.goto(origin+'/discover?view=graph');
    const label=admin.locator('.topic-label').first();
    await label.waitFor();
-   await admin.getByRole('group',{name:'外观主题'}).getByRole('button',{name:'暗色',exact:true}).click();
-   assert.equal(await admin.locator('.feed-tabs').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(17, 20, 22)','authenticated navigation must not show a white strip');
-   await admin.getByRole('group',{name:'外观主题'}).getByRole('button',{name:'亮色',exact:true}).click();
+   await checkLight(admin,'dark');
+   assert.equal(await admin.locator('.feed-tabs').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(245, 248, 250)','authenticated navigation matches the page');
+   await checkLight(admin,'light');
    assert.equal(await admin.locator('.feed-tabs').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(245, 248, 250)');
    if(process.env.ADS_STUDIO_EVIDENCE)await admin.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/admin-light-'+width+'.png'});
-   await admin.getByRole('group',{name:'外观主题'}).getByRole('button',{name:'暗色',exact:true}).click();
-   assert.deepEqual(await label.evaluate(el=>{const s=getComputedStyle(el);return [s.backgroundColor,s.backdropFilter];}),['rgb(25, 29, 32)','none']);
+   await checkLight(admin,'dark');
+   assert.deepEqual(await label.evaluate(el=>{const s=getComputedStyle(el);return [s.backgroundColor,s.backdropFilter];}),['rgb(255, 255, 255)','none']);
    await admin.close();
   }
   assert.deepEqual(errors,[]);

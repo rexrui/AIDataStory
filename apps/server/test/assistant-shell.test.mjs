@@ -73,7 +73,7 @@ test('product uses one movable launcher and links account settings to the same a
  const web=name=>readFileSync(new URL('../../web/'+name,import.meta.url),'utf8');
  assert.ok(web('capture-chat.mjs').includes(mark));
  const art=web('product-shell.css').match(/\.glass-mark\{[^}]*url\("data:image\/svg\+xml;base64,([^"]+)"/)[1];
- assert.match(web('assistant-entry.css'),/\[data-assistant-toggle\] \.glass-mark\{color-scheme:dark/);
+ assert.match(web('assistant-entry.css'),/\[data-assistant-toggle\] \.glass-mark\{filter:brightness\(0\) invert\(1\)/);
  const icon=html.match(/rel="icon" href="data:image\/svg\+xml;base64,([^"]+)"/)[1];
  const digest=value=>createHash('sha256').update(Buffer.from(value,'base64')).digest('hex');
  assert.equal(digest(art),'85838c277cd242f77550d17cf4e4f1efcaf5daffbc4490aec5a2fedb9a5f7397');

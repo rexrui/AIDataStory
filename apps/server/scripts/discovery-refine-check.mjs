@@ -1,3 +1,4 @@
+import {checkLight} from './fixed-light.mjs';
 import {waitForDom} from './wait-for-dom.mjs';
 import assert from 'node:assert/strict';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -17,26 +18,61 @@ for(let i=0;i<36;i++){const type=i%2?'skill':'prompt';await assetStore(db).creat
 const app=createApp(db,{origin:'http://127.0.0.1'});await app.listen({host:'127.0.0.1',port:0});
 const base='http://127.0.0.1:'+app.server.address().port;
 const browser=await chromium.launch({executablePath:process.env.ADS_CHROME});
-try{for(const width of [1440,390,320]){
+try{for(const width of [1920,1440,390,320]){
  const p=await browser.newPage({viewport:{width,height:900},reducedMotion:'reduce'}),errors=[];
- await p.addInitScript(()=>{Date.now=()=>Date.parse('2026-12-06T12:00:00Z');});
+ p.setDefaultTimeout(6000);
+ await p.addInitScript(()=>{localStorage.setItem('aidatastory.manualTheme.v1','dark');Date.now=()=>Date.parse('2026-12-06T12:00:00Z');});
  p.on('pageerror',e=>errors.push(e.message));
  await p.goto(base+'/discover?view=list');await p.locator('#discovery[data-ready=true]').waitFor();
  await p.locator('#list-summary').getByText('36 条资产',{exact:false}).waitFor();
  assert.equal(await p.locator('.asset-row').count(),24);
- await p.getByRole('group',{name:'外观主题'}).getByRole('button',{name:'亮色',exact:true}).click();
+ await checkLight(p,'light');
  assert.equal(await p.locator('html').getAttribute('data-theme'),'light');
  assert.equal(await p.locator('#main').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(245, 248, 250)');
  if(process.env.ADS_STUDIO_EVIDENCE)await p.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/light-list-'+width+'.png'});
  await p.reload();await p.locator('#discovery[data-ready=true]').waitFor();
- assert.equal(await p.locator('html').getAttribute('data-theme'),'light','refresh keeps the explicit light preference');
- await p.getByRole('group',{name:'外观主题'}).getByRole('button',{name:'暗色',exact:true}).click();
- assert.equal(await p.locator('#main').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(17, 20, 22)','list backdrop uses the shared dark palette');
- assert.equal(await p.locator('.asset-row h2').first().evaluate(el=>getComputedStyle(el).color),'rgb(238, 234, 226)');
+ assert.equal(await p.locator('html').getAttribute('data-theme'),'light','refresh keeps the fixed light palette');
+ await checkLight(p,'dark');
+ assert.equal(await p.locator('#main').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(245, 248, 250)','list backdrop uses the shared light palette');
+ assert.equal(await p.locator('.asset-row h2').first().evaluate(el=>getComputedStyle(el).color),'rgb(22, 47, 62)');
  assert.ok((await p.locator('.asset-row-content').first().boundingBox()).width>=180,'text column must remain readable on mobile');
  assert.equal(await p.locator('.asset-row').first().getByText('业务实践',{exact:true}).count(),1);
  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
- await p.getByRole('button',{name:'显示更多',exact:true}).click();assert.equal(await p.locator('.asset-row').count(),36);
+ const tail=p.locator('#more-results > button');
+ assert.deepEqual(await p.locator('#more-results').evaluate(el=>{
+  const s=getComputedStyle(el);
+  return [s.display,s.justifyContent,s.columnGap];
+ }),['flex','center','12px']);
+ const style=()=>tail.evaluate(el=>{
+  const s=getComputedStyle(el);
+  return [s.backgroundColor,s.color,s.borderRadius,el.offsetHeight];
+ });
+ assert.equal(await tail.innerText(),'加载更多');
+ assert.deepEqual(await style(),['rgb(255, 255, 255)','rgb(18, 105, 89)','12px',44]);
+ await p.locator('.list-skip').first().focus();
+ await p.keyboard.press('Enter');
+ await p.keyboard.press('Enter');
+ await p.getByRole('button',{name:'返回顶部',exact:true}).waitFor();
+ assert.equal(await p.locator('.asset-row').count(),36);
+ await tail.hover();
+ assert.equal((await style())[0],'rgb(230, 242, 240)');
+ const gap=await tail.evaluate(el=>{
+  const a=el.getBoundingClientRect(),b=document.querySelector('[data-assistant-toggle]').getBoundingClientRect();
+  return Math.max(b.left-a.right,a.left-b.right,b.top-a.bottom,a.top-b.bottom);
+ });
+ console.log('Tail clearance',width,gap);
+ assert.ok(gap>=12);
+ await p.mouse.down();
+ assert.equal((await style())[0],'rgb(214, 234, 229)');
+ await p.mouse.up();
+ await tail.focus();
+ await p.keyboard.press('Enter');
+ assert.equal(await p.evaluate(()=>document.activeElement.id),'asset-list');
+ const first=p.locator('#asset-list .catalog-name a').first();
+ assert.ok(await first.evaluate(el=>{
+  const r=el.getBoundingClientRect();
+  return r.top>=0&&el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+ }));
  const recheck=p.waitForResponse(r=>r.url().includes('/discovery-data?'));
  await p.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
  await recheck;
@@ -47,7 +83,7 @@ try{for(const width of [1440,390,320]){
  await p.locator('#inspector').getByRole('button',{name:'查看资产',exact:true}).waitFor();
  await p.keyboard.press('Escape');await waitForDom(p,()=>document.querySelector('#inspector').hidden);
  await p.getByRole('button',{name:'列表',exact:true}).click();assert.equal(await p.locator('.asset-row').count(),36);
- await p.getByRole('textbox',{name:'搜索公开资产'}).fill('场景资产 01');
+ await p.getByRole('textbox',{name:'搜索资产'}).fill('场景资产 01');
  await p.getByRole('search').getByRole('button',{name:'搜索'}).click();
  await p.locator('#list-summary').getByText('1 条资产',{exact:false}).waitFor();
  await p.getByRole('button',{name:'重置筛选',exact:true}).click();
@@ -55,11 +91,11 @@ try{for(const width of [1440,390,320]){
  if(process.env.ADS_STUDIO_EVIDENCE)await p.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/discovery-list-'+width+'.png'});
  await p.getByRole('button',{name:'星图',exact:true}).click();
  await p.locator('.topic-label').first().waitFor();
- await p.getByRole('group',{name:'外观主题'}).getByRole('button',{name:'亮色',exact:true}).click();
+ await checkLight(p,'light');
  await p.waitForTimeout(100);
  if(process.env.ADS_STUDIO_EVIDENCE)await p.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/light-graph-'+width+'.png'});
  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
- await p.getByRole('group',{name:'外观主题'}).getByRole('button',{name:'暗色',exact:true}).click();
+ await checkLight(p,'dark');
  assert.equal(await p.locator('.topology-board').count(),0);
  const typeLegend=p.getByRole('group',{name:'按资产类型筛选'});
  assert.equal(await typeLegend.getByRole('button').count(),6);
@@ -88,5 +124,29 @@ try{for(const width of [1440,390,320]){
  await p.getByRole('button',{name:'复制正文',exact:true}).first().waitFor();
  assert.match(await p.locator('.document-byline a').first().getAttribute('href'),/^\/authors\/[a-f0-9-]{36}$/);
  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'detail must fit viewport');
+ await p.goto(base+'/discover?view=list&mode=fulltext&q=场景资产&limit=20');
+ await p.locator('#discovery[data-ready=true]').waitFor();
+ assert.equal(await tail.innerText(),'加载更多');
+ const gate=Promise.withResolvers();
+ let attempts=0;
+ await p.route('**/discovery-data?*',async route=>{
+  if(!new URL(route.request().url()).searchParams.has('cursor'))return route.continue();
+  if(++attempts>1)return route.continue();
+  await gate.promise;
+  await route.fulfill({status:503,body:''});
+ });
+ await p.locator('.list-skip').first().focus();
+ await p.keyboard.press('Enter');
+ await p.keyboard.press('Enter');
+ await p.locator('#more-results[aria-busy=true] [role=status]').filter({hasText:'正在加载更多…'}).waitFor();
+ await p.keyboard.press('Enter');
+ gate.resolve();
+ await tail.filter({hasText:'重试'}).waitFor();
+ assert.equal(attempts,1);
+ assert.equal(await p.locator('.asset-row').count(),20);
+ await tail.click();
+ await p.getByRole('button',{name:'返回顶部',exact:true}).waitFor();
+ assert.equal(attempts,2);
+ assert.equal(await p.locator('.asset-row').count(),36);
  assert.deepEqual(errors,[]);await p.close();console.log('Discovery and public reading layout passed: '+width+'px');
 }}finally{await browser.close();await app.close();await db.close();await rm(dir,{recursive:true,force:true});}

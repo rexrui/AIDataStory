@@ -13,6 +13,7 @@ try {
  browser=await chromium.launch({executablePath:process.env.ADS_CHROME});
  for(const width of [1440,375])for(const theme of ['light','dark']){
   const page=await browser.newPage({viewport:{width,height:850}});
+  await page.emulateMedia({colorScheme:theme});
   page.setDefaultTimeout(5000);
   await page.addInitScript(theme=>{
    localStorage.setItem('aidatastory.manualTheme.v1',theme);
@@ -21,7 +22,7 @@ try {
   const code='Test_A-'+width+theme;
   await page.goto(origin+'/register');
   const verify=async()=>{
-   assert.equal(await page.locator('html').getAttribute('data-theme'),theme);
+   assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   };
   await verify();
