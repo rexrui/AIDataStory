@@ -54,6 +54,9 @@ test('guest search keeps public order, verifies displayed versions and never rep
  const scoped=await send('上次 PPT 里的第二个怎么用？',other.context,[first.context]);
  assert.deepEqual(scoped.results,[first.results[1]]);
  assert.match((await send('上次 PPT 里的第二个怎么用？',other.context)).reply,/无法确定/);
+ const earliest=await send('再讲讲最早那组的第二个',other.context,[first.context,other.context]);
+ assert.deepEqual(earliest.results,[first.results[1]]);
+ assert.ok(!(await send('你好，我想了解你能做什么',mine.context)).loginRequired);
  const second=await send('第二个怎么用？',mine.context);
  assert.match(second.reply,/先选模板，再导出/);
  assert.deepEqual(second.results,[first.results[1]]);
@@ -69,6 +72,8 @@ test('guest search keeps public order, verifies displayed versions and never rep
  assert.deepEqual(await snapshot(),before);
  await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[first.results[1].href.split('/').pop()]);
  const revoked=await send('上次 PPT 里的第二个怎么用？',other.context,[first.context]);
+ const checked=await send('你好',other.context,[first.context,other.context]);
+ assert.deepEqual(checked.revoked,[[2],[]]);assert.equal(checked.context,other.context);
  assert.ok(revoked.invalidated&&!revoked.context);
  assert.doesNotMatch(JSON.stringify(revoked),/先选模板|预算模板/);
  for(const text of [null,'第二个怎么用','我的资产']){

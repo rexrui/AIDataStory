@@ -50,3 +50,5 @@ dialog.session-guard :is(button,a){margin-inline-start:8px}
 @media(max-width:480px){
  body [data-assistant-toggle] span{display:none}
 }
+body .studio-return{position:fixed;right:16px;top:calc(64% + 60px);min-height:44px;z-index:57;border:1px solid var(--ui-line);background:var(--ui-panel);color:var(--ui-accent);border-radius:18px;padding-inline:12px;cursor:pointer}
+body:has([data-assistant-toggle][aria-expanded=true]) .studio-return{display:none}

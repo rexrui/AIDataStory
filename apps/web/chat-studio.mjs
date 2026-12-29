@@ -74,7 +74,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   const response=await submit(op,data,signal);
   if(response.ok&&op==='turn')return response;
   const v=await response.json().catch(()=>null);
-  if(!response.ok||!v)throw Object.assign(Error(typeof v?.error==='string'?v.error:'请求失败，请核对登录状态和文件大小。'),{duplicate:v?.duplicate});
+  if(!response.ok||!v)throw Object.assign(Error(typeof v?.error==='string'?v.error:'请求失败，请核对登录状态和文件大小。'),{duplicate:v?.duplicate,status:response.status});
   return v;
  }
  function show(){
@@ -86,7 +86,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   const box=el('div',text,cls);feed.append(box);show();return box;
  }
  function place(){
-  const split=!!documentView&&dialog.classList.contains('large')&&room.clientWidth>=800;
+  const split=!!documentView&&!documentView.compact&&dialog.classList.contains('large')&&room.clientWidth>=800;
   room.classList.toggle('studio-split',split);panel.hidden=!split;
   if(documentView){
    const slot=split?panel:feed;
@@ -216,6 +216,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
  let exitGroup;
  entry.addEventListener('input',()=>{if(selection&&!entry.value.includes(selection.ref))selection=undefined;});
  function intent(text){
+  if(unapplied&&!refusesRemote(text))return {kind:'studio',skip:true};
   const file=batch[0]?.file,old=legacy.intent(text);
   const route=materialIntent(text,file,active()?'skill':null);
   if(refusesRemote(text)&&!batch.length&&dialogIntent(text)==='search'&&!/本机|本地|离线|不上传|不提交|设备端/.test(text))return {kind:'studio',site:'search',skip:true,local:true};
@@ -250,13 +251,14 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    filters.append(button);
   }
   actions.append(filters);
-  if(next.more)actions.append(btn('展开更多',()=>ask('展开更多')));
+  if(next.more)actions.append(btn('加载更多',()=>ask('展开更多')));
  }
  function paint(list,groupId,matches){
-  list.replaceChildren();
+  const grid=el('div','','result-grid');
+  list.replaceChildren(grid);
   for(const item of matches){
    const box=el('section','','chat-result');
-   list.append(box);
+   grid.append(box);
    if(item.unavailable){box.textContent=item.n+' · 来源已变更或不可用';continue;}
    const meta=el('div','','result-meta');
    meta.append(el('span',String(item.n).padStart(2,'0')),el('small',item.label+' · '+item.scope+' · '+item.reason));
@@ -272,6 +274,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   }
   list.tabIndex=-1;
   const bar=el('div','','group-actions');
+  list.dataset.count=Math.min(matches.length,6);
   if(matches.length>2){
    const fold=btn('',()=>{
     list.classList.toggle('expanded');sync();
@@ -281,7 +284,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
     fold.textContent=expanded?'收起':'展开全部 '+matches.length+' 项';
     fold.setAttribute('aria-expanded',String(expanded));
    }
-   sync();bar.append(fold);
+   fold.className='group-fold';sync();bar.append(fold);
   }
   if(matches.length>=2)bar.append(btn('比较前两项',()=>{
    if(entry.readOnly||entry.value.trim())return notice('请先处理尚未发送的内容。');
@@ -323,18 +326,33 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   }
  }
  async function recheck(){
-  if(!state||flight||locked||!groups.size)return;
+  if(!state||flight||locked&&!editing||!groups.size&&!documentView)return;
   const snapshot=state;
   try{
    const updated=await post('state',{chatId:state.chatId});
-   if(snapshot===state&&!flight)reconcile(updated);
-  }catch{if(snapshot===state&&!flight)reconcile({});}
+   if(snapshot!==state||flight)return;
+   if(updated.seq!==state.seq||updated.proposalId!==state.proposalId)throw Error('版本已改变');
+   feed.hidden=panel.inert=false;
+   if(documentView)documentView.card.hidden=false;
+   reconcile(updated);
+  }catch(error){
+   if(snapshot!==state||flight)return;
+   if(error.status===undefined&&error instanceof TypeError||error.status>=500||error.status===429){
+    feed.hidden=panel.inert=true;
+    if(documentView)documentView.card.hidden=true;
+    nav.hidden=true;
+    notice('连接中断，已隐藏未核对的内容。请重开助手核对。');
+   }else{
+    clear(true);
+    notice('登录、权限或版本已变化，请重新查询。');
+   }
+  }
  }
  function display(next,scroll=true,anchor,bubble){
   state=next;
   reconcile(next,anchor,bubble);
   documentView?.card.remove();documentView=undefined;
-  if(next.proposalId&&next.draft)documentView=documentCard(next,act,ask,notice);
+  if(next.proposalId&&next.draft)documentView=documentCard(next,act,ask,notice,openEditor);
   place();
   actions.replaceChildren();
   if(next.selectTarget){
@@ -367,12 +385,51 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    else log.scrollTop=log.scrollHeight;
   });
  }
+ let editing,unapplied=false;
+ async function openEditor(previous){
+  if(locked||flight||editing||previous!==state)return;
+  const life=editing=new AbortController(),top=log.scrollTop;
+  locked=true;
+  try{
+   const {openStudioEditor,hasPendingEditor}=await import('./studio-editor.mjs');
+   await openStudioEditor({state:previous,csrf,account,signal:life.signal,apply:async values=>{
+    if(previous!==state||life.signal.aborted)throw Error('预览已变化，请重新打开。');
+    let next;
+    try{
+     next=await post('edit',{...key(),values},AbortSignal.any([life.signal,AbortSignal.timeout(30000)]));
+    }catch(error){
+     if(life.signal.aborted||error.status&&error.status!==409)throw error;
+     // A lost acknowledgement is not a reason to replay the mutation.
+     const current=await post('state',{chatId:previous.chatId});
+     if(current.seq!==previous.seq+1||!current.proposalId||current.target?.id!==previous.target?.id||
+       !Object.entries(values).every(([name,value])=>current.draft?.values[name]===value))
+      throw Error('应用结果未能核对，修改仍在编辑器中。请核对版本后再试。');
+     next=current;
+    }
+    if(previous!==state||life.signal.aborted)throw Error('会话已变化。');
+    display(next,false);
+   }});
+   if(previous===state&&!life.signal.aborted){
+    unapplied=hasPendingEditor(previous);
+    documentView?.pending(unapplied);
+   }
+  }catch(error){
+   if(!life.signal.aborted)notice(error instanceof TypeError?'编辑器暂时不可用，请刷新后重试。':error.message);
+  }finally{
+   editing=undefined;locked=false;
+   if(!life.signal.aborted){
+    log.scrollTop=top;
+    documentView?.card.querySelector('.studio-open')?.focus({preventScroll:true});
+   }
+  }
+ }
  function receipt(data){
   const link=el('a','打开工作版 v'+data.receipt.version+' ↗');
-  link.href='/workspace/'+encodeURIComponent(data.receipt.assetId);link.target='_blank';link.rel='noopener';
+  link.href='/workspace/'+encodeURIComponent(data.receipt.assetId);link.className='studio-working';
   say('已保存。').append(link);
  }
  async function act(op,extra={},requestId=uuid()){
+  if(unapplied)return notice('请先继续编辑，应用或放弃暂存的修改。');
   if(locked||flight)return;
   const previous=state,write=['save','undo'].includes(op);
   locked=true;notice('');
@@ -412,10 +469,10 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   controller.abort();if(chatId)void post('stop',{chatId,requestId}).catch(()=>{});
  }
  function clear(detach=false){
-  epoch++;stop();const chatId=state?.chatId;
+  unapplied=false;editing?.abort();epoch++;stop();const chatId=state?.chatId;
   if(chatId&&!detach)void post('close',{chatId}).catch(()=>{});
   restricted=false;state=undefined;batch.forEach(release);batch=[];documentView?.card.remove();documentView=undefined;
-  groups.clear();indexGroups();projections.clear();exitGroup=undefined;selection=undefined;feed.replaceChildren();feed.remove();actions.replaceChildren();place();draw();
+  feed.hidden=panel.inert=false;groups.clear();indexGroups();projections.clear();exitGroup=undefined;selection=undefined;feed.replaceChildren();feed.remove();actions.replaceChildren();place();draw();
  }
  function watch(){if(flight)scrolled=true;}
  log.addEventListener('keydown',e=>{if(['PageUp','Home','ArrowUp'].includes(e.key))watch();});
@@ -423,6 +480,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
  log.addEventListener('wheel',watch);log.addEventListener('touchmove',watch);
  async function execute(intent,text,choice,valid){
   if(!intent.hold&&batch.some(i=>i.preview&&!i.png)){notice('请等图片预览完成后再发送。');return {keep:true};}
+  if(unapplied&&!intent.hold){notice('还有未应用的修改，请先继续编辑并应用或放弃暂存。');return {keep:true};}
   if(!intent.hold&&(locked||documentView?.editing())){notice('请先完成当前编辑。');return {keep:true};}
   if(intent.hold){
    resetImagePermission();
@@ -457,7 +515,8 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    if(intent.undo&&state.canRevert)return act('edit',{revert:true});
    if(intent.undo&&!state.canUndo){notice('没有可撤销的版本。');return {keep:true};}
    if(intent.undo)return documentView.compare(true,true);
-   return act('save',{confirmed:true});
+   if(state.saved){notice('已保存，请打开正式工作版。');return;}
+   return documentView.compare(false,true);
   }
   const start=epoch;
   const current=()=>valid()&&epoch===start;
@@ -466,16 +525,23 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   const bubble=say([...batch.map(i=>i.name),text].filter(Boolean).join('\n'),'chat-user');
   const answer=say('','chat-response studio-answer');
   const progress=el('details','','studio-progress'),summary=el('summary','正在准备…'),steps=el('ol');
-  progress.append(summary,steps);answer.before(progress);
+  const timing=el('time'),label=el('span','思考中…');
+  label.setAttribute('role','status');
+  summary.replaceChildren(label,timing);
+  const waiting=el('div','正在等待服务响应');
+  progress.append(summary,waiting,steps);answer.before(progress);
+  progress.hidden=true;
   let received='',finished=false;
-  const began=performance.now(),elapsed=()=>((performance.now()-began)/1000).toFixed(1)+' 秒';
-  const timing=el('div','正在等待服务响应');
-  progress.append(timing);
-  const slow=setInterval(()=>{
-   if(performance.now()-began<480)return;
-   summary.textContent=(received?'正在回复':'思考中')+' · '+elapsed();
-   timing.textContent=(received?'已收到部分回复':'等待回复中')+' · '+elapsed();
-  },250);
+  const began=performance.now();
+  const tick=()=>timing.textContent=Math.floor((performance.now()-began)/1000)+' 秒';
+  const delay=setTimeout(()=>{progress.hidden=false;tick();follow();},500);
+  const slow=setInterval(tick,1000);
+  function finish(status){
+   tick();label.textContent=status;progress.open=false;waiting.remove();
+   if(!steps.childElementCount)steps.append(el('li','未收到处理阶段信息'));
+   if(status==='已完成'&&progress.hidden)progress.remove();
+   else progress.hidden=false;
+  }
   const latest=get('.chat-latest');
   const follow=()=>{
    if(!scrolled)log.scrollTop=log.scrollHeight;
@@ -512,39 +578,41 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    const next=await readEvents(response,event=>{
     if(!current()||controller.signal.aborted)return;
     if(event.event==='phase'&&event.message){
-     if(steps.lastElementChild?.textContent!==event.message)steps.append(el('li',event.message));
-     summary.textContent=event.message;
+     waiting.remove();
+     const reading=Number.isInteger(event.readable);
+     const line=reading?'✓ '+event.message:event.message.replace(/^正在/,'开始');
+     if(steps.lastElementChild?.textContent!==line)steps.append(el('li',line));
+     if(!received)label.textContent=event.message;
     }
     if(event.event==='delta'){
      received+=event.text;answer.append(document.createTextNode(event.text));
-     summary.textContent='正在回复…';
+     waiting.remove();label.textContent='正在回复…';
     }
     follow();
    });
    controller.signal.throwIfAborted();
    if(!current())return {keep:true};
    finished=true;selection=undefined;latest.hidden=!scrolled;
-   answer.textContent=next.message||received;
-   timing.textContent='已用 '+elapsed();progress.open=false;
-   summary.textContent='处理记录 · '+elapsed();
-   if(performance.now()-began<500&&!progress.open)progress.remove();
+   answer.textContent=next.matches?.length?next.message.replace('已显示 ','找到 '):next.message||received;
+   finish('已完成');
    if(next.local&&!state.local)answer.prepend('仅在站内处理。');
    batch.forEach(release);batch=[];draw();display(next,true,answer,bubble);
   }catch(error){
    if(current()){
-    if(intent.site){actions.replaceChildren();if(!controller.signal.aborted)reconcile({});}
-    timing.textContent='已用 '+elapsed();
-    summary.textContent=controller.signal.aborted?'已停止':'回复中断';
+    if(intent.site&&!controller.signal.aborted){
+     actions.replaceChildren();
+     if(error.status===409||error.status===403)reconcile({});
+    }
+    finish(controller.signal.aborted?'已停止':'回复中断');
     if(!received)answer.remove();
-    else answer.append(el('p',summary.textContent+' · 以上仅为部分回复'));
-    if(!steps.childElementCount){progress.remove();bubble.after(el('div',summary.textContent,'chat-pending'));}
+    else answer.append(el('p',label.textContent+' · 以上仅为部分回复'));
     notice(controller.signal.aborted?'已停止，本轮未替换预览。':error instanceof TypeError?'连接中断，已保留输入。请检查网络后重试。':error.message);
     const retry=btn('重新生成',()=>{retry.remove();run(entry.value===text?intent:routeCurrent());});
     say('').append(retry);
    }
    return {keep:true};
   }finally{
-   clearInterval(slow);
+   clearTimeout(delay);clearInterval(slow);
    if(!finished&&!current()){progress.remove();bubble.remove();answer.remove();}
    flight=undefined;actions.inert=false;
    if(documentView)documentView.card.inert=false;
@@ -567,7 +635,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    if(!next.paused&&!next.proposalId&&!groups.size){notice('之前的结果已失效，请重新查询。');return;}
    if(next.paused||next.proposalId)
    say(next.paused?'已保留预览，请返回原稿核对。':'已恢复当前预览，请核对后再保存。');
-   display({...next,interlude:true,review:!!next.proposalId});
+   display({...next,interlude:true,review:!!next.proposalId&&!next.saved});
   }catch{
    if(epoch===start)notice('暂时无法恢复，请核对登录和权限后重新查询。');
   }

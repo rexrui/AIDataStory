@@ -246,7 +246,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
  const get=s=>dialog.querySelector(s);
  const settings=get('.chat-options'),menu=get('.chat-menu'),room=get('.chat-room'),latest=get('.chat-latest');
  let closed=false,context,pendingResults,selectedGroup,exitContext,pendingStudio,blocked=false;
- get('.session-groups').onclick=e=>{if(!split&&e.target.closest('button'))showHistory(false);};
+ get('.session-groups').addEventListener('click',()=>{if(!split){drawer=false;syncHistory();}},true);
  const memoryKey=account+':'+state.tab;
  let port;
  // Account pages neither consume nor replace the previous guest draft.
@@ -495,7 +495,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
    }));
    for(const turn of chat.turns){
      const response=node('section','chat-response');
-     response.append(node('div','chat-reply',resultText(turn)));
+     response.append(node('div','chat-reply',turn.results?.length&&!turn.derived?resultText(turn).replace('显示前 ','找到 '):resultText(turn)));
      if(turn.loginRequired)response.append(Object.assign(node('a','draft-link','登录后继续'),{href:'/login'}));
      if(turn.results?.length){
        const list=node('div','chat-results');
@@ -525,7 +525,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
          }
          list.append(box);
        }
-       response.append(list);
+       list.dataset.count=Math.min(turn.results.length,6);response.append(list);
        if(guest&&turn.results.length>2){
         const toggle=button('',()=>{turn.expanded=!turn.expanded;sync();});
         function sync(){
@@ -533,7 +533,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
          toggle.textContent=turn.expanded?'收起':'展开全部 '+turn.results.length+' 项';
          toggle.setAttribute('aria-expanded',String(!!turn.expanded));
         }
-        sync();response.append(toggle);
+        toggle.className='group-fold';sync();response.append(toggle);
        }
        if(turn.group||turn===chat.turns.at(-1)){
          if(turn.derived)response.append(button('取消来源',()=>ask('取消来源')));
@@ -750,10 +750,24 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
      let result;
      if(guest){
        const current=selectedGroup||context;
-       const previous=[...new Set(chat.turns.map(t=>t.group).filter(g=>g&&g!==current))].slice(-8);
-       const {reset,context:next,turn}=guestReply(await request('/guest',{text,context:current,...previous.length?{previous}:{}}));
+       const previous=[...new Set(chat.turns.map(t=>t.group).filter(Boolean))].slice(-8);
+       const {revoked,...response}=await request('/guest',{text,context:current,...previous.length?{previous}:{}});
+       const {reset,context:next,turn}=guestReply(response);
        if(token!==generation)return;
-       if(reset)forgetGuestResults();
+       if(reset){
+        if(!Array.isArray(revoked)||revoked.length!==previous.length)forgetGuestResults();
+        else{
+         port?.postMessage({key:memoryKey,action:'clear'});
+         chat.turns=chat.turns.map(old=>{
+          if(!old.group)return old;
+          const slots=revoked[previous.indexOf(old.group)];
+          if(!slots)return {reply:'这组结果已过期，请重新查询。'};
+          if(!old.results.some(r=>slots.includes(r.n)))return old;
+          return {group:old.group,reply:'部分来源已变更或不可用。',expanded:old.expanded,
+           results:old.results.map(r=>slots.includes(r.n)?{n:r.n,unavailable:true}:r)};
+         });
+        }
+       }
        selectedGroup=undefined;context=next;
        const recent=chat.turns.slice(-29).filter(t=>!t.group||t.group===current||previous.includes(t.group));
        result={turns:[...recent,{...turn,text,group:turn.results?.length?next:undefined}]};

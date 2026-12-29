@@ -4,6 +4,9 @@ import {toHTML,draftFromHTML} from '/markdown-desk.mjs';
 // except a random navigation marker enters session history.
 let active=false;
 const pending=new WeakMap();
+export function hasPendingEditor(state){
+ return !!state?.proposalId&&pending.get(state)?.proposalId===state.proposalId;
+}
 const node=(tag,text)=>Object.assign(document.createElement(tag),{textContent:text});
 function button(text,onclick){
  return Object.assign(node('button',text),{type:'button',onclick});

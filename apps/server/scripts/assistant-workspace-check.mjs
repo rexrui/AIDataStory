@@ -14,12 +14,12 @@ await choose(db,id,false);
 import {assetStore} from '../dist/assets/store.js';
 import {contentFrom} from '../dist/assets/model.js';
 for(const title of ['营销复盘','营销计划','营销清单','营销周报','制作PPT提纲','PPT 幻灯片排版','PPT 路演演示文稿','PPT PowerPoint 讲义','制作PPT团队协作超长标题充分展示每个名称和应用用途']){
- await assetStore(db).create(id,'skill',contentFrom('skill',{title,summary:'核对受众和材料。按内容逐页安排。',body:'先核对输入，再逐项处理。',topic:'office'}),'draft',true);
+ await assetStore(db).create(id,'skill',contentFrom('skill',{title,summary:'核对受众和材料。按内容逐页安排。',body:'先核对'+title+'输入，再逐项处理。',topic:'office'}),'draft',true);
 }
 const browser=await chromium.launch({executablePath:process.env.ADS_CHROME});
 try{
  await app.listen({host:'127.0.0.1',port});
- for(const member of [false,true])for(const width of [1415,390,320]){
+ for(const member of [false,true])for(const width of [1415,1920,390,320]){
   const mobile=width<500;
   const p=await browser.newPage({viewport:{width,height:mobile?760:830},isMobile:mobile,hasTouch:mobile,reducedMotion:'reduce'});
   p.setDefaultTimeout(8000);
@@ -40,6 +40,16 @@ try{
   const first=groups.first(),links=first.locator('a');
   assert.equal(await links.count(),5);assert.equal(await groups.last().locator('a').count(),4);
   const link=links.nth(1),title=await link.textContent(),href=await link.getAttribute('href');
+  const other=await groups.last().locator('a').nth(1).textContent();
+  assert.notEqual(other,title);
+  if(!mobile)for(const group of [first,groups.last()]){
+   const visible=group.locator('.chat-result:visible');
+   const track=await panel.locator('.chat-compose').boundingBox();
+   assert.equal(await visible.count(),Math.min(await group.locator('a').count(),Math.floor((track.width+12)/332),5));
+   const last=await visible.last().boundingBox();
+   console.log({track,last,visible:await visible.count()});
+   assert.ok(Math.abs(last.x+last.width-track.x-track.width)<1);
+  }
   const follow=first.locator('.result-follow').nth(1);
   await follow.scrollIntoViewIfNeeded();
   const metrics=await follow.evaluate(el=>{
@@ -58,7 +68,9 @@ try{
   assert.equal(await entry.inputValue(),'第二个怎么用？');
   await click(panel.locator('.chat-compose [type=submit]'));
   await entry.evaluate(el=>new Promise((ok,fail)=>{let n=0;const poll=()=>!el.value?ok():n++>150?fail(Error('input remained')):setTimeout(poll,50);poll();}));
-  assert.match(await panel.locator('.chat-log').innerText(),/先核对输入/);
+  const reply=await panel.locator(member?'.studio-excerpts':'.chat-reply').last().innerText();
+  assert.ok(reply.includes('先核对'+title+'输入'),reply);
+  assert.ok(!reply.includes('先核对'+other+'输入'));
   await p.context().close();
  }
 }finally{await browser.close();await app.close();await db.close();}

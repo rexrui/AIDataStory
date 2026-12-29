@@ -81,3 +81,4 @@ svg{display:block;width:18px;height:18px;fill:none;stroke:currentColor;stroke-wi
 }
 @media(max-width:370px){.rich-toolbar:not(.expanded)>.rich-italic{display:none}}
 @media(max-width:314px){.rich-toolbar:not(.expanded)>.rich-bold{display:none}}
+.doc-lead small,#field-title+small{display:block;margin-top:12px;font-size:13px;line-height:20px;overflow-wrap:anywhere}

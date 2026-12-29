@@ -10,17 +10,22 @@ function button(text,onclick,cls=''){
 export function documentKeys(type,values,before={}){
  return [...new Set(['title','summary',...fields[type],...Object.keys(values).filter(k=>values[k]||before?.[k])])];
 }
-export function documentCard(state,act,ask,notice){
+export function documentCard(state,act,ask,notice,openEditor){
  const {draft,target,seq,parent,sources,before,undoValues}=state;
  const values={...target?before:{},...draft.values};
  const keys=documentKeys(draft.type,values,before);
- const card=el('article','','studio-card');
+ const compact=state.saved||Object.values(values).some(v=>typeof v==='string'&&v.length>200);
+ const card=el('article','','studio-card'+(compact?' studio-compact':''));
+ const open=button('打开编辑',()=>editor?editor.focus():openEditor(state),'studio-open');
+
+
  card.setAttribute('aria-label','资产预览');
  const header=el('header'),type=el('select');
  type.setAttribute('aria-label','资产类型');
  for(const [value,label] of Object.entries(types))type.add(new Option(label,value,false,value===draft.type));
  type.onchange=()=>{const value=type.value;type.value=draft.type;ask('转成 '+types[value]+' 资产',{type:value});};
  header.append(type,el('small',target?'更新工作版 v'+target.version:'新建预览 · v'+seq));
+ header.append(el('small',state.saved?'已保存':'未保存'));
  card.append(header);
  if(parent)card.append(button('← 返回 '+parent.title,()=>act('parent')));
  const body=el('section','','studio-paper');
@@ -37,7 +42,13 @@ export function documentCard(state,act,ask,notice){
   row.replaceChildren(input,button('应用',()=>act('edit',{values:{[k]:input.value}}),'chat-primary'),button('取消',()=>{editor=null;read();}));
   input.focus();
  }
- for(const k of keys){
+ if(compact){
+  body.append(el('h3',values.title||'待补名称'),el('p',values.summary||'待补摘要'));
+  if(sources.some(s=>s.warnings?.length)||/节选|截断|部分内容/.test(values.body||'')){
+   body.append(el('small','材料可能仅含节选，请核对本轮材料和完整正文。'));
+  }
+ }
+ if(!compact)for(const k of keys){
   if(k==='audience'&&draft.type==='ai_app'){
    const outline=el('ol','','studio-outline');
    for(const {title,description} of appOutline(values.body||'')){
@@ -93,6 +104,7 @@ export function documentCard(state,act,ask,notice){
    if(old[k])details.append(el('del',old[k]));
    details.append(el('ins',next[k]||'清空'));
   }
+  if(sources.length)details.append(el('p','本轮材料 · '+sources.map(s=>s.kind==='text'?'用户输入':s.name).join('、')));
   details.append(el('p',target?'更新「'+target.title+'」工作版 v'+target.version+'（'+(state.status==='private'?'私有工作版':'本人草稿')+'），仅本人可见。保留现有 '+state.files+' 个附件。已发布的公开版和团队版不变。':'新建本人草稿，仅自己可见。'),
    el('p','仅保存文字，不附本次材料原件。'));
   if(confirm)details.append(button(undo?'确认撤销':'确认保存',()=>act(undo?'undo':'save',{confirmed:true}),'chat-primary'));
@@ -100,12 +112,20 @@ export function documentCard(state,act,ask,notice){
   body.hidden=foot.hidden=true;details.hidden=false;details.scrollTop=0;details.scrollIntoView({block:'nearest'});
  }
  details.hidden=true;
- if(before)foot.append(button('对比',()=>compare(false)));
+ if(!state.saved)foot.append(open);
+ if(state.saved&&target)foot.append(Object.assign(el('a','进入正式工作版','studio-working'),{href:'/workspace/'+encodeURIComponent(target.id)}));
+ if(!state.saved&&before)foot.append(button('对比',()=>compare(false)));
  if(state.canRevert)foot.append(button('撤销修改',()=>act('edit',{revert:true})));
  if(state.canUndo)foot.append(button('撤销保存',()=>compare(true,true)));
- foot.append(button(target?'更新工作版…':'保存草稿…',()=>compare(false,true),'chat-primary'));
+ if(!state.saved)foot.append(button(target?'更新工作版…':'保存草稿…',()=>compare(false,true),'chat-primary'));
  card.append(body,details,foot);
- return {card,compare,editing:()=>!!editor};
+ function pending(active){
+  card.querySelector('.pending-edit')?.remove();
+  if(active)header.after(el('p','有未应用的修改 · 仅暂存在本页，请继续编辑后应用或放弃。','pending-edit'));
+  open.textContent=active?'继续编辑':'打开编辑';
+  for(const control of card.querySelectorAll('button,select'))if(control!==open)control.disabled=active;
+ }
+ return {card,compact,compare,pending,editing:()=>!!editor};
 }
 
 // Only list capabilities marked by the author. Unstructured paragraphs remain in the document.

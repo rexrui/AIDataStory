@@ -55,9 +55,14 @@ try{
   console.log({assistant,back,count:await list.count(),url:p.url()});
   if(assistant){
    if(!back)await p.locator('[data-assistant-toggle]').click();
-   await links.nth(4).waitFor();
+   async function expand(){
+    await links.nth(1).waitFor();
+    if(!await links.nth(4).isVisible())await p.locator('.chat-results+.group-fold').click();
+    await links.nth(4).waitFor();
+   }
+   await expand();
    assert.deepEqual(await rows(),shown);
-   await p.reload();await links.nth(4).waitFor();
+   await p.reload();await expand();
    assert.deepEqual(await rows(),shown);
    await ask('第二个怎么用');
    assert.deepEqual((await rows()).at(-1),shown[1]);

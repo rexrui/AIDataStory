@@ -155,6 +155,13 @@ if(account){
   if(key&&key===state.assetKey){state.open=false;write(state);}
   else if(key&&key===state.returnKey)state.open=true;
  }
+ // Never accept a return URL from the query string. Use the paired history entry only.
+ if(state.returnStudio&&state.assetKey===entryKey()&&/^\/workspace\/[a-f0-9-]{36}$/.test(location.pathname)){
+  const back=document.createElement('button');
+  back.type='button';back.className='studio-return';back.textContent='返回原对话';
+  back.onclick=()=>history.back();
+  trigger.after(back);
+ }
  const launch=new URL(location.href);
  const capture=launch.searchParams.get('assistant')==='1'||location.hash==='#assistant';
  if(capture){

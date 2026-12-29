@@ -34,21 +34,26 @@ export function guestChat(app:FastifyInstance,db:Db){
   if(b.previous!==undefined&&(!Array.isArray(b.previous)||b.previous.length>8))return invalid();
   const previous:Trail[]=(b.previous as unknown[]|undefined)?.map(value=>({search:read(value)}))??[];
   const text=String(b.text).trim();
-  const intent=dialogIntent(text);
+  const intent=dialogIntent(text.replace(/^(?:你好|您好)?[，,！! ]*(?:我想|想|请让我)(?:了解|知道|问问)(?:一下)?/,'')||text);
   const greeting=intent==='hello'||intent==='identity'||/^(?:你|助手)(?:可以做什么|有哪些功能|支持什么功能|能帮我什么|有什么能力)[?？。！!]*$/.test(text);
   // Match an explicit subject only against signed result sets from this tab.
   const norm=(s:string)=>s.normalize('NFKC').toLowerCase().replace(/\s/g,'');
-  const subject=intent==='follow'&&norm(text).match(/^(?:请|帮我|告诉我|介绍)?(?:上次|之前|刚才|前面|刚刚)?(?:查询|搜索|查到|找到|搜到)?的?(.+?)(?:那组|这组|结果|资产|列表|相关|里面|里|中|的)*(?=第[一二两三四五六七八九十0-9])/);
-  const label=subject&&subject?.[1];
-  const named=label&&!/^(?:打开|看看|选择|介绍|对比|比较|用|把|选|查看|请|上次|之前|刚才|上面|这|那|结果|前面)$/.test(label);
+  const ordinal=norm(text).match(/(?:最早那?|起初那?|第([一二三四五六七八九十]|\d+))组/);
+  const order=ordinal?.[1];
+  const index=order?Number(order)||'一二三四五六七八九十'.indexOf(order)+1:1;
+  const subject=intent==='follow'?norm(text).split(/第[一二两三四五六七八九十0-9]/,1)[0]:'';
+  const label=subject.replace(/^(?:请|帮我|告诉我|介绍)?(?:上次|之前|刚才|前面|刚刚)?(?:查询|搜索|查到|找到|搜到)?的?/,'')
+   .replace(/(?:那组|这组|结果|资产|列表|相关|里面|里|中|的)+$/,'');
+  const named=label&&!/^(?:打开|看看|选择|介绍|对比|比较|用|把|选|查看|请|上次|之前|刚才|上面|这|那|结果|前面)$/.test(label)&&subject!==norm(text);
   const options=new Map<string,Search>();
   if(named)for(const found of [prior,...previous.map(t=>t.search)]){
    if(found&&norm(found.q)===label)options.set(JSON.stringify(found.items.slice(0,found.shown)),found);
   }
-  const ambiguous=named&&options.size!==1;
-  const selected=named?options.values().next().value:prior;
+  const selected=ordinal?previous[index-1]?.search:named?options.values().next().value:prior;
+  const ambiguous=ordinal?!selected||!order&&previous.length>=8:named&&options.size!==1;
+  const instruction=ordinal?norm(text).split(ordinal[0]).at(-1)!.replace(/^的/,''):text.replace(/^(?:你好|您好)[，,！! ]*/,'');
   const decision=restore&&prior?{search:{...prior,focus:undefined},reply:'上次显示的公开结果已重新核对。'}
-    :greeting||ambiguous?undefined:await localIntent(db,guest,text.replace(/^(?:你好|您好)[，,！! ]*/,'')||text,selected,true);
+    :greeting||ambiguous?undefined:await localIntent(db,guest,instruction||text,selected,true);
   // Revalidate every previously displayed ref, even if this follow-up
   // selects a different item. One public read covers both result sets.
   const search=decision?.search;
@@ -56,16 +61,19 @@ export function guestChat(app:FastifyInstance,db:Db){
   const usage=search&&n>0&&n<=search.shown?search.items[n-1]:undefined;
   const get=await hydrate(db,guest,[...previous,{search:prior},{search}],usage);
   const stale=(set?:Search)=>!!set?.items.slice(0,set.shown).some(ref=>!get(ref));
-  const invalidated=stale(prior)||stale(search)||previous.some(t=>!t.search||stale(t.search))||undefined;
-  if(ambiguous)return {invalidated,context:invalidated?undefined:b.context,reply:'无法确定是哪一组，请在原结果中点继续问，或重新查询。'};
-  if(!restore&&greeting)return {invalidated,context:invalidated?undefined:b.context,reply:intent==='hello'
+  // Responses identify stale slots by input position only, never by title.
+  const revoked=previous.map(({search:s})=>s?s.items.slice(0,s.shown).flatMap((ref,i)=>get(ref)?[]:[i+1]):null);
+  const invalidated=stale(prior)||stale(search)||revoked.some(row=>!row||row.length)||undefined;
+  const changes={invalidated,revoked:invalidated?revoked:undefined};
+  if(ambiguous)return {...changes,context:stale(prior)?undefined:b.context,reply:'无法确定是哪一组，请在原结果中点继续问，或重新查询。'};
+  if(!restore&&greeting)return {...changes,context:stale(prior)?undefined:b.context,reply:intent==='hello'
    ?'你好！想找什么公开资产？可以直接告诉我主题。'
    :'我是 AIDataStory 助手。你可以查找、比较公开资产，或按编号询问用法。登录后还能整理和编辑自己的资产。'};
-  if(!decision||decision.loginRequired||decision.source)return {invalidated,context:invalidated?undefined:b.context,loginRequired:true,reply:'请登录后继续对话或管理本人资产。'};
+  if(!decision||decision.loginRequired||decision.source)return {...changes,context:stale(prior)?undefined:b.context,loginRequired:true,reply:'请登录后继续对话或管理本人资产。'};
   let {reply}=decision;
-  if(!search?.public)return {invalidated,reply};
+  if(!search?.public)return {...changes,reply};
   const results=visible(get,search);
-  if(stale(search))return {invalidated,reply:'来源已变更或不可用，请重新查询。',results,more:false};
+  if(stale(search)&&(!search.focus||results.some(row=>row.unavailable)))return {...changes,reply:'来源已变更或不可用，请重新查询。',results,more:false};
   if(usage){
    const row=get(usage),body=row?.body?.trim();
    const label='第'+n+'条';
@@ -75,6 +83,6 @@ export function guestChat(app:FastifyInstance,db:Db){
    else reply=label+'的公开正文中未识别到明确操作步骤，请打开详情核对。正文节选：\n'+body;
   }
   const data=Buffer.from(JSON.stringify({expires:now+600000,search})).toString('base64url');
-  return {invalidated,reply:resultReply(get,search,reply),results,more:!search.focus&&search.shown<search.items.length,context:restore?b.context:data+'.'+sign(data)};
+  return {...changes,reply:resultReply(get,search,reply),results,more:!search.focus&&search.shown<search.items.length,context:restore?b.context:data+'.'+sign(data)};
  });
 }
