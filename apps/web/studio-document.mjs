@@ -3,6 +3,10 @@ const types={ai_app:'AI App',skill:'Skill',prompt:'Prompt',agent:'Agent',tool:'T
 const names={title:'名称',summary:'用途',audience:'适用人群',body:'使用说明',url:'使用入口',subtype:'工具类型',permissions:'权限',dependencies:'依赖',risks:'风险',goal:'目标',bounds:'能力边界',workflow:'工作流程',topic:'主题',tags:'标签',license:'许可',releaseNote:'版本说明',source:'来源'};
 const fields={ai_app:['audience','body','url'],skill:['body'],prompt:['body'],agent:['goal','audience','workflow','bounds','dependencies','body','url'],tool:['subtype','url','permissions','dependencies','risks','body']};
 const el=(tag,text='',cls='')=>Object.assign(document.createElement(tag),{textContent:text,className:cls});
+export function fieldLabel(type,key){
+ if(key==='body')return {prompt:'Prompt 正文',skill:'Skill 正文',tool:'工具说明',agent:'场景与能力说明（可选）',ai_app:'展示说明'}[type];
+ return ({summary:'用途说明',url:'外部入口',permissions:'权限说明',risks:'风险提示'})[key]||names[key];
+}
 function button(text,onclick,cls=''){
  return Object.assign(el('button',text,cls),{type:'button',onclick});
 }
@@ -10,17 +14,22 @@ function button(text,onclick,cls=''){
 export function documentKeys(type,values,before={}){
  return [...new Set(['title','summary',...fields[type],...Object.keys(values).filter(k=>values[k]||before?.[k])])];
 }
-export function documentCard(state,act,ask,notice){
+export function documentCard(state,act,ask,notice,openEditor){
  const {draft,target,seq,parent,sources,before,undoValues}=state;
  const values={...target?before:{},...draft.values};
  const keys=documentKeys(draft.type,values,before);
- const card=el('article','','studio-card');
+ const compact=state.saved||Object.values(values).some(v=>typeof v==='string'&&v.length>200);
+ const card=el('article','','studio-card'+(compact?' studio-compact':''));
+ const open=button('打开编辑',()=>editor?editor.focus():openEditor(state),'studio-open');
+
+
  card.setAttribute('aria-label','资产预览');
  const header=el('header'),type=el('select');
  type.setAttribute('aria-label','资产类型');
  for(const [value,label] of Object.entries(types))type.add(new Option(label,value,false,value===draft.type));
  type.onchange=()=>{const value=type.value;type.value=draft.type;ask('转成 '+types[value]+' 资产',{type:value});};
  header.append(type,el('small',target?'更新工作版 v'+target.version:'新建预览 · v'+seq));
+ header.append(el('small',state.saved?'已保存':'未保存'));
  card.append(header);
  if(parent)card.append(button('← 返回 '+parent.title,()=>act('parent')));
  const body=el('section','','studio-paper');
@@ -37,7 +46,13 @@ export function documentCard(state,act,ask,notice){
   row.replaceChildren(input,button('应用',()=>act('edit',{values:{[k]:input.value}}),'chat-primary'),button('取消',()=>{editor=null;read();}));
   input.focus();
  }
- for(const k of keys){
+ if(compact){
+  body.append(el('h3',values.title||'待补名称'),el('p',values.summary||'待补摘要'));
+  if(sources.some(s=>s.warnings?.length)||/节选|截断|部分内容/.test(values.body||'')){
+   body.append(el('small','材料可能仅含节选，请核对本轮材料和完整正文。'));
+  }
+ }
+ if(!compact)for(const k of keys){
   if(k==='audience'&&draft.type==='ai_app'){
    const outline=el('ol','','studio-outline');
    for(const {title,description} of appOutline(values.body||'')){
@@ -83,9 +98,10 @@ export function documentCard(state,act,ask,notice){
   if(editor){notice('请先应用或取消当前字段的编辑。');editor.focus();return;}
   details.replaceChildren(el('strong',undo?'撤销后的变化':target?'工作版差异':'核对预览'));
   const old=undo?before:before||{},next=undo?undoValues:values;
+  details.append(el('h3',types[draft.type]+' · '+(next.title||target?.title||'未命名')));
   for(const k of new Set([...Object.keys(old),...Object.keys(next)])){
    if(!names[k]||(old[k]||'')===(next[k]||''))continue;
-   details.append(el('h4',names[k]));
+   details.append(el('h4',fieldLabel(draft.type,k)));
    if(old[k]&&next[k]?.startsWith(old[k])){
     details.append(el('small','原文保留，末尾新增'),el('ins',next[k].slice(old[k].length)));
     continue;
@@ -93,6 +109,7 @@ export function documentCard(state,act,ask,notice){
    if(old[k])details.append(el('del',old[k]));
    details.append(el('ins',next[k]||'清空'));
   }
+  if(sources.length)details.append(el('p','本轮材料 · '+sources.map(s=>s.kind==='text'?'用户输入':s.name).join('、')));
   details.append(el('p',target?'更新「'+target.title+'」工作版 v'+target.version+'（'+(state.status==='private'?'私有工作版':'本人草稿')+'），仅本人可见。保留现有 '+state.files+' 个附件。已发布的公开版和团队版不变。':'新建本人草稿，仅自己可见。'),
    el('p','仅保存文字，不附本次材料原件。'));
   if(confirm)details.append(button(undo?'确认撤销':'确认保存',()=>act(undo?'undo':'save',{confirmed:true}),'chat-primary'));
@@ -100,12 +117,20 @@ export function documentCard(state,act,ask,notice){
   body.hidden=foot.hidden=true;details.hidden=false;details.scrollTop=0;details.scrollIntoView({block:'nearest'});
  }
  details.hidden=true;
- if(before)foot.append(button('对比',()=>compare(false)));
+ if(!state.saved)foot.append(open);
+ if(state.saved&&target)foot.append(Object.assign(el('a','进入正式工作版','studio-working'),{href:'/workspace/'+encodeURIComponent(target.id)}));
+ if(!state.saved&&before)foot.append(button('对比',()=>compare(false)));
  if(state.canRevert)foot.append(button('撤销修改',()=>act('edit',{revert:true})));
  if(state.canUndo)foot.append(button('撤销保存',()=>compare(true,true)));
- foot.append(button(target?'更新工作版…':'保存草稿…',()=>compare(false,true),'chat-primary'));
+ if(!state.saved)foot.append(button(target?'更新工作版…':'保存草稿…',()=>compare(false,true),'chat-primary'));
  card.append(body,details,foot);
- return {card,compare,editing:()=>!!editor};
+ function pending(active){
+  card.querySelector('.pending-edit')?.remove();
+  if(active)header.after(el('p','有未应用的修改 · 仅暂存在本页，请继续编辑后应用或放弃。','pending-edit'));
+  open.textContent=active?'继续编辑':'打开编辑';
+  for(const control of card.querySelectorAll('button,select'))if(control!==open)control.disabled=active;
+ }
+ return {card,compact,compare,pending,editing:()=>!!editor};
 }
 
 // Only list capabilities marked by the author. Unstructured paragraphs remain in the document.

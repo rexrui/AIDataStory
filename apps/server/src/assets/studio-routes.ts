@@ -9,14 +9,15 @@ import {field,Invalid,record,Redactions} from './extract-review.js';
 import {StudioError} from './studio-protocol.js';
 import {requestedType} from './studio-intent.js';
 import {studioTurn} from './studio-turn.js';
+import {DisplayedTitles,groupViews} from './studio-search.js';
 import {recheckSources,searchReferences} from './studio-sources.js';
-import {findTargets,readTarget} from './studio-storage.js';
-import {confirm,denied,editDraft,fromTarget,idOf,replaceDraft,stale,view,type Conversation} from './studio-state.js';
+import {findTargets,readSavedTarget,readTarget} from './studio-storage.js';
+import {confirm,conflictView,denied,editDraft,fromTarget,idOf,replaceDraft,restoreSaved,stale,view,type Conversation} from './studio-state.js';
 
 type Context=(r:FastifyRequest)=>Promise<{actor?:{id:string};token:string;csrf:string}>;
 const allowed={
- open:[],close:[],state:['restore'],targets:['query','type'],references:['query'],local:[],stop:['requestId'],
- turn:['seq','requestId','text','inputs','remote','revision','imageAllowed','local','regenerate','type','target','create','removeSource'],
+ open:[],close:[],state:['restore','seq','proposalId'],targets:['query','type'],references:['query'],local:[],stop:['requestId'],
+ turn:['seq','requestId','groupId','text','inputs','remote','revision','imageAllowed','local','regenerate','type','target','create','removeSource'],
  edit:['seq','proposalId','values','revert'],parent:['seq','proposalId'],
  save:['seq','proposalId','requestId','confirmed','acceptDuplicate'],undo:['seq','proposalId','requestId','confirmed','acceptDuplicate']
 };
@@ -26,7 +27,25 @@ function failure(error:unknown){
  if(error instanceof Error&&['AbortError','TimeoutError'].includes(error.name))return {status:408,error:'生成已停止，保留上一版。'};
  return {status:503,error:'处理暂未完成，请稍后重试。'};
 }
+// A grant can disappear between selection and the final view. Remove
+// dependent excerpts, suggestions and comparisons as one unit in that case.
+function checkedListing(data:Record<string,unknown>,groups:Awaited<ReturnType<typeof groupViews>>){
+ if(!data.groupId||!Array.isArray(data.matches))return;
+ const current=groups.find(g=>g.groupId===data.groupId);
+ if(!current)throw stale();
+ const displayed=data.matches;
+ const matches=displayed.map(m=>current.matches[m.n-1]);
+ if(matches.some(m=>!m))throw stale();
+ if(matches.some((m,i)=>m.unavailable&&!displayed[i].unavailable)){
+  data.matches=matches;
+  data.suggestions=[];
+  data.message='所选来源已变更或不可用，请重新查找。';
+ }
+}
 const expiry=()=>Date.now()+30*60_000;
+// Never evict a live chat's cancellation to admit a replay. IDs are released
+// with the chat on close/expiry. Saving uses its own durable receipt path.
+const maxTurnIds=2048;
 export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
  const sessions=new Map<string,Conversation>(),rates=new Map<string,number[]>();
  const writes=new Map<Conversation,{signature:string;result:Promise<ReturnType<typeof view>&{receipt:{assetId:string;version:number}}>}>();
@@ -68,9 +87,9 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
     if(op==='open'){
      rate('open:'+owner,24);
      if(sessions.size>=120)throw new StudioError(429,'会话较多，请稍后重试。');
-     const c:Conversation={id:randomUUID(),seq:0,owner,session,expires:expiry(),sources:[],local:false,mask:new Redactions(),history:[]};
+     const c:Conversation={id:randomUUID(),seq:0,turnIds:new Set(),owner,session,expires:expiry(),sources:[],local:false,mask:new Redactions(),history:[]};
      sessions.set(c.id,c);
-     return view(c);
+     return {...view(c),groups:[]};
     }
     if(op==='targets'||op==='references'){
      rate('search:'+owner,100);
@@ -89,22 +108,35 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
     }
     if(op==='stop'){
      const id=idOf(b.requestId);
+     // Stop can arrive before the original POST (or after its socket closed).
+     if(c.turnIds.size<maxTurnIds)c.turnIds.add(id);
      if(c.run?.id===id){c.run.controller.abort();c.run=undefined;}
      return {stopped:true,seq:c.seq};
     }
     const writing=op==='save'||op==='undo';
     const signature=writing?digest(JSON.stringify([op,...allowed[op].map(k=>[Object.hasOwn(b,k),b[k]])])):'';
+    // Each response gets a fresh projection. In particular never replay
+    // card metadata from an earlier or concurrent save receipt.
+    const authorize=async(tx:Db,state:Conversation)=>{
+     if(!await active(tx,owner,req.headers.cookie)||sessions.get(c.id)!==c)throw denied();
+     await recheckSources(tx,owner,state.sources);
+    };
+    const refresh=async(tx:Db,state:Conversation)=>{
+     await authorize(tx,state);
+     if(state.target)await readTarget(tx,owner,state.target.id,state.target.version);
+     return groupViews(tx,owner,state.groups);
+    };
     if(c.busy){
      const same=writes.get(c);
      if(!same||same.signature!==signature)throw stale();
      const result=await same.result;
      // A waiter may outlive the login, a source grant or the working version.
-     await db.serialized!('capture:'+owner,async tx=>{
-      if(!await active(tx,owner,req.headers.cookie)||sessions.get(c.id)!==c)throw denied();
-      await recheckSources(tx,owner,c.sources);
+     const groups=await db.serialized!('capture:'+owner,async tx=>{
+      const groups=await refresh(tx,c);
       await readTarget(tx,owner,result.receipt.assetId,result.receipt.version);
+      return groups;
      });
-     return result;
+     return {...result,groups};
     }
     if(op==='close'){c.run?.controller.abort();sessions.delete(c.id);return {closed:true};}
     if(c.run)throw stale();
@@ -112,21 +144,40 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
      // Authentication may have yielded across preClose.
      if(draining)throw new StudioError(503,'服务正在关闭。');
      if(b.seq!==c.seq)throw stale();
+     const id=idOf(b.requestId);
+     if(c.turnIds.has(id))throw new StudioError(409,'本次请求已接收或已停止，请重新发起。');
+     if(c.turnIds.size>=maxTurnIds)throw new StudioError(429,'当前对话的请求已达上限，请新建对话。');
      if(running>=4)throw new StudioError(429,'正在处理其他材料，请稍后重试。');
      rate('turn:'+owner,30);
-     const run={id:idOf(b.requestId),controller:new AbortController()};
+     // Reserve synchronously, before the first asynchronous read or dispatch.
+     c.turnIds.add(id);
+     const run={id,controller:new AbortController()};
      c.run=run;running++;
      const stream=new PassThrough();
-     const emit=(data:object)=>{
+     const writeEvent=(data:object)=>{
       if(!stream.destroyed&&!stream.writableEnded)stream.write(JSON.stringify(data)+'\n');
      };
+     const live=()=>c.run===run&&!run.controller.signal.aborted;
+     const emit=(data:object)=>{if(live())writeEvent(data);};
      const stop=()=>{if(c.run===run)run.controller.abort();};
      reply.raw.once('close',stop);
      const heartbeat=setInterval(()=>emit({event:'ping'}),10000).unref();
      emit({event:'start',requestId:run.id,seq:c.seq});
-     void studioTurn({db,conversation:c,run,body:b,cookie:req.headers.cookie,emit})
-      .then(data=>{if(c.run===run&&!run.controller.signal.aborted)emit({event:'done',...data});})
-      .catch(error=>emit({event:'error',...failure(error)}))
+     // Stage the turn until its references have been rechecked. A stop
+     // during that final read must not advance the conversation.
+     const next={...c,parent:c.parent&&{...c.parent},origin:c.origin&&{...c.origin}};
+     void studioTurn({db,conversation:next,run,body:b,cookie:req.headers.cookie,emit})
+      .then(async data=>{
+       run.controller.signal.throwIfAborted();
+       const groups=next.groups?.length?await db.serialized!('capture:'+owner,tx=>refresh(tx,next)):[];
+       run.controller.signal.throwIfAborted();
+       if(!live()||sessions.get(c.id)!==c)throw stale();
+       checkedListing(data,groups);
+       if(next.search?.groupId&&next.search!==c.search)(next.displayed??=new DisplayedTitles()).remember(next.search);
+       Object.assign(c,next,{expires:c.expires});
+       emit({event:'done',...data,groups});
+      })
+      .catch(error=>writeEvent({event:'error',...failure(run.controller.signal.reason??error)}))
       .finally(()=>{
        if(c.run===run)c.run=undefined;
        running--;clearInterval(heartbeat);reply.raw.removeListener('close',stop);stream.end();
@@ -135,18 +186,14 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
     }
     c.busy=true;
     try{
-     const authorize=async(tx:Db)=>{
-      if(!await active(tx,owner,req.headers.cookie))throw denied();
-      await recheckSources(tx,owner,c.sources);
-     };
      if(writing){
       const write=async()=>{
        const result=await db.serialized!('capture:'+owner,async tx=>{
-        await authorize(tx);
+        await authorize(tx,c);
         return confirm(tx,c,b,op==='undo');
        });
        if(result.saved){
-        c.undo=c.target;c.target=result.saved;c.previous=undefined;c.confirmation=undefined;
+        c.saved=true;c.undo=c.target;c.target=result.saved;c.previous=undefined;c.confirmation=undefined;
         c.seq++;c.proposal=randomUUID();
         if(op==='undo')c.draft=fromTarget(c.target);
        }
@@ -154,25 +201,48 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
       };
       const result=write();
       writes.set(c,{signature,result});
-      return await result;
+      const saved=await result;
+      const groups=c.groups?.length?await db.serialized!('capture:'+owner,tx=>refresh(tx,c)):[];
+      return {...saved,groups};
      }
-     await db.serialized!('capture:'+owner,async tx=>{
-      await authorize(tx);
-      if(c.target)await readTarget(tx,owner,c.target.id,c.target.version);
+     // A generic 409 is not authority to reveal a working version. Require
+     // the exact live editor proposal and independently recheck every grant.
+     if(op==='state'&&(Object.hasOwn(b,'seq')||Object.hasOwn(b,'proposalId'))){
+      const target=c.target;
+      if(Object.hasOwn(b,'restore')||c.saved||c.paused||c.pending||!c.proposal||!c.draft||
+         b.seq!==c.seq||b.proposalId!==c.proposal||!target||target.type!==c.draft.type)throw stale();
+      return await db.serialized!('capture:'+owner,async tx=>{
+       await authorize(tx,c);
+       const latest=await readSavedTarget(tx,owner,target,true);
+       if(latest.status!==target.status)throw stale();
+       if(latest.version===target.version)return {...view(c),groups:await groupViews(tx,owner,c.groups)};
+       // A concurrent editor may have held the document lock during the first check.
+       await recheckSources(tx,owner,c.sources);
+       return conflictView(c,latest);
+      });
+     }
+     const restore=op==='state'&&b.restore===true;
+     const savedTarget=restore&&c.saved&&c.draft&&!c.pending&&c.target;
+     const {groups,latest}=await db.serialized!('capture:'+owner,async tx=>{
+      if(!savedTarget)return {groups:await refresh(tx,c),latest:undefined};
+      await authorize(tx,c);
+      const latest=await readSavedTarget(tx,owner,savedTarget);
+      return {groups:await groupViews(tx,owner,c.groups),latest};
      });
-     if(op==='state'&&b.restore===true){
+     if(restore){
       if(sessions.get(c.id)!==c)throw stale();
+      if(latest&&latest.version!==c.target?.version)restoreSaved(c,latest);
       c.seq++;c.confirmation=undefined;
       if(c.proposal)c.proposal=randomUUID();
      }
-     if(op==='edit')return editDraft(c,b);
+     if(op==='edit')return {...editDraft(c,b),groups};
      if(op==='parent'){
       if(!c.origin||b.seq!==c.seq||b.proposalId!==c.proposal)throw stale();
       if(c.origin.target)await readTarget(db,owner,c.origin.target.id,c.origin.target.version);
       replaceDraft(c,c.origin.draft);c.target=c.origin.target;c.undo=c.origin.undo;
       c.origin=undefined;c.parent=undefined;c.previous=undefined;
      }
-     return view(c);
+     return {...view(c),groups};
     }catch(error){
      if(error instanceof StudioError&&error.confirmation)c.confirmation=error.confirmation;
      throw error;

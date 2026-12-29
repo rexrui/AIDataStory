@@ -164,3 +164,24 @@ test('Apply never turns a protected Markdown link into code, image alt text or e
  assert.equal(dialog.open,false);
  assert.ok(changes[0].includes(href));
 });
+
+test('formatting a selection preserves all untouched spaces and literal paragraph gaps',()=>{
+ const lines=Array.from({length:120},(_,i)=>'第'+i+'项 逐项核对，保留空格  和换行。');
+ const source=lines.join('\n\n');
+ const html=source.split('\n').map(v=>'<p>'+v+'</p>').join('').replace('第0项','<strong>第0项</strong>');
+ const expected=source.replace('第0项','**第0项**');
+ const {markdown,lossy}=draftFromHTML(html,{lineParagraphs:true});
+ assert.equal(lossy,false);
+ assert.equal(markdown,expected);
+ assert.equal(toHTML(markdown).split('空格  和').length-1,120);
+ assert.equal(draftFromHTML('<p>首  行</p><p>中\t行</p><p></p><p></p><p>末  行</p>',{lineParagraphs:true}).markdown,
+  '首  行\n中\t行\n\n\n末  行');
+});
+
+test('rich Markdown conversion preserves repeated whitespace alongside authorized links and code',()=>{
+ const href='/assets/12121212-3456-4567-8888-131313131313';
+ const {markdown,lossy}=draftFromHTML('<p><strong>粗体</strong> 未改  文字</p><p><a href="'+href+'">合法  引用</a> 和 <code>a   b</code></p>');
+ assert.equal(lossy,false);
+ assert.equal(markdown,'**粗体** 未改  文字\n\n[合法  引用]('+href+') 和 `a   b`');
+ assert.ok(toHTML(markdown).includes('href="'+href+'"'));
+});

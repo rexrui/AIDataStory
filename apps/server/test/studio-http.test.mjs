@@ -394,3 +394,423 @@ test('anonymous inspections keep business facts but not labelled codes in transp
   }
  }
 });
+
+test('studio NDJSON reports actual stages and stops an in-flight answer without a late commit',{timeout:15000},async t=>{
+ const db=await openDb({dataDir:'memory://'}),origin='https://stream.test',app=createApp(db,{origin});
+ const key=process.env.ARK_API_KEY;
+ process.env.ARK_API_KEY='test-double';
+ t.after(async()=>{
+  if(key===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=key;
+  await app.close();await db.close();
+ });
+ const auth=identityStore(db),token=await auth.register('stream@example.test','stream','fixture','stream');
+ const {id:account}=await auth.actor(token),{revision}=await choose(db,account,true);
+ const post=(op,data={})=>app.inject({url:'/workspace/assistant/studio/'+op,method:'POST',
+  headers:{origin,cookie:'ads_session='+token},payload:{protocol:3,csrf:csrfFor(token),account,...data}});
+ const events=r=>r.body.trim().split('\n').map(line=>JSON.parse(line));
+ const trace=list=>list.map(e=>e.stage??e.event);
+ let slow=false,aborted=false,cancelled=false,calls=0;
+ const waiting=Promise.withResolvers(),started=Promise.withResolvers(),release=Promise.withResolvers();
+ const packet=(type,delta)=>new TextEncoder().encode('data: '+JSON.stringify({type,delta})+'\n\n');
+ t.mock.method(globalThis,'fetch',async(_,init)=>{
+  calls++;
+  init.signal.addEventListener('abort',()=>{aborted=true;});
+  if(calls===3){
+   started.resolve(init.signal);
+   await release.promise;
+   return Response.json({output:[{content:[{type:'output_text',text:'迟到的回答。'}]}]});
+  }
+  const frames=[packet('response.reasoning.delta','内部过程'),packet('response.output_text.delta','先检查假设。'),
+   packet('response.output_text.delta','再核对数据。'),packet('response.completed')];
+  return new Response(new ReadableStream({
+   pull(controller){
+    if(slow&&frames.length===2){waiting.resolve();return;}
+    controller.enqueue(frames.shift());
+   },
+   cancel(){if(slow)cancelled=true;}
+  },{highWaterMark:0}),{headers:{'Content-Type':'text/event-stream'}});
+ });
+ const {chatId}=(await post('open')).json();
+ const turn=(seq,text,extra={})=>post('turn',{seq,text,chatId,requestId:randomUUID(),revision,remote:true,...extra});
+ const search=events(await turn(0,'查找排班资产'));
+ assert.deepEqual(trace(search),['start','search','verify','done']);
+ const hello=events(await turn(1,'你好呀'));
+ assert.deepEqual(trace(hello),['start','done']);
+ const draft=events(await turn(2,'整理为 AI App',{remote:false,inputs:[{text:'排班台\n排班员核对排班明细。'},{withheldImage:true}]}));
+ assert.deepEqual(trace(draft),['start','read','read','plan','draft','verify','done']);
+ assert.equal(draft[2].readable,1);assert.equal(draft[2].unreadable,1);
+ assert.doesNotMatch(JSON.stringify(draft.slice(0,-1)),/排班|明细|内部过程/);
+ assert.equal(calls,0);
+ const answer=events(await turn(3,'怎么判断一个假设是否合理？'));
+ assert.deepEqual(trace(answer),['start','answer','delta','delta','done']);
+ assert.equal(answer.filter(e=>e.event==='delta').map(e=>e.text).join(''),answer.at(-1).message);
+ assert.doesNotMatch(JSON.stringify(answer),/内部过程/);
+ slow=true;
+ const requestId=randomUUID(),pending=turn(4,'怎么核对数据？',{requestId}).then(events);
+ await waiting.promise;
+ assert.equal((await post('stop',{chatId,requestId})).json().seq,4);
+ const stopped=await pending;
+ assert.deepEqual(trace(stopped),['start','answer','delta','error']);
+ assert.equal(stopped.at(-1).status,408);
+ assert.doesNotMatch(JSON.stringify(stopped),/再核对数据|内部过程/);
+ assert.ok(aborted&&cancelled);
+ const state=(await post('state',{chatId})).json();
+ assert.equal(state.seq,4);assert.ok(state.paused);assert.equal(state.draft,undefined);
+ const restored=events(await turn(4,'返回原稿')).at(-1);
+ assert.equal(restored.proposalId,draft.at(-1).proposalId);
+ assert.deepEqual(restored.draft,draft.at(-1).draft);assert.deepEqual(restored.sources,draft.at(-1).sources);
+ const earlyId=randomUUID(),early=turn(5,'怎么检查进展？',{requestId:earlyId}).then(events);
+ const upstream=await started.promise;
+ const concurrent=await turn(5,'怎么检查进展？',{requestId:earlyId});
+ assert.equal(concurrent.statusCode,409);assert.equal(calls,3);
+ assert.equal((await post('stop',{chatId,requestId:earlyId})).json().seq,5);
+ assert.ok(upstream.aborted);
+ release.resolve();
+ const beforeFirst=await early;
+ assert.deepEqual(trace(beforeFirst),['start','answer','error']);assert.equal(beforeFirst.at(-1).status,408);
+ const afterStop=(await post('state',{chatId})).json();
+ assert.equal(afterStop.seq,5);assert.deepEqual(afterStop.draft,restored.draft);assert.equal(calls,3);
+ assert.doesNotMatch(JSON.stringify([beforeFirst,afterStop]),/迟到的回答/);
+ assert.deepEqual((await db.query('SELECT (SELECT count(*)::int FROM assets) AS assets,(SELECT count(*)::int FROM asset_revisions) AS revisions')).rows,[{assets:0,revisions:0}]);
+ // The browser or its proxy may repeat the POST when no headers arrived.
+ slow=false;
+ const repeat=await turn(5,'怎么检查进展？',{requestId:earlyId});
+ t.diagnostic(JSON.stringify({afterStopRetry:repeat.statusCode,callsBefore:3,callsAfter:calls}));
+ assert.equal(repeat.statusCode,409);assert.equal(calls,3);
+ assert.equal((await turn(5,'另一问题？',{requestId})).statusCode,409);
+ const prior=randomUUID();
+ for(let i=0;i<2;i++)assert.equal((await post('stop',{chatId,requestId:prior})).json().seq,5);
+ const late=await turn(5,'怎么验证新方案？',{requestId:prior});
+ assert.equal(late.statusCode,409);assert.equal(calls,3);
+ const fresh=events(await turn(5,'怎么验证新方案？'));
+ assert.equal(fresh.at(-1).event,'done');assert.equal(fresh.at(-1).seq,6);assert.equal(calls,4);
+ const separate=(await post('open')).json();
+ const independent=events(await turn(0,'怎么验证新方案？',{chatId:separate.chatId,requestId:prior}));
+ assert.equal(independent.at(-1).event,'done');assert.equal(calls,5);
+ t.diagnostic(JSON.stringify({concurrent:concurrent.statusCode,late:late.statusCode,newTurn:trace(fresh),separateChat:trace(independent)}));
+ t.diagnostic(JSON.stringify({search:trace(search),draft:trace(draft),answer:trace(answer),stopped:trace(stopped),beforeFirst:trace(beforeFirst),seq:afterStop.seq,aborted,cancelled}));
+});
+
+async function editorSession(t){
+ const {assetStore}=await import('../dist/assets/store.js');
+ const {contentFrom}=await import('../dist/assets/model.js');
+ const db=await openDb({dataDir:'memory://'}),origin='https://editor.test',app=createApp(db,{origin});
+ t.after(async()=>{await app.close();await db.close();});
+ const store=assetStore(db),auth=identityStore(db),token=await auth.register('editor@example.test','editor','fixture','editor');
+ const account=(await auth.actor(token)).id;
+ const post=async(op,data={},status=200,session=token)=>{
+  const r=await app.inject({url:'/workspace/assistant/studio/'+op,method:'POST',
+   headers:{origin,cookie:'ads_session='+session},payload:op==='local'?{csrf:csrfFor(session),...data}:{protocol:3,csrf:csrfFor(session),account,...data}});
+  const result=JSON.parse(r.body.trim().split('\n').at(-1));
+  assert.equal(result.status&&result.event==='error'?result.status:r.statusCode,status,r.body.slice(-300));
+  if(status!==200){
+   assert.ok(!result.draft&&!result.groups&&!result.target&&!result.receipt&&!result.versionConflict);
+  }else if(result.versionConflict){
+   assert.equal(op,'state');
+   assert.deepEqual(Object.keys(result).sort(),['chatId','proposalId','seq','versionConflict']);
+   assert.match(r.headers['cache-control'],/private, no-store/);
+  }else if(op!=='references'&&op!=='local')assert.ok(Array.isArray(result.groups));
+  return result;
+ };
+ const turn=(card,text,extra={})=>post('turn',{chatId:card.chatId,seq:card.seq,text,requestId:randomUUID(),...extra});
+ const key=({chatId,seq,proposalId})=>({chatId,seq,proposalId});
+ const save=card=>({...key(card),confirmed:true,requestId:randomUUID()});
+ const snapshot=async()=>(await db.query("SELECT (SELECT count(*)::int FROM assets) AS assets,"+
+  "(SELECT count(*)::int FROM asset_revisions) AS revisions,(SELECT count(*)::int FROM asset_events) AS events,"+
+  "(SELECT count(*)::int FROM document_drafts) AS drafts,(SELECT count(*)::int FROM document_uploads) AS uploads,"+
+  "(SELECT count(*)::int FROM assistant_requests WHERE op='save-draft') AS receipts")).rows[0];
+ const read=async id=>(await db.query('SELECT a.version,a.published_revision_id,r.content FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id WHERE a.id=$1',[id])).rows[0];
+ return {db,auth,store,contentFrom,account,post,turn,key,save,snapshot,read};
+}
+
+test('temporary editor keeps exact text in the proposal, confirms once, and never rebases unsaved edits',async t=>{
+ const {auth,store,account,post,turn,key,save,snapshot,read}=await editorSession(t);
+ const initial=await snapshot();
+ const opened=await post('open'),{chatId}=opened;
+ const first=await turn(opened,'整理成 AI App',{local:true,inputs:[{text:'管理台\n调度员核实每日明细，再分配任务。'},{withheldImage:true}]});
+ assert.ok(first.proposalId);
+ const visible=await post('state',{chatId});
+ assert.deepEqual(key(visible),key(first));
+ await post('state',key(first),409);
+ const title='回访'.repeat(60),body='\n　首段，Ａ列。\r\n'+Array.from({length:80},(_,i)=>'  '+i+' 号\n'+'逐字保留空格及缩进。'.repeat(8)).join('\n\n')+'\n\t尾段  \n ';
+ const values={title,body,summary:'待分配的任务',audience:'调度员',topic:'office'};
+ for(const invalid of [{title:title+'超限'},{body:' '.repeat(40000)+'x'},{body:'前\0后'},{bodyHtml:'<p>文本</p>'}])
+  await post('edit',{...key(first),values:invalid},400);
+ const edit=await post('edit',{...key(first),values});
+ assert.equal(edit.draft.values.body.length,body.length);
+ for(const [k,v] of Object.entries(values))assert.equal(edit.draft.values[k],v);
+ assert.equal(edit.saved,false);assert.equal(edit.bodyLocked,false);assert.ok(edit.draft.manual.includes('body'));
+ assert.notEqual(first.proposalId,edit.proposalId);assert.equal(edit.seq,first.seq+1);
+ assert.deepEqual(edit.sources,first.sources);assert.ok(edit.local);
+ await post('edit',{...key(first),values:{body:'迟到'}},409);
+ await post('save',save(first),409);
+ await post('save',{...save(edit),confirmed:false},400);
+ const rotated=await post('state',{chatId,restore:true});
+ assert.notEqual(rotated.proposalId,edit.proposalId);assert.deepEqual(rotated.draft,edit.draft);
+ await post('save',save(edit),409);
+ const pause=await turn(rotated,'你好');
+ assert.ok(pause.paused);assert.ok(!pause.draft);
+ const returned=await turn(pause,'返回原稿');
+ assert.deepEqual(returned.draft,edit.draft);assert.deepEqual(returned.sources,first.sources);
+ const review=await turn(returned,'保存吧');
+ assert.ok(review.review&&!review.receipt);assert.deepEqual(review.draft,returned.draft);
+ const before=await snapshot();
+ assert.deepEqual(before,initial);
+ const request=save(review);
+ const [saved,concurrent]=await Promise.all([post('save',request),post('save',request)]);
+ const retry=await post('save',request);
+ assert.deepEqual(concurrent.receipt,saved.receipt);assert.deepEqual(retry.receipt,saved.receipt);
+ assert.ok(saved.saved&&retry.saved);
+ const id=saved.receipt.assetId,stored=await read(id);
+ assert.equal(stored.version,1);assert.equal(stored.published_revision_id,null);
+ for(const [k,v] of Object.entries(values))assert.equal(stored.content[k],v);
+ const after=await snapshot();
+ assert.deepEqual(after,{...initial,assets:1,revisions:1,receipts:1});
+ t.diagnostic(JSON.stringify({before,after,bodyLength:body.length,exact:true}));
+ const otherLogin=await auth.issue(account,'');
+ await post('state',{chatId,restore:true},409,otherLogin);
+ await post('save',request,409,otherLogin);
+ assert.ok(await store.update(account,id,1,{...stored.content,summary:'工作版新用途'},'draft',false));
+ await post('state',{chatId},409);
+ await post('state',key(saved),409);
+ await post('edit',{...key(saved),values:{summary:'旧用途'}},409);
+ await post('save',request,409);
+ const latest=await post('state',{chatId,restore:true});
+ assert.equal(latest.target.id,id);assert.equal(latest.target.version,2);
+ assert.ok(latest.saved);assert.equal(latest.draft.values.summary,'工作版新用途');assert.equal(latest.draft.values.body,body);
+ assert.ok(!latest.canUndo&&!latest.canRevert&&latest.local);
+ assert.notEqual(latest.proposalId,saved.proposalId);
+ assert.deepEqual(latest.sources,first.sources);
+ const unsaved=await post('edit',{...key(latest),values:{summary:'临时用途',audience:''}});
+ assert.equal(unsaved.draft.values.body,body);assert.equal(unsaved.draft.values.audience,'');assert.equal(unsaved.saved,false);
+ assert.ok(await store.update(account,id,2,{...stored.content,summary:'其他标签写入'},'draft',false));
+ await post('state',{chatId,restore:true},409);
+ await post('save',save(unsaved),409);
+ assert.equal((await read(id)).content.summary,'其他标签写入');
+ assert.deepEqual(await snapshot(),{...after,revisions:3});
+});
+
+test('temporary editor protects rich content, keeps the public revision and rechecks groups on receipt replay',async t=>{
+ const {db,store,account,contentFrom,post,turn,key,save,snapshot,read}=await editorSession(t);
+ const content={...contentFrom('ai_app',{title:'巡检班次 | Inspection',topic:'office',audience:'调度员',summary:'核对班次。登记出勤。',body:'保留段落'}),
+  bodyHtml:'<p><strong>保留段落</strong></p>',
+  attachment:{id:randomUUID(),name:'internal.txt',size:1,objectKey:'synthetic-key'}};
+ const id=await store.create(account,'ai_app',content,'private',true);
+ const other=await store.create(account,'skill',contentFrom('skill',{title:'排版指引',body:'另一个列表'}),'draft',false);
+ const original=await read(id),initial=await snapshot();
+ assert.ok(original.content.bodyHtml);
+ const first=await turn(await post('open'),'查找巡检班次');
+ const second=await turn(first,'查找排版指引');
+ const card=await turn(second,'把第一个的简介改短，正文别动',{groupId:first.groupId});
+ const {chatId}=card;
+ assert.equal(card.target.id,id);assert.ok(card.bodyLocked&&!card.saved);assert.equal(card.files,1);
+ assert.doesNotMatch(JSON.stringify(card),/bodyHtml|objectKey|synthetic-key|internal\.txt|<strong>|refs/);
+ await post('edit',{...key(card),values:{body:''}},422);
+ assert.deepEqual(await post('state',key(card)),await post('state',{chatId}));
+ const paused=await turn(card,'你好');
+ await post('state',{...key(card),seq:paused.seq},409);
+ const resumed=await turn(paused,'返回原稿');
+ const edit=await post('edit',{...key(resumed),values:{summary:'仅核对班次'}});
+ assert.equal(edit.bodyLocked,true);assert.deepEqual(edit.groups,card.groups);
+ assert.deepEqual(await snapshot(),initial);assert.deepEqual(await read(id),original);
+ const request=save(edit),saved=await post('save',request);
+ assert.ok(saved.saved&&saved.bodyLocked);assert.equal(saved.receipt.assetId,id);
+ assert.deepEqual(saved.groups[0].matches,[{n:1,unavailable:true}]);
+ assert.equal(saved.groups[1].matches[0].href,'/workspace/'+other);
+ const applied=await read(id);
+ assert.deepEqual(applied.content,{...original.content,summary:'仅核对班次'});
+ assert.equal(applied.published_revision_id,original.published_revision_id);
+ assert.deepEqual((await db.query('SELECT content FROM asset_revisions WHERE id=$1',[original.published_revision_id])).rows[0].content,original.content);
+ const after=await snapshot();
+ assert.deepEqual(after,{...initial,revisions:initial.revisions+1,receipts:1});
+ await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[other]);
+ const replay=await post('save',request);
+ assert.deepEqual(replay.receipt,saved.receipt);assert.deepEqual(replay.groups[1].matches,[{n:1,unavailable:true}]);
+ assert.ok(!JSON.stringify(replay).includes(other));assert.deepEqual(await snapshot(),after);
+ await db.query("INSERT INTO document_drafts(owner_id,doc_id,base_version,kind,content,visibility) VALUES ($1,$2,2,'ai_app','{}','draft')",[account,id]);
+ await post('state',{chatId,restore:true},409);await post('save',request,409);
+ assert.deepEqual(await read(id),applied);
+ t.diagnostic(JSON.stringify({initial,after,publicUnchanged:true,richUnchanged:true,replayed:replay.groups.map(g=>g.matches[0].unavailable)}));
+});
+
+test('a withdrawn reference blocks editor reopening, late edits, confirmation and receipt replay',async t=>{
+ const {db,auth,store,contentFrom,post,turn,key,save,snapshot}=await editorSession(t);
+ const author=(await auth.actor(await auth.register('author@example.test','author','fixture','author'))).id;
+ const id=await store.create(author,'skill',contentFrom('skill',{title:'月度核对',topic:'office',body:'先统计台账，再核对当月明细。'}),'draft',true);
+ const {items}=await post('references',{query:'月度核对'});
+ const input={assetId:id,version:items[0].version};
+ const preview=async title=>{
+  const card=await turn(await post('open'),'整理为 AI App',{inputs:[input]});
+  assert.equal(card.local,true);
+  return post('edit',{...key(card),values:{title,body:'处理库存数字。'}});
+ };
+ const saved=await preview('库存管理台'),pending=await preview('另一应用'),request=save(saved);
+ await post('save',request);
+ const before=await snapshot();
+ await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[id]);
+ await post('state',{chatId:pending.chatId},404);
+ await post('state',{chatId:saved.chatId,restore:true},404);
+ await post('edit',{...key(pending),values:{body:'迟到'}},404);
+ await post('save',save(pending),404);await post('save',request,404);
+ assert.deepEqual(await snapshot(),before);
+});
+
+test('only an exact active proposal can compare a newer working version without rebasing or confirming it',async t=>{
+ const {db,auth,store,account,contentFrom,post,turn,key,save,snapshot,read}=await editorSession(t);
+ const {contentKeys}=await import('../dist/assets/model.js');
+ const base=contentFrom('ai_app',{title:'排班台',summary:'初始用途',topic:'office',audience:'调度员',body:'原工作版正文'});
+ const id=await store.create(account,'ai_app',base,'draft',false);
+ const opened=await post('open'),{chatId}=opened;
+ const proposed=await turn(opened,'标题改成排班复核台',{target:{id,version:1},remote:false});
+ const manual={title:'本页标题',body:'  本页手改正文\n保留结尾  \n',audience:'本页受众'};
+ const draft=await post('edit',{...key(proposed),values:manual});
+ assert.equal(draft.draft.values.body,manual.body);
+ const paused=await turn(draft,'你好');
+ const resumed=await turn(paused,'返回原稿');
+ const current=await post('state',{chatId,restore:true}),probe=key(current),oldConfirm=save(current);
+ assert.notEqual(current.proposalId,resumed.proposalId);
+ assert.deepEqual(current.draft,draft.draft);
+ const newer={...base,title:'另一页标题',body:'\n另一页的正式正文\n  分行保留  \n',summary:'新版用途',audience:'新受众',
+  attachment:{id:randomUUID(),name:'internal.txt',objectKey:'private-binding',size:1},refs:[randomUUID()]};
+ assert.ok(await store.update(account,id,1,newer,'draft',false,false,false,[],true));
+ const initial=await snapshot(),actual=await read(id);
+ assert.equal(actual.version,2);assert.notEqual(actual.content.body,manual.body);
+ const denied=async(data,status=409,session)=>{
+  const result=await post('state',data,status,session);
+  assert.doesNotMatch(JSON.stringify(result),/本页|另一页|新版用途|原工作版|private-binding/);
+ };
+ await denied({chatId});
+ await denied({chatId,restore:true});
+ await post('edit',{...probe,values:manual},409);
+ t.diagnostic(JSON.stringify({ordinaryState:409,restore:409,edit:409,baseVersion:current.target.version,newVersion:actual.version}));
+ const expected={...probe,versionConflict:{id,version:2,
+  values:Object.fromEntries(contentKeys('ai_app').map(k=>[k,actual.content[k]]))}};
+ const first=await post('state',probe);
+ assert.deepEqual(first,expected);
+ assert.doesNotMatch(JSON.stringify(first),/本页|原工作版|private-binding|internal\.txt|bodyHtml|refs/);
+ assert.deepEqual(await post('state',probe),first);
+ await post('save',oldConfirm,409);await post('save',oldConfirm,409);
+ for(const bad of [{chatId,seq:probe.seq},{chatId,proposalId:probe.proposalId},{...probe,seq:probe.seq-1},
+   {...probe,seq:String(probe.seq)},{...probe,proposalId:resumed.proposalId},{...probe,restore:true},
+   {...probe,chatId:(await post('open')).chatId}])await denied(bad);
+ await denied({...probe,target:{id,version:2}},400);
+ await denied(probe,409,await auth.issue(account,''));
+ const other=await auth.register('peer@example.test','peer','fixture','peer');
+ await denied(probe,403,other);
+ await denied({...probe,account:(await auth.actor(other)).id},409,other);
+ assert.deepEqual(await snapshot(),initial);
+ assert.deepEqual(await read(id),actual);
+ const third={...newer,body:'再次保存的第三版'};
+ assert.ok(await store.update(account,id,2,third,'draft',false,false,false,[],true));
+ const refreshed=await post('state',probe);
+ assert.equal(refreshed.versionConflict.version,3);assert.equal(refreshed.versionConflict.values.body,third.body);
+ await denied({chatId});await post('save',oldConfirm,409);
+ await db.query("INSERT INTO document_drafts(owner_id,doc_id,base_version,kind,content,visibility) VALUES ($1,$2,3,'ai_app','{}','draft')",[account,id]);
+ await denied(probe);
+ await db.query('DELETE FROM document_drafts WHERE owner_id=$1 AND doc_id=$2',[account,id]);
+ await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[id]);
+ await denied(probe,404);
+ await db.query('UPDATE assets SET hidden_at=NULL,deleted_at=now() WHERE id=$1',[id]);
+ await denied(probe,404);
+ assert.deepEqual(await snapshot(),{...initial,revisions:initial.revisions+1});
+ t.diagnostic(JSON.stringify({normal:409,compared:[first.versionConflict.version,refreshed.versionConflict.version],
+  distinctBodies:new Set([base.body,manual.body,first.versionConflict.values.body]).size,oldSave:409,initial,after:await snapshot()}));
+});
+
+test('source revision changes and withdrawal block an otherwise valid version comparison',async t=>{
+ const {db,auth,store,contentFrom,account,post,turn,key,save,snapshot}=await editorSession(t);
+ const author=(await auth.actor(await auth.register('other@example.test','other','fixture','other'))).id;
+ const source=contentFrom('skill',{title:'校对依据',topic:'office',body:'按原始清单复核。'});
+ const assetId=await store.create(author,'skill',source,'private',true);
+ const {items}=await post('references',{query:'校对依据'});
+ const base=contentFrom('ai_app',{title:'核对台',body:'核对初始数据。',topic:'office'});
+ const id=await store.create(account,'ai_app',base,'draft',false);
+ const proposal=await turn(await post('open'),'标题改成复核台',{target:{id,version:1},inputs:[{assetId,version:items[0].version}]});
+ const draft=await post('edit',{...key(proposal),values:{body:'本页保留数据'}});
+ assert.ok(draft.local&&draft.sources.some(s=>s.kind==='asset'));
+ assert.ok(await store.update(account,id,1,{...base,body:'新版核对内容'},'draft',false));
+ const exposed=await post('state',key(draft));
+ assert.equal(exposed.versionConflict.values.body,'新版核对内容');
+ assert.ok(await store.update(author,assetId,1,{...source,body:'来源换版'},'private',true));
+ const before=await snapshot();
+ for(const status of [409,404]){
+  if(status===404)await db.query('UPDATE assets SET published_revision_id=NULL WHERE id=$1',[assetId]);
+  const failure=await post('state',key(draft),status);
+  assert.doesNotMatch(JSON.stringify(failure),/保留数据|新版核对内容|校对依据|来源换版/);
+  await post('save',save(draft),status);
+ }
+ assert.deepEqual(await snapshot(),before);
+ t.diagnostic(JSON.stringify({versionChanged:409,permissionLost:404,unchanged:before}));
+});
+
+test('material questions preserve both uploads for local conversion and a title-only edit without saving',async t=>{
+ const {db,account,post,turn,snapshot}=await editorSession(t);
+ const previous=process.env.ARK_API_KEY;
+ process.env.ARK_API_KEY='test-double';
+ t.after(()=>{if(previous===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=previous;});
+ const wire=t.mock.method(globalThis,'fetch',async()=>Response.json({output:[]}));
+ const initial=await snapshot(),{revision}=await choose(db,account,true);
+ const inputs=['# 巡查工作台\n用途：核对巡查记录。\n已登记 320 台，16 台待复核，复核率 5%。','分母为已登记台数，排除注销设备。']
+  .map((data,index)=>({filename:index?'notes.txt':'inspection.md',data:Buffer.from(data).toString('base64')}));
+ const begin=await post('open');
+ const first=await turn(begin,'先说说复核率怎么算，别保存。',{inputs,remote:false});
+ assert.ok(first.localResult&&!first.local&&!first.draft&&!first.proposalId);
+ assert.match(first.message,/16 ÷ 320 = 5%/);
+ assert.match(first.message,/材料 2 第 1 页 · 分母为已登记台数/);
+ assert.equal(first.sources.length,2);
+ const retry=await turn(first,'',{regenerate:true,remote:false});
+ assert.equal(retry.message,first.message);
+ assert.deepEqual(retry.sources,first.sources);
+ await post('local',{chatId:first.chatId});
+ const draft=await turn(retry,'转成 ai_app',{type:'ai_app',remote:false});
+ assert.ok(draft.proposalId&&draft.local&&draft.draft.values.body);
+ assert.equal(draft.draft.type,'ai_app');
+ const edited=await turn(draft,'只把名称换成设备复核台',{remote:true,revision});
+ assert.deepEqual(edited.draft.values,{...draft.draft.values,title:'设备复核台'});
+ assert.deepEqual(edited.sources,first.sources);
+ assert.equal(edited.local,true);
+ const other=await post('open');
+ const refused=await post('turn',{chatId:other.chatId,seq:other.seq,requestId:randomUUID(),inputs,
+  text:'不要读取附件，复核率怎么算？',remote:true,revision},400);
+ assert.match(refused.error,/未读取材料/);
+ const local=await turn(other,'复核率怎么算，不能外发。',{inputs,remote:true,revision});
+ assert.ok(local.local&&local.localResult&&!local.draft);
+ assert.match(local.message,/16 ÷ 320 = 5%/);
+ assert.equal(wire.mock.callCount(),0);
+ assert.deepEqual(await snapshot(),initial);
+});
+
+test('authorized material questions plan before answering, while independent questions stay direct on retry',async t=>{
+ const {db,account,post,turn,snapshot}=await editorSession(t);
+ const previous=process.env.ARK_API_KEY;
+ process.env.ARK_API_KEY='test-double';
+ t.after(()=>{if(previous===undefined)delete process.env.ARK_API_KEY;else process.env.ARK_API_KEY=previous;});
+ const packets=[];
+ t.mock.method(globalThis,'fetch',async(_,init)=>{
+  const packet=JSON.parse(JSON.parse(init.body).input[1].content);
+  packets.push(packet);
+  // Even an incorrect suggestion to create an asset cannot override a question.
+  const text=packet.stage==='plan'?JSON.stringify({action:'create',type:'skill'}):'已按问题回答。';
+  return Response.json({output:[{content:[{type:'output_text',text}]}]});
+ });
+ const before=await snapshot(),{revision}=await choose(db,account,true);
+ const permit={remote:true,revision};
+ const inputs=[{text:'收件 50 份，合格 40 份，合格率 80%。'},{text:'分母为收件份数。'}];
+ let current=await post('open');
+ for(const [text,extra,stages] of [
+  ['先讲讲合格率怎么算，别保存。',{inputs},['plan','answer']],
+  ['',{regenerate:true},['plan','answer']],
+  ['怎么写一份提纲？',{},['answer']],
+  ['',{regenerate:true},['answer']]
+ ]){
+  packets.length=0;
+  current=await turn(current,text,{...permit,...extra});
+  assert.deepEqual(packets.map(p=>p.stage),stages);
+  assert.ok(!current.local&&!current.localResult&&!current.proposalId&&!current.draft);
+  assert.equal(current.sources.length,2);
+  if(stages.length===2){
+   for(const p of packets)assert.deepEqual(p.pages.map(page=>page.source),['S1','S2']);
+  }else assert.doesNotMatch(JSON.stringify(packets),/收件|合格率/);
+ }
+ assert.deepEqual(await snapshot(),before);
+});

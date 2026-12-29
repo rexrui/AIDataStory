@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import {digest} from '../identity/security.js';
 import type {Db} from '../db.js';
 import {concepts} from '../discovery/concepts.js';
@@ -8,10 +9,10 @@ import {requestedType} from './studio-intent.js';
 import {StudioError} from './studio-protocol.js';
 
 type Scope='我的'|'公开'|'团队'|'全部';
-type Ref={id:string;revision:string;grant:string|null;version:number|null;names?:string[]};
+type Ref={id:string;revision:string;grant:string|null;version:number|null;names?:string[];reason?:string};
 type Row=Ref&{type:AssetType;title:string;summary:string;body:string;mine:boolean};
 type Query={q:string;scope:Scope;type?:AssetType};
-export type Results=Query&{items:Ref[];shown:number;focus?:number;failed?:boolean};
+export type Results=Query&{groupId?:string;order?:number;items:Ref[];shown:number;focus?:number;failed?:boolean};
 // Title fingerprints are only routing hints. They never authorize a read,
 // appear in a response or become model history. Keep the latest list for
 // explicit names after an interlude, never revive older result positions.
@@ -51,7 +52,14 @@ function titleKeys(title:string){
  const full=normalized(title);
  return [...new Set([full,...full.split('|')])].filter(Boolean).map(v=>digest(v[0])+':'+v.length+':'+digest(v));
 }
-const ordinal='一二三四五六七八九十';
+function ordinal(token:string){
+ if(/^\d+$/.test(token))return Number(token);
+ const digit=(c:string)=>c.length===1?'一二三四五六七八九'.indexOf(c.replace('两','二'))+1:0;
+ const parts=token.split('十');
+ if(parts.length===1)return digit(token);
+ if(!/^[一二三四五六七八九]?十[一二三四五六七八九]?$/.test(token))return 0;
+ return (digit(parts[0])||1)*10+digit(parts[1]);
+}
 const size=5;
 const aliases=(q:string)=>concepts(q.replace(/\bpowerpoint\b/ig,'ppt')).map(group=>group.includes('ppt')?[...group,'powerpoint']:group);
 function parse(text:string,prior?:Results):Query{
@@ -112,13 +120,14 @@ export async function lookupStudio(db:Db,owner:string,text:string,mode:string,pr
  let found:Row[];
  try{found=await rows(db,owner,q,fresh?undefined:prior?.items);}
  catch{
-  return {search:{...q,items:[],shown:0,failed:true},message:'这次没能完成查询，条件已保留。请重试。',failed:true};
+  const search:Results={q:q.q,scope:q.scope,type:q.type,items:[],shown:0,failed:true};
+  return {search,message:'这次没能完成查询，条件已保留。请重试。',failed:true};
  }
  const items:Ref[]=fresh?found.map(({id,revision,grant,version})=>({id,revision,grant,version})):prior!.items.map(ref=>({...ref}));
  const shown=Math.min(items.length,fresh?size:prior!.shown+(mode==='more'?size:0));
- const search:Results={q:q.q,type:q.type,scope:q.scope,items,shown};
+ const search:Results={q:q.q,type:q.type,scope:q.scope,items,shown,groupId:fresh?(shown?randomUUID():undefined):prior?.groupId};
  const compare=/比较|对比|区别|差异|差在哪/.test(text);
- const numbers=[...text.normalize('NFKC').matchAll(/第?\s*(\d+|[一二两三四五六七八九十])(?=\s*(?:个|条|项|份|款|和|与|、|$))/g)].map(m=>Number(m[1])||ordinal.indexOf(m[1].replace('两','二'))+1);
+ const numbers=[...text.normalize('NFKC').matchAll(/(?<![\d一二两三四五六七八九十])第?\s*(\d+|[一二两三四五六七八九十]{1,3})(?=\s*(?:个|条|项|份|款|和|与|、|$))/g)].map(m=>ordinal(m[1]));
  const current=items.slice(0,shown).map(ref=>found.find(r=>r.id===ref.id&&r.revision===ref.revision&&r.grant===ref.grant&&r.version===ref.version));
  // Bind names to the original positions, including unavailable slots.
  // A revoked namesake must not silently redirect to a remaining result.
@@ -132,15 +141,21 @@ export async function lookupStudio(db:Db,owner:string,text:string,mode:string,pr
  const focus=mode!=='follow'||ambiguous||/取消选择|取消来源/.test(text)?[]:compare&&/前[二两2]/.test(text)?[1,2]:
   numbers.length?numbers:prior?.focus?[prior.focus]:shown===1?[1]:[];
  const valid=focus.length===(compare?2:1)&&new Set(focus).size===focus.length&&focus.every(n=>n>=1&&n<=shown);
- const matches=current.map((row,i)=>row?card(row,i+1,q,valid&&focus.includes(i+1)):{n:i+1,unavailable:true});
- const label=[q.scope,q.type&&types[q.type],q.q&&'「'+q.q+'」'].filter(Boolean).join(' · ');
+ const available=valid&&focus.every(n=>current[n-1]);
+ const matches=current.map((row,i)=>{
+  if(!row)return {n:i+1,unavailable:true};
+  const match=card(row,i+1,q,available&&focus.includes(i+1));
+  items[i].reason=match.reason;
+  return match;
+ });
+ const label=[q.scope,q.type&&types[q.type],q.q&&current.every(Boolean)&&'「'+q.q+'」'].filter(Boolean).join(' · ');
  let message=label+(shown?'，已显示 '+shown+' 项。':'，没有找到匹配资产。可以换个关键词或放宽筛选。');
  if(shown===30)message+='最多展示 30 项，请缩小范围查找更多。';
  let edit:Ref|undefined,copy:{id:string;version:number;type:AssetType}|undefined;
  if(mode==='follow'){
   if(ambiguous)message='标题匹配多项，请按当前列表的编号选择一项。';
   else if(!valid)message='请按当前列表的编号选择'+(compare?'两个不同的结果。':'一项。');
-  else if(focus.some(n=>!current[n-1])){search.focus=prior?.focus;message='所选来源已变更或不可用，请重新查找。';}
+  else if(!available){search.focus=compare?undefined:focus[0];message='所选来源已变更或不可用，请重新查找。';}
   else if(compare){
    message='对比第 '+focus.join(' 和第 ')+' 项，以下分别列出用途与正文节选。';
    const need=text.match(/(?:只有|手上有|手头有|适合有)([^，。？?的]{2,20})/)?.[1];
@@ -162,4 +177,61 @@ export async function lookupStudio(db:Db,owner:string,text:string,mode:string,pr
  }
  const suggestions=mode==='follow'||!current[0]?[]:current[1]?['比较前两个','第二个怎么用']:['第一个怎么用'];
  return {search,matches:valid?focus.map(n=>matches[n-1]):matches,message,edit,copy,suggestions,more:shown<items.length};
+}
+
+// Only references and routing hints survive a turn. Resolve every displayed
+// slot in one statement so independent groups share a visibility snapshot.
+// Never fetch bodies for history. A new grant, revision or owner version
+// leaves a hole at the original position even if a namesake is still visible.
+export async function groupViews(db:Db,owner:string,groups:Results[]=[]){
+ const slots=groups.flatMap(group=>group.items.slice(0,group.shown).map(ref=>({
+  id:ref.id,revision:ref.revision,grant_id:ref.grant,version:ref.version,
+  working:ref.version!==null&&group.scope!=='公开'&&group.scope!=='团队'
+ })));
+ if(!slots.length)return [];
+ const selection='JOIN jsonb_to_recordset($2::jsonb) slot(pos int,id uuid,revision uuid,grant_id text,version int,working boolean) ON slot.id=a.id';
+ const revision='CASE WHEN slot.grant_id IS NOT NULL THEN '+teamRevision+
+  ' WHEN slot.working THEN a.working_revision_id ELSE a.published_revision_id END';
+ const visible=await db.query<{pos:number;title:string;summary:string;type:AssetType}>(
+  "SELECT slot.pos,a.type,r.content->>'title' AS title,coalesce(r.content->>'summary','') AS summary "+
+  visibleAssets(revision,selection)+
+  ' AND r.id=slot.revision AND (CASE WHEN a.owner_id=$1 THEN a.version END) IS NOT DISTINCT FROM slot.version'+
+  ' AND (slot.grant_id IS NULL OR slot.grant_id='+teamGrant+')',
+  [owner,JSON.stringify(slots.map((slot,pos)=>({...slot,pos})))]);
+ const byPosition=new Map(visible.rows.map(row=>[row.pos,row]));
+ let pos=0;
+ return groups.map(group=>({groupId:group.groupId!,matches:group.items.slice(0,group.shown).map((ref,i)=>{
+  const row=byPosition.get(pos++);
+  if(!row)return {n:i+1,unavailable:true as const};
+  const mine=ref.version!==null;
+  const scope=group.scope==='全部'?mine?'我的':ref.grant?'团队':'公开':group.scope;
+  return {n:i+1,title:row.title,summary:row.summary,type:row.type,label:types[row.type],scope,
+   reason:ref.reason,editable:mine,href:(scope==='我的'?'/workspace/':'/assets/')+ref.id};
+ })}));
+}
+
+// A topic in a follow-up is a constraint, not a new search. Do not silently
+// substitute the current list if a past topic is ambiguous or has expired.
+export function mentionedGroup(groups:Results[],text:string,hits:Set<string>){
+ const question=normalized(text);
+ const topic=groups.filter(g=>{
+  if(!g.q)return false;
+  const words=aliases(g.q);
+  return question.includes(normalized(g.q))||words.length&&words.every(set=>set.some(w=>w.length>=2&&question.includes(normalized(w))));
+ });
+ // A displayed group keeps its original number even when older groups expire.
+ const numbers=[...question.matchAll(/(?:第([一二两三四五六七八九十]+|\d+)|(?:最早|最初|开头)的?那?一?)(?:组|批)/g)];
+ if(numbers.length){
+  if(numbers.length!==1)return null;
+  const order=numbers[0][1]?ordinal(numbers[0][1]):1;
+  const group=groups.find(g=>g.order===order);
+  return group&&(!topic.length||topic.includes(group))?group:null;
+ }
+ if(topic.length)return topic.length===1?topic[0]:null;
+ if(/(?:上一?|前一?|之前|上次|刚才)的?那?一?(?:组|批)|(?:上次|之前|先前|刚才).{1,30}第|里(?:面)?的?第/.test(question))return null;
+ if(hits.size){
+  const namesakes=new Set(groups.flatMap(g=>g.items.slice(0,g.shown)
+   .filter(r=>r.names?.some(n=>hits.has(n))).map(r=>[r.id,r.revision,r.grant,r.version].join(':'))));
+  if(namesakes.size>1&&!/比较|对比|区别|差异/.test(text))return null;
+ }
 }

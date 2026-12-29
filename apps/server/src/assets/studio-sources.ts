@@ -13,7 +13,7 @@ function overflow():never{throw new StudioError(413,'每批最多 5 份、20 MiB
 
 // Match discovery's working / public / team precedence. Never expose the
 // working version of someone else's asset, even as a change counter.
-export const visibleAssets=(revision:string)=>`FROM assets a
+export const visibleAssets=(revision:string,selection='')=>`FROM assets a ${selection}
  JOIN users author_user ON author_user.id=a.owner_id AND author_user.disabled_at IS NULL
  JOIN users viewer ON viewer.id=$1 AND viewer.disabled_at IS NULL
  JOIN asset_revisions r ON r.asset_id=a.id AND r.id=${revision}

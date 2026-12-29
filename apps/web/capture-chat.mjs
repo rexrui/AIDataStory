@@ -211,7 +211,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
   <div class="history-shade" hidden></div>
   <aside id="chat-side" aria-label="对话历史" hidden>
    <div class="history-heading"><strong>对话历史</strong><button type="button" class="history-collapse" title="收起历史" aria-label="收起历史">‹</button></div>
-   <div class="chat-list"></div>
+   <nav class="session-groups" aria-label="本次对话" hidden></nav><div class="chat-list"></div>
   </aside>
   <div class="history-divider" role="separator" aria-orientation="vertical" aria-controls="chat-side" aria-label="调整历史栏宽度" tabindex="0" hidden></div>
   <section class="chat-options" hidden><button class="chat-back">← 返回</button>
@@ -245,7 +245,8 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
  document.body.append(dialog);
  const get=s=>dialog.querySelector(s);
  const settings=get('.chat-options'),menu=get('.chat-menu'),room=get('.chat-room'),latest=get('.chat-latest');
- let closed=false,context,pendingResults,blocked=false;
+ let closed=false,context,pendingResults,selectedGroup,exitContext,pendingStudio,blocked=false;
+ get('.session-groups').addEventListener('click',()=>{if(!split){drawer=false;syncHistory();}},true);
  const memoryKey=account+':'+state.tab;
  let port;
  // Account pages neither consume nor replace the previous guest draft.
@@ -275,7 +276,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
  }
  function forgetGuestResults(){
    chat={turns:[]};
-   context=pendingResults=undefined;
+   context=pendingResults=selectedGroup=exitContext=undefined;
    port?.postMessage({key:memoryKey,action:'clear'});
  }
  async function request(path,data){
@@ -284,10 +285,10 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
    if(data)data={protocol:2,...data};else path+=(path.includes('?')?'&':'?')+'protocol=2';
    }
    const opts=data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(guest?data:{...data,csrf})}:{};
-   const res=await fetch(root+path,{...opts,signal:AbortSignal.timeout(85000)});
+   const res=await fetch(root+path,{...opts,signal:AbortSignal.timeout(guest&&data?.restore?6000:85000)});
    if(closed)throw Error('登录状态已变化');
    if(!res.ok){
-    if(guest&&res.status===400&&data?.context){
+    if(guest&&res.status===400&&data?.context&&!data.restore){
       forgetGuestResults();
       throw Error('之前的查找已失效，请重新查询。');
     }
@@ -314,7 +315,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
  }
  const separator=get('.history-divider'),shade=get('.history-shade'),collapse=get('.history-collapse');
  const historyKey='assistant:history-width:'+account;
- let split=false,expanded=true,drawer=false,preferred=260;
+ let split=false,expanded=true,drawer=false,preferred=240;
  try{
    const saved=Number(localStorage.getItem(historyKey));
    if(saved>=200&&saved<=360)preferred=saved;
@@ -339,7 +340,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
    if(separator.hasPointerCapture(e.pointerId))preferred=setHistoryWidth(origin+e.clientX);
  };
  separator.onlostpointercapture=()=>{separator.classList.remove('dragging');persistWidth();};
- separator.ondblclick=()=>{preferred=260;setHistoryWidth(preferred);persistWidth();};
+ separator.ondblclick=()=>{preferred=240;setHistoryWidth(preferred);persistWidth();};
  separator.onkeydown=e=>{
    const {min,max,now}=historyBounds(dialog.clientWidth,preferred);
    const next={ArrowLeft:now-16,ArrowRight:now+16,Home:min,End:max}[e.key];
@@ -494,11 +495,11 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
    }));
    for(const turn of chat.turns){
      const response=node('section','chat-response');
-     response.append(node('div','chat-reply',resultText(turn)));
+     response.append(node('div','chat-reply',turn.results?.length&&!turn.derived?resultText(turn).replace('显示前 ','找到 '):resultText(turn)));
      if(turn.loginRequired)response.append(Object.assign(node('a','draft-link','登录后继续'),{href:'/login'}));
      if(turn.results?.length){
        const list=node('div','chat-results');
-       const ask=text=>{if(waiting||entry.value.trim()&&!confirm('替换尚未发送的输入？'))return;inserted=undefined;entry.value=text;sendTurn();};
+       const ask=text=>{if(waiting)return;if(entry.value.trim()){status.textContent='请先处理尚未发送的内容。';return;}inserted=undefined;selectedGroup=turn.group;entry.value=text;ready();entry.focus();if(!/^比较/.test(text))sendTurn();};
        for(const item of turn.results){
          const box=node('section','chat-result');
          if(item.unavailable)box.append(node('span','',item.n+' · 来源已变更或不可用'));
@@ -506,15 +507,15 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
            const link=node('a','',item.title);
            link.title=item.version?'打开来源 · 修订 '+item.version:'打开来源';
            link.href=publicResultLink(item.href,location);
-           link.addEventListener('click',()=>{link.href=publicResultLink(item.href,location);});
+           link.addEventListener('click',()=>{exitContext=turn.group;link.href=publicResultLink(item.href,location);});
            const meta=node('div','result-meta');
            meta.append(node('span','',String(item.n).padStart(2,'0')),node('small','',item.type+' · '+(item.href.startsWith('/workspace/')?'我的资产':'公开')));
            box.append(meta,link,node('p','',item.summary||'暂无摘要'));
-           if(turn===chat.turns.at(-1)&&!turn.derived){
+           if((turn.group||!guest&&turn===chat.turns.at(-1))&&!turn.derived){
              const follow=button('继续问',()=>{
                if(waiting)return;
                const next=followQuestion(entry.value,inserted,item.n);
-               inserted=next.prefix;
+               selectedGroup=turn.group;inserted=next.prefix;
                entry.value=next.text;
                entry.focus();entry.setSelectionRange(next.text.length,next.text.length);ready();
              },'result-follow');
@@ -524,8 +525,17 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
          }
          list.append(box);
        }
-       response.append(list);
-       if(turn===chat.turns.at(-1)){
+       list.dataset.count=Math.min(turn.results.length,6);response.append(list);
+       if(guest&&turn.results.length>2){
+        const toggle=button('',()=>{turn.expanded=!turn.expanded;sync();});
+        function sync(){
+         list.classList.toggle('folded',!turn.expanded);
+         toggle.textContent=turn.expanded?'收起':'展开全部 '+turn.results.length+' 项';
+         toggle.setAttribute('aria-expanded',String(!!turn.expanded));
+        }
+        toggle.className='group-fold';sync();response.append(toggle);
+       }
+       if(turn.group||!guest&&turn===chat.turns.at(-1)){
          if(turn.derived)response.append(button('取消来源',()=>ask('取消来源')));
          if(turn.more)response.append(button('查看更多',()=>ask('展开更多')));
          if(!turn.derived&&turn.results.filter(item=>!item.unavailable).length>=2&&!/并列|对比|比较结果/.test(turn.reply)&&!/比较|对比|比一比|差异|区别|哪个更|compare|versus/i.test(turn.text)){
@@ -559,6 +569,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
  }
  async function openRow(row,remove){
    if(waiting)return;
+   if(!remove&&studio?.hasConflict()&&!confirm('切换对话将放弃尚未取回的修改，继续吗？'))return;
    if(remove&&!confirm('删除「'+row.title+'」及全部消息和卡片？此操作无法撤销。'))return;
    waiting=true;ready();
    try{
@@ -587,7 +598,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
      const focused=list.contains(document.activeElement)?document.activeElement:null;
      const index=[...list.children].indexOf(focused?.closest('.chat-row'));
      list.replaceChildren();
-     if(!rows.length)list.append(node('p','history-empty','还没有对话。发送第一条消息后，就能在这里找到它。'));
+     if(!rows.length)list.append(node('p','history-empty','暂无其他历史对话。'));
      for(const row of rows){
        const line=node('div','chat-row');
        const open=button('',()=>openRow(row,false),'chat-pick');
@@ -734,14 +745,33 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
    get('.chat-empty')?.remove();
    const bubble=node('div','chat-user',text),pending=node('div','chat-pending',/(找|查|搜|看公开库|比较|展开|打开第)/.test(text.trim())?'正在查找…':'正在回复…');
    log.append(bubble,pending);log.scrollTop=log.scrollHeight;
+   const began=performance.now();
+   const timer=setInterval(()=>{pending.textContent='等待回复中 · '+((performance.now()-began)/1000).toFixed(1)+' 秒';},500);
    try{
      let result;
      if(guest){
-       const {reset,context:next,turn}=guestReply(await request('/guest',{text,context}));
+       const current=selectedGroup||context;
+       const previous=guestGroups();
+       const {revoked,...response}=await request('/guest',{text,context:current,...previous.length?{previous}:{}});
+       const {reset,context:next,turn}=guestReply(response);
        if(token!==generation)return;
-       if(reset)forgetGuestResults();
-       context=next;
-       result={turns:[...chat.turns.slice(-29),{...turn,text}]};
+       if(reset){
+        if(!Array.isArray(revoked)||revoked.length!==previous.length)forgetGuestResults();
+        else{
+         port?.postMessage({key:memoryKey,action:'clear'});
+         chat.turns=chat.turns.map(old=>{
+          if(!old.group)return old;
+          const slots=revoked[previous.indexOf(old.group)];
+          if(!slots)return {expiredGroup:old.group,reply:'这组结果已过期，请重新查询。'};
+          if(!old.results.some(r=>slots.includes(r.n)))return old;
+          return {group:old.group,reply:'部分来源已变更或不可用。',expanded:old.expanded,
+           results:old.results.map(r=>slots.includes(r.n)?{n:r.n,unavailable:true}:r)};
+         });
+        }
+       }
+       selectedGroup=undefined;context=next;
+       const recent=chat.turns.slice(-29).filter(t=>!t.group||t.group===current||previous.includes(t.group));
+       result={turns:[...recent,{...turn,text,group:turn.results?.length?previous[response.origin]||next:undefined}]};
      }else result=await submit('turn',{id:chat.id,seq:chat.seq,text,action:'chat',account,revision:choice?.revision,base,requestId:crypto.randomUUID()});
      if(token!==generation)return;
      drafts.delete(chat.id);
@@ -769,6 +799,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
        status.append(node('span','',message(err)),button('重试',sendTurn));
      }
    }finally{
+     clearInterval(timer);
      if(token===generation){
        waiting=sending=false;ready();
        if(dialog.open&&!get('.chat-room').inert)(consent.hidden?entry:decline).focus({preventScroll:true});
@@ -801,7 +832,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
    if(inserted&&entry.selectionStart<inserted.length)inserted=undefined;
  };
  entry.oninput=()=>{
-   if(inserted&&!entry.value.startsWith(inserted))inserted=undefined;
+   if(inserted&&!entry.value.startsWith(inserted))inserted=selectedGroup=undefined;
    consent.hidden=true;hint();ready();
  };
  const resize=get('.chat-resize'),position=get('.chat-position'),zoom=get('.chat-zoom'),more=get('.chat-more');
@@ -857,7 +888,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
   dialog.classList.toggle('large',large&&!mobile.matches);
   size();
   if(!dialog.open)modal?dialog.showModal():dialog.show();
-  const nextSplit=!guest&&large&&!mobile.matches&&dialog.clientWidth>=680;
+  const nextSplit=!guest&&large&&!mobile.matches&&dialog.clientWidth>=1200;
   if(nextSplit!==split){
     split=nextSplit;expanded=false;drawer=false;
   }
@@ -897,7 +928,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
  function close(){
   promptText=undefined;
   remember({open:false,top:log.scrollTop});
-  showMenu(false);consent.hidden=true;dialog.close();trigger.setAttribute('aria-expanded','false');trigger.focus({preventScroll:true});
+  studio?.dismissPicker(false);showMenu(false);consent.hidden=true;dialog.close();trigger.setAttribute('aria-expanded','false');trigger.focus({preventScroll:true});
  }
  get('.chat-close').onclick=close;
  dialog.oncancel=e=>e.preventDefault();
@@ -910,9 +941,12 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
   }
   if(e.key!=='Escape'||e.isComposing||e.keyCode===229)return;
   e.preventDefault();
+  if(e.repeat)return;
   if(!menu.hidden){showMenu(false);more.focus();}
   else if(!consent.hidden)showConsent(false);
   else if(!settings.hidden||drawer)returnToChat();
+  else if(studio?.dismissPicker())return;
+  else if(large&&!zoom.hidden)zoom.click();
   else close();
  };
  get('.chat-new').onclick=()=>{
@@ -927,19 +961,33 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
  };
  toggle.hidden=guest;entry.maxLength=guest?2000:40000;
  toggle.onclick=()=>{showMenu(false);showHistory(side.hidden);if(side.hidden)entry.focus();};
- // Restore only the signed selection. Never replay a question or cache result text.
+ // Only the original signed references cross a navigation in tab memory.
+ function guestGroups(){
+  return [...new Set(chat.turns.map(t=>t.group||t.expiredGroup).filter(Boolean))].slice(-8);
+ }
  async function restoreResults(saved){
-   const token=generation;
+  const token=generation,turns=[],until=performance.now()+12000;
+  const refs=typeof saved==='string'?[saved]:saved.refs?.slice(-8)||[];
+  const selected=typeof saved==='string'?saved:saved.selected;
+  context=undefined;
+  for(const ref of refs){
+   if(closed||generation!==token)return;
    try{
-     const {context:next,turn}=guestReply(await request('/guest',{restore:true,context:saved}));
-     if(closed||generation!==token)return;
-     context=next;
-     chat={turns:[turn]};
+    if(performance.now()>until)throw Error('核对超时');
+    const data=await request('/guest',{restore:true,context:ref});
+    if(closed||generation!==token)return;
+    if(data.context===ref&&data.results?.length){
+     turns.push({...guestReply(data).turn,group:ref});
+     if(ref===selected)context=ref;
+    }else{
+     turns.push({reply:'来源已变更或不可用，请重新查询。',expiredGroup:ref,results:data.results});
+    }
    }catch{
-     if(closed||generation!==token)return;
-     forgetGuestResults();
-     chat={turns:[{reply:'无法核对上次的公开结果，请重新查询。'}]};
+    if(closed||generation!==token)return;
+    turns.push({reply:'无法核对上次的公开结果，请重新查询。',expiredGroup:ref});
    }
+  }
+  if(!closed&&generation===token)chat={turns};
  }
  async function restore(){
   if(initialized)return;
@@ -955,7 +1003,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
     entry.value=previous?.text||'';
     inserted=previous?.inserted;
   }
-  if(studio&&resumeStudio)await studio.restore(resumeStudio);
+  if(studio&&resumeStudio)await studio.restore(resumeStudio,previous?.exitGroup);
   if(closed)return;
   render();ready();
  }
@@ -965,6 +1013,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
    const fresh=!initialized;
    await Promise.all([restore(),!guest&&!waiting&&readChoice()]);
    if(closed)return;
+   if(!fresh&&!waiting)await studio?.recheck();
    if(!fresh&&!waiting&&chat.id)await reloadChat();
    if(closed)return;
    const visible=!side.hidden;
@@ -973,6 +1022,10 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
    if(visible&&!side.hidden)refresh();
   },
   async refresh(){
+   if(pendingStudio&&!waiting){
+    const {id,group}=pendingStudio;pendingStudio=undefined;
+    await studio.restore(id,group);
+   }
    if(guest&&pendingResults){
     const saved=pendingResults;pendingResults=undefined;
     waiting=true;ready();
@@ -985,6 +1038,7 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
      if(choice?.state!=='unset'&&!consent.hidden)showConsent(false);
    }
    if(!side.hidden&&!waiting)refresh();
+   if(!waiting)await studio?.recheck();
    if(waiting||!chat.id)return;
    const top=log.scrollTop;
    await reloadChat();ready();log.scrollTop=top;
@@ -992,18 +1046,21 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
   hide(persisted){
    if(closed)return;
    const leaving=assetExit()&&dialog.open;
+   const studioId=studio?.resumeId(),exitGroup=studio?.exitGroup(leaving);
+   const saved=guest&&!sending?{refs:guestGroups(),selected:leaving&&exitContext||selectedGroup||context}:undefined;
    // Never restore live Studio DOM from the browser's back-forward cache.
    if(persisted){
-    studio?.clear();
+    if(studioId)pendingStudio={id:studioId,group:exitGroup};
+    studio?.clear(true);
     if(guest){
-     pendingResults=sending?undefined:context;
+     pendingResults=saved;
      context=undefined;chat={turns:[]};log.replaceChildren();
     }
     if(!leaving)return;
    }
    if(!persisted)promptText=undefined;
-   remember({id:chat.id,studioId:studio?.resumeId(),top:dialog.open?log.scrollTop:state.top,...(leaving?{open:false,assetExit:true}:{})});
-   port?.postMessage({key:memoryKey,action:'save',value:{context:guest&&sending?undefined:context??pendingResults,id:chat.id,text:entry.value,inserted}});
+   remember({id:chat.id,studioId,top:dialog.open?log.scrollTop:state.top,...(leaving?{open:false,assetExit:true}:{})});
+   port?.postMessage({key:memoryKey,action:'save',value:{exitGroup,context:saved,id:chat.id,text:entry.value,inserted}});
    if(!persisted){dialog.close();dialog.hidden=true;}
   },
   clear(){

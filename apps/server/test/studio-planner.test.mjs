@@ -622,3 +622,29 @@ test('a long first file cannot crowd the next source out of the citation limit',
  assert.ok(draft.evidence.some(e=>e.field==='body'&&e.source===extra.id&&e.page===8&&e.quote==='单独列出本月异常。'));
  assert.equal(draft.values.body.split('单独列出本月异常。').length,2);
 });
+
+test('material questions retrieve matching evidence beyond the page prefix and never combine unrelated counts',async()=>{
+ const samples=Array.from({length:9},(_,i)=>({page:i+1,text:'只有巡检安排。'}));
+ const pages=[...samples,{page:15,text:'排班说明。'.repeat(60)+'送检 2,400 件，退检 180 件，退检率 7.5%。缺少送检数据时无法计算。'}];
+ const ask=(text,documents=pages)=>planTurn(input(text,{sources:[{...file,pages:documents},
+  {...file,id:'note',name:'memo.md',pages:[{page:6,text:'分母为送检件数，不是订单量。分母为退款笔数。'}]}]}),remote());
+ for(const text of ['先说说退检率怎么算，别保存。','根据附件，如何计算退检率？','退检率的分母是什么？先不保存。']){
+  const r=await ask(text);
+  assert.equal(r.plan.action,'answer');
+  assert.ok(r.local&&!r.draft);
+  assert.match(r.message,/180 ÷ 2400 = 7.5%/);
+  assert.match(r.message,/材料 1 第 15 页 · 送检/);
+  assert.match(r.message,/缺少送检数据时无法计算/);
+  assert.match(r.message,/材料 2 第 6 页 · 分母为送检件数/);
+  assert.doesNotMatch(r.message,/排班说明|退款笔数|memo.md/);
+ }
+ const reading=await ask('文中提到哪些规则？',[{page:4,text:'盘点规则：逐项核对。'}]);
+ assert.match(reading.message,/材料 1 第 4 页 · 盘点规则.*逐项核对/);
+ const absent=await ask('请告诉我退款率怎么算，不用保存。');
+ assert.match(absent.message,/没有找到/);
+ assert.doesNotMatch(absent.message,/180|7.5%|退检|送检|退款笔数/);
+ for(const text of ['送检 0 件，退检 0 件，退检率 0%。','退检率 15%，送检 80 件，退检 4 件。','送检 80 件。退检 4 件，退检率 5%。']){
+  const r=await ask('退检率怎么计算？',[{page:8,text}]);
+  assert.doesNotMatch(r.message,/÷|NaN|Infinity/);
+ }
+});

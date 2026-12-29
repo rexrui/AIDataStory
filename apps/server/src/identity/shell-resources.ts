@@ -32,7 +32,7 @@ const paper=read('studio-document.mjs').replace(/^export /gm,'');
 const studio=read('studio-dialog.mjs').replace(/^export /gm,'')+'\n'+read('chat-studio.mjs').replace(/^import .*$/gm,'').replace(/^export /gm,'');
 const dialog=read('capture-chat.mjs')
  .replace("import {materialChat} from './chat-material.mjs';",()=>"const {materialChat,materialIntent,refusesRemote}=(()=>{\n"+material+"\nreturn {materialChat,materialIntent,refusesRemote};})();")
- .replace("import {mountStudio} from './chat-studio.mjs';",()=>"const documentCard=(()=>{\n"+paper+"\nreturn documentCard;})();\n"+
+ .replace("import {mountStudio} from './chat-studio.mjs';",()=>"const {documentCard,fieldLabel}=(()=>{\n"+paper+"\nreturn {documentCard,fieldLabel};})();\n"+
   "const mountStudio=(()=>{\n"+studio+"\nreturn mountStudio;})();");
 const dialogJS=bundle('/shell-chat.mjs',dialog);
 const launch=read('assistant.mjs').replace("'/capture-chat.mjs'",JSON.stringify(dialogJS)).replace("'/capture-chat.css'",JSON.stringify(dialogCSS));

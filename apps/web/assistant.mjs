@@ -14,7 +14,10 @@ if(state.account!==account||window.opener&&performance.getEntriesByType('navigat
 }
 // Consume the hand-off once. A new page (including a cloned tab) may
 // inherit sessionStorage but must not inherit a Studio conversation.
-const resumeStudio=performance.getEntriesByType('navigation')[0]?.type==='reload'?state.studioId:undefined;
+const navigationType=performance.getEntriesByType('navigation')[0]?.type;
+const returning=navigationType==='back_forward'&&state.returnKey&&state.returnKey===entryKey();
+const resumeStudio=returning?state.returnStudio:navigationType==='reload'?state.studioId:undefined;
+if(returning)delete state.returnStudio;
 if(state.studioId){delete state.studioId;write(state);}
 // Match history entries, not URLs: an asset can link to itself. Never store a link or draft here.
 function entryKey(){
@@ -82,9 +85,10 @@ async function recheck(){
   retry.focus();return;
  }
  if(expired||current!==generation||document.hidden)return;
+ if(instance?.opened())try{await instance.refresh();}catch{ /* A chat outage does not invalidate the verified editor. */ }
+ if(expired||current!==generation||document.hidden)return;
  document.documentElement.classList.remove('session-check');
  guard.close();
- if(instance?.opened())try{await instance.refresh();}catch{ /* A chat outage does not invalidate the verified editor. */ }
 }
 let styles;
 function loadStyles(){
@@ -96,7 +100,7 @@ function loadStyles(){
  });
 }
 
-let wantsSettings=false;
+let wantsSettings=false,workspaceChat;
 async function toggle(settings=false){
  if(settings)wantsSettings=true;
  if(loading)return;
@@ -110,11 +114,15 @@ async function toggle(settings=false){
   if(expired)return;
   const fresh=!instance;
   const sourceKey=entryKey();
-  instance??=mountChat({trigger,data,state,resumeStudio,accountForm,remember:({assetExit,...patch})=>{
+  instance??=mountChat({trigger,data,state:workspaceChat??state,resumeStudio:workspaceChat?undefined:resumeStudio,accountForm,remember:({assetExit,...patch})=>{
    if(expired)return;
+   if(workspaceChat){Object.assign(workspaceChat,patch);return;}
    if(assetExit){
     // The destination assigns its own entry key before deciding whether to mount.
-    state.returnKey=window.navigation?.currentEntry?.key??sourceKey;state.assetKey=null;
+    state.returnKey=entryKey()??sourceKey;state.assetKey=null;delete state.saveHop;state.returnStudio=patch.studioId;
+   }else if(Object.hasOwn(patch,'studioId')&&state.returnKey&&state.returnKey===entryKey()){
+    // Forward traversal leaves the source again without another link click.
+    state.returnStudio=patch.studioId;
    }else if(!accountForm&&patch.open===false)delete state.returnKey;
    else if(!accountForm&&patch.open&&state.assetKey&&state.assetKey===entryKey())delete state.assetKey;
    write(Object.assign(state,patch));
@@ -144,12 +152,79 @@ if(account){
  movable(trigger,trigger,'ball');
  trigger.onclick=e=>{e.preventDefault();void toggle();};
  channel?.postMessage(account);
- if(state.assetKey===null){
-  state.assetKey=entryKey();write(state);
- }else if((state.assetKey||state.returnKey)&&performance.getEntriesByType('navigation')[0]?.type==='back_forward'){
-  const key=entryKey();
-  if(key&&key===state.assetKey){state.open=false;write(state);}
-  else if(key&&key===state.returnKey)state.open=true;
+ // Back can beat the destination's DOMContentLoaded listener. In that
+ // case the pending destination key must not be assigned to the source.
+ if(returning)state.open=true;
+ else if(state.assetKey===null&&state.returnKey!==entryKey()){
+  state.assetKey=entryKey();state.open=false;write(state);
+ }else if(state.assetKey&&navigationType==='back_forward'&&entryKey()===state.assetKey){
+  state.open=false;write(state);
+ }
+ // Never accept a return URL from the query string. Use the paired history entry only.
+ const form=document.getElementById('studio-edit');
+ const bar=form?.closest('.studio-editor')?.querySelector('.doc-command');
+ if(bar&&/^\/workspace\/[a-f0-9-]{36}$/.test(location.pathname)){
+  const heading=bar.querySelector('.editor-heading'),tools=bar.querySelector('.editor-toolbar');
+  const home=document.createComment('assistant');
+  trigger.before(home);
+  const placeEntry=()=>{
+   if(innerWidth>900){
+    if(trigger.closest('.doc-command')){home.after(trigger);window.dispatchEvent(new Event('resize'));}
+   }else{
+    const room=tools.clientWidth-tools.querySelector('.editor-buttons').offsetWidth-tools.querySelector('p').scrollWidth;
+    const parent=room>=60?tools:heading;
+    if(trigger.parentElement!==parent){
+     if(parent===tools)tools.querySelector('p').after(trigger);
+     else heading.append(trigger);
+    }
+    for(const name of ['left','top','right','bottom'])trigger.style.removeProperty(name);
+   }
+   bar.parentElement.style.setProperty('--command-height',Math.ceil(bar.getBoundingClientRect().height)+'px');
+  };
+  placeEntry();
+  new ResizeObserver(placeEntry).observe(bar);
+  window.addEventListener('resize',placeEntry);
+ }
+ if(state.returnStudio&&state.returnKey&&form?.getAttribute('action')===location.pathname&&/^\/workspace\/[a-f0-9-]{36}$/.test(location.pathname)){
+  const nav=window.navigation,here=entryKey(),entries=nav?.entries?.()||[];
+  const start=entries.findIndex(e=>e.key===state.returnKey);
+  const chain=start<0?[]:entries.slice(start+1,nav.currentEntry.index+1);
+  // A POST redirect adds an entry. Never follow a supplied URL or cross
+  // intervening pages, even when their final destination looks identical.
+  const paired=chain[0]?.key===state.assetKey&&chain.every(e=>{
+   if(!e.url)return false;
+   const url=new URL(e.url);
+   return url.origin===location.origin&&url.pathname===location.pathname;
+  });
+  let depth=history.state?.assistantDepth;
+  if(!entries.length){
+   if(here===state.assetKey)depth=1;
+   else if(state.saveHop?.key===state.assetKey&&navigationType==='navigate'&&document.referrer&&
+    new URL(document.referrer).origin===location.origin&&new URL(document.referrer).pathname===location.pathname){
+    depth=state.saveHop.depth;
+    history.replaceState({...history.state,assistantDepth:depth,assistantSource:state.returnKey},'');
+   }else if(history.state?.assistantSource!==state.returnKey)depth=undefined;
+   delete state.saveHop;write(state);
+  }
+  if(paired||!entries.length&&Number.isSafeInteger(depth)&&depth>0&&depth<history.length){
+   const back=document.createElement('button');
+   back.type='button';back.className='studio-return';back.textContent='返回原对话';
+   back.onclick=()=>{
+    if(expired||read().returnKey!==state.returnKey)return;
+    if(paired&&nav.traverseTo)nav.traverseTo(state.returnKey).finished.catch(()=>{});
+    else history.go(-(paired?chain.length:depth));
+   };
+   if(!entries.length)form.addEventListener('submit',e=>{
+    const submit=e.submitter;
+    const confirmed=submit?.name==='confirm_duplicate'&&form.elements.namedItem('duplicate_action')?.value==='save';
+    if(!expired&&(submit?.value==='save'||confirmed)){
+     state.saveHop={key:state.assetKey,depth:depth+1};write(state);
+    }
+   });
+   // A separate in-page chat cannot consume or replace the original tab hand-off.
+   workspaceChat={account,tab:crypto.randomUUID()};
+   bar?.querySelector('.editor-heading')?.append(back);
+  }
  }
  const launch=new URL(location.href);
  const capture=launch.searchParams.get('assistant')==='1'||location.hash==='#assistant';
@@ -264,7 +339,7 @@ function movable(node,handle,kind){
   }
   return fallback;
  }
- function enabled(){return ball?trigger.getAttribute('aria-expanded')!=='true':node.open&&node.classList.contains('floating')&&innerWidth>720;}
+ function enabled(){return ball?!trigger.closest('.doc-command')&&trigger.getAttribute('aria-expanded')!=='true':node.open&&node.classList.contains('floating')&&innerWidth>720;}
  function place(){
   if(!node.isConnected||drag||keyboard)return;
   if(!enabled()||(!ball&&!saved)){

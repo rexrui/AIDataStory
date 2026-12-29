@@ -177,3 +177,15 @@ test('attachment edit guards only exempt a standalone field preservation clause'
  }
  assert.equal(route('把摘要改为新摘要，正文别动附件内容'),'hold');
 });
+
+test('a local conversion requires a positive instruction and respects simultaneous reading vetoes',async()=>{
+ const {localProposalType}=await import('../../web/chat-studio.mjs');
+ for(const line of ['整理为 App，不能外发。','整理成 AI App，禁止外发。','不能外发，整理为 App。']){
+  assert.deepEqual(intent(line,null,'skill'),{kind:'hold',restrictActive:true});
+  assert.equal(localProposalType(line),'ai_app');
+ }
+ for(const veto of ['禁止读取附件','不要再处理材料','不许识别文件','不要整理为 App']){
+  assert.equal(localProposalType('整理为 App，'+veto+'，不能外发。'),null);
+ }
+ assert.equal(localProposalType('只在站内处理，不能外发。'),undefined);
+});

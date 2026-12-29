@@ -21,8 +21,8 @@ test('guest search keeps public order, verifies displayed versions and never rep
  await make('无说明示例','ai_app',true,'');
  const snapshot=async()=> (await db.query('SELECT id,version FROM assets ORDER BY id')).rows;
  const before=await snapshot();
- async function send(text,context){
-  const r=await app.inject({method:'POST',url:'/workspace/chats/guest',headers:{origin},payload:text?{text,context}:{restore:true,context}});
+ async function send(text,context,previous){
+  const r=await app.inject({method:'POST',url:'/workspace/chats/guest',headers:{origin},payload:text?{text,context,previous}:{restore:true,context}});
   assert.equal(r.statusCode,200,text);
   return r.json();
  }
@@ -40,8 +40,26 @@ test('guest search keeps public order, verifies displayed versions and never rep
  assert.equal(read(typed.context).type,'skill');
  assert.equal(read(typed.context).items.length,6);
  assert.equal((await send('找制作PPT 排版的资产')).results.length,1);
+ for(const question of ['你好','你是谁？','你能做什么','你有哪些功能？']){
+  const chat=await send(question,first.context);
+  assert.ok(!chat.loginRequired&&!chat.results);
+  assert.equal(chat.context,first.context);
+  assert.match(chat.reply,/公开/);
+ }
+ assert.deepEqual((await send('你好，帮我查询PPT资产')).results,first.results);
+ assert.ok((await send('你好，查我的资产')).loginRequired);
  const mine=await send('我的资产',first.context);
  assert.ok(mine.loginRequired);assert.equal(mine.context,first.context);
+ const other=await send('找预算模板');
+ const scoped=await send('上次 PPT 里的第二个怎么用？',other.context,[first.context]);
+ assert.deepEqual(scoped.results,[first.results[1]]);
+ assert.match((await send('上次 PPT 里的第二个怎么用？',other.context)).reply,/无法确定/);
+ const earliest=await send('再讲讲最早那组的第二个',other.context,[first.context,other.context]);
+ assert.deepEqual(earliest.results,[first.results[1]]);
+ assert.equal(earliest.origin,0);
+ const comparison=await send('比较最早那组的前两个',other.context,[first.context,other.context]);
+ assert.deepEqual(comparison.results,first.results.slice(0,2));
+ assert.ok(!(await send('你好，我想了解你能做什么',mine.context)).loginRequired);
  const second=await send('第二个怎么用？',mine.context);
  assert.match(second.reply,/先选模板，再导出/);
  assert.deepEqual(second.results,[first.results[1]]);
@@ -56,6 +74,20 @@ test('guest search keeps public order, verifies displayed versions and never rep
  assert.match((await send('第一个怎么用',missing.context)).reply,/没有公开使用说明/);
  assert.deepEqual(await snapshot(),before);
  await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[first.results[1].href.split('/').pop()]);
+ // A single displayed list is itself the first entry in the new protocol.
+ const single=await send('你好',first.context,[first.context]);
+ assert.deepEqual(single.revoked,[[2]]);assert.ok(!single.context);
+ const stillVisible=await send('第一个怎么用',first.context,[first.context]);
+ assert.ok(stillVisible.context);assert.deepEqual(stillVisible.results,[first.results[0]]);
+ assert.equal((await send('第一个怎么用',first.context)).context,undefined);
+ const independent=await send('第二个怎么用',other.context,[first.context,other.context]);
+ assert.deepEqual(independent.results,[other.results[1]]);
+ assert.doesNotMatch(JSON.stringify(independent),/PPT 练习/);
+ const revoked=await send('上次 PPT 里的第二个怎么用？',other.context,[first.context]);
+ const checked=await send('你好',other.context,[first.context,other.context]);
+ assert.deepEqual(checked.revoked,[[2],[]]);assert.equal(checked.context,other.context);
+ assert.ok(revoked.invalidated&&!revoked.context);
+ assert.doesNotMatch(JSON.stringify(revoked),/先选模板|预算模板/);
  for(const text of [null,'第二个怎么用','我的资产']){
   const changed=await send(text,first.context);
   assert.equal(changed.invalidated,true);assert.equal(changed.context,undefined);
