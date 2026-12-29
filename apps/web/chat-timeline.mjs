@@ -23,7 +23,7 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
  const top=dialog.querySelector('.chat-top'),rail=make('nav','turn-rail'),strip=make('div','turn-strip');
  const preview=make('div','turn-preview'),caption=make('span','turn-caption');
  const bookmarks=new Set(),expanded=new Set();
- const coarse=matchMedia('(pointer: coarse)');
+ const fine=matchMedia('(pointer: fine)');
  let items=[],active=-1,pinned,hover=-1,frame,closing;
  rail.setAttribute('aria-label','本次对话轮次');
  top.querySelector('strong').after(caption);
@@ -74,8 +74,16 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
   const groups=[];
   for(const el of log.querySelectorAll(':scope > :not(.studio-feed),.studio-feed > *')){
    const box=el.getBoundingClientRect();
-   if(box.height&&box.left<right&&box.bottom>bounds.top&&box.top<bounds.bottom)groups.push(box);
+   if(!box.height||box.left>=right||box.bottom<=bounds.top||box.top>=bounds.bottom)continue;
+   if(el.matches('.studio-answer,.chat-response:not(:has(.chat-results,.studio-card))')){
+    // A wrapped line takes less room than its container. Protect rendered
+    // glyphs and interactive controls, including keyboard focus rings.
+    const range=document.createRange();
+    range.selectNodeContents(el);
+    for(const r of range.getClientRects())if(r.height&&r.width&&r.left<right)groups.push(r);
+   }else groups.push(box);
   }
+  groups.sort((a,b)=>a.top-b.top);
   const best=previewTop(bounds,groups,desired,height);
   if(best===undefined){
    // Keep keyboard navigation on the selected tick when no safe preview fits.
@@ -134,7 +142,8 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
   tick.focus({preventScroll:true});
  };
  function layout(){
-  const wide=room.clientWidth>=768&&dialog.classList.contains('large')&&!coarse.matches;
+  const wide=room.clientWidth>=768&&dialog.classList.contains('large')&&fine.matches;
+  if(!wide&&rail.contains(rail.getRootNode().activeElement))log.focus({preventScroll:true});
   rail.hidden=!items.length||!wide;
   rail.style.height=log.clientHeight+'px';
   if(rail.hidden)close();
@@ -225,10 +234,12 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
    if(pinned===item.id)pinned=id;
    item.id=id;
   }
+  if(hover>=0&&!frame)frame=requestAnimationFrame(update);
   if(changes.some(c=>c.type==='attributes'&&c.target.matches('.studio-feed')||c.target.matches?.('.chat-user')&& !c.target.querySelector('.turn-text')||
     [...c.addedNodes,...c.removedNodes].some(n=>n.matches?.('.chat-user')||n.querySelector?.('.chat-user'))))rebuild();
  });
  observer.observe(log,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','data-turn-id']});
+ fine.addEventListener('change',layout);
  const resize=new ResizeObserver(layout);resize.observe(log);
  strip.addEventListener('scroll',positionPreview,{passive:true});
  log.addEventListener('toggle',positionPreview,true);
@@ -249,6 +260,6 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
    rebuild();
   },
   reset(){close();pinned=undefined;expanded.clear();bookmarks.clear();},
-  destroy(){dialog.removeEventListener('pointermove',track);observer.disconnect();resize.disconnect();cancelAnimationFrame(frame);close();}
+  destroy(){fine.removeEventListener('change',layout);dialog.removeEventListener('pointermove',track);observer.disconnect();resize.disconnect();cancelAnimationFrame(frame);close();}
  };
 }

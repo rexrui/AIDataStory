@@ -157,7 +157,7 @@ body:has(#capture-chat:modal){overflow:hidden}
 .chat-menu button{display:block;width:100%;text-align:left}
 .chat-options{overflow:auto;padding:16px}
 #capture-chat .chat-revoke{color:var(--ui-accent);background:var(--tint)}
-#capture-chat .chat-log,#capture-chat .chat-bottom{padding-inline:max(16px,calc(50% - 380px))}
+#capture-chat .chat-log,#capture-chat .chat-bottom{padding-inline:16px}
 #capture-chat:has(#chat-consent:not([hidden]))>:not(#chat-consent){pointer-events:none}
 #capture-chat #chat-consent{position:absolute;z-index:6;inset:0;margin:auto;width:min(360px,100% - 32px);height:fit-content;max-height:calc(100% - 32px);overflow:auto;padding:22px;background:var(--ui-panel);border-radius:20px;box-shadow:0 0 0 110vmax #031d3180;font-size:14px;line-height:1.65}
 #chat-consent strong{font-size:19px}
@@ -321,7 +321,7 @@ body:has(#capture-chat:modal){overflow:hidden}
 #capture-chat .studio-actions .result-meta span{flex:none;white-space:nowrap;min-width:32px}
 #capture-chat .studio-actions .result-meta small{min-width:0}
 
-/* Size the reading track from the room, independently of the history rail. */
+/* Messages and composer share the available room beside history. */
 #capture-chat.large[open]{inset:0;margin:0;width:100%;height:100dvh;border:0;border-radius:0;grid-template-rows:56px minmax(0,1fr)}
 #capture-chat.large .chat-top{padding-inline:20px}
 #capture-chat.large .chat-room:not(.studio-split) :is(.chat-log,.chat-bottom){padding-inline:clamp(40px,5cqw - 32px,112px)}
@@ -452,15 +452,20 @@ body:has(#capture-chat:modal){overflow:hidden}
 #capture-chat .turn-target{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;color:var(--ui-text);font-size:13px}
 #capture-chat .turn-mark{flex:none;font-size:18px;padding:0;width:36px}
 #capture-chat .turn-mark[aria-pressed=true]{color:var(--ui-accent)}
-@container(max-width:600px){#capture-chat .chat-user{max-width:90%;padding:10px 14px}}
+@container(max-width:600px){#capture-chat .chat-user{padding:10px 14px}}
 #capture-chat.compact .chat-top strong{flex:1;font-size:13px}
 #capture-chat .studio-answer :is(h4,ul,ol,pre){margin:12px 0}
 #capture-chat .studio-answer :is(ul,ol){padding-left:24px}
 #capture-chat .studio-answer pre{max-width:100%;overflow:auto;border-radius:12px;padding:12px;box-sizing:border-box}
 #capture-chat .studio-answer :is(code,pre){background:var(--tint);font-size:.9em}
+#capture-chat :is(.studio-answer,.chat-reply,.studio-failure){overflow-wrap:anywhere}
+#capture-chat .chat-user+.chat-response{margin-top:8px}
+#capture-chat .response-actions+.chat-user{margin-top:8px}
 #capture-chat .response-actions{display:flex;flex-wrap:wrap;gap:4px}
-#capture-chat .response-actions button{min-height:32px;font-size:13px;padding:4px 8px}
+#capture-chat .response-actions button{min-height:24px;line-height:20px;font-size:13px;padding:2px 8px}
 @media (hover:hover) and (pointer:fine){
+ #capture-chat .studio-answer:has(+.response-actions){margin-bottom:0}
+ #capture-chat .response-actions+.chat-user{margin-top:0}
  #capture-chat .response-actions:not(:hover,:focus-within):not(.studio-answer:hover + *){opacity:0}
 }
 @media (pointer:coarse){#capture-chat .response-actions button{min-height:44px}}
