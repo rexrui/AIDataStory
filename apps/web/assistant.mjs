@@ -350,13 +350,13 @@ function movable(node,handle,kind){
  // The hint may appear without a layout event. Keep docking independent
  // of hover/focus, and decide separately whether the hint has room.
  const listMode=document.querySelector('#discovery #list-view');
- const desktopList=()=>listMode?.getAttribute('aria-pressed')==='true'&&matchMedia('(min-width:1024px)').matches;
+ const desktopList=()=>listMode?.getAttribute('aria-pressed')==='true'&&matchMedia('(min-width:800px)').matches;
  function catalogBounds(){
   const list=document.querySelector('#discovery #asset-list');
   if(!list?.clientWidth)return null;
   const selectors=['.asset-symbol','.catalog-heading','button','a','summary','select','input','#more-results'];
   if(list.clientWidth<800)selectors.push('.catalog-type','.catalog-state');
-  return [...document.querySelectorAll('#discovery :is(#status,#reset-query,#list-summary,.context-actions,#list-panel :is('+selectors.join(',')+'))')]
+  return [...document.querySelectorAll('#discovery :is(#status,#reset-query,.list-heading,.context-actions,#list-panel :is('+selectors.join(',')+'))')]
    .map(el=>el.getBoundingClientRect()).filter(r=>r.width&&r.height&&r.bottom>0&&r.top<innerHeight);
  }
  function avoid(x,y,b,catalog){

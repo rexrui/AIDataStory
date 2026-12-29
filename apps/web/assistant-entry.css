@@ -63,15 +63,16 @@ body:has([data-assistant-toggle][aria-expanded=true]) .studio-return{visibility:
 #main .doc-command [data-assistant-toggle][aria-expanded=true]{display:grid;visibility:hidden}
 
 /* Keep the list width constant when the user docks on the opposite side. */
-@media(min-width:1024px){
+@media(min-width:800px){
  #main #discovery:has(#list-view[aria-pressed=true]){
   --catalog-name-min:180px;
-  --list-start:clamp(16px,2.5vw,40px);
+  --free-edge:clamp(16px,2.5vw,40px);
+  --list-start:var(--free-edge);
   --list-end:88px;
  }
  body:has(> [data-assistant-toggle].at-left) #main #discovery:has(#list-view[aria-pressed=true]){
   --list-start:88px;
-  --list-end:clamp(16px,2.5vw,40px);
+  --list-end:var(--free-edge);
  }
  #main #discovery:has(#list-view[aria-pressed=true]) :is(.searchbar,.feed-tabs,.contextbar,.list-panel,.demo-footer,.empty-state){
   box-sizing:border-box;padding-inline:var(--list-start) var(--list-end);
@@ -81,4 +82,8 @@ body:has([data-assistant-toggle][aria-expanded=true]) .studio-return{visibility:
   bottom:calc(100% + 8px);left:50%;right:auto;transform:translateX(-50%);
   margin:0;padding-inline:7px;max-width:68px;box-sizing:border-box;pointer-events:none;
  }
+}
+@media(min-width:800px) and (max-width:1023px){
+ /* Keep the 800px table boundary on a whole CSS pixel. */
+ #main #discovery:has(#list-view[aria-pressed=true]){--free-edge:24px}
 }

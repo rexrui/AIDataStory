@@ -32,7 +32,7 @@ try{for(const width of [1920,1440,1024,760,390,320]){
   const blocked=await ball.evaluate(el=>{
    const hint=el.querySelector('span');
    const boxes=[el,hint].filter(n=>getComputedStyle(n).visibility==='visible'&&+getComputedStyle(n).opacity>0).map(n=>n.getBoundingClientRect());
-   return [...document.querySelectorAll('#status,#reset-query,#list-summary,#list-panel :is(.asset-symbol,.catalog-heading,button,summary,a)')].filter(n=>{
+   return [...document.querySelectorAll('#status,#reset-query,.list-heading h1,#list-summary,#list-panel :is(.asset-symbol,.catalog-heading,button,summary,a)')].filter(n=>{
     const r=n.getBoundingClientRect();
     return r.width&&r.height&&boxes.some(b=>b.left<r.right&&b.right>r.left&&b.top<r.bottom&&b.bottom>r.top);
    }).map(n=>n.className);
@@ -92,6 +92,34 @@ try{for(const width of [1920,1440,1024,760,390,320]){
  await p.keyboard.press('Enter');
  await p.getByRole('button',{name:'返回顶部',exact:true}).waitFor();
  assert.equal(await p.locator('.asset-row').count(),36);
+ if(width===1024){
+  let cards=false;
+  for(const w of [1024,1023,920,914,913,912,911,910,899,800,799,760]){
+   await p.setViewportSize({width:w,height:720});
+   if(w===1024){
+    await p.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+    await p.mouse.move(978,670);await p.mouse.down();await p.mouse.move(46,670,{steps:5});await p.mouse.up();
+    assert.equal((await ball.boundingBox()).x,20);
+    await ball.press('Home');
+   }
+   if(w!==1024)await p.evaluate(()=>scrollTo(0,0));
+   await clearDock('resize '+w);
+   if(w>=800){
+    await ball.hover();await clearDock('resize hover '+w);
+    assert.deepEqual(await ball.boundingBox(),{x:w-72,y:644,width:52,height:52});
+   }
+   const heading=await p.locator('.catalog-heading').isVisible();
+   const available=await p.locator('#asset-list').evaluate(el=>el.clientWidth);
+   console.log('List transition',w,available,heading?'table':'cards');
+   assert.equal(heading,available>=800);
+   assert.ok(!cards||!heading,'narrowing must not switch back to a table');
+   cards=!heading;
+   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'overflow '+w);
+   if(process.env.ADS_STUDIO_EVIDENCE)await p.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/resize-'+w+'.png'});
+  }
+  assert.ok(cards);
+  await p.setViewportSize({width,height:900});
+ }
  await p.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight));
  await p.waitForTimeout(200);
  if(width<800)assert.ok(await p.evaluate(()=>{
