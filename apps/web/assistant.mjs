@@ -65,6 +65,18 @@ async function verify(){
  if(expired||data.account!==account||csrf&&csrf!==data.csrf||instance&&instance.csrf!==data.csrf){
   invalidate();throw Error();
  }
+ const ticket=document.querySelector('input[name=handoff]')?.value;
+ if(ticket){
+  const id=location.pathname.split('/').at(-1);
+  const checked=await fetch('/workspace/assistant/editor/check',{method:'POST',redirect:'error',
+   headers:{'content-type':'application/json'},signal:AbortSignal.timeout(12000),
+   body:JSON.stringify({csrf:data.csrf,handoff:ticket,id:id==='new'?undefined:id})});
+  if(checked.status===403||checked.status===409){invalidate();throw Error();}
+  if(checked.status===412){
+   const message=document.querySelector('.studio-feedback,.reading-notice');
+   if(message)message.textContent='工作版已变化，当前修改未保存。请复制修改后核对最新版本。';
+  }else if(!checked.ok)throw Error();
+ }
  const stamp=document.documentElement.dataset.teamStamp;
  if(stamp&&stamp!==data.teamStamp){
   shield();location.reload();throw Error();
@@ -162,8 +174,20 @@ if(account){
  }
  // Never accept a return URL from the query string. Use the paired history entry only.
  const form=document.getElementById('studio-edit');
+ const handoff=form?.elements.namedItem('handoff');
+ const entryURL=new URL(location.href);
+ if(entryURL.searchParams.has('handoff')){
+  entryURL.searchParams.delete('handoff');
+  history.replaceState({...history.state,editorReload:handoff?.dataset.reload},'',entryURL);
+ }else if(form&&navigationType==='reload'&&history.state?.editorReload&&!handoff){
+  // Only this history entry can recover the original proposal. The server
+  // consumes the new opaque key after checking the live proposal again.
+  entryURL.searchParams.set('handoff',history.state.editorReload);
+  if(state.assetKey===entryKey()){state.assetKey=null;write(state);}
+  location.replace(entryURL);
+ }
  const bar=form?.closest('.studio-editor')?.querySelector('.doc-command');
- if(bar&&/^\/workspace\/[a-f0-9-]{36}$/.test(location.pathname)){
+ if(bar&&(form.hasAttribute('data-handoff')||/^\/workspace\/[a-f0-9-]{36}$/.test(location.pathname))){
   const heading=bar.querySelector('.editor-heading'),tools=bar.querySelector('.editor-toolbar');
   const home=document.createComment('assistant');
   trigger.before(home);
@@ -185,22 +209,32 @@ if(account){
   new ResizeObserver(placeEntry).observe(bar);
   window.addEventListener('resize',placeEntry);
  }
- if(state.returnStudio&&state.returnKey&&form?.getAttribute('action')===location.pathname&&/^\/workspace\/[a-f0-9-]{36}$/.test(location.pathname)){
+ const routeForm=form??document.querySelector('.reading-bar form:has([name=handoff])');
+ const linked=!!routeForm?.elements.namedItem('handoff');
+ const destination=routeForm?.getAttribute('action').replace('/workspace/assistant/editor/submit/','/workspace/');
+ if(linked&&location.pathname.startsWith('/workspace/assistant/editor/submit/')){
+  const type=routeForm.elements.namedItem('type').value;
+  history.replaceState(history.state,'',destination+(destination==='/workspace/new'?'?type='+encodeURIComponent(type):''));
+ }
+ if(state.returnStudio&&state.returnKey&&destination===location.pathname&&(linked||/^\/workspace\/[a-f0-9-]{36}$/.test(location.pathname))){
   const nav=window.navigation,here=entryKey(),entries=nav?.entries?.()||[];
   const start=entries.findIndex(e=>e.key===state.returnKey);
   const chain=start<0?[]:entries.slice(start+1,nav.currentEntry.index+1);
   // A POST redirect adds an entry. Never follow a supplied URL or cross
   // intervening pages, even when their final destination looks identical.
+  const hop=state.editorHop;
+  const fromNew=hop&&hop.key===state.assetKey&&hop.path==='/workspace/new'&&
+   location.pathname==='/workspace/'+hop.docId&&new URLSearchParams(location.search).has('saved');
   const paired=chain[0]?.key===state.assetKey&&chain.every(e=>{
    if(!e.url)return false;
    const url=new URL(e.url);
-   return url.origin===location.origin&&url.pathname===location.pathname;
+   return url.origin===location.origin&&(url.pathname===location.pathname||(fromNew&&url.pathname==='/workspace/new'));
   });
   let depth=history.state?.assistantDepth;
   if(!entries.length){
    if(here===state.assetKey)depth=1;
    else if(state.saveHop?.key===state.assetKey&&navigationType==='navigate'&&document.referrer&&
-    new URL(document.referrer).origin===location.origin&&new URL(document.referrer).pathname===location.pathname){
+    new URL(document.referrer).origin===location.origin&&(new URL(document.referrer).pathname===location.pathname||fromNew&&new URL(document.referrer).pathname==='/workspace/new')){
     depth=state.saveHop.depth;
     history.replaceState({...history.state,assistantDepth:depth,assistantSource:state.returnKey},'');
    }else if(history.state?.assistantSource!==state.returnKey)depth=undefined;
@@ -214,11 +248,13 @@ if(account){
     if(paired&&nav.traverseTo)nav.traverseTo(state.returnKey).finished.catch(()=>{});
     else history.go(-(paired?chain.length:depth));
    };
-   if(!entries.length)form.addEventListener('submit',e=>{
+   routeForm.addEventListener('submit',e=>{
     const submit=e.submitter;
-    const confirmed=submit?.name==='confirm_duplicate'&&form.elements.namedItem('duplicate_action')?.value==='save';
-    if(!expired&&(submit?.value==='save'||confirmed)){
-     state.saveHop={key:state.assetKey,depth:depth+1};write(state);
+    const confirmed=submit?.name==='confirm_duplicate'&&routeForm.elements.namedItem('duplicate_action')?.value==='save';
+    if(!expired&&!e.defaultPrevented&&(linked||submit?.value==='save'||confirmed)){
+     if(linked&&(submit?.value==='save'||confirmed))state.editorHop={key:state.assetKey,path:location.pathname,docId:routeForm.elements.docId.value};
+     if(!entries.length)state.saveHop={key:state.assetKey,depth:depth+1};
+     write(state);
     }
    });
    // A separate in-page chat cannot consume or replace the original tab hand-off.

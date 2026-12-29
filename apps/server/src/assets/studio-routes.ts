@@ -253,4 +253,5 @@ export function studioRoutes(app:FastifyInstance,db:Db,context:Context){
    }
   });
  }
+ return sessions;
 }
