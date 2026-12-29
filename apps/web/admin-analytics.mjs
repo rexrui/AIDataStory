@@ -543,16 +543,25 @@ function mount(root){
     if(!closed){shield();resume();}
   }
   window.addEventListener('offline',unavailable);
-  window.addEventListener('pagehide',shield);
+  // The analytics shell deliberately has no assistant or account identifier.
+  // Notify the site's session guards only after the logout navigation commits.
+  let session, signingOut=false;
+  try{
+    session=new BroadcastChannel('assistant:session');
+    session.onmessage=changed;
+  }catch{ /* Storage events and the server guard remain available. */ }
+  document.addEventListener('submit',e=>{
+    if(e.target.matches('form[action="/logout"]')){signingOut=true;shield();}
+  },true);
+  window.addEventListener('pagehide',()=>{
+    shield();
+    if(signingOut)session?.postMessage(null);
+    signingOut=false;
+  });
   window.addEventListener('pageshow',resume);
   document.addEventListener('visibilitychange',()=>document.hidden?shield():resume());
-  document.addEventListener('submit',e=>{if(e.target.matches('form[action="/logout"]'))shield();},true);
   window.addEventListener('storage',e=>{if(e.key==='assistant:session-change')changed();});
   window.addEventListener('focus',()=>verify());
-  if(typeof BroadcastChannel==='function'){
-    const channel=new BroadcastChannel('assistant:session');
-    channel.onmessage=changed;
-  }
   document.addEventListener('keydown',e=>{
     if(e.key==='Escape' && !e.repeat && !e.isComposing && !drawer && selection)back();
   });

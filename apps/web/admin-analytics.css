@@ -29,7 +29,7 @@ body:has(.an-drawer[open]) { overflow:hidden }
   min-height:44px; padding:0 16px; color:var(--green); font-weight:600;
   border:1px solid #91afa9; border-radius:10px; background:#fff; white-space:nowrap;
 }
-#admin-analytics .an-link { padding-inline:6px; border:none; background:none; border-radius:6px; font-size:14px }
+#admin-analytics button.an-link { padding-inline:6px; border:none; background:none; border-radius:6px; font-size:14px }
 #admin-analytics .an-switch { gap:0; border:1px solid #aec3c4; background:white; border-radius:10px }
 #admin-analytics .an-switch button { color:var(--muted); border:0; background:none; border-radius:9px; font-size:14px; min-width:74px }
 #admin-analytics .an-switch [aria-pressed=true] { background:var(--green); color:white }
@@ -60,11 +60,11 @@ body:has(.an-drawer[open]) { overflow:hidden }
 .an-paused strong { color:inherit }
 .an-panels { display:grid; grid-template-columns:minmax(0,7fr) minmax(0,5fr); gap:20px; align-items:start }
 .an-panel { padding:20px; min-width:0 }
-.an-panels .an-panel { display:flex; flex-direction:column; min-height:386px; padding-bottom:12px }
-.an-panel-foot { margin-top:auto }
+.an-panels .an-panel { display:flex; flex-direction:column; min-height:400px; padding-bottom:12px }
+.an-panel-foot { margin-top:auto; padding-top:8px }
 .an-rank-row,#admin-analytics .an-page-rows button {
   display:grid; grid-template-columns:minmax(0,1.2fr) minmax(80px,.75fr) minmax(99px,.8fr);
-  width:100%; gap:10px; align-items:center; text-align:right; min-height:50px; padding:0 6px;
+  width:100%; gap:10px; align-items:center; text-align:right; min-height:48px; padding:0 6px;
   border-bottom:1px solid #ecf1f5;
 }
 .an-page-rows { margin:8px -6px 0 }
@@ -76,7 +76,7 @@ body:has(.an-drawer[open]) { overflow:hidden }
 .an-track { height:4px; background:#299786; border-radius:2px }
 .an-trend .an-heading { gap:6px 10px }
 .an-readout { margin-left:auto; color:var(--green); font-size:14px; font-weight:600 }
-.an-chart { position:relative; height:222px; margin:36px 8px 24px 54px }
+.an-chart { position:relative; height:222px; margin:36px 8px 30px 54px }
 .an-line { position:absolute; pointer-events:none; width:100%; border-bottom:1px dashed var(--line) }
 .an-line:first-child { border-bottom:1px solid #97adb6 }
 .an-line span,.an-tick { position:absolute; font-size:13px; line-height:20px; color:var(--muted); white-space:nowrap }
@@ -128,6 +128,7 @@ body:has(.an-drawer[open]) { overflow:hidden }
 .an-trail .an-pager .an-note { width:100% }
 .an-timeline { flex:1; overflow:auto; padding:0 8px; overscroll-behavior:contain }
 #admin-analytics .an-timeline h3 { margin:20px 0 10px }
+.an-timeline ol { padding:0 }
 .an-timeline li {
   position:relative; display:grid; grid-template-columns:84px 1fr auto; align-items:center; gap:12px;
   min-height:48px; padding:6px; list-style:none;

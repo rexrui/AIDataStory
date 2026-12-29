@@ -139,7 +139,9 @@ async function check(){
     const visible=selector=>at(selector).first().waitFor({state:'visible'});
     const focus=selector=>at(selector).evaluate(el=>document.activeElement===el);
     const shot=async tag=>{
-      if(process.env.ADS_DOCUMENT_EVIDENCE)await page.screenshot({path:process.env.ADS_DOCUMENT_EVIDENCE+'/analytics-'+tag+'.png'});
+      if(!process.env.ADS_DOCUMENT_EVIDENCE)return;
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      await page.screenshot({path:process.env.ADS_DOCUMENT_EVIDENCE+'/analytics-'+tag+'.png'});
     };
     await page.goto(root);
     await visible('.an-metric');
@@ -242,7 +244,30 @@ async function check(){
     await clicks('.an-people button');
     await visible('.an-timeline');
     assert(await at('dialog').evaluate(d=>d.scrollWidth<=innerWidth+1));
-    await page.evaluate(()=>dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true})));
+    // A sibling session change must discard identities before revalidation.
+    const session=delay={action:'check',started:Promise.withResolvers(),resume:Promise.withResolvers()};
+    await page.evaluate(()=>{
+      const sibling=new BroadcastChannel('assistant:session');
+      sibling.postMessage(null);
+      sibling.close();
+    });
+    await session.started.promise;
+    assert.equal(await at('.an-metric,.an-drawer,.an-people').count(),0);
+    session.resume.resolve();
+    await visible('.an-metric');
+    await clicks('.an-metric');
+    await visible('.an-people');
+    // Simulate the native navigation locally. There is no real logout endpoint.
+    const signal=await page.evaluate(()=>new Promise(resolve=>{
+      const sibling=new BroadcastChannel('assistant:session');
+      sibling.onmessage=e=>{sibling.close();resolve(e.data);};
+      const form=document.querySelector('form[action="/logout"]');
+      form.dispatchEvent(new Event('submit',{bubbles:true}));
+      if(document.querySelector('.an-people'))throw Error('logout left identities visible');
+      dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
+      setTimeout(()=>resolve('missing'),1500);
+    }));
+    assert.equal(signal,null);
     assert.equal(await at('.an-metric,.an-drawer,.an-people').count(),0);
     blocked=true;
     await page.evaluate(()=>dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
