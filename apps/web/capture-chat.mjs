@@ -941,10 +941,12 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
   }
   if(e.key!=='Escape'||e.isComposing||e.keyCode===229)return;
   e.preventDefault();
+  if(e.repeat)return;
   if(!menu.hidden){showMenu(false);more.focus();}
   else if(!consent.hidden)showConsent(false);
   else if(!settings.hidden||drawer)returnToChat();
   else if(studio?.dismissPicker())return;
+  else if(large&&!zoom.hidden)zoom.click();
   else close();
  };
  get('.chat-new').onclick=()=>{

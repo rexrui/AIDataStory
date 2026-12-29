@@ -43,6 +43,19 @@ try{
    assert.ok(await plus.evaluate(el=>document.activeElement===el));
    assert.equal(await panel.evaluate(el=>el.classList.contains('large')),large);
    assert.equal(await entry.inputValue(),'保留未发送文字');
+   if(!mobile){
+    await p.keyboard.press('Escape');
+    assert.ok(await panel.isVisible()&&!await panel.evaluate(el=>el.classList.contains('large')));
+    assert.equal(await entry.inputValue(),'保留未发送文字');
+   }
+   await p.keyboard.press('Escape');
+   assert.ok(!await panel.isVisible());
+   await click(p.locator('[data-assistant-toggle]'));
+   assert.equal(await entry.inputValue(),'保留未发送文字');
+   if(!mobile){
+    if(!await panel.locator('.chat-zoom').isVisible())await click(panel.locator('.chat-more'));
+    await click(panel.locator('.chat-zoom'));
+   }
   }
   const groups=panel.locator(member?'.studio-results':'.chat-results');
   for(const text of ['你好','帮我查询PPT资产','帮我查询营销相关资产','你好']){
