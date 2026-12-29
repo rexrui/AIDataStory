@@ -1,0 +1,31 @@
+*{box-sizing:border-box}
+dialog{--fg:var(--ui-text,var(--ink));--edge:var(--ui-line,var(--line));--paper:var(--ui-panel,var(--surface));color:var(--fg);background:var(--paper);border:1px solid var(--edge);font:16px/1.6 var(--font);padding:20px;width:min(420px,94vw);border-radius:18px;box-shadow:0 14px 60px #04163126}
+dialog::backdrop{background:#06162744}
+dialog:first-of-type{inset:0 0 0 auto;margin:0;border:0;border-left:1px solid var(--edge);border-radius:0;padding:0;width:56vw;height:100dvh;max-width:none;max-height:none;overflow:hidden}
+dialog:first-of-type::backdrop{background:#0616270a}
+form{height:100%;display:flex;flex-direction:column}
+header,.toolbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+header{padding:calc(12px + env(safe-area-inset-top)) 16px 4px;justify-content:space-between}
+strong{font-size:15px}
+button,input,textarea,select{font:inherit;color:inherit;background:var(--paper);border-radius:10px;border:1px solid var(--edge)}
+button{min-height:40px;cursor:pointer;padding:6px 12px;font-size:14px;font-weight:600}
+button:hover{background:var(--ui-soft,var(--tint))}
+button[data-apply]{background:#0866bf;color:white;border-color:transparent}
+dialog:last-of-type button{margin:4px}
+[role=status],small{font-size:13px;color:var(--ui-muted,var(--muted))}
+[role=status]{margin:0;padding:4px 18px 10px;border-bottom:1px solid var(--edge)}
+main{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;padding:24px clamp(14px,3vw,48px) calc(48px + env(safe-area-inset-bottom))}
+label{display:block;font-weight:600;font-size:14px;margin-top:14px}
+input,textarea,select,article{display:block;width:100%;padding:10px 12px;margin-top:6px;font-size:16px;font-weight:400;min-width:0}
+textarea{resize:vertical;line-height:1.75}
+#field-title{font-size:21px;font-weight:650}
+#field-summary{min-height:82px}
+#field-body,article{height:clamp(260px,50dvh,700px);overflow:auto}
+article{overflow-wrap:anywhere;border:1px solid var(--edge);border-radius:10px}
+article pre{white-space:pre-wrap}
+[hidden]{display:none}
+.toolbar{margin-top:8px}
+.toolbar button{padding:4px 10px;min-height:36px}
+h2{margin:24px 0 4px;font-size:17px}
+:focus-visible{outline:3px solid var(--ui-accent,var(--focus));outline-offset:2px}
+@media(max-width:899px){dialog:first-of-type{width:100vw}header{padding-inline:12px}header strong{order:3;width:100%}button{min-height:44px}.toolbar button{padding-inline:8px}}

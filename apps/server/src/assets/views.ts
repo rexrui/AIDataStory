@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {safeMetadata} from './documents.js';
 import { esc } from '../identity/views.js';
 import { topics } from '../identity/store.js';
-import { titleError, fields, uuid, subtypes, types, type AssetType, type Content } from './model.js';
+import { contentFrom, titleError, fields, uuid, subtypes, types, type AssetType, type Content } from './model.js';
 import type { Asset } from './store.js';
 import {readingBody} from './rich-content.js';
 import {documentDetail} from './document-view.js';
@@ -43,9 +43,7 @@ export function assetPreview({type,content,csrf,current,available,visibility,rem
   const status={draft:'草稿',private:'私有',public:'公开'}[visibility||'draft'];
   return `<div class="asset-studio asset-reading"><div class="reading-bar"><div><p class="eyebrow">ASSET PREVIEW</p><p class="reading-notice" role="status">预览 · 未保存、未公开</p><p>${current?.deleted_at&&!visibility?'当前状态：已删除':`拟设状态：${status}`} · 仅你可见</p></div><form method="post" action="${endpoint}">${hidden('csrf',csrf)}${hidden('type',type)}${hidden('visibility',visibility)}${current?hidden('version',String(current.version)):''}${removeAttachment?hidden('removeAttachment','1'):''}${reselect?hidden('reselect','1'):''}${retained}<button type="submit" class="secondary studio-button" name="action" value="resume">← 返回编辑</button></form></div>${reselect?'<p class="editor-note">附件仅预览名称；返回编辑后需重新选择文件再保存。</p>':''}${assetDetail(type,content,undefined,undefined,undefined,available.find(([id])=>id===content.topic)?.[1],typeof values.docId==='string'&&uuid.test(values.docId)?values.docId:undefined)}</div>`;
 }
-export function editor({type,content:c,review='',knowledge,csrf,current,docId=current?.id??randomUUID(),seq='0',sourceRevision,pending=false,returning=false,error='',notice='',canUpload=false,reselect=false,removeAttachment=false,resumed=false,attachmentAccess='',saveStatus=current?.deleted_at?'':current?.published_revision_id&&!current.hidden_at?'public':current?.working_status,available=topics}:{type:AssetType;content:Content;csrf:string;current?:Asset;docId?:string;review?:string;knowledge?:Knowledge;seq?:string;sourceRevision?:string;pending?:boolean;returning?:boolean;error?:string;notice?:string;canUpload?:boolean;reselect?:boolean;removeAttachment?:boolean;resumed?:boolean;attachmentAccess?:string;saveStatus?:''|'draft'|'private'|'public';available?:ReadonlyArray<readonly [string,string]>}){
-  const endpoint=current?'/workspace/'+current.id:'/workspace/new';
-  const hidden=`<input type="hidden" name="docId" value="${esc(docId)}"><input type="hidden" name="seq" value="${pending?'0':esc(seq)}">${sourceRevision?`<input type="hidden" name="sourceRevision" value="${esc(sourceRevision)}">`:''}<input type="hidden" name="csrf" value="${esc(csrf)}"><input type="hidden" name="type" value="${type}">${current?`<input type="hidden" name="version" value="${current.version}">`:''}`;
+function editorFields(type:AssetType,c:Content,error:string,available:ReadonlyArray<readonly [string,string]>,temporary=false){
   const missing=error.startsWith('请填写名称、用途')?(['title','summary','topic'] as const).filter(key=>!c[key]):[];
   const invalid=(key:keyof typeof fields)=>(key==='title'&&error===titleError)||missing.some(k=>k===key)||(key==='url'&&error.startsWith('外部入口必须'))||(key==='topic'&&error.startsWith('请选择有效主题'));
   const attrs=(key:keyof typeof fields)=>`id="field-${key}" name="${key}"${invalid(key)?' aria-invalid="true" aria-describedby="studio-error"':''}`;
@@ -54,17 +52,13 @@ export function editor({type,content:c,review='',knowledge,csrf,current,docId=cu
   const firstBody=markdown?html:c.bodyHtml?html.replace(/<a\b[^>]*>/gi,'<a>'):
     '<p>'+esc(c.body||'').replace(/\r\n?|\n/g,'</p><p>')+'</p>';
   const input=(key:keyof typeof fields,label:string,multi=false)=>key==='body'?`<div class="document-edit-field" data-rich-editor><label for="field-body">${label}</label><textarea ${attrs(key)} maxlength="${fields[key]}" rows="14" data-rich-source>\n${esc(c.body||'')}</textarea>
-    <noscript>当前为纯文本模式，保存会移除正文格式。</noscript>
+    ${temporary?'</div>':`<noscript>当前为纯文本模式，保存会移除正文格式。</noscript>
     <div class="rich-editor-shell" data-editor-preview${markdown?' data-markdown':''}>
       <div class="rich-toolbar" role="status">正在加载编辑工具…</div>
       <div class="rich-editor-canvas"><div class="document-prose">${firstBody}</div></div>
     </div>
-    <template data-rich-initial>${esc(c.bodyHtml||'')}</template></div>`:`<label>${label}${multi?`<textarea ${attrs(key)} maxlength="${fields[key]}" rows="${key==='summary'?3:5}">\n${esc(c[key]??'')}</textarea>`:`<input ${attrs(key)} maxlength="${fields[key]}" value="${esc(c[key]??'')}">`}</label>`;
+    <template data-rich-initial>${esc(c.bodyHtml||'')}</template></div>`}`:`<label>${label}${multi?`<textarea ${attrs(key)} maxlength="${fields[key]}" rows="${key==='summary'?3:5}">\n${esc(c[key]??'')}</textarea>`:`<input ${attrs(key)} maxlength="${fields[key]}" value="${esc(c[key]??'')}">`}</label>`;
   const select=(key:'topic'|'subtype',label:string,options:ReadonlyArray<readonly [string,string]>)=>`<label><span id="label-${key}">${label}</span><select ${attrs(key)} aria-labelledby="label-${key}"><option value="">请选择</option>${options.map(([id,name])=>`<option value="${esc(id)}"${c[key]===id?' selected':''}>${esc(name)}</option>`).join('')}</select></label>`;
-  const labels={title:'名称',summary:'用途说明',topic:'主题',source:'来源',license:'许可'};
-  const firstInvalid=(['title','summary','topic','url'] as const).find(invalid);
-  const upload=canUpload;
-
   const bodyLabel={prompt:'Prompt 正文',skill:'Skill 正文',tool:'工具说明',agent:'场景与能力说明（可选）',ai_app:'展示说明'}[type];
   const specific={
     prompt:'',skill:'',
@@ -72,6 +66,39 @@ export function editor({type,content:c,review='',knowledge,csrf,current,docId=cu
     agent:input('goal','目标')+input('audience','适用人群（可选）')+input('workflow','工作流程（可选）',true)+input('dependencies','数据与系统依赖（可选）',true)+input('bounds','能力边界',true)+input('url','外部入口（可选）'),
     ai_app:input('audience','适用人群')+input('url','外部入口')
   }[type];
+  const writing=`      <div class="doc-lead">
+        <label class="sr-only" for="field-title">名称</label>
+        <input ${attrs('title')} maxlength="${fields.title}" placeholder="中文名 | 英文名" aria-details="title-guide" value="${esc(c.title||'')}">
+        <small id="title-guide">例如：会议提纲 | Meeting Outline · 草稿可稍后补齐</small>
+        <label class="sr-only" for="field-summary">用途说明</label>
+        <textarea ${attrs('summary')} maxlength="${fields.summary}" rows="1" placeholder="用一句话说明用途…">\n${esc(c.summary||'')}</textarea>
+      </div>
+      ${input('body',bodyLabel,true)}
+      ${specific?`<section class="doc-specific"><h2>${types[type]} 信息</h2><div class="fields">${specific}</div></section>`:''}`;
+  const properties=`${select('topic','主题',available)}
+     ${input('tags','标签')}${input('source','来源（选填）')}`;
+  return {writing,properties,invalid,missing};
+}
+
+// Render only the ordinary editor's content controls. No document identifier,
+// snapshot hooks, attachment controls, visibility settings or write endpoint.
+export function proposalForm(type:AssetType,available:ReadonlyArray<readonly [string,string]>){
+  const {writing,properties}=editorFields(type,contentFrom(type,{}),'',available,true);
+  return `<form method="dialog" autocomplete="off">
+    <header><button type="button" data-close>← 返回会话</button><strong>${types[type]} · 未保存</strong>
+      <button type="submit" data-apply>应用到会话</button></header>
+    <p role="status">应用后仍需在会话中确认保存。</p>
+    <main>${writing}<section class="fields"><h2>资产属性</h2>${properties}</section></main>
+  </form>`;
+}
+export function editor({type,content:c,review='',knowledge,csrf,current,docId=current?.id??randomUUID(),seq='0',sourceRevision,pending=false,returning=false,error='',notice='',canUpload=false,reselect=false,removeAttachment=false,resumed=false,attachmentAccess='',saveStatus=current?.deleted_at?'':current?.published_revision_id&&!current.hidden_at?'public':current?.working_status,available=topics}:{type:AssetType;content:Content;csrf:string;current?:Asset;docId?:string;review?:string;knowledge?:Knowledge;seq?:string;sourceRevision?:string;pending?:boolean;returning?:boolean;error?:string;notice?:string;canUpload?:boolean;reselect?:boolean;removeAttachment?:boolean;resumed?:boolean;attachmentAccess?:string;saveStatus?:''|'draft'|'private'|'public';available?:ReadonlyArray<readonly [string,string]>}){
+  const endpoint=current?'/workspace/'+current.id:'/workspace/new';
+  const hidden=`<input type="hidden" name="docId" value="${esc(docId)}"><input type="hidden" name="seq" value="${pending?'0':esc(seq)}">${sourceRevision?`<input type="hidden" name="sourceRevision" value="${esc(sourceRevision)}">`:''}<input type="hidden" name="csrf" value="${esc(csrf)}"><input type="hidden" name="type" value="${type}">${current?`<input type="hidden" name="version" value="${current.version}">`:''}`;
+  const {writing,properties,invalid,missing}=editorFields(type,c,error,available);
+  const labels={title:'名称',summary:'用途说明',topic:'主题',source:'来源',license:'许可'};
+  const firstInvalid=(['title','summary','topic','url'] as const).find(invalid);
+  const upload=canUpload;
+
   const recovery=Boolean(current?.deleted_at);
   return `<div class="asset-studio studio-editor">
   <div class="doc-command">
@@ -100,15 +127,7 @@ export function editor({type,content:c,review='',knowledge,csrf,current,docId=cu
   ${tabs(c,knowledge,true)}
   <form id="studio-edit" data-saved="${esc(JSON.stringify(current?safeMetadata(current.content).map(f=>f.id):[]))}" data-files="${esc(JSON.stringify(safeMetadata(c)))}" ${recovery?'data-deleted':''} ${pending?'data-pending':''} class="doc-compose" method="post" action="${endpoint}"${upload?' enctype="multipart/form-data"':''}${resumed||error||review&&!notice?' data-unsaved':''}>${hidden}
     <div id="asset-body" role="tabpanel" aria-labelledby="tab-body" data-pane="body" class="document-paper doc-writing">
-      <div class="doc-lead">
-        <label class="sr-only" for="field-title">名称</label>
-        <input ${attrs('title')} maxlength="${fields.title}" placeholder="中文名 | 英文名" aria-details="title-guide" value="${esc(c.title||'')}">
-        <small id="title-guide">例如：会议提纲 | Meeting Outline · 草稿可稍后补齐</small>
-        <label class="sr-only" for="field-summary">用途说明</label>
-        <textarea ${attrs('summary')} maxlength="${fields.summary}" rows="1" placeholder="用一句话说明用途…">\n${esc(c.summary||'')}</textarea>
-      </div>
-      ${input('body',bodyLabel,true)}
-      ${specific?`<section class="doc-specific"><h2>${types[type]} 信息</h2><div class="fields">${specific}</div></section>`:''}
+      ${writing}
     </div>
     ${materialPane(c,knowledge,{upload,type,access:attachmentAccess})}
     <aside id="editor-01" class="doc-inspector" aria-label="资产属性面板">
@@ -116,8 +135,7 @@ export function editor({type,content:c,review='',knowledge,csrf,current,docId=cu
      <label class="editor-status"><span id="label-save-status">资产状态</span><select name="visibility" aria-labelledby="label-save-status" aria-describedby="visibility-hint">${recovery?'<option value="">已删除 · 选择恢复状态</option>':''}<option value="draft"${saveStatus==='draft'?' selected':''}>草稿</option><option value="private"${saveStatus==='private'?' selected':''}>私有</option><option value="public"${saveStatus==='public'?' selected':''}${current?.hidden_at?' disabled':''}>公开</option></select></label>
      <p id="visibility-hint" class="editor-field-hint">${current?.published_revision_id?'改为草稿或私有并保存时，旧公开链接会立即下架。':'草稿和私有仅自己可见。选择公开并保存后，访客可见。'}</p>
      ${current?.published_revision_id?'<details class="withdraw-only"><summary>只撤回公开版本</summary><p>将已保存版本转为草稿，不提交本次修改。</p><button type="submit" class="secondary" name="action" value="withdraw" formnovalidate>立即撤回</button></details>':''}
-     ${select('topic','主题',available)}
-     ${input('tags','标签')}${input('source','来源（选填）')}
+     ${properties}
     </aside>
   </form>
   ${relationPanel(knowledge)}${picker}</div>`;

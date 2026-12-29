@@ -37,7 +37,7 @@ import {workspace} from './assets/workspace.js';
 import {recordView,trackDownload} from './community/usage.js';
 import { types,subtypes,fileList,contentKeys,contentFrom, field as assetField, isType, uuid, validate, type AssetType } from './assets/model.js';
 import { attachmentFor, locateAttachment, diskAttachments, parseAssetForm, type AttachmentStorage } from './assets/files.js';
-import { assetDetail, assetList, assetPreview, editor } from './assets/views.js';
+import { assetDetail, assetList, assetPreview, editor, proposalForm } from './assets/views.js';
 import { discoveryView, discoveryData, registerProductAssets } from './assets/discovery.js';
 import { BadQuery, changeTopic, choices, discover, filters, readTopics, type Access } from './discovery/store.js';
 import { topicManager } from './discovery/topic-views.js';
@@ -192,7 +192,15 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     reply.header('cache-control','private, no-store');
     return {types,subtypes,teamStamp:actor?await scopeStamp(db,actor.id):undefined,account:actor?.id??'guest',csrf:actor?csrf:'',topics:actor?Object.fromEntries(choices(await readTopics(db))):{}};
   });
-  for(const file of ['source-import.mjs','source-import.css','material-skill.mjs','material-skill.css','extract-skill.mjs','extract-skill.css','chat-material.mjs','chat-studio.mjs','studio-dialog.mjs','studio-document.mjs','material-policy.mjs','ai-consent.mjs','assistant.mjs','assistant-memory.mjs','duplicate-review.css','knowledge.css','knowledge.mjs','relationship-ai.mjs','atlas.css','atlas.mjs','capture-chat.mjs','capture-chat.css','catalog-columns.mjs','tag-library.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
+  app.get('/workspace/assistant/editor/:type',async(req,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    const {actor}=await context(req);
+    if(!actor)return reply.code(403).send();
+    const {type}=req.params as {type:string};
+    if(!isType(type))return reply.code(404).send();
+    return {account:actor.id,html:proposalForm(type,choices(await readTopics(db)))};
+  });
+  for(const file of ['studio-editor.mjs','studio-editor.css','source-import.mjs','source-import.css','material-skill.mjs','material-skill.css','extract-skill.mjs','extract-skill.css','chat-material.mjs','chat-studio.mjs','studio-dialog.mjs','studio-document.mjs','material-policy.mjs','ai-consent.mjs','assistant.mjs','assistant-memory.mjs','duplicate-review.css','knowledge.css','knowledge.mjs','relationship-ai.mjs','atlas.css','atlas.mjs','capture-chat.mjs','capture-chat.css','catalog-columns.mjs','tag-library.mjs','discovery-polish.css','app-theme.css','app-theme.js','document-workspace.css','document-reader.mjs'])app.get('/'+file,async(_r,p)=>p.type(file.endsWith('css')?'text/css':'text/javascript').send(await readFile(new URL('../../web/'+file,import.meta.url))));
   app.get('/document-editor.mjs',async(req,reply)=>{
     if(req.url===editorURL)reply.header('cache-control','public, max-age=31536000, immutable');
     return reply.type('text/javascript').send(editorBytes);
