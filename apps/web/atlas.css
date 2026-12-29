@@ -400,7 +400,7 @@ html[data-theme] .atlas-library .atlas-info p{display:block;color:var(--ui-muted
 #main .workspace-actions a{display:flex;align-items:center;justify-content:center;flex:1;min-height:36px;font-weight:600}
 #main .workspace-actions a:hover{text-decoration:underline}
 @container (max-width:1050px){
- #main :is(#discovery #asset-list,.atlas-library) .catalog-grid{grid-template-columns:var(--catalog-columns,minmax(0,1.2fr) minmax(0,1.1fr) 72px minmax(0,.8fr) 68px 71px 84px 86px);gap:8px;padding-inline:8px}
+ #main :is(#discovery #asset-list,.atlas-library) .catalog-grid{grid-template-columns:var(--catalog-columns,minmax(var(--catalog-name-min,0px),1.2fr) minmax(0,1.1fr) 72px minmax(0,.8fr) 68px 71px 84px 86px);gap:8px;padding-inline:8px}
 }
 @container (max-width:799px){
  #main :is(#discovery #asset-list,.atlas-library) .catalog-heading{display:none}

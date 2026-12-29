@@ -18,7 +18,7 @@ for(let i=0;i<36;i++){const type=i%2?'skill':'prompt';await assetStore(db).creat
 const app=createApp(db,{origin:'http://127.0.0.1'});await app.listen({host:'127.0.0.1',port:0});
 const base='http://127.0.0.1:'+app.server.address().port;
 const browser=await chromium.launch({executablePath:process.env.ADS_CHROME});
-try{for(const width of [1920,1440,760,390,320]){
+try{for(const width of [1920,1440,1024,760,390,320]){
  const p=await browser.newPage({viewport:{width,height:900},reducedMotion:'reduce'}),errors=[];
  p.setDefaultTimeout(6000);
  await p.addInitScript(()=>{localStorage.setItem('aidatastory.manualTheme.v1','dark');Date.now=()=>Date.parse('2026-12-06T12:00:00Z');});
@@ -32,7 +32,7 @@ try{for(const width of [1920,1440,760,390,320]){
   const blocked=await ball.evaluate(el=>{
    const hint=el.querySelector('span');
    const boxes=[el,hint].filter(n=>getComputedStyle(n).visibility==='visible'&&+getComputedStyle(n).opacity>0).map(n=>n.getBoundingClientRect());
-   return [...document.querySelectorAll('#list-panel :is(.catalog-heading,button,summary,a)')].filter(n=>{
+   return [...document.querySelectorAll('#status,#reset-query,#list-summary,#list-panel :is(.asset-symbol,.catalog-heading,button,summary,a)')].filter(n=>{
     const r=n.getBoundingClientRect();
     return r.width&&r.height&&boxes.some(b=>b.left<r.right&&b.right>r.left&&b.top<r.bottom&&b.bottom>r.top);
    }).map(n=>n.className);
@@ -40,8 +40,8 @@ try{for(const width of [1920,1440,760,390,320]){
   assert.deepEqual(blocked,[],stage+' '+width);
  };
  await clearDock('intro');
- if(width===1440){
-  await p.locator('[data-assistant-toggle]:not(.intro)').waitFor();
+ if(width>=1024){
+  if(width===1440)await p.locator('[data-assistant-toggle]:not(.intro)').waitFor();
   await clearDock('rest');
   const position=await ball.boundingBox();
   await ball.hover();await clearDock('hover');
@@ -50,6 +50,19 @@ try{for(const width of [1920,1440,760,390,320]){
   await ball.focus();await p.keyboard.press('Tab');await p.keyboard.press('Shift+Tab');
   assert.ok(await ball.evaluate(el=>el===document.activeElement));
   await clearDock('keyboard');
+  assert.deepEqual(position,{x:width-72,y:824,width:52,height:52});
+  const row=p.locator('.asset-row').first(),before=await row.boundingBox();
+  assert.ok(before.x+before.width<=width-88);
+  await p.mouse.move(position.x+26,850);await p.mouse.down();
+  await p.mouse.move(45,700,{steps:6});await p.mouse.up();
+  await clearDock('drag left');
+  const after=await row.boundingBox();
+  assert.equal((await ball.boundingBox()).x,20);
+  assert.ok(after.x>=88&&after.width===before.width);
+  await p.evaluate(()=>scrollTo(0,500));await clearDock('scroll left');
+  assert.equal((await ball.boundingBox()).x,20);
+  await ball.press('Home');await p.evaluate(()=>scrollTo(0,0));
+  assert.deepEqual(await ball.boundingBox(),position);
  }
  await checkLight(p,'light');
  assert.equal(await p.locator('html').getAttribute('data-theme'),'light');
@@ -112,7 +125,9 @@ try{for(const width of [1920,1440,760,390,320]){
  await ball.hover();await clearDock('return hover');
  assert.deepEqual(await ball.boundingBox(),dock);
  const locate=p.locator('.catalog-actions [data-locate]').nth(5);
- if(width===1440){
+ if(width>=1024){
+  assert.deepEqual(dock,{x:width-72,y:824,width:52,height:52});
+  await locate.scrollIntoViewIfNeeded();
   assert.ok(await locate.evaluate(el=>{
    const r=el.getBoundingClientRect();
    return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
@@ -135,6 +150,11 @@ try{for(const width of [1920,1440,760,390,320]){
  await p.getByRole('textbox',{name:'搜索资产'}).fill('场景资产 01');
  await p.getByRole('search').getByRole('button',{name:'搜索'}).click();
  await p.locator('#list-summary').getByText('1 条资产',{exact:false}).waitFor();
+ if(width>=1024){
+  await ball.press('ArrowLeft');await clearDock('filtered left');await ball.press('Home');
+  assert.equal(await p.getByRole('textbox',{name:'搜索资产'}).inputValue(),'场景资产 01');
+  assert.equal(await p.locator('.asset-row').count(),1);
+ }
  await p.getByRole('button',{name:'重置筛选',exact:true}).click();
  await p.locator('#list-summary').getByText('36 条资产',{exact:false}).waitFor();
  if(process.env.ADS_STUDIO_EVIDENCE)await p.screenshot({path:process.env.ADS_STUDIO_EVIDENCE+'/discovery-list-'+width+'.png'});

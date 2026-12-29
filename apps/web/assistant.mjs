@@ -349,12 +349,14 @@ function movable(node,handle,kind){
  }
  // The hint may appear without a layout event. Keep docking independent
  // of hover/focus, and decide separately whether the hint has room.
+ const listMode=document.querySelector('#discovery #list-view');
+ const desktopList=()=>listMode?.getAttribute('aria-pressed')==='true'&&matchMedia('(min-width:1024px)').matches;
  function catalogBounds(){
   const list=document.querySelector('#discovery #asset-list');
   if(!list?.clientWidth)return null;
-  const selectors=['.catalog-heading','button','a','summary','select','input','#more-results'];
+  const selectors=['.asset-symbol','.catalog-heading','button','a','summary','select','input','#more-results'];
   if(list.clientWidth<800)selectors.push('.catalog-type','.catalog-state');
-  return [...document.querySelector('#list-panel').querySelectorAll(selectors.join(','))]
+  return [...document.querySelectorAll('#discovery :is(#status,#reset-query,#list-summary,.context-actions,#list-panel :is('+selectors.join(',')+'))')]
    .map(el=>el.getBoundingClientRect()).filter(r=>r.width&&r.height&&r.bottom>0&&r.top<innerHeight);
  }
  function avoid(x,y,b,catalog){
@@ -403,6 +405,15 @@ function movable(node,handle,kind){
   const b=bounds(),x=b.left+b.w*(saved?.x??1);
   const y=b.top+(saved?b.h*saved.y:Math.min(b.h,(b.h+node.offsetHeight)*.64));
   if(!ball)return put(x,y);
+  if(desktopList()){
+   // The list reserves a gutter on the chosen side. Only a user gesture changes it.
+   node.classList.toggle('at-left',x===b.left);
+   const header=document.querySelector('.header')?.getBoundingClientRect().bottom||0;
+   const top=Math.min(b.top+b.h,Math.max(b.top,header+12));
+   const dockY=clamp(saved?y:b.top+b.h-4,top,b.top+b.h);
+   node.classList.toggle('hint-blocked',dockY<top+44);
+   return put(x,dockY);
+  }
   const catalog=catalogBounds();
   const preferred=avoid(x,y,b,catalog);
   const opposite=x===b.left?b.left+b.w:b.left;
@@ -491,13 +502,14 @@ function movable(node,handle,kind){
   new MutationObserver(schedule).observe(trigger,{attributes:true,attributeFilter:['aria-expanded']});
   const listPanel=document.querySelector('#discovery #list-panel');
   if(listPanel){
+   if(listMode)new MutationObserver(place).observe(listMode,{attributes:true,attributeFilter:['aria-pressed']});
    new ResizeObserver(schedule).observe(listPanel);
    new MutationObserver(schedule).observe(listPanel,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden','open']});
   }
   // Wait for scrolling to settle instead of hit-testing a moving document every frame.
   let timer;
   document.addEventListener('scroll',()=>{
-   if(!enabled())return;
+   if(!enabled()||desktopList())return;
    if(listPanel&&!listPanel.hidden)node.classList.add('hint-blocked');
    clearTimeout(timer);timer=setTimeout(schedule,100);
   },{capture:true,passive:true});

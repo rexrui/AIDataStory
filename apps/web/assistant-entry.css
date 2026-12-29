@@ -61,3 +61,24 @@ body:has([data-assistant-toggle][aria-expanded=true]) .studio-return{visibility:
 #main .doc-command [data-assistant-toggle] .glass-mark{width:22px;height:22px}
 #main .doc-command [data-assistant-toggle] span{display:none}
 #main .doc-command [data-assistant-toggle][aria-expanded=true]{display:grid;visibility:hidden}
+
+/* Keep the list width constant when the user docks on the opposite side. */
+@media(min-width:1024px){
+ #main #discovery:has(#list-view[aria-pressed=true]){
+  --catalog-name-min:180px;
+  --list-start:clamp(16px,2.5vw,40px);
+  --list-end:88px;
+ }
+ body:has(> [data-assistant-toggle].at-left) #main #discovery:has(#list-view[aria-pressed=true]){
+  --list-start:88px;
+  --list-end:clamp(16px,2.5vw,40px);
+ }
+ #main #discovery:has(#list-view[aria-pressed=true]) :is(.searchbar,.feed-tabs,.contextbar,.list-panel,.demo-footer,.empty-state){
+  box-sizing:border-box;padding-inline:var(--list-start) var(--list-end);
+ }
+ body:has(#discovery #list-view[aria-pressed=true]) [data-assistant-toggle]{top:auto;bottom:24px}
+ body:has(#discovery #list-view[aria-pressed=true]) [data-assistant-toggle] span{
+  bottom:calc(100% + 8px);left:50%;right:auto;transform:translateX(-50%);
+  margin:0;padding-inline:7px;max-width:68px;box-sizing:border-box;pointer-events:none;
+ }
+}
