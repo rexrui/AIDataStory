@@ -1,3 +1,4 @@
+import {parsed} from './studio-activity.js';
 import {refusesRemote as refuses} from '../../../web/material-policy.mjs';
 import {appHeading,furniture,hiddenEntry,pdfLine,projectedPages,mentions,structuredAnswer,workedRate} from './studio-material.js';
 import {intake,materialQuestion,materialTopic} from './studio-intent.js';
@@ -20,11 +21,11 @@ class Unavailable extends Error{}
 
 // A transport can still resolve after stop (for example, while acquiring its
 // authorization lock). Discard the late body without waiting for any bytes.
-function start(remote:Remote,body:object){
+function start(remote:Remote,body:object,stage:Stage){
  return new Promise<Response>((resolve,reject)=>{
   const abort=()=>reject(stopped());
   remote.signal.addEventListener('abort',abort,{once:true});
-  remote.send!(body).then(response=>{
+  remote.send!(body,stage).then(response=>{
    if(remote.signal.aborted)void response.body?.cancel().catch(()=>{});
    else resolve(response);
   },reject).finally(()=>remote.signal.removeEventListener('abort',abort));
@@ -116,7 +117,7 @@ async function request(remote:Remote,stage:Stage,prompt:string,data:object,emit?
   thinking:{type:'disabled'},input:[{role:'system',content:instruction+prompt},
    {role:'user',content:JSON.stringify({stage,...data})}]};
  try{
-  const response=await start(remote,body);
+  const response=await start(remote,body,stage);
   if(remote.signal.aborted){void response.body?.cancel().catch(()=>{});throw stopped();}
   const result=await readReply(response,remote,emit);
   check(remote);
@@ -215,7 +216,7 @@ function intent(input:Planning,model:Record<string,unknown>,pages:Page[]):Plan{
  else if(explicit&&/(?:拆成|拆出|拆为)/.test(line))selected='create';
  else if(input.previous&&editing)selected='edit';
  else if(explicit&&(/维护|生成|沉淀|创建|新建|整理|录成|录为|建一个|制作|提炼|我要|做成|做个|写|登记|放在|转换|转成/.test(line)||input.sources.length&&name===line.toLowerCase()))selected=input.previous?'edit':'create';
- else if(collecting&&type)selected=input.previous?'edit':'create';
+ else if(collecting)selected=type?(input.previous?'edit':'create'):'clarify';
  else if(actions.includes(action))selected=action;
  else if(input.previous&&(explicit||editing))selected='edit';
  else if(explicit&&input.sources.length)selected='create';
@@ -1020,6 +1021,7 @@ async function answer(remote:Remote,ctx:Ready,plan:Plan){
   const raw=await request(remote,'answer','只以自然语言直接回答，不输出 JSON、工具调用或推理过程。不确定时说明缺什么。',
    {...ctx.data,pages:pages[0],partial:pages.length>1},emit);
   await emit(!message&&!pending?raw:'',true);
+  parsed(remote)();
   if(pages.length>1)await emit('（本次回答只参考了部分材料。）',true);
  }catch(error){
   if(error instanceof Unavailable&&message)throw new StudioError(502,'回复中断，请重新生成。');
@@ -1145,9 +1147,12 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
    const pages=ctx.pages.slice(0,20).map(p=>({...p,text:p.text.slice(0,320)}));
    model=parse(await request(remote,'plan',planPrompt,{...ctx.data,pages}));
    if(!actions.includes(string(model.action) as Plan['action']))throw new Unavailable();
+   const accept=parsed(remote);
+   const before=intent(input,{},ctx.pages),after=intent(input,model,ctx.pages);
+   if(before.action!==after.action||before.type!==after.type||before.query!==after.query)accept();
   }catch(error){
    if(!(error instanceof Unavailable))throw error;
-   local=true;
+   model={};local=true;
   }
  }
  check(remote);
@@ -1165,6 +1170,9 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
   }
   return respond(blocked?'已按要求仅在站内处理。':'当前无法使用模型回答这个问题。我仍能帮你查找站内资产、整理已有材料。');
  }
+ if(plan.action==='clarify'&&ctx.pages.length&&intake(input.text)&&!input.previous&&!input.target)
+  return {...respond('已读取 '+ctx.sources.length+' 份材料，共 '+ctx.pages.length+' 页。请选择要整理的类型（AI App、Prompt、Skill、Tool 或 Agent），回复类型即可，无需再次上传。'),
+   suggestions:Object.values(types)};
  if(!plan.type||plan.action==='clarify')return respond('想介绍一个应用，还是将操作整理成可以照做的步骤？');
  const type=plan.type;
  const scoped=byCapability(type,ctx.pages,ctx.data.text,input.previous?.values.title??input.target?.values.title);
@@ -1180,6 +1188,7 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
   if(heading||fallback.values.body&&compact(body).includes(compact(fallback.values.body)))
    return respond('当前正文已包含“'+subject+'”，无需重复补充。',input.target?undefined:input.previous);
  }
+ const pieces:{draft:Draft;accept:()=>void}[]=[];
  const generated:Draft={type,values:{},evidence:[]};
  const review:Review={pending:new Set()};
  if(!local){
@@ -1188,7 +1197,10 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
    for(const [i,group] of groups.entries()){
     const payload={...ctx.data,action:plan.action,type,subject,pages:group,part:i+1,parts:groups.length};
     const raw=await request(remote,'draft',instructions(type)+(purpose?'本轮只能摘录用途原句到 summary 并提供对应原文依据，不要生成其他字段。':''),payload);
-    const piece=modelDraft(type,parse(raw),ctx,group,review);
+    const obj=parse(raw);
+    if(!obj.values||typeof obj.values!=='object'||Array.isArray(obj.values))throw new Unavailable();
+    const piece=modelDraft(type,obj,ctx,group,review);
+    pieces.push({draft:piece,accept:parsed(remote)});
     if(!Object.keys(piece.values).length)throw new Unavailable();
     merge(generated,piece,true);
    }
@@ -1209,6 +1221,7 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
    generated.evidence.some(e=>e.field==='summary'&&e.source===purpose.ref.source&&e.page===purpose.ref.page);
   const summary=accepted?generated.values.summary:purpose.summary;
   if(!accepted)local=true;
+  else for(const piece of pieces)if(piece.draft.values.summary===summary&&piece.draft.evidence.some(e=>e.field==='summary'&&e.source===purpose.ref.source&&e.page===purpose.ref.page))piece.accept();
   return respond('只建议修改用途，其他字段保持原样。请核对用途和依据，确认后才会更新工作版。',
    {type,values:{summary},evidence:[purpose.ref]});
  }
@@ -1232,6 +1245,10 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
  const draft=revise(input,ctx,plan,proposal,ctx.added.length?generated:replacement,review,subject);
  if(!Object.keys(draft.values).length)return respond(review.pending.size?
   '模型建议的内容缺少对应原文，待确认。请补充用途或提供可核对的材料。':'还缺少可编辑的内容，请补充用途或说明要修改的字段。');
+ if(!local)for(const piece of pieces){
+  if(piece.draft.evidence.some(e=>draft.evidence.includes(e))||
+    !pages.length&&Object.entries(piece.draft.values).some(([k,v])=>v&&v===draft.values[k as Field]))piece.accept();
+ }
  const order=new Map(ctx.sources.map((s,i)=>[s.id,i]));
  const seen=new Set<string>(),covered=new Set<string>();
  const supporting:Evidence[]=[],extra:Evidence[]=[];

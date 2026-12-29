@@ -1,3 +1,4 @@
+import {modelReply,usageReply,queryKey} from './studio-activity.js';
 import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import type {Db} from '../db.js';
@@ -35,7 +36,7 @@ export function guestChat(app:FastifyInstance,db:Db){
   const previous:Trail[]=(b.previous as unknown[]|undefined)?.map(value=>({search:read(value)}))??[];
   const text=String(b.text).trim();
   const intent=dialogIntent(text.replace(/^(?:你好|您好)?[，,！! ]*(?:我想|想|请让我)(?:了解|知道|问问)(?:一下)?/,'')||text);
-  const greeting=intent==='hello'||intent==='identity'||/^(?:你|助手)(?:可以做什么|有哪些功能|支持什么功能|能帮我什么|有什么能力)[?？。！!]*$/.test(text);
+  const greeting=intent==='model'||intent==='usage'||intent==='ack'||intent==='hello'||intent==='identity'||/^(?:你|助手)(?:可以做什么|有哪些功能|支持什么功能|能帮我什么|有什么能力)[?？。！!]*$/.test(text);
   // Match an explicit subject only against signed result sets from this tab.
   const norm=(s:string)=>s.normalize('NFKC').toLowerCase().replace(/\s/g,'');
   const ordinal=norm(text).match(/(?:最早那?|起初那?|第([一二三四五六七八九十]|\d+))组/);
@@ -65,6 +66,11 @@ export function guestChat(app:FastifyInstance,db:Db){
   const revoked=previous.map(({search:s})=>s?s.items.slice(0,s.shown).flatMap((ref,i)=>get(ref)?[]:[i+1]):null);
   const invalidated=stale(prior)||stale(search)||revoked.some(row=>!row||row.length)||undefined;
   const changes={invalidated,revoked:invalidated?revoked:undefined};
+  if(!restore&&(intent==='model'||intent==='usage'||intent==='ack')){
+   const lookups=[...previous.map(t=>t.search),prior].flatMap(s=>s&&!stale(s)?[{activity:{lookup:queryKey(s.q),calls:[]}}]:[]);
+   const reply=intent==='model'?modelReply(true):intent==='ack'?'好的。':usageReply(text,lookups,true);
+   return {...changes,context:stale(prior)?undefined:b.context,reply};
+  }
   if(ambiguous)return {...changes,context:stale(prior)?undefined:b.context,reply:'无法确定是哪一组，请在原结果中点继续问，或重新查询。'};
   if(!restore&&greeting)return {...changes,context:stale(prior)?undefined:b.context,reply:intent==='hello'
    ?'你好！想找什么公开资产？可以直接告诉我主题。'
