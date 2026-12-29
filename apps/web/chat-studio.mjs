@@ -998,7 +998,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
      const check=async live=>{
       const canApply=()=>live()&&state===snapshot&&recovery===check&&epoch===start;
       try{
-       const receipt=await post('state',submitted);
+       const receipt=await post('state',{...submitted,transfer:1});
        if(!canApply())return {keep:true};
        if(receipt.completed===false){
         if(receipt.running){
@@ -1043,7 +1043,9 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
        return {keep:!unchanged};
       }catch(err){
        if(!canApply())return {keep:true};
-       if([400,401,403,404,409,410].includes(err.status)){
+       if(err.status===400){
+        failure.firstChild.textContent='暂时无法核对本轮，请确认服务版本并保留输入后刷新。';
+       }else if([401,403,404,409,410].includes(err.status)){
         clear(true);notice('本轮已失效或权限已变化，请重新核对。');
        }else failure.firstChild.textContent='核对未完成，请稍后再次核对。';
        return {keep:true};
