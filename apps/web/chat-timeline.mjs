@@ -40,8 +40,9 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
  sheet.onclick=e=>{if(e.target===sheet)sheet.close();};
  rail.append(strip,preview);log.before(rail);room.append(sheet);
  preview.hidden=rail.hidden=trigger.hidden=caption.hidden=true;
+ let pointer;
  function close(){
-  clearTimeout(closing);hover=-1;preview.hidden=true;preview.replaceChildren();
+  pointer=undefined;clearTimeout(closing);hover=-1;preview.hidden=true;preview.replaceChildren();
   strip.querySelector('.pointed')?.classList.remove('pointed');
  }
  function jump(i){
@@ -83,23 +84,26 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
  }
  // Full-width result grids cross the reading margin. Keep a complete
  // preview in the nearest free band, including after a scroll or fold.
+ let lastHeight=38;
  function positionPreview(){
   if(rail.hidden||hover<0)return;
   const item=items[hover];
   if(!item)return;
   const bounds=rail.getBoundingClientRect();
   const tick=item.tick.getBoundingClientRect();
-  const height=preview.offsetHeight;
+  const height=preview.offsetHeight||lastHeight;
+  lastHeight=height;
   const desired=tick.top+(tick.height-height)/2;
   const groups=Array.from(log.querySelectorAll('.studio-results,.chat-results,.chat-results + .group-fold'),el=>el.getBoundingClientRect());
   const best=previewTop(bounds,groups,desired,height);
   if(best===undefined){
-   const focused=rail.contains(rail.getRootNode().activeElement);
-   close();trigger.hidden=false;
-   if(focused)trigger.focus({preventScroll:true});
+   trigger.hidden=false;
+   // Keep keyboard navigation on the selected tick when only the list fits.
+   if(preview.contains(rail.getRootNode().activeElement))item.tick.focus({preventScroll:true});
+   preview.hidden=true;
    return;
   }
-  trigger.hidden=true;
+  trigger.hidden=true;preview.hidden=false;
   preview.style.top=(best-bounds.top)+'px';
  }
  function peek(i){
@@ -110,7 +114,27 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
   preview.replaceChildren(...actions(i));preview.hidden=false;
   positionPreview();
  }
- rail.onpointerleave=()=>{closing=setTimeout(()=>{if(!rail.contains(rail.getRootNode().activeElement))close();},120);};
+ // Follow a diagonal pointer path to a displaced preview. No overlay
+ // covers result controls, so they remain directly clickable throughout.
+ function leaving(){
+  clearTimeout(closing);
+  closing=setTimeout(()=>{if(!rail.contains(rail.getRootNode().activeElement))close();},240);
+ }
+ function approaching(e){
+  if(!pointer||preview.hidden||e.clientX<=pointer.x)return false;
+  const box=preview.getBoundingClientRect();
+  if(e.clientX>box.right)return false;
+  const t=Math.min(1,(e.clientX-pointer.x)/Math.max(1,box.left-pointer.x));
+  return e.clientY>=pointer.y+Math.min(0,box.top-pointer.y)*t-4&&
+   e.clientY<=pointer.y+Math.max(0,box.bottom-pointer.y)*t+4;
+ }
+ function track(e){
+  if(!pointer||preview.hidden)return;
+  if(preview.contains(e.target)){pointer=undefined;clearTimeout(closing);}
+  else if(!rail.contains(e.target)&&approaching(e))leaving();
+ }
+ dialog.addEventListener('pointermove',track);
+ rail.onpointerleave=leaving;
  rail.onpointerenter=()=>clearTimeout(closing);
  rail.addEventListener('focusout',e=>{if(!rail.contains(e.relatedTarget))close();});
  rail.onkeydown=e=>{
@@ -200,7 +224,10 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
     for(const item of items)item.tick.tabIndex=item.tick===tick?0:-1;
     peek(i);
    };
-   tick.onpointerenter=()=>{if(!rail.contains(rail.getRootNode().activeElement))peek(i);};
+   tick.onpointerenter=e=>{
+    if(rail.contains(rail.getRootNode().activeElement)||approaching(e))return;
+    peek(i);pointer={x:e.clientX,y:e.clientY};
+   };
    return {el,id,tick,title,brief};
   });
   strip.replaceChildren(...items.map(item=>item.tick));
@@ -245,6 +272,6 @@ export function mountTimeline({dialog,room,log,latest,jumped}){
    rebuild();
   },
   reset(){close();pinned=undefined;expanded.clear();bookmarks.clear();},
-  destroy(){observer.disconnect();resize.disconnect();cancelAnimationFrame(frame);close();}
+  destroy(){dialog.removeEventListener('pointermove',track);observer.disconnect();resize.disconnect();cancelAnimationFrame(frame);close();}
  };
 }
