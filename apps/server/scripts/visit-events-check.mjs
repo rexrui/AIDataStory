@@ -54,6 +54,7 @@ async function check(){
  try{
   await app.listen({host:'127.0.0.1',port});
   for(const [width,height] of [[1448,826],[1448,960],[1024,720],[390,844],[320,700],[844,390]]){
+   if(process.env.ADS_VISIT_PROMPT_ONLY==='1'&&width!==1448)continue;
    const before=await count();
    const p=await browser.newPage({viewport:{width,height},isMobile:width<=900,hasTouch:width<=900,colorScheme:width===1448?'dark':'light'});
    p.setDefaultTimeout(4500);
@@ -92,6 +93,17 @@ async function check(){
    assert.equal(await p.locator('html').getAttribute('data-theme'),'dark');
    assert.equal((await p.context().cookies()).length,0);
    if(process.env.ADS_EVIDENCE)await p.screenshot({path:process.env.ADS_EVIDENCE+'/first-'+width+'-'+height+'.png'});
+   if(width===1448){
+    assert.equal(await panel.isVisible(),height>=900);
+    await p.goto(origin+'/discover');
+    await toggle.waitFor();
+    assert.equal(await panel.isVisible(),height<900,'only actual first display suppresses the prompt');
+    assert.match(await panel.textContent(),/满 30 天的明细由独立任务定期清理/);
+    if(process.env.ADS_EVIDENCE)await p.screenshot({path:process.env.ADS_EVIDENCE+'/next-'+width+'-'+height+'.png'});
+    await p.goto(origin+'/');
+    await toggle.waitFor();
+    assert.equal(await panel.isVisible(),false);
+   }
    await reveal();
    if(process.env.ADS_EVIDENCE)await p.screenshot({path:process.env.ADS_EVIDENCE+'/home-'+width+'-'+height+'.png'});
    await hit('choice',()=>panel.locator('[data-deny]').click(),200);
@@ -101,6 +113,7 @@ async function check(){
    assert.equal(await p.locator('html').getAttribute('data-theme'),'light');
    assert.equal(await count(),before);
    assert.equal(views,0);
+   assert.equal(await panel.isVisible(),false,'explicit opt-out persists');
    await reveal();
    if(process.env.ADS_EVIDENCE)await p.screenshot({path:process.env.ADS_EVIDENCE+'/product-'+width+'-'+height+'.png'});
    await hit('view',()=>panel.locator('[data-allow]').click(),204);
@@ -113,9 +126,19 @@ async function check(){
    await p.goto(origin+'/discover');
    await toggle.waitFor();
    assert.equal((await p.context().cookies()).some(c=>c.name==='ads_visit'),false);
+   assert.equal(await panel.isVisible(),false);
+   if(width===1448&&height===826){
+    await hit('view',async()=>{await reveal();await panel.locator('[data-allow]').click();},204);
+    await p.context().clearCookies({name:'ads_visit'});
+    await p.reload();
+    await toggle.waitFor();
+    assert.equal(await panel.isVisible(),true,'expired grant allows a new choice');
+    assert.equal(await panel.locator('[data-allow]').isVisible(),true);
+    await hit('choice',()=>panel.locator('[data-deny]').click(),200);
+   }
    assert.deepEqual(faults,[]);
-   assert.equal(views,3);
-   assert.equal(await count(),before+3);
+   assert.equal(views,width===1448&&height===826?4:3);
+   assert.equal(await count(),before+views);
    console.log({width,height,views,errors:faults.length});
    await p.context().close();
   }

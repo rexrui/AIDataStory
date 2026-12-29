@@ -31,7 +31,7 @@ function mount(){
    管理员可查看你访问的页面类别和时间。游客用随机代号，登录后按账号显示。拒绝不影响使用。
    <details><summary>范围与保留期限</summary>
     仅适用于本浏览器当前身份的官网和产品页，切换身份后需重新选择。可随时在统计设置中撤回，停止后续记录。
-    管理员最多可查看最近 30 个自然日的记录，过期记录按日清理，备份不会同步清除。
+    管理员最多可查看最近 30 个自然日的记录，满 30 天的明细由独立任务定期清理，备份不会同步清除。
    </details>
    <span role="status"></span>
   </div>
@@ -51,10 +51,19 @@ function mount(){
   allow.hidden=paused||allowed;
   deny.textContent=paused||allowed?'撤回同意':'暂不统计';
  }
+ const promptKey='ads.visit.prompted';
+ function resetPrompt(){
+  try{sessionStorage.removeItem(promptKey);}catch{}
+ }
+ function rememberDisplay(){
+  if(panel.hidden||document.visibilityState!=='visible'||paused||allowed)return;
+  try{sessionStorage.setItem(promptKey,'yes');}catch{}
+ }
  function show(open,focus=true){
   panel.hidden=!open;
   if(!open)panel.querySelector('details').open=false;
   render();
+  rememberDisplay();
   if(focus)(open?panel.querySelector('summary'):toggle).focus({preventScroll:true});
  }
  toggle.onclick=()=>show(panel.hidden);
@@ -63,6 +72,7 @@ function mount(){
  let channel;
  try{channel=new BroadcastChannel('ads-visit-change');}catch{}
  function invalidate(){
+  resetPrompt();
   epoch++;
   allowed=false;
   allow.disabled=deny.disabled=false;
@@ -83,8 +93,11 @@ function mount(){
   }
  }
  function display(){
-  if(!allowed||sent||away||document.visibilityState!=='visible'||document.prerendering)return;
+  if(away||document.visibilityState!=='visible'||document.prerendering)return;
+  rememberDisplay();
+  if(!allowed)return;
   if(marker()!=='yes'){invalidate();return;}
+  if(sent)return;
   sent=true;
   const current=epoch;
   void post('view',{view}).catch(()=>{
@@ -101,6 +114,7 @@ function mount(){
   message.textContent='正在更新…';
   try{
    if(!setMarker(yes?'pending':'no'))throw Error();
+   resetPrompt();
    channel?.postMessage('invalidate');
    const next=await post('choice',{allow:yes});
    if(current!==epoch)return;
@@ -129,11 +143,10 @@ function mount(){
  });
  document.addEventListener('visibilitychange',display);
  document.addEventListener('prerenderingchange',display);
- let first=!paused&&!allowed&&!marker();
- try{
-  if(sessionStorage.getItem('ads.visit.prompted'))first=false;
-  if(first)sessionStorage.setItem('ads.visit.prompted','yes');
- }catch{first=false;}
+ // A stale affirmative marker without its matching grant is not consent.
+ // Remember only a displayed prompt, never the compact entry alone.
+ let first=!paused&&!allowed&&marker()!=='no'&&marker()!=='pending';
+ try{if(sessionStorage.getItem(promptKey))first=false;}catch{first=false;}
  const roomy=home?matchMedia('(min-width: 1200px) and (min-height: 900px)').matches:
   !document.querySelector('.studio-editor,[data-document-reader]')&&innerHeight>=620;
  show(first&&roomy,false);

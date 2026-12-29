@@ -139,7 +139,8 @@ export function visitEvents(app:FastifyInstance,db:Db,context:Context,origins:Se
   if(set&&[set].flat().some(v=>String(v).startsWith('ads_session='))&&(key(req)||cookie(req,'ads_visit_choice'))){
    permissions.revoke(req);
    reply.header('set-cookie',grantCookie(''));
-   reply.header('set-cookie','ads_visit_choice=; Path=/; SameSite=Lax; Max-Age=0'+secure);
+   // A non-identifying opt-out remains in force across login changes.
+   if(cookie(req,'ads_visit_choice')!=='no')reply.header('set-cookie','ads_visit_choice=; Path=/; SameSite=Lax; Max-Age=0'+secure);
   }
   return payload;
  });

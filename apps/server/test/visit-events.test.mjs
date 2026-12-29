@@ -137,6 +137,9 @@ test('session changes cannot relabel a guest or another account and logout clear
  assert.equal(logout.statusCode,303);
  for(const name of ['ads_session','ads_visit','ads_visit_choice'])assert.equal(logout.cookies.find(c=>c.name===name)?.value,'');
  await post('view',{...member.body,view:1},member.cookie,403);
+ const denied=await app.inject({method:'POST',url:'/logout',headers:{host,origin,cookie:profile(b)+'; ads_visit_choice=no'},payload:{csrf:csrfFor(b)}});
+ assert.equal(denied.statusCode,303);
+ assert.equal(denied.cookies.some(c=>c.name==='ads_visit_choice'),false);
  await store.revoke(next);
  await post('view',{...again.body,view:1},again.cookie,403);
  assert.equal((await rows()).length,3);
