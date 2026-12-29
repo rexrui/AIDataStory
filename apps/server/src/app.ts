@@ -1,3 +1,5 @@
+import {adminAnalytics} from './assets/admin-analytics.js';
+import {visitEvents,visitMarkup} from './assets/visit-events.js';
 import {workspaceHandoff} from './assets/workspace-handoff.js';
 import {StudioError} from './assets/studio-protocol.js';
 import {studioRoutes} from './assets/studio-routes.js';
@@ -79,6 +81,8 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   app.register(multipart,{limits:{fileSize:maxFileBytes,files:1}});
   app.addHook('onRequest',async (req,reply)=>{
     reply.headers({'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'same-origin','content-security-policy':"default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"});
+    if(req.routeOptions.url?.startsWith('/admin/analytics')||req.url.startsWith('/admin/analytics'))
+      reply.headers({'cache-control':'private, no-store','referrer-policy':req.routeOptions.url==='/admin/analytics'?'strict-origin':'no-referrer'});
     if(req.url.startsWith('/workspace')||req.url.startsWith('/assets/')&&req.url.includes('/docs/'))reply.header('content-security-policy',"default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
     if(req.method==='POST'&&managementWrites.has(req.routeOptions.url??'')){
       if(req.headers.origin!==undefined&&!postOrigins.has(req.headers.origin))return machineError(req,reply,'INVALID_ORIGIN');
@@ -88,8 +92,20 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     if(req.method==='POST' && (!req.headers.origin || !postOrigins.has(req.headers.origin))) return send(reply,page('请求来源不符','<p>请重新打开本站登录页后再提交。</p><a href="/login">返回登录</a>'),403);
   });
   // Only fixed, same-origin UI files can be revalidated. Never cache API, HTML or user files.
+  // Some product URLs also render administrator-only moderation or recovery
+  // views. Suppress measurement based on the resolved view, not raw URL text.
+  const reviewPages=new WeakSet<FastifyRequest>();
   const stamps=new WeakMap<FastifyRequest,string>();
   app.addHook('onSend',async(req,reply,payload)=>{
+    if(req.method==='GET'&&reply.statusCode===200&&typeof payload==='string'&&reply.getHeader('content-type')?.toString().includes('text/html')){
+      try {
+        const markup=reviewPages.has(req)?'':visitMarkup(req);
+        if(markup){
+          if(req.routeOptions.url==='/')reply.header('content-security-policy',String(reply.getHeader('content-security-policy')).replace("style-src 'unsafe-inline'", "connect-src 'self'; style-src 'self' 'unsafe-inline'"));
+          payload=payload.replace('</head>',()=>markup+'</head>');
+        }
+      } catch { /* Optional measurement must not prevent rendering. */ }
+    }
     const stamp=stamps.get(req);
     if(stamp&&typeof payload==='string'&&reply.getHeader('content-type')?.toString().includes('text/html'))
       return payload.replace('<html ',`<html data-team-stamp="${stamp}" `);
@@ -117,6 +133,8 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       stamps.set(req,await scopeStamp(db,actor.id));
     return {token,actor,csrf:token?csrfFor(token):''};
   };
+  visitEvents(app,db,context,postOrigins);
+  adminAnalytics(app,db,context);
   const hydrate:typeof resolveRefs=(conn,viewer,content,edit)=>resolveRefs(conn,viewer,content,edit,postOrigins);
   documents(app,db,files,context,postOrigins);
   knowledge(app,db,context,files,officePreviewDir,postOrigins);
@@ -286,6 +304,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const {actor,csrf}=await context(req);
     const {duplicates,after='',done}=req.query as Form;
     if(duplicates==='1'){
+      reviewPages.add(req);
       if(actor?.role!=='admin')return reply.code(403).send();
       if(typeof after!=='string'||after&&!uuid.test(after))return reply.code(400).send();
       return send(reply,page('疑似重复',await moderationPage(db,actor.id,csrf,after,done==='1'),actor,csrf));
@@ -293,6 +312,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     let found;
     try{found=await discoveryResult(req,actor);}catch(error){if(error instanceof BadQuery)return send(reply,page('筛选条件无效',(error.message===queryHint?'<p>'+queryHint+'</p>':'')+'<a href="/discover">清除筛选并返回发现</a>',actor,csrf),400);throw error;}
     reply.header('content-security-policy',"default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    if(found.onlyDeleted)reviewPages.add(req);
     const rows=found.items.map(a=>({...a,version:0,working_status:'draft' as const,working_revision_id:a.revision,published_revision_id:a.revision,hidden_at:null}));
     const tabs=actor?`<div class="feed-tabs"><a href="/discover" class="secondary"${found.mixed&&!found.mine?' aria-current="page"':''}>全部资产</a><a href="/discover?scope=mine" class="secondary"${found.mine?' aria-current="page"':''}>仅看我的</a><a href="/discover?feed=following" class="secondary"${(req.query as Form).feed==='following'?' aria-current="page"':''}>我的关注</a>${actor.role==='admin'?'<a class="secondary" href="/discover?view=list&duplicates=1">疑似重复</a>':''}</div>`:'';
     const fallback=`<ul class="asset-list">${found.items.map(a=>`<li><a href="${a.mine||a.visibility==='deleted'?'/workspace/':'/assets/'}${a.id}${a.visibility==='deleted'?'?read=1':''}">${esc(a.content.title||'未命名资产')}</a> · ${esc(a.topic_name||'未分类')}${a.visibility==='deleted'?' · 已删除':''}</li>`).join('')}</ul>`;
@@ -581,6 +601,7 @@ ${esc(String(form[k]))}</textarea></label>`).join('');
         ...(status==='deleted'?{deleted:'1'}:{status})}))if(v)params.set(k,v);
       return reply.redirect('/discover?'+params,303);
     }
+    if(status==='deleted')reviewPages.add(req);
     const getPage=(page:number)=>assets.owned(actor.id,undefined,{blend:true,q,status,type,sort,tag,days,size,page,topic:topic_id,includeDeleted:status==='deleted'&&actor.role==='admin'});
     let list=await getPage(current);
     if(!list.length&&current>1)list=await getPage(current=1);
@@ -674,6 +695,7 @@ ${esc(String(form[k]))}</textarea></label>`).join('');
     if(!uuid.test(id)) return notFound(reply);
     const current=await editable(actor,id);
     if(!current) return send(reply,page('未找到','<p>资产不存在或已被删除。</p>',actor,csrf),404);
+    if(current.deleted_at)reviewPages.add(req);
     const {saved,restored,withdrawn,read,from,index,relationPage}=req.query as {saved?:string;restored?:string;withdrawn?:string;read?:string;from?:string;index?:string;relationPage?:string};
     const {revision,resume}=req.query as {revision?:string;resume?:string};
     if(revision!==undefined&&resume!==undefined)return reply.code(400).send();
