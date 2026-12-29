@@ -29,8 +29,10 @@ const material=read('chat-material.mjs')
  .replace("import {refusesRemote} from './material-policy.mjs';",()=>read('material-policy.mjs'))
  .replace(/^export /gm,'');
 const paper=read('studio-document.mjs').replace(/^export /gm,'');
-const studio=read('studio-dialog.mjs').replace(/^export /gm,'')+'\n'+read('chat-studio.mjs').replace(/^import .*$/gm,'').replace(/^export /gm,'');
+const workspaceBridge=bundle('/shell-workspace-bridge.mjs',read('studio-editor.mjs'));
+const studio=read('studio-dialog.mjs').replace(/^export /gm,'')+'\n'+read('chat-studio.mjs').replace("'./studio-editor.mjs'",JSON.stringify(workspaceBridge)).replace(/^import .*$/gm,'').replace(/^export /gm,'');
 const dialog=read('capture-chat.mjs')
+ .replace("import {mountTimeline} from './chat-timeline.mjs';",()=>read('chat-timeline.mjs').replace(/^export /gm,''))
  .replace("import {materialChat} from './chat-material.mjs';",()=>"const {materialChat,materialIntent,refusesRemote}=(()=>{\n"+material+"\nreturn {materialChat,materialIntent,refusesRemote};})();")
  .replace("import {mountStudio} from './chat-studio.mjs';",()=>"const {documentCard,fieldLabel}=(()=>{\n"+paper+"\nreturn {documentCard,fieldLabel};})();\n"+
   "const mountStudio=(()=>{\n"+studio+"\nreturn mountStudio;})();");

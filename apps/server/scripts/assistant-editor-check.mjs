@@ -18,7 +18,8 @@ try{
  await app.listen({host:'127.0.0.1',port});
  const sample={title:'门店日常巡检',summary:'根据门店检查表核对事项',body:Array.from({length:120},(_,i)=>'第'+i+'项 逐项核对，保留空格  和换行。').join('\n\n'),audience:'店长'};
  const assets=assetStore(db);
- for(const [width,mode] of [[1415,'editing'],[390,'pending'],[1415,'save'],[390,'save']]){
+ for(const [width,mode] of [[1415,'existing'],[390,'existing'],[1415,'save'],[390,'save']]){
+  sample.body=width+' '+mode+'\n'+sample.body.slice(sample.body.indexOf('第0项'));
   const asset=mode==='save'?null:await assets.create(id,'ai_app',contentFrom('ai_app',{...sample,topic:'office',title:'原稿'+mode}),'draft',false);
   // Both viewport runs begin with the same long source.
   const p=await browser.newPage({viewport:{width,height:830},isMobile:width<500,hasTouch:width<500,reducedMotion:'reduce'});
@@ -31,7 +32,8 @@ try{
   const calls=[],saves=[];
   p.on('response',r=>{if(r.url().endsWith('/studio/save'))saves.push([r.status(),!!r.request().postDataJSON().acceptDuplicate]);});
   p.on('request',r=>{if(r.method()==='POST')calls.push(new URL(r.url()).pathname.split('/').pop())});
-  p.on('dialog',d=>d.accept());
+  const acceptDialog=d=>d.accept();
+  p.on('dialog',acceptDialog);
   p.on('pageerror',e=>console.log(e.message));
   await p.goto(origin+'/discover?view=list');
   // Seed an unsaved, versioned proposal through the same local session API.
@@ -52,98 +54,70 @@ try{
   await p.reload();
   const panel=p.locator('#capture-chat'),entry=panel.locator('.chat-compose textarea');
   const card=panel.locator('.studio-compact');
-  await card.getByRole('button',{name:'返回',exact:true}).click();
-  const open=card.locator('.studio-open'),dialog=p.getByRole('dialog',{name:'编辑资产'});
-  await open.click();await dialog.locator('.ProseMirror').waitFor();
-  assert.equal(await dialog.locator('[name=body]').inputValue(),sample.body);
-  assert.equal(await dialog.evaluate(e=>e.clientWidth),width);
-  assert.ok(await dialog.locator('.rich-toolbar [title]').count()>=13);
-  if(process.env.ADS_CHECK_OUTPUT)await p.screenshot({path:process.env.ADS_CHECK_OUTPUT+'/editor-'+width+'.png'});
-  const title=dialog.locator('[name=title]'),originalTitle=await title.inputValue();
-  for(const count of [122,121,120]){
-   await title.fill('校'.repeat(count));
-   assert.equal((await title.inputValue()).length,count);
-   assert.equal(await title.evaluate(e=>e.checkValidity()),count===120);
-   if(count>120){
-    assert.match(await dialog.locator('#title-guide').innerText(),/最多 120/);
-    await dialog.locator('[data-apply]').click();
-    assert.equal(calls.filter(c=>c==='edit').length,1);
-   }
+  const preview={...sample,title:sample.title+width};
+  await card.waitFor();
+  const count=async()=>Number((await db.query('SELECT count(*) FROM asset_revisions')).rows[0].count);
+  const initial=await count();
+  p.on('response',r=>{
+   const path=new URL(r.url()).pathname;
+   if(r.request().isNavigationRequest()||path.includes('editor')||path.includes('bridge'))console.log(r.status(),path);
+  });
+  for(const selector of ['.studio-title-link','.studio-paper p','.studio-open']){
+   await entry.fill('待发输入');await entry.evaluate(e=>e.setSelectionRange(1,2));
+   console.log(mode,width,selector);await card.locator(selector).click();
+   await p.locator('#studio-edit[data-handoff] .ProseMirror').waitFor().catch(async e=>{
+    console.log(new URL(p.url()).pathname,await p.locator('title').textContent(),await p.locator('.chat-status').allTextContents());
+    throw e;
+   });
+   const path=new URL(p.url());
+   assert.equal(path.pathname,asset?'/workspace/'+asset:'/workspace/new');
+   if(!asset)assert.equal(path.searchParams.get('type'),'ai_app');
+   assert.equal(await p.locator('#field-body').inputValue(),preview.body);
+   assert.equal(await p.locator('#field-title').inputValue(),preview.title);
+   assert.equal(await p.locator('#field-audience').inputValue(),preview.audience);
+   assert.equal(await count(),initial);
+   assert.ok(await p.locator('.rich-toolbar [title]').count()>=13);
+   await p.locator('.studio-return').click();await card.waitFor();
+   assert.equal(await entry.inputValue(),'待发输入');
+   assert.deepEqual(await entry.evaluate(e=>[e.selectionStart,e.selectionEnd]),[1,2]);
+   assert.equal(await count(),initial);
   }
-  await title.fill(originalTitle);
-  await dialog.locator('.ProseMirror').press('ControlOrMeta+End');
-  await p.keyboard.insertText('手动校对'+width);
   if(asset){
-   if(mode==='pending'){
-    await p.evaluate(()=>history.back());await p.getByText('暂存并返回').click();
-    await card.locator('.pending-edit').waitFor();
-   }
-   const visible=show=>p.evaluate(show=>{
-    Object.defineProperty(document,'hidden',{configurable:true,value:!show});
-    document.dispatchEvent(new Event('visibilitychange'));
-   },show);
-   await visible(false);
-   await assets.update(id,asset,1,contentFrom('ai_app',{...sample,topic:'office',title:'另一页新版',body:'另页正文B999'}),'draft',false);
-   await visible(true);
-   const conflict=panel.locator('.studio-conflict');
-   await conflict.waitFor();
-   const values=await conflict.locator('textarea[readonly]').evaluateAll(nodes=>nodes.map(e=>e.value));
-   assert.ok(values.some(v=>v.includes('手动校对'))&&values.includes('另页正文B999'));
-   assert.equal(await card.count(),0);assert.ok(!calls.includes('save'));
-   if(process.env.ADS_CHECK_OUTPUT)await p.screenshot({path:process.env.ADS_CHECK_OUTPUT+'/conflict-'+width+'.png'});
-   const [latest]=await Promise.all([p.context().waitForEvent('page'),conflict.locator('a.studio-working').click()]);
-   await latest.waitForURL(origin+'/workspace/'+asset);
-   assert.equal(await latest.locator('[name=body]').inputValue(),'另页正文B999');
-   assert.equal(await latest.locator('.studio-return').count(),0);
-   await latest.close();
-   await conflict.waitFor();
-   await p.route('**/studio/state',r=>r.fulfill({status:409,json:{}}));
-   await visible(false);await visible(true);await conflict.waitFor({state:'detached'});
-   await panel.locator('.chat-status').getByText(/权限或版本/).waitFor();
-   console.log(mode,calls);await p.context().close();continue;
+   await db.query('UPDATE assets SET deleted_at=now() WHERE id=$1',[asset]);
+   await p.context().close();continue;
   }
-  const pending=p.getByRole('dialog',{name:'未应用修改'});
-  await title.fill('校对中');
-  await title.focus();assert.ok(await title.evaluate(el=>el.getRootNode().activeElement===el));
-  await title.dispatchEvent('keydown',{key:'Escape',isComposing:true});
-  assert.ok(!await pending.isVisible());
-  await p.keyboard.down('Escape');await pending.waitFor();
-  await p.keyboard.down('Escape');await p.keyboard.up('Escape');
-  assert.ok(await pending.isVisible());
-  await p.keyboard.press('Escape');await pending.waitFor({state:'hidden'});
-  assert.equal(await title.inputValue(),'校对中');
-  assert.ok(await title.evaluate(el=>el.getRootNode().activeElement===el));
-  assert.ok((await dialog.locator('.ProseMirror').textContent()).includes('手动校对'));
-  await title.fill(originalTitle);
-  await p.evaluate(()=>history.back());
-  await p.getByText('暂存并返回').click();
-  await card.locator('.pending-edit').waitFor();
-  for(const text of ['保存吧','你好']){
-   await entry.fill(text);await entry.press('Enter');
-   await panel.locator('.chat-status').getByText(/未应用/).waitFor();
-   assert.equal(await entry.inputValue(),text);
-   assert.equal(calls.filter(c=>c==='turn').length,1);
-   assert.ok(!calls.includes('save'));
-  }
-  await entry.fill('');
-  await open.click();await dialog.locator('.ProseMirror').waitFor();
-  assert.ok((await dialog.locator('.ProseMirror').textContent()).includes('手动校对'));
-  const applied=p.waitForResponse(r=>r.url().endsWith('/studio/edit'));
-  await dialog.locator('[data-apply]').click();await dialog.waitFor({state:'detached'});
-  const preview=(await (await applied).json()).draft.values;
   await entry.fill('保存吧');await entry.press('Enter');
   const confirm=card.getByRole('button',{name:'确认保存'});
   await confirm.waitFor();
-  assert.ok((await card.locator('.studio-compare').textContent()).includes('手动校对'));
+  assert.ok((await card.locator('.studio-compare').textContent()).includes('保留空格'));
   assert.ok(!calls.includes('save'));
   let duplicate;
   if(width===390){
    // Formal-page saves may normalize the previous body's Markdown.
    duplicate=await assets.create(id,'ai_app',contentFrom('ai_app',{...preview,topic:'office',title:'同文档测试'}),'draft',false);
   }
-  await confirm.evaluate(b=>{b.click();b.click();});
+  const doubleClick=()=>confirm.evaluate(b=>{b.click();b.click();});
+  if(duplicate){
+   p.off('dialog',acceptDialog);
+   const baseline=await count();
+   for(const accept of [false,true]){
+    const prompt=p.waitForEvent('dialog');
+    const clicks=doubleClick();
+    const dialog=await prompt;
+    assert.match(dialog.message(),/相似资产/);
+    assert.equal(await count(),baseline);
+    console.log('duplicate prompt, no write yet',accept);
+    if(accept)await dialog.accept();else await dialog.dismiss();
+    await clicks;
+    if(!accept){
+     assert.deepEqual(saves,[[409,false]]);
+     assert.equal(await count(),baseline);
+    }
+   }
+   p.on('dialog',acceptDialog);
+  }else await doubleClick();
   const link=panel.locator('a.studio-working').first();await link.waitFor();
-  assert.deepEqual(saves,width===1415?[[200,false]]:[[409,false],[200,true]]);
+  assert.deepEqual(saves,width===1415?[[200,false]]:[[409,false],[409,false],[200,true]]);
   if(duplicate)await db.query('UPDATE assets SET deleted_at=now() WHERE id=$1',[duplicate]);
   await entry.fill('未发送内容');
   const href=await link.getAttribute('href');
@@ -151,12 +125,12 @@ try{
   const original=await working();
   assert.equal(original,preview.body);
   await link.click();await p.waitForURL(origin+href);
-  assert.ok((await p.locator('[name=body]').inputValue()).includes('手动校对'));
+  assert.ok((await p.locator('[name=body]').inputValue()).includes('保留空格'));
   await p.locator('.studio-return').click();await card.waitFor();
   assert.equal(await entry.inputValue(),'未发送内容');
   assert.match(await panel.innerText(),/工作版已保存/);
-  assert.deepEqual(saves,width===1415?[[200,false]]:[[409,false],[200,true]]);
-  await card.locator('a.studio-working').click();await p.waitForURL(origin+href);
+  assert.deepEqual(saves,width===1415?[[200,false]]:[[409,false],[409,false],[200,true]]);
+  await card.locator('a.studio-open').click();await p.waitForURL(origin+href);
   for(const size of width===390?[320,390]:[width]){
    await p.setViewportSize({width:size,height:830});
    await p.locator('.rich-toolbar button').first().waitFor();
@@ -213,13 +187,13 @@ try{
   assert.match(await card.innerText(),/工作版 v3/);
   assert.equal(await entry.inputValue(),'未发送内容');
   assert.equal(Number((await db.query('SELECT count(*) FROM asset_revisions WHERE asset_id=$1',[href.split('/').pop()])).rows[0].count),3);
-  assert.deepEqual(saves,width===1415?[[200,false]]:[[409,false],[200,true]]);
+  assert.deepEqual(saves,width===1415?[[200,false]]:[[409,false],[409,false],[200,true]]);
   if(width===390){
    const assetId=href.split('/').pop();
    const current=async()=>(await db.query('SELECT assets.version,asset_revisions.content FROM assets JOIN asset_revisions ON working_revision_id=asset_revisions.id WHERE assets.id=$1',[assetId])).rows[0];
    await assets.create(id,'ai_app',{...(await current()).content,title:'相同的正式正文'},'draft',false);
    for(const accept of [false,true]){
-    await card.locator('a.studio-working').click();await p.waitForURL(origin+href);
+    await card.locator('a.studio-open').click();await p.waitForURL(origin+href);
     await p.locator('[name=summary]').first().fill('正式编辑重复正文');
     await p.locator('button[form=studio-edit][value=save]').click();
     const proceed=p.locator('button[name=confirm_duplicate]');

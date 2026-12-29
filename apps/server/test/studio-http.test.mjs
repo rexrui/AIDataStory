@@ -558,6 +558,10 @@ test('temporary editor keeps exact text in the proposal, confirms once, and neve
  await post('save',save(edit),409);
  const pause=await turn(rotated,'你好');
  assert.ok(pause.paused);assert.ok(!pause.draft);
+ assert.equal(pause.parkedPreview.proposalId,rotated.proposalId);
+ assert.deepEqual(pause.parkedPreview.sources,[]);
+ assert.deepEqual(pause.parkedPreview.draft.values,{title:values.title});
+ await post('save',save(pause.parkedPreview),409);
  const returned=await turn(pause,'返回原稿');
  assert.deepEqual(returned.draft,edit.draft);assert.deepEqual(returned.sources,first.sources);
  const review=await turn(returned,'保存吧');

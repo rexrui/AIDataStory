@@ -36,11 +36,13 @@ export async function readEvents(response,receive){
   for(;;){
    const {done,value}=await reader.read();
    buffer+=decoder.decode(value,{stream:!done});
-   const lines=buffer.split('\n');buffer=lines.pop();
+   const lines=buffer.split('\n');buffer=done?'':lines.pop();
    for(const line of lines){
     if(!line.trim())continue;
-    const data=JSON.parse(line);
-    if(data.event==='error')throw Error(data.error);
+    let data;
+    try{data=JSON.parse(line);}catch{throw Error('回复中断，未能读完本轮内容。');}
+    if(!data?.event||result)throw Error('回复格式异常，请重新核对。');
+    if(data.event==='error')throw Object.assign(Error(data.error||'本轮处理未完成。'),{status:data.status,workSummary:data.workSummary});
     if(data.event==='done')result=data;
     else receive(data);
    }
@@ -67,7 +69,40 @@ export function localProposalType(text){
  const match=line.match(/(?:不对|转成|改成|沉淀|我要|生成|提炼|整理[成为]).*?(?:AI)?(App|Skill|提示词|智能体|工具)/i);
  if(match)return {app:'ai_app',skill:'skill',提示词:'prompt',工具:'tool',智能体:'agent'}[match[1].toLowerCase()];
 }
-export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,legacy}){
+// Treat model output as text. Only fixed elements are created; links and HTML
+// never become active, and copying uses the original answer without controls.
+function renderReply(target,source){
+ const fragment=document.createDocumentFragment();
+ let block,list;
+ function inline(element,text){
+  for(const part of text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/gu)){
+   if(part.startsWith('**')&&part.endsWith('**')&&part.length>4)element.append(el('strong',part.slice(2,-2)));
+   else if(part.startsWith('`')&&part.endsWith('`')&&part.length>2)element.append(el('code',part.slice(1,-1)));
+   else element.append(part);
+  }
+ }
+ for(const line of source.split(/\r?\n/u)){
+  if(line.startsWith('```')){
+   if(block)block=null;
+   else{block=el('pre');fragment.append(block);}
+   list=null;continue;
+  }
+  if(block){block.append(line+'\n');continue;}
+  const item=/^([-*]|\d+\.)\s+(.+)/u.exec(line);
+  if(item){
+   const kind=item[1].endsWith('.')?'ol':'ul';
+   if(list?.localName!==kind){list=el(kind);fragment.append(list);}
+   const row=el('li');inline(row,item[2]);list.append(row);continue;
+  }
+  list=null;
+  const heading=/^#{1,4}\s+(.+)/u.exec(line);
+  const row=el(heading?'h4':'div');inline(row,heading?.[1]??line);
+  if(!line)row.append(el('br'));
+  fragment.append(row);
+ }
+ target.replaceChildren(fragment);
+}
+export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,legacy,beforeNavigate}){
  const get=s=>dialog.querySelector(s),room=get('.chat-room'),picker=get('.material-picker');
  const send=get('[type=submit]'),bottom=get('.chat-bottom'),attach=get('.material-attach');
  const queue=el('div','','studio-queue'),menu=el('section','','studio-picker'),panel=el('aside','','studio-panel');
@@ -233,7 +268,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
  let exitGroup;
  entry.addEventListener('input',()=>{if(selection&&!entry.value.includes(selection.ref))selection=undefined;});
  function intent(text){
-  if(conflict||unapplied&&!refusesRemote(text))return {kind:'studio',skip:true};
+  if(conflict)return {kind:'studio',skip:true};
   if((batch.length||state?.sources?.length)&&refusesReading(text.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'')))
    return {kind:'studio',hold:true,noRead:true,bind:!batch.length&&refusesRemote(text)};
   const file=batch[0]?.file,old=legacy.intent(text);
@@ -319,7 +354,12 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    if(items&&record.slots.every(n=>items.some(i=>i.n===n&&!i.unavailable)))continue;
    record.detail?.remove();
    record.answer.textContent='来源已变更，请重新查询。';
-   if(record.bubble)record.bubble.textContent='历史查询';
+   if(record.bubble){
+    record.bubble.turnCaption=undefined;
+    record.bubble.textContent='历史查询';
+   }
+   record.progress?.remove();
+   record.tools?.remove();
    projections.delete(record);
   }
   if(answer&&next.groupId&&next.matches?.length&&!groups.has(next.groupId)){
@@ -336,7 +376,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   if(answer&&next.matches?.length&&!next.groupId&&!next.groups)answer.textContent='结果暂时无法核对，请刷新后重新查询。';
   if(!answer||!next.groupId)return;
   const slots=(next.matches||[]).filter(item=>!item.unavailable).map(i=>i.n);
-  const record={answer,bubble,id:next.groupId,slots};
+  const record={answer,bubble,id:next.groupId,slots,progress:answer.previousElementSibling?.matches('details')?answer.previousElementSibling:null,tools:answer.tools};
   projections.add(record);
   if(next.matches?.some(item=>item.excerpt)){
    const detail=record.detail=el('section','','studio-excerpts');
@@ -345,13 +385,12 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   }
  }
  // Never infer permission from a failed write or from a generic version error.
- let conflict,readChanges,revision=0;
+ let conflict,revision=0;
  function invalidate(snapshot,status){
   if(snapshot!==state)return;
   const patch={};
   if(status===409&&snapshot.target&&snapshot.proposalId&&!snapshot.saved){
    for(const k of snapshot.draft.manual||[])patch[k]=snapshot.draft.values[k]??'';
-   Object.assign(patch,readChanges?.());
   }
   const ticket=key(),target=snapshot.target&&{id:snapshot.target.id,version:snapshot.target.version},type=snapshot.draft?.type;
   clear(true);
@@ -407,13 +446,13 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
  }
  async function recheck(){
   if(conflict)return inspect();
-  if(!state||flight||locked&&!editing||!groups.size&&!documentView)return;
+  if(!state||flight||locked&&!editing||!groups.size&&!documentView&&!state.sources?.length)return;
   const snapshot=state;
   try{
    const updated=await post('state',{chatId:state.chatId});
    if(snapshot!==state||flight)return;
-   if(updated.seq!==state.seq||updated.proposalId!==state.proposalId)throw Error('版本已改变');
-   feed.hidden=panel.inert=false;
+   if(updated.seq!==state.seq||updated.proposalId!==state.proposalId||updated.parkedPreview?.proposalId!==state.parkedPreview?.proposalId)throw Error('版本已改变');
+   if(feed.hidden)feed.hidden=false;panel.inert=false;
    if(documentView)documentView.card.hidden=false;
    reconcile(updated);
   }catch(error){
@@ -428,11 +467,32 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    }
   }
  }
+ let proposalTurn;
+ function format(answer,user){
+  const source=answer.textContent;
+  if(!source)return;
+  renderReply(answer,source);
+  const tools=answer.tools=el('div','','response-actions');
+  const copy=btn('复制',async()=>{
+   try{await navigator.clipboard.writeText(source);copy.textContent='已复制';}
+   catch{notice('无法复制，请选中回复文字手动复制。');}
+  });
+  copy.setAttribute('aria-label','复制回复');
+  tools.append(copy,btn('编辑再问',()=>{
+   if(entry.readOnly||entry.value.trim()||batch.length)return notice('请先处理尚未发送的内容。');
+   entry.value=user.turnCaption??user.querySelector('.turn-text')?.textContent??user.textContent;
+   ready();entry.focus();
+  }));
+  answer.after(tools);
+ }
  function display(next,scroll=true,anchor,bubble){
+  if(next.parkedPreview)proposalTurn=next.parkedPreview.turnId;
+  else if(next.proposalId&&next.proposalId!==(state?.proposalId??state?.parkedPreview?.proposalId)&&bubble)proposalTurn=bubble.dataset.turnId;
   state=next;
   reconcile(next,anchor,bubble);
   documentView?.card.remove();documentView=undefined;
-  if(next.proposalId&&next.draft)documentView=documentCard(next,act,ask,notice,openEditor);
+  const preview=next.parkedPreview??next;
+  if(preview.proposalId&&preview.draft)documentView=documentCard(preview,act,ask,notice,()=>openEditor(next));
   place();
   actions.replaceChildren();
   if(next.selectTarget){
@@ -443,13 +503,14 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   if(next.target&&!next.proposalId)actions.append(el('span','已定位「'+next.target.title+'」工作版 v'+next.target.version));
   if(next.parent&&!next.proposalId)actions.append(btn('返回原稿',()=>act('parent')));
   results(next);
-  if(!next.selectTarget&&!next.interlude)actions.append(btn('重新生成',()=>ask('重新生成',{regenerate:true})));
+  feed.querySelector('.retry-answer')?.remove();
+  if(!next.projectionLimited&&!next.selectTarget&&!next.interlude)(anchor?.tools||actions).append(btn('重新生成',()=>ask('重新生成',{regenerate:true}),'retry-answer'));
   for(const s of next.suggestions||[]){
    const suggestion=btn(s,()=>{entry.setRangeText(s,entry.selectionStart,entry.selectionEnd,'end');entry.focus();ready();});
    suggestion.className='studio-suggestion';
    actions.append(suggestion);
   }
-  if(next.sources?.length){
+  if(!next.projectionLimited&&next.sources?.length){
    const details=el('details');details.append(el('summary','本轮材料 · '+next.sources.length));
    for(const s of next.sources){
     details.append(el('div',s.kind==='text'?s.name:s.name+' · '+s.count+' 页'),el('small',s.warnings.join(' ')),btn('移除并重新整理',()=>ask('按剩余材料重新整理',{removeSource:s.id,type:state.draft?.type,create:!state.target})));
@@ -457,7 +518,13 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    actions.append(details);
   }
   feed.append(actions);
-  if(documentView&&panel.hidden)feed.insertBefore(documentView.card,actions);
+  if(documentView&&panel.hidden){
+   const user=[...feed.querySelectorAll('.chat-user')].find(b=>b.dataset.turnId===proposalTurn);
+   let ref=user?.nextElementSibling;
+   while(ref&&ref!==actions&&!ref.matches('.chat-user'))ref=ref.nextElementSibling;
+   const tools=ref?.previousElementSibling;
+   feed.insertBefore(documentView.card,tools?.matches('.response-actions')?tools:ref||actions);
+  }
   if(next.review&&documentView)documentView.compare(false,true);
   if(scroll&&!scrolled)requestAnimationFrame(()=>{
    if(scrolled)return;
@@ -465,45 +532,27 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    else log.scrollTop=log.scrollHeight;
   });
  }
- let editing,unapplied=false;
+ let editing;
  async function openEditor(previous){
   if(locked||flight||editing||previous!==state)return;
-  const life=editing=new AbortController(),top=log.scrollTop;
+  const life=editing=new AbortController();
   locked=true;
+  notice('正在核对工作区…');
   try{
-   const {openStudioEditor,hasPendingEditor}=await import('./studio-editor.mjs');
-   await openStudioEditor({state:previous,csrf,account,signal:life.signal,observe:get=>{readChanges=get;},
-    onStale:status=>invalidate(previous,status),apply:async values=>{
-    if(previous!==state||life.signal.aborted)throw Error('预览已变化，请重新打开。');
-    let next;
-    try{
-     next=await post('edit',{...key(),values},AbortSignal.any([life.signal,AbortSignal.timeout(30000)]));
-    }catch(error){
-     if(life.signal.aborted||error.status&&error.status!==409)throw error;
-     // A lost acknowledgement is not a reason to replay the mutation.
-     const current=await post('state',{chatId:previous.chatId});
-     if(current.seq!==previous.seq+1||!current.proposalId||current.target?.id!==previous.target?.id||
-       !Object.entries(values).every(([name,value])=>current.draft?.values[name]===value))
-      throw Error('应用结果未能核对，修改仍在编辑器中。请核对版本后再试。');
-     next=current;
-    }
+   const {openWorkspaceEditor}=await import('./studio-editor.mjs');
+   if(life.signal.aborted||previous!==state)return;
+   const preview=previous.parkedPreview??previous;
+   await openWorkspaceEditor({state:preview,csrf,account,signal:life.signal,beforeNavigate:path=>{
     if(previous!==state||life.signal.aborted)throw Error('会话已变化。');
-    readChanges=undefined;unapplied=false;
-    display(next,false);
+    beforeNavigate(path,preview);
    }});
-   if(previous===state&&!life.signal.aborted){
-    unapplied=hasPendingEditor(previous);
-    if(!unapplied)readChanges=undefined;
-    documentView?.pending(unapplied);
-   }
   }catch(error){
-   if(!life.signal.aborted)notice(error instanceof TypeError?'编辑器暂时不可用，请刷新后重试。':error.message);
+   if(life.signal.aborted)return;
+   if([403,404,409].includes(error.status))return invalidate(previous,error.status);
+   notice(error instanceof TypeError?'工作区暂时不可用，请刷新后重试。':error.message);
+   documentView?.card.querySelector('.studio-open')?.focus({preventScroll:true});
   }finally{
    editing=undefined;locked=false;
-   if(!life.signal.aborted){
-    log.scrollTop=top;
-    documentView?.card.querySelector('.studio-open')?.focus({preventScroll:true});
-   }
   }
  }
  function receipt(data){
@@ -512,7 +561,6 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   say('已保存。').append(link);
  }
  async function act(op,extra={},requestId=uuid()){
-  if(unapplied)return notice('请先继续编辑，应用或放弃暂存的修改。');
   if(locked||flight)return;
   const previous=state,write=['save','undo'].includes(op);
   locked=true;notice('');
@@ -555,9 +603,9 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
  function warnLoss(e){e.preventDefault();e.returnValue='';}
  function clear(detach=false){
   window.removeEventListener('beforeunload',warnLoss);
-  revision++;conflict=readChanges=undefined;unapplied=false;editing?.abort();epoch++;stop();const chatId=state?.chatId;
+  revision++;conflict=undefined;editing?.abort();epoch++;stop();const chatId=state?.chatId;
   if(chatId&&!detach)void post('close',{chatId}).catch(()=>{});
-  restricted=false;state=undefined;batch.forEach(release);batch=[];documentView?.card.remove();documentView=undefined;
+  proposalTurn=undefined;restricted=false;state=undefined;batch.forEach(release);batch=[];documentView?.card.remove();documentView=undefined;
   feed.hidden=panel.inert=false;groups.clear();indexGroups();projections.clear();exitGroup=undefined;selection=undefined;feed.replaceChildren();feed.remove();actions.replaceChildren();place();draw();
  }
  function watch(){if(flight)scrolled=true;}
@@ -567,8 +615,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
  async function execute(intent,text,choice,valid){
   if(conflict){notice('请先核对并取回本页修改。');return {keep:true};}
   if(!intent.hold&&batch.some(i=>i.preview&&!i.png)){notice('请等图片预览完成后再发送。');return {keep:true};}
-  if(unapplied&&!intent.hold){notice('还有未应用的修改，请先继续编辑并应用或放弃暂存。');return {keep:true};}
-  if(!intent.hold&&(locked||documentView?.editing())){notice('请先完成当前编辑。');return {keep:true};}
+  if(!intent.hold&&(locked)){notice('请先完成当前编辑。');return {keep:true};}
   let localCaption;
   if(intent.hold){
    resetImagePermission();
@@ -612,7 +659,14 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   const current=()=>valid()&&epoch===start;
   const controller=new AbortController(),requestId=uuid();
   flight={controller,requestId};scrolled=false;
-  const bubble=say([...batch.map(i=>i.name),localCaption??text].filter(Boolean).join('\n'),'chat-user');
+  log.dispatchEvent(new Event('turnstart'));
+  feed.querySelectorAll('.studio-failure button').forEach(button=>button.remove());
+  const reuse=intent.retryBubble||(intent.extra?.regenerate?[...feed.querySelectorAll('.chat-user')].at(-1):null);
+  const bubble=reuse||say([...batch.map(i=>i.name),localCaption??text].filter(Boolean).join('\n'),'chat-user');
+  if(!reuse){
+   bubble.dataset.turnId=requestId;
+   bubble.turnCaption=intent.paste?'粘贴材料':localCaption??text;
+  }
   const answer=say('','chat-response studio-answer');
   const progress=el('details','','studio-progress'),summary=el('summary','正在准备…'),steps=el('ol');
   const timing=el('time'),label=el('span','思考中…');
@@ -620,11 +674,11 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   summary.replaceChildren(label,timing);
   const waiting=el('div','正在等待服务响应');
   progress.append(summary,waiting,steps);answer.before(progress);
-  progress.hidden=true;
+  progress.hidden=false;
   let received='',finished=false;
-  const began=performance.now();
+  let began=performance.now();
   const tick=()=>timing.textContent=Math.floor((performance.now()-began)/1000)+' 秒';
-  const delay=setTimeout(()=>{progress.hidden=false;tick();follow();},500);
+  tick();
   const slow=setInterval(tick,1000);
   function settleScroll(){
    const top=log.scrollTop,reading=scrolled;
@@ -636,7 +690,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   }
   function finish(status){
    tick();label.textContent=status;progress.open=false;waiting.remove();
-   if(!steps.childElementCount)steps.append(el('li','未收到处理阶段信息'));
+   if(!steps.childElementCount)steps.append(el('li','本轮未收到服务端进度。'));
    if(status==='已完成'&&progress.hidden)progress.remove();
    else progress.hidden=false;
   }
@@ -658,6 +712,10 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    const chatId=flight.chatId=state.chatId;
    if(restricted&&!state.local&&!await restrict())throw Error('请先核对授权。');
    controller.signal.throwIfAborted();
+   if(batch.length){
+    label.textContent='正在准备材料…';
+    waiting.textContent='已选择 '+batch.length+' 份材料，正在本页准备。';
+   }
    const inputs=[];
    for(const item of batch)inputs.push(item.preview?null:item.ref||await convert(item.file));
    controller.signal.throwIfAborted();
@@ -669,12 +727,17 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    }
    if(intent.paste)inputs.push({text:intent.paste});
    resetImagePermission();
+   waiting.textContent='请求已发起，等待服务响应。';
+   label.textContent='思考中…';
    const response=await post('turn',{chatId,seq:state.seq,requestId,text:intent.paste?'提炼 Skill':text,inputs,
     remote:!intent.site&&!local&&choice?.state==='allowed',revision:choice?.revision,local,imageAllowed,...intent.extra},
     AbortSignal.any([controller.signal,AbortSignal.timeout(155000)]));
 
    const next=await readEvents(response,event=>{
     if(!current()||controller.signal.aborted)return;
+    if(Number.isFinite(event.elapsedMs)&&event.elapsedMs>=0){
+     began=performance.now()-event.elapsedMs;tick();
+    }
     if(event.event==='phase'&&event.message){
      waiting.remove();
      const reading=Number.isInteger(event.readable);
@@ -682,6 +745,8 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
      if(steps.lastElementChild?.textContent!==line)steps.append(el('li',line));
      if(!received)label.textContent=event.message;
     }
+    if(event.event==='phase'&&event.summary&&steps.lastElementChild?.textContent!==event.summary)
+     steps.append(el('li',event.summary));
     if(event.event==='delta'){
      received+=event.text;answer.append(document.createTextNode(event.text));
      waiting.remove();label.textContent='正在回复…';
@@ -693,8 +758,19 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    if(received)settleScroll();
    finished=true;selection=undefined;latest.hidden=!scrolled;
    answer.textContent=next.matches?.length?next.message.replace('已显示 ','找到 '):next.message||received;
+   if(next.turnId)bubble.dataset.turnId=next.turnId;
+   if(Number.isFinite(next.elapsedMs))began=performance.now()-next.elapsedMs;
+   if(next.workSummary){
+    steps.append(el('li',next.workSummary,'work-summary'));
+    progress.hidden=false;
+   }
    finish('已完成');
+   if(next.elapsedMs<1000){
+    timing.remove();
+    if(!inputs.length&&/^(你好|您好|嗨|你是谁|hello|hi)[！!。？? ]*$/i.test(text))progress.remove();
+   }
    if(next.local&&!state.local)answer.prepend('仅在站内处理。');
+   format(answer,bubble);
    batch.forEach(release);batch=[];draw();display(next,!received,answer,bubble);
   }catch(error){
    if(current()){
@@ -703,17 +779,29 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
      if(error.status===409||error.status===403)reconcile({});
     }
     if(received)settleScroll();
-    finish(controller.signal.aborted?'已停止':'回复中断');
+    const stopped=controller.signal.aborted;
+    const reason=stopped?'已停止，本轮未替换预览。':error.name==='TimeoutError'?'等待超时，已保留输入。请核对后重试。':
+     error instanceof TypeError?'连接中断，已保留输入。请检查网络后重试。':error.message;
+    steps.append(el('li',error.workSummary||reason));
+    finish(stopped?'已停止':error.status?'未完成':'回复中断');
     if(!received)answer.remove();
     else answer.append(el('p',label.textContent+' · 以上仅为部分回复'));
-    notice(controller.signal.aborted?'已停止，本轮未替换预览。':error instanceof TypeError?'连接中断，已保留输入。请检查网络后重试。':error.message);
-    const retry=btn('重新生成',()=>{retry.remove();run(entry.value===text?intent:routeCurrent());});
-    say('').append(retry);
+    notice(reason);
+    const failure=say('','studio-failure');
+    failure.append(el('span',reason));
+    const files=batch.slice(),original=entry.value;
+    const retry=btn('重新生成',()=>{
+     if(entry.readOnly||locked)return;
+     if(original!==entry.value||files.length!==batch.length||files.some((v,i)=>v!==batch[i]))
+      return notice('输入或材料已变化，请核对后点击发送。');
+     retry.remove();run({...intent,retryBubble:bubble});
+    });
+    failure.append(retry);
    }
    return {keep:true};
   }finally{
-   clearTimeout(delay);clearInterval(slow);
-   if(!finished&&!current()){progress.remove();bubble.remove();answer.remove();}
+   clearInterval(slow);
+   if(!finished&&!current()){progress.remove();if(!reuse)bubble.remove();answer.remove();}
    flight=undefined;actions.inert=false;
    if(documentView)documentView.card.inert=false;
    send.type='submit';send.onclick=null;send.textContent='↑';send.setAttribute('aria-label','发送消息');
@@ -721,24 +809,47 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
  }
  // The tab remembers only an opaque conversation ID. Never hydrate
  // cached content or replay a request after navigation.
- function resumeId(){return state?.paused||state?.proposalId||groups.size?state.chatId:undefined;}
+ function resumeId(){return state?.seq||state?.paused||state?.proposalId||groups.size?state.chatId:undefined;}
  async function restore(chatId,groupId){
   const start=epoch;
   try{
    const next=await post('state',{chatId,restore:true});
    if(epoch!==start||state||flight)return;
-   for(const group of next.groups||[]){
+   const live=new Map((next.groups||[]).map(g=>[g.groupId,g]));
+   for(const turn of next.turns||[]){
+    const message=say(turn.user||'历史问题','chat-user');
+    message.dataset.turnId=turn.id;
+    if(turn.proposalId&&turn.proposalId===next.proposalId)proposalTurn=turn.id;
+    if(turn.workSummary){
+     const progress=say('','studio-progress');
+     const detail=el('details','','studio-progress');
+     detail.append(el('summary','已完成'),el('div',turn.workSummary,'work-summary'));
+     progress.replaceWith(detail);
+    }
+    const answer=say(turn.assistant||'','chat-response studio-answer');
+    format(answer,message);
+    const group=live.get(turn.groupId);
+    if(group){
+     if(!groups.has(turn.groupId)){
+      const list=el('section','','studio-results');groups.set(turn.groupId,list);answer.after(list);
+     }
+     projections.add({answer,tools:answer.tools,bubble:message,id:turn.groupId,slots:group.matches.filter(m=>!m.unavailable).map(m=>m.n),progress:answer.previousElementSibling?.matches('details')?answer.previousElementSibling:null});
+    }
+   }
+   for(const group of live.values()){
+    if(groups.has(group.groupId))continue;
     const list=el('section','','studio-results');
     groups.set(group.groupId,list);say('已重新核对结果').after(list);
    }
-   if(groupId)selection={groupId,ref:'第'};
-   if(!next.paused&&!next.proposalId&&!groups.size){notice('之前的结果已失效，请重新查询。');return;}
+   if(groupId&&live.has(groupId))selection={groupId,ref:'第'};
+   if(!next.paused&&!next.proposalId&&!groups.size&&!next.turns?.length){notice('之前的结果已失效，请重新查询。');return;}
    if(next.paused||next.proposalId)
-   say(next.saved&&next.target?'工作版已保存，可打开继续编辑。':next.paused?'已保留预览，请返回原稿核对。':'已恢复当前预览，请核对后再保存。');
-   display({...next,interlude:true,review:!!next.proposalId&&!next.saved});
+    notice(next.saved&&next.target?'工作版已保存，可打开继续编辑。':next.paused?'已保留预览，请返回原稿核对。':'已恢复当前预览，请核对后再保存。');
+   display({...next,interlude:true,review:false},false);
+   return true;
   }catch{
    if(epoch===start)notice('暂时无法恢复，请核对登录和权限后重新查询。');
   }
  }
- return {dismissPicker,hasConflict:()=>!!conflict,hasFile,active,intent,execute,recheck,exitGroup:leaving=>leaving?exitGroup:selection?.groupId,resumeId,restore,forgetSuggestions,clear,show,stop,place,running:()=>!!flight};
+ return {reading:watch,dismissPicker,hasConflict:()=>!!conflict,hasFile,active,intent,execute,recheck,exitGroup:leaving=>leaving?exitGroup:selection?.groupId,resumeId,restore,forgetSuggestions,clear,show,stop,place,running:()=>!!flight};
 }

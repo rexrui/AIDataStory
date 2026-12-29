@@ -1,0 +1,75 @@
+// Run after build with the same isolated Chrome prerequisites as guest-login-check.mjs.
+import {pathToFileURL} from 'node:url';
+const {chromium}=await import(process.env.ADS_PLAYWRIGHT_MODULE?pathToFileURL(process.env.ADS_PLAYWRIGHT_MODULE).href:'playwright');
+import assert from 'node:assert/strict';
+import {createApp} from '../dist/app.js';
+import {openDb} from '../dist/db.js';
+import {identityStore} from '../dist/identity/store.js';
+import {choose} from '../dist/assets/chat-consent.js';
+
+const db=await openDb({dataDir:'memory://'}),port=49981,origin='http://127.0.0.1:'+port,app=createApp(db,{origin});
+// The local stub isolates layout and focus from server rate limits.
+const browser=await chromium.launch({executablePath:process.env.ADS_CHROME});
+try{
+ await app.listen({host:'127.0.0.1',port});
+ for(const width of [1415,390,320]){
+  const touch=width<600;
+  const p=await browser.newPage({viewport:{width,height:830},hasTouch:touch,isMobile:touch});
+  const errors=[];
+  p.on('pageerror',error=>{errors.push(error.message);console.error(error.message);});
+  p.setDefaultTimeout(4000);
+  await p.route('**/*',r=>!r.request().url().startsWith(origin+'/')?r.abort():
+   new URL(r.request().url()).pathname==='/workspace/chats/guest'?r.fulfill({json:{reply:'可继续提问。'}}):r.continue());
+  if(width===390)await p.addInitScript(()=>localStorage.setItem('aidatastory.manualTheme.v1','dark'));
+  await p.goto(origin+'/discover');
+  await p.locator('[data-assistant-toggle]').click();
+  const panel=p.locator('#capture-chat'),input=panel.locator('.chat-compose textarea');
+  if(!touch){await panel.locator('.chat-more').click();await panel.locator('.chat-zoom').click();}
+  const total=touch?12:80;
+  for(let i=0;i<total;i++){
+   await input.fill(i===2?Array.from({length:20},(_,j)=>'段落 '+(j+1)).join('\n'):'你好');
+   await input.press('Enter');
+   await input.evaluate(el=>new Promise((ok,fail)=>{let n=0;const poll=()=>!el.value?ok():n++>200?fail(Error('input remained')):setTimeout(poll,15);poll();}));
+  }
+  const ticks=panel.locator('.turn-tick'),log=panel.locator('.chat-log');
+  assert.equal(await ticks.count(),total);
+  await input.fill('保留输入');
+  if(!touch){
+   const first=ticks.first();
+   const y=await log.evaluate(el=>el.scrollTop);
+   await first.hover();
+   await panel.locator('.turn-preview').waitFor();
+   await panel.locator('.turn-preview .turn-mark').click();
+   await first.focus();await first.press('Space');
+   assert.equal(await panel.locator('.turn-preview .turn-mark').getAttribute('aria-pressed'),'false');
+   await first.press('End');await p.keyboard.press('ArrowUp');
+   await p.waitForTimeout(250);
+   assert.ok(await ticks.nth(total-2).evaluate(el=>el===document.activeElement));
+   assert.equal(await log.evaluate(el=>el.scrollTop),y);
+   await p.keyboard.press('Escape');
+   assert.ok(await panel.isVisible()&&!await panel.locator('.turn-preview').isVisible());
+  }
+  for(const i of [0,Math.floor(total/2),total-1,2]){
+   if(touch){
+    await panel.locator('.turn-trigger').tap();
+    await panel.locator('.turn-row .turn-target').nth(i).tap();
+   }else await ticks.nth(i).click();
+   const item=log.locator('.chat-user').nth(i);
+   assert.ok(await item.evaluate(el=>el===document.activeElement&&el.classList.contains('turn-current')));
+   const box=await item.boundingBox(),frame=await log.boundingBox();
+   assert.ok(box.y>=frame.y-1&&box.y<frame.y+frame.height);
+  }
+  const fold=log.locator('.turn-fold:visible');
+  await fold.click();assert.equal(await fold.getAttribute('aria-expanded'),'true');
+  await fold.click();assert.equal(await fold.getAttribute('aria-expanded'),'false');
+  const latest=panel.locator('.chat-latest'),frame=await log.boundingBox();
+  assert.ok((await latest.boundingBox()).y>=frame.y+frame.height-1);
+  await latest.click();
+  assert.equal(await input.inputValue(),'保留输入');
+  assert.ok(await log.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.scrollHeight-el.scrollTop-el.clientHeight<2));
+  assert.deepEqual(errors,[]);
+  console.log({width,total});
+  if(process.env.ADS_SHOTS)await p.screenshot({path:process.env.ADS_SHOTS+'/timeline-'+width+'.png'});
+  await p.context().close();
+ }
+}finally{await browser.close();await app.close();await db.close();}
