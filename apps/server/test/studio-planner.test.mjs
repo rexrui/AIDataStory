@@ -895,3 +895,38 @@ test('a split PDF page counter distinguishes an imprint from repeated limits, co
   assert.doesNotMatch(draft.values.body,/PAGE/);
  }
 });
+
+test('labelled application metadata outranks a model swapping two true field quotes',async()=>{
+ const name='合唱排练簿',summary='帮助领唱整理曲目和排练场次。';
+ const sources=[{...file,pages:[{page:4,text:'AI APP 名称：'+name+'。用途：'+summary+'正文：补录迟到人数。'}]}];
+ const calls=[];
+ const simulate=remote(async request=>{
+  const {stage}=payload(request);calls.push(stage);
+  return response(stage==='plan'?{action:'create',type:'ai_app'}:{
+   values:{title:summary,summary:name},evidence:[ref('title',summary,'S1',4),ref('summary',name,'S1',4)]
+  });
+ });
+ for(const service of [remote(),simulate]){
+  const {draft}=await planTurn(input('帮我维护这个资产',{sources}),service);
+  assert.equal(draft.type,'ai_app');
+  assert.equal(draft.values.title,name);
+  assert.equal(draft.values.summary,summary);
+  assert.ok(draft.evidence.some(e=>e.field==='title'&&e.quote.includes(name)&&!e.quote.includes(summary)));
+  assert.ok(draft.evidence.some(e=>e.field==='summary'&&e.quote.includes(summary)&&!e.quote.includes(name)));
+ }
+ assert.deepEqual(calls,['plan','draft']);
+});
+
+test('conflicting labelled candidates never make a hybrid app, repeated labels are harmless',async()=>{
+ const first='应用名称：潮汐图册。用途：比较潮位。正文：选择日期。';
+ const second='应用名称：浪高计。用途：统计浪高。正文：导入数据。';
+ for(const pages of [[first,second],[first+second],[first,first.replace('比较潮位','标注温度')]]){
+  const sources=[{...file,pages:pages.map((text,i)=>({page:i+1,text}))}];
+  const r=await planTurn(input(appTurn,{sources}),remote());
+  assert.equal(r.draft,undefined);
+  assert.match(r.message,/多个|不一致/);
+ }
+ const {draft}=await planTurn(input(appTurn,{sources:[{...file,pages:[{page:1,text:first},{page:2,text:first}]}]}),remote());
+ assert.equal(draft.values.title,'潮汐图册');
+ assert.equal(draft.values.summary,'比较潮位。');
+});

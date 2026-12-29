@@ -200,7 +200,7 @@ function intent(input:Planning,model:Record<string,unknown>,pages:Page[],accept?
  const modelType=string(model.type);
  const collecting=pages.length>0&&intake(line);
  const headings=collecting?pages.flatMap(p=>p.text.split('\n').slice(0,8)):[];
- const app=headings.some(h=>appHeading.test(h)||/^(?:AI\s*App|应用名称|应用入口)(?:\s*:|$)/i.test(h))&&
+ const app=headings.some(h=>appHeading.test(h)||/^(?:AI\s*App(?:\s*(?:名称|标题))?|应用名称|应用入口)(?:\s*:|$)/i.test(h))&&
   !headings.some(h=>/^(?:工具|智能体|技能|Tool|Agent|Skill|Prompt)(?:名称)?\s*[:|]/i.test(h));
  const fixed=input.target?.type??explicit??input.previous?.type??(app?'ai_app':undefined);
  const type=fixed??(isType(modelType)?modelType:undefined);
@@ -528,7 +528,45 @@ function firstSentence({page,text}:SourceLine,continued=false){
  return text.slice(0,240);
 }
 
-function extract(type:AssetType,pages:Page[],ctx:Ready,subject?:string){
+type AppKey='title'|'summary';
+type Labelled={value:string;ref:Evidence};
+// Parse only the already scoped and redacted projection. A delimiter ends a
+// field only when it introduces another label, so commas, version numbers and
+// punctuation in a value survive. No label may consume the next page.
+function appFields(ctx:Ready,pages:Page[]){
+ const fieldsFound:Partial<Record<AppKey,Labelled>>={};
+ let conflict=false;
+ const label=/(?:^|[。!?;,.、|][ \t]*)(?:(?:AI[ \t_-]*(?:App|应用)|App|应用|资产|产品|项目)[ \t]*)?(名称|标题|用途(?:说明)?|简介|摘要|功能概述|正文|内容|受众|适用人群|使用对象|使用入口|入口|网址|链接|URL|说明|步骤|限制|输入|输出)[ \t]*(?:[:=]|$)/gim;
+ for(const page of pages){
+  const text=page.text;
+  const markers=[...text.matchAll(label)];
+  for(const [i,m] of markers.entries()){
+   const key=/^(名称|标题)$/.test(m[1])?'title':/^(用途(?:说明)?|简介|摘要|功能概述)$/.test(m[1])?'summary':undefined;
+   if(!key)continue;
+   const start=m.index+m[0].length;
+   const next=markers[i+1]?.index??text.length;
+   const span=text.slice(start,Math.min(next,start+fields[key]+4));
+   const part=span.match(/^[ \t]*(?:\n[ \t]*)?([^\n]+)/)?.[0];
+   if(!part)continue;
+   let value=part.trim();
+   // A full stop belongs to a sentence, never to a name or version.
+   if(key==='title')value=value.replace(/[。.]$/,'').trim();
+   if(key==='summary'&&start+part.length===next&&/[。.!?]/.test(text[next]??''))value+=text[next];
+   if(value.length<2||value.length>fields[key]||/【/.test(value)||
+    key==='title'&&(furniture.test(value)||/^(\d+|ai\s*app)$/i.test(value)))continue;
+   const offset=m.index+m[0].search(/\p{L}/u);
+   const quote=text.slice(offset,start+part.length+(value.endsWith(text[next])?1:0)).trim().slice(0,240);
+   const ref=evidence(ctx,pages,key,page.source,page.page,quote);
+   if(!ref)continue;
+   const prior=fieldsFound[key];
+   if(!prior)fieldsFound[key]={value,ref};
+   else if(compact(prior.value)!==compact(value))conflict=true;
+  }
+ }
+ return {...fieldsFound,conflict};
+}
+
+function extract(type:AssetType,pages:Page[],ctx:Ready,subject?:string,labels?:ReturnType<typeof appFields>){
  const draft:Draft={type,values:{},evidence:[]};
  const rows=pages.flatMap(page=>page.text.split('\n').map(useful).filter(Boolean).map(text=>({page,text})));
  function cite(field:Field,page:Page,term:string){
@@ -550,6 +588,10 @@ function extract(type:AssetType,pages:Page[],ctx:Ready,subject?:string){
  }
  if(!rows.length)return draft;
  const v=draft.values;
+ for(const key of ['title','summary'] as const){
+  const field=labels?.[key];
+  if(field){v[key]=field.value;draft.evidence.push(field.ref);}
+ }
  const role=capability(rows[0].text);
  if(role?.type===type){
   v.title=role.name;
@@ -1182,8 +1224,10 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
  const {pages,subject}=focus(ctx.data.text,input.previous,scoped);
  if(subject==='')return respond('无法确定所指的功能，请补充功能名称或编号。');
  if(input.sources.length&&!pages.length&&!input.previous&&!input.target)return respond('材料中没有可核对的文字，请补充文字、选取可读页或手动填写。');
+ const labels=type==='ai_app'&&!subject&&!input.previous&&!input.target?appFields(ctx,pages):undefined;
+ if(labels?.conflict)return respond('材料标注了多个不同的名称或用途，请核对并单独提供要整理的应用资料。');
  remote.phase?.('draft');
- const fallback=extract(type,pages,ctx,subject);
+ const fallback=extract(type,pages,ctx,subject,labels);
  if(subject&&adding.test(ctx.data.text)&&plan.action!=='create'){
   const body=input.previous?.values.body??input.target?.values.body??'';
   const heading=body.split('\n').some(line=>line.replace(/^[#*\s]*(?:\d+[.、)]\s*)?/,'').replace(/\*/g,'').trim()===subject);
@@ -1241,6 +1285,11 @@ export async function planTurn(input:Planning,remote:Remote):Promise<Result>{
  if(summary&&full&&/[。!?]$/.test(full)&&!/[。!?]$/.test(summary)&&
     compact(full).startsWith(compact(summary))&&fallback.evidence.some(e=>e.field==='summary'&&e.quote.includes('\n'))){
   replacement={...replacement,values:{...replacement.values,summary:undefined}};
+ }
+ // On a labelled form a real quote from the wrong field must not win.
+ if(labels?.title){
+  delete replacement.values.title;
+  if(labels.summary)delete replacement.values.summary;
  }
  const combined=merge(fallback,replacement);
  const proposal=type==='prompt'&&blankInput.test(ctx.data.text)?blankPrompt(combined,ctx,pages):combined;
