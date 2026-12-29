@@ -1,4 +1,4 @@
-import {dialogIntent,inlineCommand} from './studio-dialog.mjs';
+import {dialogIntent,inlineCommand,freshAttachment,explicitCreation} from './studio-dialog.mjs';
 import {documentCard,fieldLabel} from './studio-document.mjs';
 import {refusesRemote} from './material-policy.mjs';
 import {materialIntent} from './chat-material.mjs';
@@ -396,10 +396,13 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   if((batch.length||quickEntry(text))&&blocksSubmission(text))return {kind:'studio',hold:true,noRead:true};
   if((batch.length||state?.sources?.length)&&refusesReading(text.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'')))
    return {kind:'studio',hold:true,noRead:true,bind:!batch.length&&refusesRemote(text)};
+  const prior=!!(state?.draft||state?.target||state?.selectTarget||state?.parkedPreview||state?.sources?.length||state?.proposalId||state?.paused);
+  if(batch.length&&prior&&freshAttachment(text))
+   return {kind:'studio',skip:true,separate:true,chooseScope:!explicitCreation(text)};
   if(!batch.length&&quickEntry(text)){
    const line=text.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'');
    if(refusesReading(line))return {kind:'studio',hold:true,noRead:true};
-   const separate=!!(state?.draft||state?.target||state?.selectTarget||state?.parkedPreview||state?.sources?.length||state?.proposalId||state?.paused);
+   const separate=prior;
    return {kind:'studio',skip:true,local:true,separate};
   }
   if(batch.length&&attachmentQuestion(text))return {kind:'studio',skip:restricted||state?.local||batch.some(i=>i.ref)};
@@ -416,6 +419,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
   const site=!batch.length&&(dialogIntent(text)||state?.matches?.some(item=>
    item.title?.normalize('NFKC').split('|').some(name=>name.trim()&&text.normalize('NFKC').toLowerCase().includes(name.trim().toLowerCase())))&&'follow');
   if(site)return {kind:'studio',site,skip:true};
+  if(!batch.length&&state?.awaitingTopic)return {kind:'studio',site:'topic',skip:true};
   if(!batch.length&&!active()&&['github','note','owned','save','cancel'].includes(old?.kind))return old;
   if(!batch.length&&active()&&/^(?:帮我|请)?(?:确认)?(?:保存|保存吧|存为草稿|保存草稿)[。！!]?$/.test(text.trim()))return {kind:'studio',save:true};
   if(!batch.length&&active()&&/^撤销/.test(text.trim()))return {kind:'studio',undo:true};
@@ -807,7 +811,19 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
     return {keep:true};
    }
   }
-  if(intent.separate)return {keep:true,separate:resumeId()};
+  if(intent.separate){
+   const pending=batch.slice();
+   const unchanged=()=>pending.length===batch.length&&pending.every((item,i)=>item===batch[i]);
+   const files=pending.filter(item=>item.file);
+   // Move local files only. A new conversation must not inherit reference
+   // handles, image consent or permission to send a previous batch.
+   const move=()=>{
+    add(files.map(item=>item.file));
+    for(const [i,item] of files.entries())if(item.local)batch[i].local=true;
+   };
+   return {keep:true,separate:resumeId(),unchanged,move,files:files.length,
+    references:files.length!==pending.length,chooseScope:intent.chooseScope};
+  }
   if(intent.markdown){
    legacy.choose(batch[0].file,true);
    const result=await legacy.execute({kind:'markdown'},text,choice,valid);

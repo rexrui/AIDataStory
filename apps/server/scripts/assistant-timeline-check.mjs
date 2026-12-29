@@ -132,7 +132,7 @@ try{
  assert.equal(await page.locator('.studio-answer').count(),1);
  await retry.click();
  await page.locator('.studio-answer').nth(1).waitFor();
- await page.waitForFunction(()=>document.querySelector('.chat-compose textarea')?.value==='');
+ await input.evaluate(e=>new Promise((ok,fail)=>{let n=0;const poll=()=>!e.value?ok():n++>200?fail(Error('input remained')):setTimeout(poll,15);poll();}));
  assert.equal(turns,3);assert.equal(ids[0],ids[1]);assert.equal(ids.length,2);
  assert.equal(await page.locator('.turn-tick').count(),2);
  console.log('undelivered request retried explicitly once with the same id');
@@ -153,5 +153,39 @@ try{
  await input.press('Enter');await page.locator('.studio-card').waitFor();
  assert.equal(turns,5);
  console.log('invalid materials retained until manual removal and explicit resubmission');
+ // A new attachment must not be silently merged into the previous draft.
+ const other={...valid,name:'other.txt',buffer:Buffer.from('AI App | 调度面板\n分配人员，核对班次。'.padEnd(155000))};
+ await picker.setInputFiles(other);
+ await input.fill('帮我维护这个资产');await input.press('Enter');
+ await page.locator('.chat-append').waitFor();
+ assert.equal(turns,5);assert.equal(await chips.count(),1);
+ await page.locator('.chat-separate').click();
+ assert.equal(await input.inputValue(),'帮我维护这个资产');
+ assert.equal(await chips.count(),1);assert.equal(await page.locator('.studio-card').count(),0);
+ const parts=[];let complete=0;
+ await page.route('**/studio/part',async route=>{
+  const request=route.request();
+  const data=request.postDataJSON();
+  assert.ok(request.postDataBuffer().length<256*1024);
+  assert.equal(data.seq,0);assert.equal(data.remote,false);
+  parts.push(data.index);
+  if(parts.length===1){
+   const ack=await route.fetch();
+   assert.equal(ack.status(),200);
+   return route.abort();
+  }
+  return route.continue();
+ });
+ page.on('request',r=>{if(r.url().endsWith('/studio/complete'))complete++;});
+ await input.fill(command);await input.press('Enter');
+ await recover.click();
+ const resume=page.getByRole('button',{name:'继续上传'});
+ await resume.waitFor();assert.deepEqual(parts,[0]);assert.equal(complete,0);
+ await resume.click();
+ await page.locator('.studio-card').waitFor();
+ assert.deepEqual(parts,[0,1]);assert.equal(complete,1);assert.equal(turns,5);
+ assert.equal(await chips.count(),0);
+ assert.doesNotMatch(await page.locator('.studio-card').innerText(),/清点库存/);
+ console.log('separate conversation retained only the new file, resumed after lost ACK and completed once');
  await page.context().close();
 }finally{await browser.close();await app.close();await db.close();}

@@ -808,18 +808,29 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
      const result=await (intent.kind==='studio'?studio:material).execute(intent,text,choice,valid);
      if(!valid())return;
      if(result?.separate){
-       status.replaceChildren('已保留原稿。另录只带入这句话，不会自动发送。',button('在新对话录入',()=>{
-         if(waiting||!valid()||studio.resumeId()!==result.separate)return;
-         if(entry.value!==text||studio.hasFile()||studio.hasConflict()){
-           status.textContent='输入或材料已变化，请核对后再试。';return;
-         }
-         // Move this input only. The original draft stays in the verified history.
+       const validScope=()=>{
+         if(waiting||!valid()||studio.resumeId()!==result.separate)return false;
+         if(entry.value===text&&result.unchanged()&&!studio.hasConflict())return true;
+         status.textContent='输入或材料已变化，请核对后再试。';return false;
+       };
+       const scope=result.chooseScope?'新建一份，还是修改原稿？':'已保留原稿。';
+       const carry=result.files?'原句和本次本地附件':'这句话';
+       const refs=result.references?'引用需重新选择。':'';
+       status.replaceChildren(scope+'另录只带入'+carry+'，不会自动发送。'+refs,button('在新对话录入',()=>{
+         if(!validScope())return;
          entry.value='';inserted=base=selectedGroup=undefined;
          showMenu(false);select({turns:[]});
+         result.move();
          entry.value=text;entry.setSelectionRange(text.length,text.length);
          ready();entry.focus({preventScroll:true});
          if(!side.hidden)refresh();
-       },'chat-separate'),button('取消',()=>{status.replaceChildren();entry.focus();}));
+       },'chat-separate'));
+       if(result.chooseScope)status.append(button('修改原稿',()=>{
+         if(!validScope())return;
+         status.textContent='请核对追加内容后发送。';
+         entry.value='追加到当前预览，'+text;ready();entry.focus();
+       },'chat-append'));
+       status.append(button('取消',()=>{status.replaceChildren();entry.focus();}));
      }
      if(result?.keep)return;
      if(!['owned','save'].includes(intent.kind)||material.intent(text)?.kind==='save'){
