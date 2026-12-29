@@ -70,7 +70,16 @@ try{
    if(back){
     await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[shown[1][1].split('/').pop()]);
     await p.reload();await p.locator('.chat-reply').last().waitFor();
-    assert.equal(await links.count(),0);
+    assert.deepEqual(await rows(),shown.filter((_,i)=>i!==1));
+    const log=p.locator('.chat-log');
+    assert.match(await log.locator('.chat-result').nth(1).textContent(),/^2 · 来源已变更或不可用/);
+    assert.ok(!(await log.textContent()).includes(shown[1][0]));
+    assert.ok(!(await log.textContent()).includes('先分组再导出'));
+    assert.equal(await log.locator('.chat-result').nth(1).locator('a,button').count(),0);
+    await ask('第二个怎么用');
+    assert.match(await log.locator('.chat-reply').last().innerText(),/重新查询|不可用/);
+    assert.deepEqual(await rows(),shown.filter((_,i)=>i!==1));
+    assert.ok(!(await log.textContent()).includes('先分组再导出'));
    }
    await p.locator('.chat-new').click();
    await ask('第二个怎么用');
