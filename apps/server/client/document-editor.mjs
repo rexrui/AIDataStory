@@ -42,6 +42,7 @@ if(form){
  if(!note){
  const desk=form.closest('.studio-editor');
  const focus=desk.querySelector('[data-doc-focus]'),properties=desk.querySelector('[data-doc-properties]');
+ if(focus&&properties){
  const inspector=form.querySelector('#editor-01');
  const narrow=matchMedia('(max-width:850px)');
  let focused=false,collapsed=false;
@@ -67,6 +68,8 @@ if(form){
    focused=false;layout();
   }
  });
+ layout();
+ }
  const summary=form.elements.summary;
  const resizeSummary=()=>{summary.style.height='auto';summary.style.height=summary.scrollHeight+4+'px';};
  if(!CSS.supports('field-sizing','content')){
@@ -76,7 +79,6 @@ if(form){
   if(lastWidth!==entry.contentRect.width){lastWidth=entry.contentRect.width;resizeSummary();}
  }).observe(summary.parentElement);
  }
- layout();
  const visibility=form.elements.visibility;
  const explain=()=>{
   state.textContent=(dirty?'未保存 · ':'')+(visibility.selectedOptions[0]?.text||'未选择状态');

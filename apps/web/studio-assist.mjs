@@ -63,20 +63,37 @@ fetch('/studio/tags').then(r=>{if(!r.ok)throw Error();return r.json();}).then(da
  ids=split(tags.value).map(()=>'');
  tags.type='hidden';tags.parentElement.after(row);paint();
 }).catch(()=>{});
-const run=document.querySelector('#quick-run'),result=document.querySelector('#quick-result'),text=document.querySelector('#quick-text');
-run.onclick=async()=>{if(!text.value.trim()){text.focus();return;}const note=text.value;
-showSuggestions(/^https?:\/\/[^\s]+$/i.test(note.trim())?{source:note.trim()}:{body:note});};
+const manual=document.querySelector('#quick-result');
 document.addEventListener('assistant-preview',event=>{
- result.closest('details').open=true;
- showSuggestions(event.detail);
- result.scrollIntoView({block:'center'});
+ if(manual){
+  manual.closest('details').open=true;
+  showSuggestions(manual,event.detail);
+  manual.scrollIntoView({block:'center'});
+  return;
+ }
+ const desk=form.closest('.studio-editor');
+ desk.querySelector('.assistant-fields')?.remove();
+ const panel=el('section'),result=el('div');
+ panel.className='studio-section assistant-fields';
+ panel.setAttribute('aria-label','AI 助手字段建议');
+ panel.append(el('strong','AI 助手字段建议'),result,button('关闭建议',()=>panel.remove()));
+ showSuggestions(result,event.detail);
+ desk.querySelector('.doc-options').after(panel);
+ panel.scrollIntoView({block:'center'});
 });
-function showSuggestions(suggestions){
+function showSuggestions(result,suggestions){
  result.replaceChildren();const picks=[];
  for(const [k,v] of Object.entries(suggestions)){const node=field(k);if(!node||typeof v!=='string'||node.value===v)continue;if(k==='tags'){for(const name of split(v)){if(split(tags.value).some(s=>s.toLowerCase()===name.toLowerCase()))continue;result.append(button('建议标签：'+name,()=>{if(!ready){status.textContent='标签列表未加载';return;}query.value=name;const same=lookup(name);if(same)choose(same);else {paint();query.focus();}}));}continue;}
  const label=el('label'),check=el('input');check.type='checkbox';check.checked=!node.value;const display=x=>node.tagName==='SELECT'?(Array.from(node.options).find(o=>o.value===x)?.text||x):x;label.append(check,document.createTextNode((node.dataset.fieldLabel||node.labels?.[0]?.textContent?.trim().split('\n')[0]?.slice(0,16)||k)+(node.value?'：'+display(node.value)+' → ':'：')+display(v)));result.append(label);picks.push([check,node,v]);}
  if(picks.length)result.append(button('填入勾选字段',()=>{for(const [check,node,v] of picks)if(check.checked){node.value=v;node.dispatchEvent(new Event('input',{bubbles:true}));}result.replaceChildren(el('p','已填入表单，尚未保存。'));}));if(!result.childElementCount)result.textContent='没有可补充的字段。';
 }
+if(manual){
+ const run=document.querySelector('#quick-run'),text=document.querySelector('#quick-text');
+ run.onclick=()=>{
+  if(!text.value.trim()){text.focus();return;}
+  const note=text.value;
+  showSuggestions(manual,/^https?:\/\/[^\s]+$/i.test(note.trim())?{source:note.trim()}:{body:note});
+ };
 // Transfer only a deliberate form POST; never place the user's note in a URL or local storage.
 text.addEventListener('keydown',event=>{if((event.metaKey||event.ctrlKey)&&event.key==='Enter'&&!event.isComposing){event.preventDefault();if(!run.disabled)run.click();}});
 run.title='预览填入（⌘ / Ctrl + Enter）';
@@ -85,6 +102,7 @@ if(transfer){
  const data=transfer.content.textContent;
  transfer.remove();
  text.closest('details').open=true;
- if(data)showSuggestions(JSON.parse(data));
- else result.textContent='请确认原文后选择整理。';
+ if(data)showSuggestions(manual,JSON.parse(data));
+ else manual.textContent='请确认原文后选择整理。';
+}
 }

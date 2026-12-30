@@ -89,6 +89,7 @@ export function editor({type,content:c,handoff,reloadKey,review='',knowledge,csr
   const upload=canUpload;
 
   const recovery=Boolean(current?.deleted_at);
+  const editing=Boolean(current&&!recovery);
   return `<div class="asset-studio studio-editor">
   <div class="doc-command">
     <div class="editor-heading"><a class="editor-back" href="${recovery?'/discover?deleted=1':'/workspace'}">${recovery?'← 返回已删除资产':'← 我的资产'}</a><span aria-hidden="true">/</span>
@@ -106,13 +107,14 @@ export function editor({type,content:c,handoff,reloadKey,review='',knowledge,csr
 
     ${current?`<span class="doc-version">${state(current)}${current.published_revision_id&&!current.hidden_at?`　<a href="/assets/${current.id}">查看当前公开版 ↗</a>`:''}</span>`:''}
 
-    <button type="button" data-doc-focus aria-pressed="false" disabled>专注写作</button>
-    <button type="button" data-doc-properties aria-controls="editor-01" aria-expanded="true" disabled>收起属性</button>
+    ${editing?'':`<button type="button" data-doc-focus aria-pressed="false" disabled>专注写作</button>
+    <button type="button" data-doc-properties aria-controls="editor-01" aria-expanded="true" disabled>收起属性</button>`}
   </div>
   ${pending||returning?`<div class="doc-recover" role="status">${pending?`<a href="${current?endpoint+'?resume=1':'/workspace/new?resume='+docId}">继续上次编辑</a> · 云端有未提交内容`:'正在编辑恢复稿 · 手动保存后才生效'} <button type="button" data-discard="${pending?esc(seq):''}">丢弃恢复稿</button></div>`:''}
-  <details class="doc-assist"><summary>字段预览与填入</summary>
-  <section class="studio-section quick-record"><label for="quick-text">粘贴来源链接或记录，核对后手动填入。</label><textarea id="quick-text" maxlength="4000" rows="3" aria-label="快速记录原文" placeholder="例如：记录这个 GitHub 项目，用来把研究笔记整理成演示文稿…"></textarea><footer><small>仅在本页预览，不会自动保存。</small><button type="button" id="quick-run" class="secondary">预览填入</button></footer><div id="quick-result" aria-live="polite"></div></section><script type="module" src="/studio-assist.mjs"></script>
-  </details>
+  ${editing?'':`<details class="doc-assist"><summary>字段预览与填入</summary>
+  <section class="studio-section quick-record"><label for="quick-text">粘贴来源链接或记录，核对后手动填入。</label><textarea id="quick-text" maxlength="4000" rows="3" aria-label="快速记录原文" placeholder="例如：记录这个 GitHub 项目，用来把研究笔记整理成演示文稿…"></textarea><footer><small>仅在本页预览，不会自动保存。</small><button type="button" id="quick-run" class="secondary">预览填入</button></footer><div id="quick-result" aria-live="polite"></div></section>
+  </details>`}
+  <script type="module" src="/studio-assist.mjs"></script>
   ${tabs(c,knowledge,true)}
   <form id="studio-edit"${handoff?' autocomplete="off" data-handoff':''} data-saved="${esc(JSON.stringify(current?safeMetadata(current.content).map(f=>f.id):[]))}" data-files="${esc(JSON.stringify(safeMetadata(c)))}" ${recovery?'data-deleted':''} ${pending?'data-pending':''} class="doc-compose" method="post" action="${handoff?'/workspace/assistant/editor/submit/'+(current?.id??'new'):endpoint}"${upload?' enctype="multipart/form-data"':''}${resumed||error||review&&!notice?' data-unsaved':''}>${hidden}
     <div id="asset-body" role="tabpanel" aria-labelledby="tab-body" data-pane="body" class="document-paper doc-writing">

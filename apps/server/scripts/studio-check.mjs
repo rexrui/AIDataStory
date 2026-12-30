@@ -34,7 +34,7 @@ try{
   page.setDefaultTimeout(12000);
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(origin+'/register');
-  await page.locator('[name=user_code]').fill('Test_'+Date.now());
+  await page.locator('[name=user_code]').fill('Test_'+width+'_'+Date.now());
   await page.getByLabel('昵称').fill('工作台测试');
   const userEmail=randomUUID()+'@example.test';
   await page.getByLabel('邮箱').fill(userEmail);
@@ -65,7 +65,7 @@ try{
   await page.getByRole('link',{name:/新建资产/}).click();
   assert.equal(await page.getByLabel('资产状态').inputValue(),'draft');
   await page.getByLabel('名称',{exact:true}).fill('场景演练 | Scenario');
-  assert.equal(await page.locator('.editor-heading .studio-mark').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(229, 238, 234)','editor type logo uses a light tile');
+  assert.equal(await page.locator('.editor-heading .studio-mark').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(230, 242, 240)','editor type logo uses a light tile');
   await checkLight(page,'light');
   assert.equal(await page.getByLabel('名称',{exact:true}).inputValue(),'场景演练 | Scenario','OS preference change preserves unsaved content');
   await checkLight(page,'dark');
@@ -101,12 +101,15 @@ try{
   assert.ok(Math.max(...buttons)-Math.min(...buttons)<2);
   if(round>=3){
    await page.getByLabel('资产状态').selectOption('public');
-   await page.route('**/studio/suggest',route=>route.fulfill({json:{suggestions:{title:'不要覆盖',summary:'不要覆盖用途',tags:'验收标签'}}}));
-   await page.locator('.doc-assist summary').click();
-   await page.getByLabel('快速记录原文').fill('整理资产的标签');
-   await page.getByRole('button',{name:'整理为字段'}).click();
+   await page.locator('.tag-picker').waitFor();
+   assert.equal(await page.locator('.doc-assist,[data-doc-focus],[data-doc-properties],.assistant-fields').count(),0);
+   await page.getByLabel('名称',{exact:true}).fill('Scenario｜场景演练');
+   await page.getByLabel('名称',{exact:true}).blur();
+   await page.evaluate(()=>document.dispatchEvent(new CustomEvent('assistant-preview',{detail:{title:'不要覆盖',summary:'不要覆盖用途',tags:'验收标签'}})));
+   assert.equal(await page.getByRole('button',{name:'验收标签 ×'}).count(),0);
    await page.getByRole('button',{name:'建议标签：验收标签'}).click();
-   await page.locator('.tag-picker button').filter({hasText:/创建并添加|^添加标签$/}).click();
+   const createTag=page.locator('.tag-picker button').filter({hasText:/创建并添加/});
+   if(await createTag.count())await createTag.click();
    await page.getByRole('button',{name:'验收标签 ×'}).waitFor();
    await page.getByRole('button',{name:'填入勾选字段'}).click();
    assert.equal(await page.getByLabel('名称',{exact:true}).inputValue(),'场景演练 | Scenario');
@@ -120,6 +123,15 @@ try{
    await page.getByRole('button',{name:'保存修改'}).click();
    await page.waitForLoadState('domcontentloaded');
    assert.equal((await page.request.get(origin+publicUrl)).status(),404);
+   if(process.argv.includes('--editor-only')){
+    await page.getByRole('button',{name:'验收标签 ×'}).waitFor();
+    assert.equal(await page.locator('.assistant-fields').count(),0);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'editor width '+width);
+    assert.deepEqual(errors,[]);
+    console.log('Editor passed',width);
+    await page.close();
+    continue;
+   }
    await page.goto(origin+'/discover?view=list');
    const row=page.locator('.asset-row').filter({hasText:'场景演练 | Scenario'}).first();
    await row.getByText('草稿 · 我的').waitFor();
@@ -387,5 +399,5 @@ try{
   assert.deepEqual(errors,[]);
   await page.close();
  }
- console.log('Studio round '+round+': visual layout and account/asset flow passed at 1440, 390, 320px.');
+ if(!process.argv.includes('--editor-only'))console.log('Studio round '+round+': visual layout and account/asset flow passed at 1440, 390, 320px.');
 }finally{await browser?.close();await app.close();await db.close();await rm(dir,{recursive:true,force:true});}
