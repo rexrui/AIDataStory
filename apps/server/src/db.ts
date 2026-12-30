@@ -87,9 +87,6 @@ async function assertReady(db:Db):Promise<TagHealth>{
     EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='asset_usage'::regclass AND contype='p'
       AND pg_get_constraintdef(oid)='PRIMARY KEY (asset_id, user_id)') AS ok`);
   if(!usage.rows[0]?.ok)throw new Error('Usage schema or permissions incomplete; refusing to start.');
-  const reuse=await db.query<{ok:boolean}>("SELECT has_table_privilege(current_user,'ads_ext_reuse','INSERT') AND has_table_privilege(current_user,'ads_ext_reuse','SELECT') AS ok");
-  if(!reuse.rows[0]?.ok)throw Error('Reuse ledger unavailable');
-  await db.query('SELECT id,asset_id,revision_id,seq,kind,payload,created_at FROM ads_ext_reuse LIMIT 0');
   await db.query('SELECT asset_id,user_id,created_at FROM asset_stars LIMIT 0');
   const stars=await db.query<{ok:boolean}>(`SELECT
     has_table_privilege(current_user,'asset_stars','INSERT') AND
