@@ -15,7 +15,7 @@ export AIDATASTORY_URL=https://iceblueai.com
 export ADS_NO_KEYCHAIN=1
 unset AIDATASTORY_TOKEN  # 在独立子 shell 中匿名检索公开资产
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
-echo 'a8ea81ca0c7d9fad9272c26c87f5f67ed0bcae78267ec931aafc83cbef007c23  aidatastory.mjs' | shasum -a 256 -c -
+echo 'e5d9b57d68e505126804f27784422e76c7c692b683158057ba251e5b5f0748dd  aidatastory.mjs' | shasum -a 256 -c -
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 )
@@ -226,9 +226,23 @@ const image=await files.upload(base64); // 纯 Base64，无 data: 前缀
 const thumb=files.url(image.id,true);
 const original=files.url(image.id);
 await files.remove(image.id);
+const doc=await files.upload('YSxiCjEsMg==','明细.csv','text/csv');
+const download=files.url(doc.id); // 用作下载链接，按需将 id 存入集合
+await files.remove(doc.id); // 永久删除，已有下载链接失效
 ```
 
-接口位于同源 /_data/{集合}，GET 列表支持 limit 1–100 和 after 游标，POST 创建，/{id} 支持 GET、PATCH 和 DELETE。单次记录写入最多 32 KiB。/_data/~files 接收 POST {"base64":"…"}，最多 2800000 个 Base64 字符，仅 PNG、JPEG、GIF 或 WebP，限 1600 万像素。/{id}/thumb 返回首帧 WebP，/{id} 下载原件或 DELETE 删除。写请求须带同源 Origin 和 X-Ice-App: 1。缺会话返回 401，来源不符 403，越权资源或已撤回版本 404，参数错误 400。
+接口位于同源 /_data/{集合}，GET 列表支持 limit 1–100 和 after 游标，POST 创建，/{id} 支持 GET、PATCH 和 DELETE。单次记录写入最多 32 KiB。
+
+PG 模式的业务文件只用登录后的隔离应用会话读写。CLI 的 --app 上传静态包，不传业务文件，机器令牌不代替用户会话。下列路径均相对于 /_data/~files。
+
+- POST JSON 的 base64 必填，使用带标准填充的纯 Base64，无空白或 data: 前缀。单件原件 1–2,100,000 字节，最多 2,800,000 个编码字符，整个请求体上限 3 MiB。
+- 图片保持 {"base64":"…"}，返回 {id}。支持 PNG、JPEG、GIF 或 WebP，限 1600 万输入像素，GET /{id}/thumb 返回首帧 WebP，最长边 320 像素且不放大。
+- 普通附件用 {"base64":"YSxiCjEsMg==","name":"明细.csv","type":"text/csv"}，返回 {id,name,type,size}，size 为原字节数。name 最多 150 UTF-8 字节，以字母、数字、下划线或短横线开头，后续还可用空格、点和英文括号。拒绝目录、控制字符和 Windows 常用设备名。扩展名忽略大小写，type 可省略，填写时须精确匹配。
+- 仅 .txt text/plain、.md text/markdown、.csv text/csv 和 .pdf application/pdf。前三种要求 UTF-8，拒绝 PDF 文件头、DEL 和除制表符及换行回车外的 ASCII 控制符。PDF 检查 1.0–1.7 或 2.0 版本行与末尾 1024 字节内的 %%EOF 结束标志。仅做格式初筛，不解析文档、校验 CSV 语义或查毒。普通附件无缩略图，访问 /thumb 返回 404。
+- GET /{id} 以 attachment 下载原件，普通附件带 UTF-8 文件名和对应类型，平台不执行或内嵌渲染。DELETE /{id} 删除并返回 {id}。恢复应用修订保留尚存数据，不找回已删除文件。
+- 每个应用、用户及预览或公开分区独立计算，图片与普通附件合计最多 100 件、20 MiB（原件加缩略图）。超额返回 413 FILE_QUOTA_EXCEEDED，删除后释放额度。已有超额数据可读可删。
+
+写请求须带同源 Origin 和 X-Ice-App: 1。缺会话返回 401，来源不符 403，越权资源或已撤回版本 404，参数错误 400。
 
 ## 本机材料分段清单
 

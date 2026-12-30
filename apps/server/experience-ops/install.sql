@@ -1,12 +1,26 @@
 -- One independently reviewed installation. Execute as a dedicated non-login
 -- provisioner with CREATE on this database, never as the HTTP runtime.
 BEGIN;
-CREATE SCHEMA ice_apps;
+CREATE SCHEMA IF NOT EXISTS ice_apps;
 REVOKE ALL ON SCHEMA ice_apps FROM PUBLIC;
-CREATE TABLE ice_apps.registry (
+CREATE TABLE IF NOT EXISTS ice_apps.registry (
  asset uuid PRIMARY KEY, path text UNIQUE NOT NULL, fields jsonb NOT NULL DEFAULT '{}'
 );
-CREATE FUNCTION ice_apps.provision(asset_id uuid) RETURNS void
+-- Upgrade the image-only candidate while writes are stopped.
+DO $upgrade$
+DECLARE ns text;
+BEGIN
+ IF NOT EXISTS (SELECT FROM pg_namespace WHERE nspname='ice_apps' AND nspowner=current_user::regrole)
+ THEN RAISE EXCEPTION 'Unexpected installer'; END IF;
+ FOR ns IN SELECT 'ice_' || replace(asset::text,'-','') FROM ice_apps.registry LOOP
+   IF to_regnamespace(ns) IS NULL THEN CONTINUE; END IF;
+   IF NOT EXISTS (SELECT FROM pg_namespace WHERE nspname=ns AND nspowner=current_user::regrole)
+   THEN RAISE EXCEPTION 'Namespace conflict'; END IF;
+   EXECUTE format('ALTER TABLE %I.files ALTER COLUMN thumb DROP NOT NULL,
+     ADD COLUMN IF NOT EXISTS filename text, ADD COLUMN IF NOT EXISTS mime text',ns);
+ END LOOP;
+END $upgrade$;
+CREATE OR REPLACE FUNCTION ice_apps.provision(asset_id uuid) RETURNS void
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE
  ns text := 'ice_' || replace(asset_id::text,'-','');
@@ -23,7 +37,7 @@ BEGIN
    id uuid NOT NULL, value jsonb NOT NULL, PRIMARY KEY(preview,actor,collection,id))',ns);
  EXECUTE format('CREATE TABLE %I.files (
    preview boolean NOT NULL, actor uuid NOT NULL, id uuid NOT NULL,
-   original bytea NOT NULL, thumb bytea NOT NULL, PRIMARY KEY(preview,actor,id))',ns);
+   original bytea NOT NULL, thumb bytea, filename text, mime text, PRIMARY KEY(preview,actor,id))',ns);
  EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I',ns,session_user);
  EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA %I TO %I',ns,session_user);
 END $$;

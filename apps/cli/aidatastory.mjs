@@ -61,6 +61,7 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
   asset compare ID --revision UUID [--against UUID]
   asset restore ID --revision UUID --version N --confirm [--confirm-duplicate VALUE]
   asset check --app ./dist --performance
+    PG app SDK /_sdk.js: files.upload(base64) for images, files.upload(base64,name,type) for TXT/MD/CSV/PDF downloads
   asset check [--app ./dist] [ID --version N] [--file JSON_FILE|-]
   asset duplicates [--limit N] [--cursor CURSOR]
   asset create [--app ./dist] [--file JSON_FILE|-] [--confirm-duplicate VALUE]

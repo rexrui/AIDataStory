@@ -583,6 +583,7 @@ test('experience V3 real CLI: immutable packages, preview, publication, data and
  }
  t.after(()=>rm(root,{recursive:true,force:true}));
  const {check,app,db,cookie,post}=await cliSetup(t);
+ assert.match((await check(['--help'])).usage,/files\.upload\(base64,name,type\)/);
  const pack=['--app',dist],perf=['asset','check',...pack,'--performance'];
  await writeFile(join(dist,'index.html'),'<main>demo</main><script src="./app.js"></script>');
  await check(perf,2);
@@ -606,7 +607,7 @@ test('experience V3 real CLI: immutable packages, preview, publication, data and
  await check(['asset','create',...pack],2,staticInput('agent'));
  process.env.ICE_APP_DATA='postgres-v1';
  const sql=await readFile(new URL('../experience-ops/install.sql',import.meta.url),'utf8');
- for(const statement of sql.replace(/--[^\n]+/g,'').split(/;\s*(?=BEGIN;|CREATE (?:TABLE ice_apps|INDEX|SCHEMA ice_apps|FUNCTION)|REVOKE ALL ON (?:SCHEMA ice_apps|FUNCTION)|COMMIT;|$)/))if(statement.trim())await db.query(statement);
+ for(const statement of sql.replace(/--[^\n]+/g,'').split(/;\s*(?=BEGIN;|DO |CREATE (?:TABLE IF NOT EXISTS ice_apps|INDEX|SCHEMA IF NOT EXISTS ice_apps|OR REPLACE FUNCTION)|REVOKE ALL ON (?:SCHEMA ice_apps|FUNCTION)|COMMIT;|$)/))if(statement.trim())await db.query(statement);
  const diag=await check(perf);
  assert.deepEqual(diag.measured,[]);
  assert.equal(diag.targets_ms.api_p95,300);
@@ -619,8 +620,8 @@ test('experience V3 real CLI: immutable packages, preview, publication, data and
  assert.equal((await get()).url,'https://github.com/example');
  const publish=v=>check(['asset','publish',id,'--version',String(v),'--confirm']);
  const update=v=>['asset','update',id,'--version',String(v)];
- const enter=async(session,preview=false)=>{
-  const page=await app.inject({url:e.path+(preview?'?preview=1':''),headers:{cookie:session}});
+ const enter=async(session,preview=false,target=e)=>{
+  const page=await app.inject({url:target.path+(preview?'?preview=1':''),headers:{cookie:session}});
   assert.equal(page.statusCode,302,page.body);
   const u=new URL(page.headers.location);
   const headers={host:u.host,'x-ice-proxy':'v1',origin:u.origin,'x-ice-app':'1'};
@@ -687,6 +688,12 @@ test('experience V3 real CLI: immutable packages, preview, publication, data and
   assert.equal((await client.update(example.id,{text:'patched'})).value.text,'patched');
   assert.equal((await client.list()).items.length,1);
   await client.remove(example.id);
+  const txt=await module.files.upload('YQ==','sdk.txt','text/plain');
+  assert.equal(txt.size,1);
+  const url=module.files.url(txt.id).slice(1);
+  assert.equal((await live(url)).body,'a');
+  await module.files.remove(txt.id);
+  assert.equal((await live(url)).statusCode,404);
  }finally{globalThis.fetch=fetchBefore;}
  const created=await live(notes,'POST',{text:'first'});
  assert.equal(created.statusCode,200,created.body);
@@ -710,6 +717,59 @@ test('experience V3 real CLI: immutable packages, preview, publication, data and
  assert.equal((await live(key+'/thumb')).headers['content-type'],'image/webp');
  assert.equal((await second(key)).statusCode,404);
  assert.equal((await live(key,'DELETE')).statusCode,200);
+ const alt=await check(['asset','create',...pack],0,JSON.stringify({...JSON.parse(asset),title:'气象 | Rainfall Monitor',body:'气象站读数记录'}));
+ await check(['asset','publish',alt.asset_id,'--version','1','--confirm']);
+ const b=await enter(cookie,false,alt.experience);
+ const put=(name,bytes,type,send=live)=>send('_data/~files','POST',{name,type,base64:bytes.toString('base64')});
+ const savedFiles=[];
+ for(const [name,type,content] of [
+  ['说明 1.txt','text/plain','中文\r\n'],
+  ['readme.MD','text/markdown','# 示例\n'],
+  ['sheet.csv','text/csv','a,b\r\n1,2'],
+  ['doc.pdf','application/pdf','%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n'],
+ ]){
+  const bytes=Buffer.from(content);
+  const upload=await put(name,bytes,name.endsWith('.csv')?undefined:type);
+  assert.equal(upload.statusCode,200,upload.body);
+  const {id:fileId,...metadata}=upload.json();
+  assert.deepEqual(metadata,{name,type,size:bytes.length});
+  const path='_data/~files/'+fileId;
+  savedFiles.push({path,bytes});
+  const download=await live(path);
+  assert.deepEqual(download.rawPayload,bytes);
+  assert.equal(download.headers['content-type'].split(';')[0],type);
+  assert.equal(download.headers['content-disposition'],"attachment; filename*=UTF-8''"+encodeURIComponent(name));
+  assert.equal(download.headers['x-content-type-options'],'nosniff');
+  assert.equal((await live(path+'/thumb')).statusCode,404);
+  for(const denied of [draft,second,b]){
+   assert.equal((await denied(path)).statusCode,404);
+   assert.equal((await denied(path,'DELETE')).statusCode,404);
+  }
+ }
+ for(const [name,content,type] of [
+  ['../a.txt','a'],['x\r\n.txt','a'],['x\u202e.txt','a'],['x'.repeat(147)+'.txt','a'],
+  ['x.html','a'],['x.exe','a'],['x.pdf','abc'],['x.pdf','%PDF-1.7\n'],
+  ['x.txt','%PDF-1.7\n%%EOF'],['x.md','x','text/csv'],['x.csv','\0'],['x.txt',Buffer.of(255)],
+  ['empty.txt',''],['x.txt',image],['x.txt',Buffer.alloc(2100001,65)],
+ ])assert.equal((await put(name,Buffer.from(content),type)).statusCode,400,name);
+ // Fill a separate user's partition and race the final slot.
+ const table='ice_'+id.replaceAll('-','')+'.files';
+ const one=await put('one.txt',Buffer.from('1'),undefined,second);
+ assert.equal(one.statusCode,200);
+ await db.query('INSERT INTO '+table+' SELECT preview,actor,gen_random_uuid(),original,thumb,filename,mime FROM '+table+' CROSS JOIN generate_series(1,98) WHERE id=$1',[one.json().id]);
+ const race=await Promise.all([1,2].map(()=>put('slot.txt',Buffer.from('x'),undefined,second)));
+ assert.deepEqual(race.map(r=>r.statusCode).sort(),[200,413]);
+ assert.equal(race.find(r=>r.statusCode===413).json().error,'FILE_QUOTA_EXCEEDED');
+ assert.equal((await second('_data/~files/'+one.json().id,'DELETE')).statusCode,200);
+ assert.equal((await second('_data/~files','POST',{base64:image.toString('base64')})).statusCode,200);
+ assert.equal((await put('max.txt',Buffer.alloc(2100000,65),undefined,b)).statusCode,200);
+ const altTable='ice_'+alt.asset_id.replaceAll('-','')+'.files';
+ await db.query('INSERT INTO '+altTable+' SELECT preview,actor,gen_random_uuid(),original,thumb,filename,mime FROM '+altTable+' CROSS JOIN generate_series(1,8)');
+ const nearLimit=await put('rest.txt',Buffer.alloc(20*1024*1024-9*2100000,65),undefined,b);
+ assert.equal(nearLimit.statusCode,200);
+ const over=await put('extra.txt',Buffer.from('a'),undefined,b);
+ assert.equal(over.statusCode,413);
+ assert.equal(over.json().error,'FILE_QUOTA_EXCEEDED');
  await declare({text:'boolean'});
  await check([...update(2),...pack],2);
  await declare({text:'string',active:'boolean'});
@@ -750,6 +810,11 @@ test('experience V3 real CLI: immutable packages, preview, publication, data and
  await publish(8);
  const restored=await enter(cookie);
  assert.equal((await restored(item)).json().value.text,'second');
+ for(const {path,bytes} of savedFiles){
+  assert.deepEqual((await restored(path)).rawPayload,bytes);
+  assert.equal((await restored(path,'DELETE')).statusCode,200);
+  assert.equal((await restored(path)).statusCode,404);
+ }
  assert.equal((await restored(item,'DELETE')).statusCode,200);
  await check(['asset','withdraw',id,'--version','9','--confirm']);
  assert.equal((await restored()).statusCode,404);
