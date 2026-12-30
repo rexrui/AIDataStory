@@ -282,7 +282,7 @@ test('IB21-09 fresh start registers 016 and restart is stable', async t => {
   const db = await openDb({ dataDir: dir });
   const health = await verifyTagSchema(db);
   assert.equal(health.ok, true, health.issues.join('; '));
-  assert.equal(health.version, '023-ads-ext-visit-events.sql');
+  assert.equal(health.version, '024-ads-ext-visit-daily.sql');
   const ledger = (await db.query('SELECT count(*)::int n FROM ads_schema_migrations')).rows[0].n;
   await db.close();
   const again = await openDb({ dataDir: dir });
@@ -345,4 +345,15 @@ test('visit bridge starts empty and rejects a missing lookup index without repai
     await db.query('DROP INDEX ads_ext_visit_events_idx1');
   } finally { await db.close(); }
   await assert.rejects(openDb({ dataDir: dir, migrate: false }), /Visit ledger/);
+});
+
+test('daily bridge starts empty and refuses extra columns without repair', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'daily-bridge-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const db = await openDb({dataDir:dir});
+  try {
+    assert.equal((await db.query('SELECT 1 FROM ads_ext_visit_daily LIMIT 1')).rows.length,0);
+    await db.query('ALTER TABLE ads_ext_visit_daily ADD COLUMN unexpected text');
+  } finally { await db.close(); }
+  await assert.rejects(openDb({dataDir:dir,migrate:false}), /Daily visit ledger/);
 });
