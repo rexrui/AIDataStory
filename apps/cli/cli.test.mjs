@@ -206,6 +206,10 @@ function tempDir(t) {
 
 test('help exits 0 and lists the read-only command surface', async () => {
   const result = await runCli(['--help'], { token: null });
+  const json = await runCli(['--help','--json'], { token: null });
+  assert.equal(JSON.parse(json.stdout).usage, result.stdout.trimEnd());
+  assert.ok(result.stdout.includes('https://iceblueai.com/cli'));
+  assert.ok(result.stdout.includes('--url https://iceblueai.com'));
   assert.equal(result.status, 0, result.stderr);
   for (const command of ['search [关键词]', 'show ID', 'pull|export ID', 'login', 'logout', 'asset list', 'asset create']) {
     assert.ok(result.stdout.includes(command), `help should list ${command}\n${result.stdout}`);
