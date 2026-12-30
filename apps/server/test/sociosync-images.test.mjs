@@ -59,3 +59,55 @@ test('a stalled image releases its slot and stops after two timed attempts', asy
   await result
   assert.equal(fetch.mock.callCount(), 2)
 })
+
+test('slow display keeps GIF bytes and MIME across minutes of progress without retry', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64')
+  let source, signal
+  const fetch = t.mock.method(globalThis, 'fetch', async (_, options) => {
+    signal = options.signal
+    await new Promise(resolve => setTimeout(resolve, 8500))
+    return new Response(new ReadableStream({ start(c) { source = c } }), {
+      headers: { 'Content-Type': 'image/gif' },
+    })
+  })
+  const result = displayBlob('gif', new AbortController().signal)
+  await new Promise(setImmediate)
+  t.mock.timers.tick(8500)
+  for (let i = 0; i < gif.length; i += 5) {
+    await new Promise(setImmediate)
+    t.mock.timers.tick(20000)
+    assert.equal(signal.aborted, false)
+    source.enqueue(gif.subarray(i, i + 5))
+  }
+  source.close()
+  const blob = await result
+  assert.equal(blob.type, 'image/gif')
+  assert.deepEqual(Buffer.from(await blob.arrayBuffer()), gif)
+  assert.equal(fetch.mock.callCount(), 1)
+})
+
+test('body idle timeout retries once, while cancellation during streaming stops immediately', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let cancelled = 0
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream({
+    start(c) { c.enqueue(Uint8Array.of(1)) },
+    cancel() { cancelled++ },
+  })))
+  const read = c => assert.rejects(displayBlob('idle', c.signal), { name: 'AbortError' })
+  const stalled = read(new AbortController())
+  for (const ms of [25000, 500, 25000]) {
+    await new Promise(setImmediate)
+    t.mock.timers.tick(ms)
+  }
+  await stalled
+  assert.equal(fetch.mock.callCount(), 2)
+  assert.equal(cancelled, 2)
+  const controller = new AbortController()
+  const interrupted = read(controller)
+  await new Promise(setImmediate)
+  controller.abort()
+  await interrupted
+  assert.equal(cancelled, 3)
+  assert.equal(fetch.mock.callCount(), 3)
+})
