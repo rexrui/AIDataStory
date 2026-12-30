@@ -15,7 +15,7 @@ export AIDATASTORY_URL=https://iceblueai.com
 export ADS_NO_KEYCHAIN=1
 unset AIDATASTORY_TOKEN  # 在独立子 shell 中匿名检索公开资产
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
-echo 'e5d9b57d68e505126804f27784422e76c7c692b683158057ba251e5b5f0748dd  aidatastory.mjs' | shasum -a 256 -c -
+echo 'ffb79ece1354307f8b42e4932706ccc9e6a9d0e8c9c7c1a5b0f01a0b30eb898b  aidatastory.mjs' | shasum -a 256 -c -
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 )
@@ -163,7 +163,7 @@ node ./aidatastory.mjs asset publish "$ID" --version "$VERSION" --confirm --conf
 
 未涉及体验包的普通资产不能直接更新公开版本。需要先经用户确认撤回，再读取新版本编辑，重新公开需另外确认。CLI 不支持恢复已删除资产、彻底删除和批量写入。撤回或删除不会抹去已下载的副本。
 
-## V3 体验包和 AI Work
+## V3 / V3.1 体验包和 AI Work
 
 资产正文供 AI 读取规则。体验包给人打开已构建好的应用。仅本人 Skill、Agent、AI App 可绑定。已有外部 url 独立保留，GitHub 等外站仍是外链。没有包的资产沿用原返回格式。服务端须先启用隔离托管，否则拒绝绑定。无需安装全局工具，以下简写在当前 Bash 或 zsh 会话生效。
 
@@ -199,9 +199,22 @@ iceblue search "Checklist" --json
 iceblue asset history "$ID" --json
 ```
 
-只提交干净的静态产物目录，入口为 index.html。最多 512 个文件、单件 8 MiB、总计 16 MiB，使用 ASCII 字母数字、下划线、短横线及非开头的点。支持 HTML、CSS、JS/MJS、JSON、PNG/JPEG/WebP/GIF/AVIF/ICO/SVG、WOFF/WOFF2、MP3/MP4。依赖放包内并用相对路径，模块也须使用相对路径，平台 SDK 除外。拒绝符号链接、依赖目录和不支持的文件。不要包含配置、密钥、用户数据或源项目。静态检查覆盖常见字面量引用，运行时拼接、第三方代码行为及浏览器兼容性需另测。
+### V3.1 单域托管
 
---performance 离线运行，不上传、不改源文件、不执行应用脚本。AI Work 读取 findings、large、suggestions 和 safe_optimizations，先向用户说明证据，再在获准副本上优化。measured 为空表示没有实测，unmeasured 列出未测项。targets_ms 为合成目标，框架 500、主内容或首封面 1000、普通首屏图 2000、接口 p95 300、返回 200。按 retest 用同一合成数据、设备和网络复测，动图、音视频和大原件单列 exceptions，禁止用文件体积推算达标。
+入口仍是 `index.html`。最多 512 个文件，单件和解包总量都不超过 128 MiB，入口也计入总量。目录和文件名使用 ASCII 字母、数字、短横线、下划线和非开头的点。不要提交源码目录、依赖、链接、配置、凭据或用户数据。4 MiB 以下沿用原 JSON 包，超过时新版 CLI 使用 `POST /api/v1/manage/app-upload`。操作需要 manage_assets。begin 声明总字节数，part 按排序后的文件顺序连续上传，原始块 3 MiB，尾块可短，附偏移和 SHA-256。同一上传重复提交相同块可重试。最后用原 create、update 或 check 提交上传编号、文件清单和包摘要，30 分钟过期。重启后重新上传。最终写入结果不明时先读版本，避免重复创建。
+
+`--performance` 只做离线检查，不上传、不改源文件、不执行应用脚本。默认缩进输出，`--json` 输出单行 JSON。先读 sandbox.summary、blockers 和 warnings，按 path 定位，再看 findings、large、suggestions 和 safe_optimizations。blockers 列出单域托管拒绝的特征，warnings 需要人工核对，框架中可能含命名空间网址或内部消息。measured 为空，unmeasured 列出未实测项。targets_ms 是目标值，框架 500、主内容或首封面 1000、普通首屏图 2000、接口 p95 300、返回 200。按 retest 在获授权环境用相同数据、设备和网络复测，特殊媒体单列 exceptions。文件大小不能证明达标。
+
+静态 HTML 支持包内相对脚本、样式表、PNG/JPEG/WebP/GIF、MP3/MP4 和 JSON。图片和媒体以 img、audio、video 的 src 引用，进入视口时按需取回。CSS 请避免 url()、@import 与外部字体。用 `await IceBlue.resource('data/example.json','application/json')` 取 Blob，再用 text() 读取。不要直接请求站点路径。原始 HTML 不作为站点文档提供，表单、外链、嵌套、事件属性和部分自定义标记受限。用 addEventListener 绑定事件。
+
+Vue 和 React 请输出生产版单文件 IIFE，预编译模板，保留根挂载点，关闭动态导入、代码分割、模块预加载、外网请求及路由跳转。将 CSS 单独输出并在入口显式引用。以构建环境已安装的 esbuild 和 React 为例，执行以下命令，将 `<main id="app"></main><script src="./app.js"></script>` 保存为 dist/index.html。入口 JS 使用 createRoot 挂载到 app。Vue 采用 runtime-only 构建及预编译渲染函数。
+
+```sh
+esbuild src/main.jsx --bundle --minify --format=iife --define:process.env.NODE_ENV='"production"' --outfile=dist/app.js
+iceblue asset check --app ./dist --performance --json
+```
+
+公开静态应用可匿名打开。工作版预览仅作者登录可见。PG 应用必须登录且经资产 ID 和包摘要独立批准。换包须重新审核。静态内容视为可下载，浏览器无法完全阻止不可信脚本自行导航，禁止把敏感数据放入静态包。平台不向应用提供主站凭据。Video Remix 的详情入口只对登记的已发布 Skill 和精确来源补全，CLI 的 source、url、experience 返回语义不变。
 
 ### 应用数据与 SDK
 
@@ -210,6 +223,26 @@ iceblue asset history "$ID" --json
 ```json
 {"collections":{"notes":{"text":"string","done":"boolean","rank":"number"}}}
 ```
+
+单域应用由专属端口提供 `window.IceBlue`。单次记录写入最多 32 KiB，列表 limit 1–100。旧版直接访问 /_sdk.js 和 /_data/ 的应用须适配。大文件传 Blob 或 File，平台逐块传输和验证。普通附件保留 TXT、MD、CSV、PDF 格式及文件名规则，最多 128 MiB。图片不传文件名，限 PNG、JPEG、GIF、WebP 及 1600 万像素，缩略图最长边 320。每应用、用户、预览或正式分区分别限制 500 件、512 MiB，含缩略图。旧小文件 Base64 签名仍支持 2,100,000 字节。下载由外层保存，返回完成状态，不提供站点 URL。
+
+```js
+const {collection,files}=window.IceBlue;
+const notes=collection('notes');
+const item=await notes.create({text:'示例',done:false});
+await notes.update(item.id,{done:true});
+const {items,next_cursor}=await notes.list(20);
+const doc=await files.upload(new Blob(['示例'],{type:'text/plain'}),'demo.txt','text/plain');
+await files.download(doc.id);
+const image=await files.upload(imageInput.files[0]);
+const url=await files.thumbnail(image.id);
+preview.src=url; // 更换图片后用 URL.revokeObjectURL(url) 释放
+await files.remove(doc.id);
+```
+
+### 旧版独立域兼容接口
+
+以下说明只适用于原 nginx-v1 环境。旧静态包总计 16 MiB，单件 8 MiB，旧业务文件和配额沿用原值。切换为单域前先完成应用适配和备份核对。
 
 浏览器通过主站入口登录跳转，使用隔离域的短期会话。访客可看公开静态资源，持久化数据只对当前应用、当前模式和当前登录用户开放。应用代码不得索取 CLI 凭证、数据库地址、主站 Cookie 或 SQL 权限。
 

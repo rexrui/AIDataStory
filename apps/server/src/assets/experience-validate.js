@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {posix} from 'node:path';
 
 // Shared verbatim with the standalone CLI. Never import or evaluate bundle code.
-export function inspectBundle(files){
+export function inspectBundle(files,verified=false){
  const requireValid=(valid,message)=>{if(!valid)throw Error(message)};
  requireValid(Array.isArray(files)&&files.length>0&&files.length<=512,'文件数量须为 1–512');
  const contents=new Map(),names=new Set(),hash=createHash('sha256');
@@ -13,6 +13,12 @@ export function inspectBundle(files){
     /\.(html|css|js|mjs|json|png|jpe?g|webp|gif|avif|ico|svg|woff2?|mp3|mp4)$/i.test(path)&&!/(^|\/)(package(-lock)?|tsconfig|credentials|secrets)\.json$/i.test(path)&&!names.has(path.toLowerCase()),'非法或重复的静态文件名');
   requireValid(!/^_(?:sdk\.js|data\/|open$)/i.test(path),'文件名与平台接口冲突');
   names.add(path.toLowerCase());
+  if(verified){
+   requireValid(Number.isSafeInteger(file.size)&&file.size>0&&(bytes+=file.size)<=134217728&&/^[a-f0-9]{64}$/.test(file.sha256),'单件与总量最多 128 MiB');
+   hash.update(JSON.stringify([path,file.sha256]));
+   contents.set(path,file.text??Buffer.alloc(0));
+   continue;
+  }
   requireValid(typeof data==='string'&&data.length<=12*1024*1024,'文件编码或大小错误');
   const value=Buffer.from(data,'base64');
   bytes+=value.length;
@@ -53,4 +59,38 @@ export function inspectBundle(files){
       Object.entries(fields).every(([f,t])=>field(f)&&['string','number','boolean'].includes(t))),'schema.json 仅支持 collections 和声明式字段类型');
  }
  return {contents,bytes,sha256:hash.digest('hex'),schema};
+}
+
+// Advisory only. A clean scan cannot establish confinement of arbitrary code.
+export function sandboxReport(contents){
+ const blockers=[],scripts=[],warnings=[];
+ const rules=[
+  ['active_markup',/<(?:iframe|frame|object|embed|base|form|svg|math|portal|meta\s+http-equiv)\b|\s(?:on\w+|srcdoc|srcset|action|ping)\s*=/i,'移除嵌套文档、活动标记、事件属性和多源引用'],
+  ['navigation',/<a\b|\b(?:location|open|history|navigate)\s*[.(=]/i,'移除导航，改用应用内状态'],
+  ['network',/\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon|RTCPeerConnection|Worker|serviceWorker)\b/,'移除网络、跨窗和后台请求，数据仅用声明式 SDK'],
+  ['messaging',/\bpostMessage\b/,'核实仅使用应用内部 MessageChannel，不向其他窗口发送数据'],
+  ['dynamic',/\b(?:eval|Function|import)\s*\(|\bimport\.meta\b/,'构建单一离线 JS 入口，关闭动态导入和运行时编译'],
+  ['legacy_sdk',/\/_sdk\.js\b|\/_data\//,'改用专属端口 SDK，禁止直接访问站点路径'],
+  ['external',/(?:https?:|javascript:|data:|blob:|\/\/[a-z0-9-]+\.)/i,'移除外链与内嵌 URL，资源随包提供'],
+ ];
+ for(const [path,value] of contents){
+  if(path==='schema.json')continue;
+  if(path!=='index.html'&&!/\.(?:m?js|css|json|png|jpe?g|webp|gif|mp3|mp4)$/i.test(path)){
+   blockers.push({path,id:'format',action:'仅保留 index.html、本地 JS/CSS/JSON 和 PNG/JPEG/WebP/GIF/MP3/MP4'});continue;
+  }
+  if(!/\.(?:html|m?js|css)$/i.test(path))continue;
+  const source=value.toString();
+  if(/\.m?js$/i.test(path))scripts.push(path);
+  for(const [id,pattern,action] of rules)if(pattern.test(source)){
+   // Framework bundles contain inert namespace URLs and internal symbol names.
+   const advisory=/\.m?js$/i.test(path)&&['external','active_markup','navigation','messaging'].includes(id);
+   (advisory?warnings:blockers).push({path,id,action});
+  }
+  if(/\.m?js$/i.test(path)&&/\b(?:import\s*['"]|from\s*['"])/.test(source))
+   blockers.push({path,id:'module_graph',action:'将依赖与入口构建为单文件 IIFE'});
+  if(path==='index.html'&&value.length>2097152)
+   warnings.push({path,id:'entry_size',action:'将内联资源拆为本地独立资源，使入口 HTML 不超过 2 MiB'});
+ }
+ return {runtime:'requires_server_check',scripts,blockers,warnings,summary:'仅静态扫描，未运行应用，未实测耗时。运行权限由服务端复核。'+
+   (blockers.length?'需适配 '+blockers.length+' 项。':'仍须隔离验证。'+(warnings.length?'需人工核对 '+warnings.length+' 项。':''))};
 }

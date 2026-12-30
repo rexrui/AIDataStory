@@ -1,3 +1,4 @@
+import {MiB,reserve,transfer} from '../assets/sandbox-storage.js';
 import {prepareBundle,configuration,InvalidBundle,verifySaved} from '../assets/experience-package.js';
 import {unshared} from '../assets/team-access.js';
 import {registerSourceMachine,sourcePaths} from '../assets/source-import.js';
@@ -30,7 +31,7 @@ const actions=['create','update','publish','withdraw','delete'] as const;
 type Action=typeof actions[number];
 const endpoint=(action:Action)=>action==='create'?listPath:listPath+'/:id/'+action;
 // The global Origin exception is keyed by the matched Fastify route, not the raw URL.
-export const managementWrites=new Set([...sourcePaths,...actions.map(endpoint),listPath+'/check',historyPath+'/:revision/restore']);
+export const managementWrites=new Set([prefix+'/app-upload',...sourcePaths,...actions.map(endpoint),listPath+'/check',historyPath+'/:revision/restore']);
 
 function object(value:unknown):value is Form{
  return !!value&&typeof value==='object'&&!Array.isArray(value);
@@ -145,6 +146,15 @@ async function write(db:Db,origins:ReadonlySet<string>,owner:string,id:string,ac
 
 export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>,authorize:Authorize,reject:Reject,afterPublish:AfterPublish,files?:AttachmentStorage){
  registerSourceMachine(app,db,authorize);
+ app.post(prefix+'/app-upload',{bodyLimit:5*1024*1024},async(req,reply)=>{
+  const actor=await authorize(req,reply);
+  if(!actor)return;
+  const config=configuration(origins);
+  if(config&&!config.sandbox&&object(req.body)&&req.body.op==='begin')return {legacy:true};
+  if(!config?.sandbox)return reject(req,reply,'INVALID_ARGUMENT');
+  try{return await transfer(config.root,actor.user_id,'static',req.body)}
+  catch{return reject(req,reply,'INVALID_ARGUMENT','分块、归属、可用空间或上传期限无效。')}
+ });
  for(const mode of ['list','revision','compare','restore'] as const){
    const suffix=mode==='list'?'':'/:revision'+(mode==='revision'?'':'/'+mode);
    app.route({method:mode==='restore'?'POST':'GET',url:historyPath+suffix,bodyLimit:4096,handler:async(req,reply)=>{
@@ -246,6 +256,14 @@ export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>
   if(typeof id!=='string')return reject(req,reply,'INVALID_ARGUMENT');
   if(!uuid.test(id))return reject(req,reply,'INVALID_ARGUMENT');
   // Roll back provisional words on preview, duplicate confirmation and rejected writes.
+  const incoming=object(body.changes)?body.changes.app:body.app;
+  const config=configuration(origins);
+  let release:(()=>void)|undefined;
+  if(config?.sandbox&&config.postgres&&object(incoming)&&Array.isArray(incoming.files)&&
+     incoming.files.some(f=>object(f)&&f.path==='schema.json')){
+   try{release=await reserve(config.root,'data',MiB,db)}
+   catch{return reject(req,reply,'INVALID_ARGUMENT','应用数据容量或登记状态不可用。')}
+  }
   const rollback = {result: null as Outcome|null};
   const save=async(conn:Db)=>{
    const outcome=await write(conn,origins,token.user_id,id,action,preview?fields:body,preview);
@@ -282,6 +300,6 @@ export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>
    if(e.code==='23503')return reject(req,reply,'CONFLICT');
    if(e.knowledge&&e.statusCode===400)return reject(req,reply,'INVALID_ARGUMENT');
    throw error;
-  }
+  }finally{release?.()}
  });
 }

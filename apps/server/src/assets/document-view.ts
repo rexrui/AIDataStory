@@ -30,7 +30,10 @@ export function documentDetail(type:AssetType,c:Content,fileUrl:string|undefined
  const properties=tags.length||c.source;
  const navigation=tabs(c,knowledge);
  const link=c.url&&/^https?:\/\//i.test(c.url)&&URL.canParse(c.url)&&!new URL(c.url).username&&!new URL(c.url).password;
- const entry=reader?.experience||(link?c.url:'');
+ // A source is normally attribution only. This published Skill has a registered workbench.
+ const registeredSource=type==='skill'&&a?.id==='4ebb77aa-f745-4c54-81a3-692f70c7491e'&&
+   a.published_revision_id&&!c.url&&!c.experience&&c.source==='https://iceblueai.com/skills/RexHua/video-remix/';
+ const entry=reader?.experience||(link?c.url:registeredSource?c.source:'');
  const internal=reader?.experience||reader?.internal||isRegisteredHtml(entry,builtinOrigins,builtinPaths);
  const backLabel=back.startsWith('/workspace')?'我的资产':back.startsWith('/authors/')?'作者页':back.startsWith('/favorites')?'我的收藏':back.startsWith('/discover')?'发现':'列表';
 

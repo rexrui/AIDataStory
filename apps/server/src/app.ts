@@ -113,6 +113,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   const reviewPages=new WeakSet<FastifyRequest>();
   const stamps=new WeakMap<FastifyRequest,string>();
   app.addHook('onSend',async(req,reply,payload)=>{
+    if(req.routeOptions.url==='/_sandbox/frame'||req.routeOptions.url==='/APP/:author/:slug/')return payload;
     if(req.method==='GET'&&reply.statusCode===200&&typeof payload==='string'&&reply.getHeader('content-type')?.toString().includes('text/html')){
       try {
         const markup=reviewPages.has(req)?'':visitMarkup(req,reply);
@@ -350,7 +351,8 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   for(const kind of ['register','login'] as const) {
     const title=kind==='register'?'注册':'登录';
     const socialTarget=(req:FastifyRequest)=>{
-      const {app,work}=req.query as Form
+      const {app,work,sandbox}=req.query as Form
+      if(kind==='login'&&typeof sandbox==='string'&&/^\/APP\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+-[a-f0-9-]{36}\/(?:\?preview=1)?$/.test(sandbox))return sandbox
       return kind==='login'&&app==='sociosync'?'/APP/RexHua/SocioSync/'+(typeof work==='string'&&uuid.test(work)?'?work='+work:''):''
     }
     const target=(req:FastifyRequest)=>{
@@ -360,6 +362,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const loginForm=(req:FastifyRequest,error='')=>{
       const form=authForm(kind,error,target(req))
       if(!socialTarget(req))return form
+      if((req.query as Form).sandbox===socialTarget(req))return form.replace(/action="[^"]*"/,'action="/login?sandbox='+encodeURIComponent(socialTarget(req))+'"')
       const work=socialTarget(req).split('?work=')[1]
       return form.replace(/action="[^"]*"/,'action="/login?app=sociosync'+(work?'&amp;work='+work:'')+'"')
     }

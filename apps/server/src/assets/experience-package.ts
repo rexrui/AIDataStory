@@ -4,7 +4,8 @@ import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/
 import { join, isAbsolute } from 'node:path';
 import type { Db } from '../db.js';
 import type { Content } from '../assets/model.js';
-import { inspectBundle } from './experience-validate.js';
+import { completed, copyRange, fileHash, part, reserve, durable, checkHeadroom } from './sandbox-storage.js';
+import { inspectBundle, sandboxReport } from './experience-validate.js';
 
 export type Experience = {
   path: string;
@@ -13,12 +14,27 @@ export type Experience = {
   bytes: number;
   data: 'static' | 'postgres';
 };
-export type Config = { root: string; domain: string; postgres: boolean };
+export type Config = { root: string; domain: string; postgres: boolean; sandbox?: boolean };
 export type Declaration = Record<string, Record<string, 'string' | 'boolean' | 'number'>>;
 export type Manifest = Record<string, string>;
 export class InvalidBundle extends Error {}
 export function configuration(origins: ReadonlySet<string>): Config | undefined {
   const { ICE_APP_ROOT: root, ICE_APP_DOMAIN: domain, ICE_APP_ISOLATION: attested } = process.env;
+  if (
+    attested === 'sandbox-v1' &&
+    root &&
+    isAbsolute(root) &&
+    root !== '/' &&
+    !domain &&
+    origins.has('https://iceblueai.com')
+  ) {
+    try {
+      const st = statSync(root);
+      if (st.isDirectory() && realpathSync(root) === root && !(st.mode & 0o077) && st.uid === process.getuid?.())
+        return { root, domain: '', sandbox: true, postgres: process.env.ICE_APP_DATA === 'postgres-v1' };
+    } catch {}
+    return;
+  }
   if (
     !root ||
     !isAbsolute(root) ||
@@ -77,7 +93,7 @@ export function hostFor(id: string, hash: string, preview: boolean) {
 const checksum = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 export async function verify(root: string, id: string, hash: string, manifest: Manifest) {
   for (const [name, sum] of Object.entries(manifest)) {
-    if (checksum(await readFile(join(root, id, hash, name))) !== sum) throw new InvalidBundle('包文件校验失败');
+    if ((await fileHash(join(root, id, hash, name))) !== sum) throw new InvalidBundle('包文件校验失败');
   }
 }
 export async function readManifest(root: string, id: string, hash: string): Promise<Manifest> {
@@ -96,6 +112,35 @@ export async function verifySaved(db: Db, config: Config | undefined, id: string
     throw new InvalidBundle('已登记包缺失或校验失败');
   }
 }
+type Piece = { path: string; size: number; sha256: string; text?: Buffer; start: number };
+async function staged(root: string, owner: string, upload: string, files: unknown) {
+  const u = completed(root, owner, 'static', upload);
+  try {
+    if (!Array.isArray(files) || !files.length || files.length > 512) throw Error();
+    let start = 0;
+    const pieces = new Map<string, Piece>();
+    for (const { path, size, sha256 } of files) {
+      if (
+        typeof path !== 'string' ||
+        path.length > 180 ||
+        typeof sha256 !== 'string' ||
+        !Number.isSafeInteger(size) ||
+        size <= 0 ||
+        start + size > u.size ||
+        pieces.has(path)
+      )
+        throw Error();
+      if ((await fileHash(u.path, start, start + size - 1)) !== sha256) throw Error();
+      const text = /\.(html|css|m?js|json|svg)$/i.test(path) ? await part(u.path, start, size) : undefined;
+      pieces.set(path, { path, size, sha256, text, start });
+      start += size;
+    }
+    if (start !== u.size) throw Error();
+    return { pieces, bundle: inspectBundle([...pieces.values()], true) };
+  } finally {
+    u.unlock();
+  }
+}
 export async function prepareBundle(
   db: Db,
   config: Config | undefined,
@@ -105,10 +150,43 @@ export async function prepareBundle(
   input: unknown,
 ) {
   if (!config) throw new InvalidBundle('体验隔离未启用');
-  const app = input as { files: unknown; sha256: string };
-  let bundle;
+  const app = input as { files: unknown; sha256: string; upload?: string };
+  let bundle, pieces: Map<string, Piece> | undefined;
   try {
-    bundle = inspectBundle(app.files);
+    if (config.sandbox && app.upload)
+      ({ pieces, bundle } = await staged(config.root, owner, app.upload, app.files));
+    else bundle = inspectBundle(app.files);
+    if (config.sandbox) {
+      if (sandboxReport(bundle.contents).blockers.length) throw Error();
+      for (const [name, bytes] of bundle.contents) {
+        if (!/\.(?:png|jpe?g|webp|gif|mp3|mp4)$/i.test(name)) continue;
+        const item = pieces?.get(name);
+        let prefix: Buffer = bytes;
+        if (item) {
+          const read = completed(config.root, owner, 'static', app.upload!);
+          try {
+            prefix = await part(read.path, item.start, Math.min(16, item.size));
+          } finally {
+            read.unlock();
+          }
+        }
+        const ext = name.split('.').pop()!.toLowerCase();
+        const ok =
+          ext === 'png'
+            ? prefix.subarray(0, 8).toString('hex') === '89504e470d0a1a0a'
+            : ext === 'gif'
+              ? /^GIF8[79]a/.test(prefix.toString())
+              : ext === 'webp'
+                ? prefix.subarray(0, 4).toString() === 'RIFF' && prefix.subarray(8, 12).toString() === 'WEBP'
+                : ext === 'mp4'
+                  ? prefix.subarray(4, 8).toString() === 'ftyp'
+                  : ext === 'mp3'
+                    ? prefix.subarray(0, 3).toString() === 'ID3' ||
+                      (prefix[0] === 255 && (prefix[1] & 224) === 224)
+                    : prefix.subarray(0, 3).toString('hex') === 'ffd8ff';
+        if (!ok) throw Error();
+      }
+    }
   } catch {
     throw new InvalidBundle('请检查包格式、依赖及声明');
   }
@@ -157,26 +235,48 @@ export async function prepareBundle(
   // Only materialize after validation, duplicate review and explicit consent.
   return async () => {
     if (schema) await db.query('SELECT ice_apps.provision($1)', [id]);
-    const manifest: Manifest = {};
-    const parent = join(config.root, id);
-    await mkdir(parent, { recursive: true, mode: 0o750 });
-    const stage = await mkdtemp(join(parent, '.pending-'));
+    const incoming = pieces ? completed(config.root, owner, 'static', app.upload!) : undefined;
+    const release =
+      config.sandbox && !incoming ? await reserve(config.root, 'static', bytes + 6 * 1024 * 1024) : undefined;
     try {
-      for (const [name, value] of contents) {
-        manifest[name] = checksum(value);
-        await mkdir(join(stage, name, '..'), { recursive: true, mode: 0o750 });
-        await writeFile(join(stage, name), value, { flag: 'wx', mode: 0o640 });
-      }
-      await writeFile(join(stage, '.manifest'), JSON.stringify(manifest), { flag: 'wx', mode: 0o600 });
-      await chmod(stage, 0o750);
+      if (config.sandbox) await checkHeadroom(config.root);
+      const manifest: Manifest = {};
+      const parent = join(config.root, id);
+      await mkdir(parent, { recursive: true, mode: config.sandbox ? 0o700 : 0o750 });
+      const stage = await mkdtemp(join(parent, '.pending-'));
       try {
-        await rename(stage, join(parent, sha256));
-      } catch (e) {
-        if (!['EEXIST', 'ENOTEMPTY'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e;
+        for (const [name, value] of contents) {
+          const item = pieces?.get(name);
+          manifest[name] = item?.sha256 ?? checksum(value);
+          await mkdir(join(stage, name, '..'), { recursive: true, mode: config.sandbox ? 0o700 : 0o750 });
+          if (item && incoming) await copyRange(incoming.path, join(stage, name), item.start, item.size);
+          else await writeFile(join(stage, name), value, { flag: 'wx', mode: config.sandbox ? 0o600 : 0o640 });
+        }
+        await writeFile(join(stage, '.manifest'), JSON.stringify(manifest), { flag: 'wx', mode: 0o600 });
+        if (config.sandbox) {
+          for (const name of [...Object.keys(manifest), '.manifest']) {
+            await durable(join(stage, name));
+            await durable(join(stage, name, '..'));
+          }
+          await durable(stage);
+        }
+        await chmod(stage, config.sandbox ? 0o700 : 0o750);
+        try {
+          await rename(stage, join(parent, sha256));
+        } catch (e) {
+          if (!['EEXIST', 'ENOTEMPTY'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e;
+        }
+        if (config.sandbox) {
+          await durable(parent);
+          await durable(config.root);
+        }
+        await verify(config.root, id, sha256, await readManifest(config.root, id, sha256));
+      } finally {
+        await rm(stage, { recursive: true, force: true });
       }
-      await verify(config.root, id, sha256, await readManifest(config.root, id, sha256));
     } finally {
-      await rm(stage, { recursive: true, force: true });
+      release?.();
+      await incoming?.close();
     }
   };
 }

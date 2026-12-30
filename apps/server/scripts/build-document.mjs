@@ -73,3 +73,9 @@ const manifest={entry:filename(entry),css,files:[css,...Object.keys(outputs).map
 // OW4 shares the server's model. Only sharp requires a native runtime package.
 await build({entryPoints:[new URL('src/sociosync.ts',root).pathname],outfile:new URL('dist/sociosync.js',root).pathname,
   define:{SOCIO_FILES:JSON.stringify(manifest)},bundle:true,platform:'node',format:'esm',target:'node24',external:['sharp'],legalComments:'eof'});
+
+for (const name of ['sandbox-host','sandbox-frame']) {
+ await build({entryPoints:[new URL('client/'+name+'.mjs',root).pathname],
+  outfile:new URL('dist/assets/'+name+'.js',root).pathname,bundle:true,format:'iife',
+  platform:'browser',target:'es2022',minify:true,legalComments:'eof'});
+}
