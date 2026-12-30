@@ -21,7 +21,7 @@ export function attachmentPreviews(app:FastifyInstance,files:AttachmentStorage|u
   app.get(base+'/view',async(req,reply)=>{
    const access=await authorize(req,scope);if(!access)return reply.code(404).send();
    const {file,actor,csrf}=access,{id,fileId}=req.params as {id:string;fileId:string};
-   const endpoint=`/${scope}/${id}/files/${fileId}`,back=scope==='workspace'?'/workspace/'+id+'?read=1':'/assets/'+id;
+   const endpoint=`/${scope}/${id}/files/${fileId}`,back='/assets/'+id;
    reply.header('content-security-policy',documentCsp);
    return reply.type('text/html').send(page('附件预览',`<section class="attachment-viewer" data-file-api="${endpoint}/preview" data-file-kind="${kind(file.name)}"><header class="attachment-viewer-head"><div><a href="${back}">← 返回资产</a><h1>${esc(file.name)}</h1><p>只读预览 · ${(file.size/1024/1024).toFixed(2)} MiB · ${file.access==='private'?'仅自己':'跟随资产权限'}</p></div><a class="secondary" href="${endpoint}">下载原件 ↓</a></header><p class="attachment-viewer-note">预览不修改原文件。Office 文件使用分页静态预览，复杂字体、动画、宏或部分排版可能与原件不同。</p><div class="attachment-viewer-tools" role="group" aria-label="预览翻页与缩放" hidden><button type="button" data-page-prev aria-label="上一页">←</button><span data-page-count></span><button type="button" data-page-next aria-label="下一页">→</button><select aria-label="预览缩放"><option value="fit">适合宽度</option><option value="0.75">75%</option><option value="1">100%</option><option value="1.25">125%</option><option value="1.5">150%</option></select></div><p class="attachment-viewer-status" role="status">正在载入附件…</p><div class="attachment-pages"></div></section>`,actor,csrf,'<script type="module" src="/attachment-viewer.mjs"></script>'));
   });

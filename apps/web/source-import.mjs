@@ -65,7 +65,7 @@ async function showLinks(selected){
    const row=node('article',''),pending=item.status==='suggested';
    row.append(node('strong',pending?'待确认建议':item.shared?'已确认 · 已共享':'已确认 · 仅自己'));
    const direction=node('p',data.title+' → '+kinds[item.kind]+' → ');
-   direction.append(link(item.href,item.title));
+   direction.append(link(item.href.replace(/^\/workspace\//,'/assets/'),item.title));
    row.append(direction,node('p','依据 · '+item.evidence));
    if(pending){
     const button=node('button','确认私人关系');

@@ -49,7 +49,7 @@ export function assetMatches(word:string,ownerCheck:string,legacy:string,extra="
 export type Hit={key:string;asset:string;title:string;kind:string;mine:boolean;published:boolean};
 export const docURL=(id:string,doc:string)=>'/assets/'+id+'/docs/'+doc;
 export const href=(h:Hit,edit=false)=>h.kind==='document'?docURL(h.asset,h.key.slice(2)):
- !edit&&h.mine?'/workspace/'+h.asset+'?read=1':'/assets/'+h.asset;
+ '/assets/'+h.asset;
 
 // $1 is the viewer; assetScope can further restrict graph results to the discovery page.
 // Store only canonical keys, never destination titles, in a revision's reference list.

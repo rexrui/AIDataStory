@@ -4,6 +4,15 @@ import {listTail} from './list-tail.mjs';
 export function mountPages(selector,rowSelector,{root=null,prepare,appendRows}={}){
  const container=document.querySelector(selector),nav=container?.querySelector('[data-pages]');
  if(!nav)return;
+ const bindReturn=parent=>{
+  if(!container.hasAttribute('data-community')&&!container.classList.contains('atlas-space'))return;
+  for(const link of parent.querySelectorAll('a[href^="/assets/"],a.atlas-title')){
+   const url=new URL(link.href);
+   url.searchParams.set('from',location.pathname+location.search);
+   link.href=url.href;
+  }
+ };
+ bindReturn(container);
  const rows=()=>[...container.querySelectorAll(rowSelector)];
  const initial=rows();
  if(!initial.length)return;
@@ -39,6 +48,7 @@ export function mountPages(selector,rowSelector,{root=null,prepare,appendRows}={
    seen.add(id);fragment.append(row);
   }
   prepare?.(fragment);
+  bindReturn(fragment);
   const first=fragment.firstElementChild?.querySelector('summary,a,button');
   if(appendRows)appendRows(fragment);else nav.before(fragment);
   for(const id of seen)ids.add(id);

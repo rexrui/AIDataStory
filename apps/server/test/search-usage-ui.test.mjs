@@ -45,11 +45,15 @@ test('public direct actions target the available content and safe entry',async()
  const {contentFrom}=await import('../dist/assets/model.js');
  const page=(type,extra={})=>documentDetail(type,contentFrom(type,{title:'演示',topic:'office',body:'示例',...extra}),undefined,{id:'demo',published_revision_id:'abc12345'},'/discover','演示');
  assert.match(page('prompt'),/data-copy-source="\/assets\/demo\/copy"/);
- assert.match(page('skill'),/href="#document-body">查看步骤/);
- assert.match(page('tool',{subtype:'api',permissions:'读取'}),/href="#document-section-0">查看配置/);
- assert.match(page('agent'),/href="#document-body">查看示例/);
- assert.match(page('ai_app',{url:'https://example.test/'}),/rel="noopener noreferrer">打开应用/);
- for(const url of ['javascript:alert(1)','https://a:b@example.test/',''])assert.doesNotMatch(page('ai_app',{url}),/打开应用/);
+ for(const type of ['skill','agent','tool']){
+  const html=page(type);
+  assert.doesNotMatch(html,/查看步骤|查看配置|查看示例|data-use-section/);
+  assert.match(html,/文档目录/);
+  assert.match(html,/复制正文/);
+ }
+ for(const url of ['https://iceblueai.com/APP/RexHua/SocioSync/','https://iceblueai.com/skills/RexHua/video-remix/'])assert.match(page('agent',{url}),/在线体验 ↗/);
+ for(const url of ['https://github.com/example','https://iceblueai.com/other/','https://example.test/APP/RexHua/SocioSync/'])assert.match(page('ai_app',{url}),/外部入口 ↗/);
+ for(const url of ['javascript:alert(1)','https://a:b@example.test/',''])assert.doesNotMatch(page('ai_app',{url}),/外部入口 ↗|在线体验 ↗/);
 });
 
 test('community links only redirect to authenticated discovery presets',async t=>{

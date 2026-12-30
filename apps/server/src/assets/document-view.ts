@@ -5,7 +5,10 @@ import {relationPanel,type Knowledge} from '../knowledge/views.js';
 import {esc} from '../identity/views.js';
 import {readingBody} from './rich-content.js';
 
-export function documentDetail(type:AssetType,c:Content,fileUrl:string|undefined,a:Asset|undefined,back:string,topic:string,previewId?:string,knowledge?:Knowledge){
+import {builtinOrigins,builtinPaths,isRegisteredHtml} from './experience-package.js';
+
+export type Reader={edit?:string;modified?:boolean;state?:string;teamCopy?:string;experience?:string;internal?:boolean};
+export function documentDetail(type:AssetType,c:Content,fileUrl:string|undefined,a:Asset|undefined,back:string,topic:string,previewId?:string,knowledge?:Knowledge,reader?:Reader){
  const metadata:Array<[string,string]>=[['目标',c.goal],['适用人群',c.audience],['工作流程',c.workflow],['能力边界',c.bounds],['工具类型',Object.hasOwn(subtypes,c.subtype)?subtypes[c.subtype as keyof typeof subtypes]:''],['权限说明',c.permissions],['依赖',c.dependencies],['风险提示',c.risks]];
  const details=metadata.filter(([,v])=>v);
  const list=fileList(c),file=list[0];
@@ -19,21 +22,20 @@ export function documentDetail(type:AssetType,c:Content,fileUrl:string|undefined
  });
  const source=/^https?:\/\//i.test(c.source)&&URL.canParse(c.source)?`<a href="${esc(c.source)}" rel="noopener noreferrer" target="_blank">${esc(new URL(c.source).hostname)} ↗</a>`:esc(c.source||'未填写');
  const hasBody=Boolean(c.body?.trim()||body.includes('<img')||body.includes('〔正文图片〕'));
- const trackedCopy=a&&(type==='prompt'||type==='skill');
+ const trackedCopy=reader?.teamCopy||a&&(type==='prompt'||type==='skill');
  const copy=!hasBody?'':trackedCopy
-  ?`<button type="button" class="doc-action" data-copy-source="/assets/${esc(a.id)}/copy">复制正文</button>`
+  ?`<button type="button" class="doc-action" data-copy-source="${esc(reader?.teamCopy??'/assets/'+a?.id+'/copy')}"${reader?.teamCopy?' data-team':''}>复制正文</button>`
   :'<button class="doc-action" type="button" data-document-copy>复制正文</button>';
  const tags=(c.tags||'').split(/[,，、]/).map(t=>t.trim()).filter(Boolean);
  const properties=tags.length||c.source;
  const navigation=tabs(c,knowledge);
  const link=c.url&&/^https?:\/\//i.test(c.url)&&URL.canParse(c.url)&&!new URL(c.url).username&&!new URL(c.url).password;
- const section=details.findIndex(([label])=>label===(type==='tool'?'工具类型':'工作流程'));
- const target=type==='tool'&&section>=0?'document-section-'+section:hasBody?'document-body':section>=0?'document-section-'+section:'';
- const label=type==='skill'?'查看步骤':type==='tool'?'查看配置':type==='agent'?'查看示例':'';
- const direct=a&&label&&target?`<a class="doc-action" data-use-section href="#${target}">${label}</a>`:'';
+ const entry=reader?.experience||(link?c.url:'');
+ const internal=reader?.experience||reader?.internal||isRegisteredHtml(entry,builtinOrigins,builtinPaths);
+ const backLabel=back.startsWith('/workspace')?'我的资产':back.startsWith('/authors/')?'作者页':back.startsWith('/favorites')?'我的收藏':back.startsWith('/discover')?'发现':'列表';
 
  return `<article class="document-reader" data-document-reader>
- ${a?`<div class="document-reading-top"><a class="detail-back" href="${esc(back)}">← 返回发现，保留搜索状态</a></div>`:''}
+ ${a||reader?`<div class="document-reading-top"><a class="detail-back" href="${esc(back)}">← 返回${backLabel}</a></div>`:''}
  <div class="document-layout">
   <aside class="document-outline"><span>本页目录</span><nav aria-label="文档目录">
    <a href="#document-top" aria-current="location">概览</a>
@@ -43,16 +45,16 @@ export function documentDetail(type:AssetType,c:Content,fileUrl:string|undefined
   </nav></aside>
   <div class="document-paper">
    <header class="document-title" id="document-top">
-    <div class="document-overline"><span class="document-kind">${types[type]}</span><span>${esc(topic||'未分类')}</span><span>${a?'公开资产':'工作版本'}${a?.published_revision_id?' · 修订 '+esc(a.published_revision_id.slice(0,8)):''}</span></div>
+    <div class="document-overline"><span class="document-kind">${types[type]}</span><span>${esc(topic||'未分类')}</span><span>${esc(reader?.state??(a?'已发布版':'工作版本'))}${a?.published_revision_id?' · 修订 '+esc(a.published_revision_id.slice(0,8)):''}</span>${reader?.modified?'<span class="doc-modified">有未发布修改</span>':''}</div>
     <h1>${esc(c.title||'未命名资产')}</h1>
     ${c.summary?`<p class="document-summary">${esc(c.summary)}</p>`:''}
     <div class="document-byline">
      ${a?`<a href="/authors/${esc(a.owner||'')}">${esc(a.author||'作者')} ↗</a>${a.updated?`<span>更新于 ${esc(String(a.updated).slice(0,10))}</span>`:''}`:''}
      ${hasBody?`<span>${c.body.replace(/\s/g,'').length.toLocaleString('zh-CN')} 字</span>`:''}
 
-     ${direct}
-     ${link?`<a class="doc-action" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${a&&type==='ai_app'?'打开应用':'打开外部入口'} ↗</a>`:''}
+     ${entry?`<a class="doc-action" href="${esc(entry)}" target="_blank" rel="noopener noreferrer">${internal?'在线体验':'外部入口'} ↗</a>`:''}
      ${copy}
+     ${reader?.edit?`<a class="doc-action doc-edit" href="/workspace/${esc(reader.edit)}">编辑资产</a>`:''}
      ${markdown&&!trackedCopy?'<template data-markdown-source>'+esc(markdown)+'</template>':''}
     </div><small ${trackedCopy?'data-copy-status':'data-document-copy-status'} role="status"></small>
    </header>

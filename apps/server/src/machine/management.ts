@@ -1,3 +1,4 @@
+import {prepareBundle,configuration,InvalidBundle,verifySaved} from '../assets/experience-package.js';
 import {unshared} from '../assets/team-access.js';
 import {registerSourceMachine,sourcePaths} from '../assets/source-import.js';
 import {own,meta,state,revision,revisions,snapshots,differences,restore,HistoryError,requireValid} from '../assets/revisions.js';
@@ -39,7 +40,7 @@ const validText=(value:unknown):value is string=>typeof value==='string'&&!/[\0\
 const statusOf=(a:Asset)=>a.published_revision_id?'public':a.working_status;
 function summary(a:{id:string;type:AssetType;version?:number;content:Content;topic_name?:string|null},status?:string){
  const {title,summary,topic,tags}=a.content;
- return {asset_id:a.id,version:a.version,status,type:a.type,title,summary,topic,topic_name:a.topic_name??null,tags:splitTags(tags)};
+ return {...(a.content.experience?{experience:a.content.experience}:{}),asset_id:a.id,version:a.version,status,type:a.type,title,summary,topic,topic_name:a.topic_name??null,tags:splitTags(tags)};
 }
 
 // Whitelist the same textual fields as the web editor. Attachment metadata,
@@ -99,14 +100,25 @@ async function write(db:Db,origins:ReadonlySet<string>,owner:string,id:string,ac
    if(!await store.removePublic(owner,id,version,action,'draft'))return 'CONFLICT';
    return {asset_id:id,version:version+1,status:action==='delete'?'deleted':'draft'};
   }
-  if(current.published_revision_id)return 'CONFLICT';
+  if(current.published_revision_id){
+   const live=(await store.visible(id))[0];
+   if(!current.content.experience&&!live?.content.experience&&!changes.app)return 'CONFLICT';
+   if(action==='publish'&&current.working_revision_id===current.published_revision_id)return 'CONFLICT';
+  }
   type=current.type;
  }
  const status=Object.hasOwn(changes,'status')?changes.status:current?.working_status??'draft';
  if(status!=='draft'&&status!=='private')return 'INVALID_ARGUMENT';
  const publish=action==='publish';
- const content=changedContent(type,changes,current?.content);
+ const {app:bundle,remove_app:remove,...text}=changes;
+ if((bundle!==undefined||remove!==undefined)&&(!['skill','ai_app','agent'].includes(type)||
+   remove!==undefined&&(remove!==true||bundle!==undefined||!current?.content.experience)))return 'INVALID_ARGUMENT';
+ if(Buffer.byteLength(JSON.stringify(text))>256*1024)return 'INVALID_ARGUMENT';
+ const content=changedContent(type,text,current?.content);
  if(!content)return 'INVALID_ARGUMENT';
+ if(remove)content.experience=null;
+ const persist=bundle===undefined?undefined:await prepareBundle(db,configuration(origins),id,owner,content,bundle);
+ if(publish&&content.experience)await verifySaved(db,configuration(origins),id,content.experience);
  // Resolve names/ids to stable owner-scoped tag ids inside the same transaction.
  // Unchanged tags carry the previous revision binding; stale ids reject the write.
  const tagSelections:TagSelection[]=Object.hasOwn(changes,'tags')
@@ -122,11 +134,12 @@ async function write(db:Db,origins:ReadonlySet<string>,owner:string,id:string,ac
  const review=await inspect(db,owner,current?.id??'',type,normalized,action+':'+status,current?.version??0,confirmation,!preview);
  if(preview)return {matches:review.matches};
  if(review.confirmation)return review;
+ await persist?.();
  // assetStore normalizes body references for both create and update.
  if(current){
   if(!await store.update(owner,id,current.version,content,status,publish,false,false,bindings))return 'CONFLICT';
  }else await store.create(owner,type,content,status,false,id,bindings);
- return {asset_id:id,version:(current?.version??0)+1,status:publish?'public':status,
+ return {...(content.experience?{experience:content.experience}:{}),asset_id:id,version:(current?.version??0)+1,status:publish?'public':status,
   ...(review.matches.length?{warnings:review.matches}:{})};
 }
 
@@ -212,13 +225,20 @@ export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>
   return duplicateGroups(db,token.user_id,false,cursor,Number(limit));
  });
 
- for(const command of [...actions,'check'] as const)app.post(command==='check'?listPath+'/check':endpoint(command),{bodyLimit:256*1024},async(req,reply)=>{
+ for(const command of [...actions,'check'] as const)app.post(command==='check'?listPath+'/check':endpoint(command),{bodyLimit:['create','update','check'].includes(command)?24*1024*1024:256*1024},async(req,reply)=>{
   const token=await authorize(req,reply);
   if(!token)return;
   if(command!=='check'&&command!=='create'&&command!=='update'&&!token[`can_${command}`])return reject(req,reply,'SCOPE_REQUIRED');
   const body=req.body;
   if(req.headers['content-type']?.split(';')[0].trim().toLowerCase()!=='application/json'||!object(body)||Object.keys(req.query as Form).length)
    return reject(req,reply,'INVALID_ARGUMENT');
+  const envelope={...body};
+  if(object(envelope.changes)){
+   const {app:_,...rest}=envelope.changes;
+   envelope.changes=rest;
+  }
+  delete envelope.app;
+  if(Buffer.byteLength(JSON.stringify(envelope))>262144)return reject(req,reply,'INVALID_ARGUMENT');
   const preview=command==='check';
   const {asset_id,...fields}=body;
   const action=command==='check'?(asset_id===undefined?'create':'update'):command;
@@ -253,6 +273,7 @@ export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>
    if(action==='publish')await afterPublish(token.user_id,id);
    return result;
   }catch(error){
+   if(error instanceof InvalidBundle)return reject(req,reply,'INVALID_ARGUMENT',error.message);
    if(error instanceof ReviewUnavailable)return reply.code(503).send({
     error:{code:'DUPLICATE_CHECK_UNAVAILABLE',message:'查重暂时不可用，未写入。请稍后重试。'},request_id:req.id});
    if(error instanceof TagPolicyError)return reply.code(422).send({

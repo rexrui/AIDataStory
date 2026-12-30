@@ -98,7 +98,7 @@ export async function focus(db:Db,id:string,f:ReturnType<typeof filters>,access:
    ${source} AND (a.owner_id=$8 OR a.published_revision_id IS NOT NULL) AND a.deleted_at IS NULL AND a.hidden_at IS NULL`;
  const star=starFields+',revision_id';
  type Node=Star&{revision_id:string};
- const entry=(n:Node)=>({...n,href:assetHref(n.id,n.mine)});
+ const entry=(n:Node)=>({...n,href:'/assets/'+n.id});
  // Reuse the authorized endpoints in this snapshot. Never follow an unfiltered ID.
  const second=two?`, (SELECT json_agg(s) FROM (
    SELECT DISTINCT ON (r.asset) r.asset AS id,r.title,r.kind AS type,r.mine,r.revision_id,v.asset AS via,v.title AS via_title

@@ -2,10 +2,10 @@
 import { parseArgs } from 'node:util';
 import { constants, createReadStream } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { basename, dirname, resolve, join } from 'node:path';
+import { posix, basename, dirname, resolve, join } from 'node:path';
 import { open, mkdtemp, mkdir, writeFile, rename, rm, rmdir } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
-import { lstat, realpath } from 'node:fs/promises';
+import { readdir, lstat, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 
 class Failure extends Error{constructor(code,message){super(message);this.code=code;}}
@@ -60,11 +60,12 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
   asset revision ID --revision UUID
   asset compare ID --revision UUID [--against UUID]
   asset restore ID --revision UUID --version N --confirm [--confirm-duplicate VALUE]
-  asset check [ID --version N] [--file JSON_FILE|-]
+  asset check --app ./dist --performance
+  asset check [--app ./dist] [ID --version N] [--file JSON_FILE|-]
   asset duplicates [--limit N] [--cursor CURSOR]
-  asset create [--file JSON_FILE|-] [--confirm-duplicate VALUE]
+  asset create [--app ./dist] [--file JSON_FILE|-] [--confirm-duplicate VALUE]
     title: 中文名 | 英文名 (required for private and published assets; drafts may be incomplete)
-  asset update ID --version N [--file JSON_FILE|-] [--confirm-duplicate VALUE]
+  asset update ID --version N [--app ./dist | --remove-app] [--file JSON_FILE|-] [--confirm-duplicate VALUE]
   asset publish ID --version N --confirm [--confirm-duplicate VALUE]
   asset withdraw|delete ID --version N --confirm
   search [关键词] [--mode fulltext|semantic] [--mine] [--type TYPE] [--subtype SUBTYPE] [--topic ID] [--tag TAG] [--days 7|30|90] [--sort updated|old|title] [--limit N] [--cursor CURSOR]
@@ -83,8 +84,8 @@ const usage={
  'asset list':['status','type','topic','tag','days','sort','query','limit','cursor'],'asset get':['revision'],
  'asset history':['limit','cursor'],'asset revision':['revision'],'asset compare':['revision','against'],
  'asset restore':['revision','version','confirm','confirm-duplicate'],
- 'asset check':['file','version'],'asset duplicates':['limit','cursor'],
- 'asset create':['file','confirm-duplicate'],'asset update':['file','version','confirm-duplicate'],
+ 'asset check':['app','performance','file','version'],'asset duplicates':['limit','cursor'],
+ 'asset create':['app','file','confirm-duplicate'],'asset update':['app','remove-app','file','version','confirm-duplicate'],
  'asset publish':['version','confirm','confirm-duplicate'],'asset withdraw':['version','confirm'],'asset delete':['version','confirm']
 };
 const errorNames={2:'INVALID_ARGUMENT',3:'INVALID_CREDENTIAL',4:'ASSET_NOT_FOUND',5:'SERVICE_ERROR',6:'FILE_ERROR',7:'VERSION_CONFLICT'};
@@ -282,10 +283,107 @@ async function socialProfile(dir,origin,prepare,v){
  }catch{fail(6,'本机授权目录不可用，请核对站点、真实路径和私有权限。生成时须使用全新目录。');}
 }
 
+// Shared verbatim with the standalone CLI. Never import or evaluate bundle code.
+export function inspectBundle(files){
+ const requireValid=(valid,message)=>{if(!valid)throw Error(message)};
+ requireValid(Array.isArray(files)&&files.length>0&&files.length<=512,'文件数量须为 1–512');
+ const contents=new Map(),names=new Set(),hash=createHash('sha256');
+ let bytes=0;
+ for(const file of files){
+  const {path,data}=file??{};
+  requireValid(typeof path==='string'&&path.length<=180&&path.split('/').length<=10&&path.split('/').every(s=>/^[\w-][\w.-]*$/.test(s)&&!/^node_modules$/i.test(s))&&
+    /\.(html|css|js|mjs|json|png|jpe?g|webp|gif|avif|ico|svg|woff2?|mp3|mp4)$/i.test(path)&&!/(^|\/)(package(-lock)?|tsconfig|credentials|secrets)\.json$/i.test(path)&&!names.has(path.toLowerCase()),'非法或重复的静态文件名');
+  requireValid(!/^_(?:sdk\.js|data\/|open$)/i.test(path),'文件名与平台接口冲突');
+  names.add(path.toLowerCase());
+  requireValid(typeof data==='string'&&data.length<=12*1024*1024,'文件编码或大小错误');
+  const value=Buffer.from(data,'base64');
+  bytes+=value.length;
+  requireValid(value.length>0&&value.length<=8388608&&bytes<=16777216&&value.toString('base64')===data,'文件须非空，单件最多 8 MiB，总计最多 16 MiB');
+  hash.update(JSON.stringify([path,createHash('sha256').update(value).digest('hex')]));
+  contents.set(path,value);
+ }
+ for(const name of names){
+  const parts=name.split('/');
+  while(parts.length>1){parts.pop();requireValid(!names.has(parts.join('/')),'文件与目录重名');}
+ }
+ requireValid(contents.has('index.html'),'缺少 index.html');
+ const decode=value=>new TextDecoder('utf-8',{fatal:true}).decode(value);
+ for(const [path,value] of contents){
+  if(!/\.(html|css|js|mjs|json|svg)$/i.test(path))continue;
+  const source=decode(value);
+  requireValid(!source.includes('\0'),'文本含 NUL');
+  requireValid(!/(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\bads_[a-fA-F0-9]{64}|\b(?:gh[pousr]_|github_pat_|sk-[A-Za-z0-9]{8})[A-Za-z0-9_-]{16,}|\bAKIA[A-Z0-9]{16}\b)/.test(source),'疑似凭证，请检查静态产物');
+  if(path==='index.html')requireValid(/<(?:html|body|main|div|script|head|p|h1)\b/i.test(source),'入口不是可识别的 HTML');
+  if(/\.json$/i.test(path)){JSON.parse(source);continue;}
+  const patterns=/\.html$/i.test(path)?[/(?:\s(?:src|poster)|<link\b[^>]*?\bhref)\s*=\s*["']([^"']+)["']/gi]:[];
+  if(/\.(html|css|svg)$/i.test(path))patterns.push(/url\(\s*['"]?([^'")\s]+)|@import\s+['"]([^'"]+)/gi);
+  if(/\.(html|m?js)$/i.test(path))patterns.push(/\b(?:import\s*(?:\(\s*)?|from\s*)["']([^"']+)["']/g);
+  for(const pattern of patterns)for(const match of source.matchAll(pattern)){
+   const ref=(match[1]||match[2]).split(/[?#]/)[0];
+   if(!ref||/^data:image\//i.test(ref)||ref==='/_sdk.js')continue;
+   if(/^(import|from)/.test(match[0]))requireValid(/^\.{1,2}\//.test(ref),'模块须用相对路径');
+   const target=posix.normalize(posix.join(posix.dirname(path),ref));
+   requireValid(!/^(?:\/|[a-z]+:)/i.test(ref)&&contents.has(target),'依赖缺失或不在包内，检查 '+path);
+  }
+ }
+ const schema=contents.has('schema.json')?JSON.parse(decode(contents.get('schema.json'))):null;
+ if(contents.has('schema.json')){
+  const validObject=v=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length>0&&Object.keys(v).length<=32;
+  const field=k=>/^[a-z][a-z0-9_]{0,39}$/.test(k)&&!['constructor','prototype'].includes(k);
+  requireValid(validObject(schema)&&Object.keys(schema).length===1&&validObject(schema.collections)&&
+    Object.entries(schema.collections).every(([k,fields])=>field(k)&&validObject(fields)&&
+      Object.entries(fields).every(([f,t])=>field(f)&&['string','number','boolean'].includes(t))),'schema.json 仅支持 collections 和声明式字段类型');
+ }
+ return {contents,bytes,sha256:hash.digest('hex'),schema};
+}
+
+async function packApp(directory,performance){
+ const files=[];
+ let total=0,entries=0;
+ async function scan(dir,prefix=''){
+  if((await lstat(dir)).isSymbolicLink()||prefix.split('/').length>10)fail(2,'不接受符号链接或过深目录。');
+  for(const entry of await readdir(dir,{withFileTypes:true})){
+   if(++entries>1024)fail(2,'目录条目过多。');
+   const path=prefix+entry.name,full=join(dir,entry.name);
+   if(entry.isDirectory())await scan(full,path+'/');
+   else{
+    if(!entry.isFile()||(await lstat(full)).nlink!==1||files.length>=512)fail(2,'仅接受最多 512 个普通文件。');
+    const value=await localText(full,8388608,true);
+    total+=value.length;
+    if(total>16777216)fail(2,'体验包超过 16 MiB。');
+    files.push({path,data:value.toString('base64')});
+   }
+  }
+ }
+ try{
+  await scan(resolve(directory));
+  files.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
+  const {sha256,bytes,contents,schema}=inspectBundle(files);
+  if(!performance)return {files,sha256};
+  const targets_ms={shell:500,main_or_cover:1000,ordinary_images:2000,api_p95:300,back:200};
+  const large=[...contents].filter(([,b])=>b.length>256*1024).map(([path,b])=>({path,bytes:b.length}));
+  const html=contents.get('index.html').toString();
+  const findings=[];
+  if(large.length)findings.push({id:'weight',files:large.map(f=>f.path)});
+  if(/<script\b(?![^>]*\b(?:async|defer|module)\b)[^>]*\bsrc=/i.test(html))findings.push({id:'blocking_script'});
+  if((html.match(/<img\b/gi)||[]).length>6&&!/loading=["']lazy/i.test(html))findings.push({id:'eager_images'});
+  if(/<img[^>]*\.gif/i.test(html))findings.push({id:'animated_original'});
+  return {kind:'static',findings,sha256,bytes,files:files.length,large,initial_image_tags:(html.match(/<img\b/gi)||[]).length,
+   measured:[],unmeasured:Object.keys(targets_ms),targets_ms,exceptions:files.filter(f=>/\.(gif|mp4|mp3)$/i.test(f.path)).map(f=>f.path),
+   suggestions:[
+    ['batch','首屏小批分页，详情按需获取，大模块延迟导入'],['thumbnail','仅加载可视缩略图，GIF 展示首帧，按需打开原件'],
+    ['delivery','核对压缩、缓存及撤回时的重新授权'],['requests','限制并发、去重、隔离单项失败'],
+    ['back','记录滚动位置和列表状态，返回时恢复'],...(schema?[['index','按用户和集合检查分页索引与慢查询']]:[])
+   ].map(([id,action])=>({id,action})),
+   safe_optimizations:['只在副本压缩静态资源并验证哈希','保留原件并生成缩略图'],modified:false,
+   retest:'在获授权的隔离环境用同一合成数据、设备、网络分别冷启和热返，记录各目标、样本数和接口 p95，特殊媒体单列，再对比两次静态报告。'};
+ }catch(e){if(e instanceof Failure)throw e;fail(2,e.code||e instanceof SyntaxError?'无法读取体验目录或 JSON。':e.message);}
+}
+
 async function main(){
  let args;
- const options=Object.fromEntries([...sourceOptions,'scope','backup','owner','digest','review','pages','start-page','url','mode','type','subtype','topic','tag','days','sort','limit','cursor','revision','against','out','query','status','version','confirm-duplicate'].map(k=>[k,{type:'string'}]));
- for(const k of ['mine','json','help','confirm','relations','online'])options[k]={type:'boolean'};
+ const options=Object.fromEntries([...sourceOptions,'app','scope','backup','owner','digest','review','pages','start-page','url','mode','type','subtype','topic','tag','days','sort','limit','cursor','revision','against','out','query','status','version','confirm-duplicate'].map(k=>[k,{type:'string'}]));
+ for(const k of ['performance','remove-app','mine','json','help','confirm','relations','online'])options[k]={type:'boolean'};
  try{args=parseArgs({allowPositionals:true,options,tokens:true});}catch{fail(2,commands);}
  const v=args.values;
  const names=args.tokens.filter(t=>t.kind==='option').map(t=>t.name);
@@ -301,6 +399,10 @@ async function main(){
    v.limit!==undefined&&!/^(?:[1-9]|[1-4]\d|50)$/.test(v.limit)||v.cursor!==undefined&&!/^[\w-]{1,1200}$/.test(v.cursor)))
    fail(2,'关系分页需要 --relations，有效游标及 1–50 的条数。');
  const preview=command==='asset check';
+ if(v.app!==undefined&&!v.app.trim()||v.app&&v['remove-app'])fail(2,'请选择应用目录或显式移除。');
+ if(v.performance&&(!v.app||arg||v.file!==undefined||v.version!==undefined))fail(2,'请单独使用 asset check --app ./dist --performance。');
+ const bundle=v.app?await packApp(v.app,v.performance):undefined;
+ if(v.performance){console.log(JSON.stringify(bundle));return;}
  const duplicate=v['confirm-duplicate'];
  if(duplicate!==undefined&&!duplicate.trim())fail(2,'请提供有效的重复确认值。');
  if(preview&&arg===undefined&&v.version!==undefined)fail(2,'编辑预检需要同时传入资产 ID 和 --version。');
@@ -455,11 +557,17 @@ async function main(){
   else{
    const version=Number(v.version);
    if(!/^[1-9]\d*$/.test(v.version??'')||!Number.isSafeInteger(version))fail(2,'需要 --version 正整数，请先使用 asset get。');
-   if(preview||command==='asset update')payload={version,changes:await inputObject(v.file)};
+   if(preview||command==='asset update')payload={version,changes:!v.file&&(bundle||v['remove-app'])?{}:await inputObject(v.file)};
    else{
     if(!v.confirm)fail(2,'操作需要显式确认，请核实当前资产后加 --confirm。');
     payload={version,confirm:true};
    }
+  }
+  const fields=arg?payload.changes:payload;
+  if(fields){
+   if(['app','remove_app'].some(k=>Object.hasOwn(fields,k)))fail(2,'请使用 --app 或 --remove-app。');
+   if(bundle)fields.app=bundle;
+   if(v['remove-app'])fields.remove_app=true;
   }
   if(preview){
    if(arg)payload.asset_id=arg;

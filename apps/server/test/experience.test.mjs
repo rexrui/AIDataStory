@@ -1,0 +1,99 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { isRegisteredHtml, configuration } from '../dist/assets/experience-package.js';
+import { inspectBundle } from '../dist/assets/experience-validate.js';
+
+test('experience checks use a single contract and never trust a lookalike route', async () => {
+  const cli = await readFile(new URL('../../cli/aidatastory.mjs', import.meta.url), 'utf8');
+  const source = await readFile(new URL('../src/assets/experience-validate.js', import.meta.url), 'utf8');
+  assert.ok(cli.includes(source.slice(source.indexOf('// Shared'))));
+  const base = 'https://iceblueai.com',
+    path = '/APP/Author/Example/',
+    html = path + 'index.html';
+  const internal = (value) => isRegisteredHtml(value, new Set([base]), new Set([path, html]));
+  assert.ok(internal(base + path));
+  assert.ok(internal(base + html + '?preview=1'));
+  for (const url of [
+    'https://github.com' + path,
+    'https://iceblueai.com.example.org' + path,
+    base + path + 'other.html',
+    base + '/APP/RexHua/SocioSync/',
+    base + path + 'main.js',
+  ])
+    assert.equal(internal(url), false);
+  assert.equal(configuration(new Set([base])), undefined);
+});
+test('standalone bundle validation rejects dependency gaps and undeclared types', () => {
+  const file = (path, body) => ({ path, data: Buffer.from(body).toString('base64') });
+  const index = file('index.html', '<main>ok</main>');
+  assert.equal(inspectBundle([index]).schema, null);
+  for (const bad of [
+    file('app.js', 'import "./missing.js"'),
+    file('schema.json', '{"sql":"example"}'),
+    file('app.css', 'a {background:url(../missing.png)}'),
+    file('a.sql', 'test'),
+    file('../a.js', 'test'),
+    file('INDEX.html', 'test'),
+    file('_sdk.js', 'test'),
+    { path: 'a.js', data: 'abc' },
+  ])
+    assert.throws(() => inspectBundle([index, bad]));
+});
+
+test('ordinary detail and edit depend only on checked access and intent', async () => {
+  const { assetDestination: resolve, returnPath } = await import('../dist/assets/destination.js');
+  const owner = { published: 'live', working: 'next' };
+  assert.deepEqual(resolve('detail', owner), {
+    scope: 'published',
+    revision: 'live',
+    editable: true,
+    modified: true,
+  });
+  assert.equal(resolve('detail', { published: 'live', team: 'team' }).scope, 'published');
+  assert.equal(resolve('detail', { working: 'draft' }).revision, 'draft');
+  assert.equal(resolve('detail', { team: 'snapshot' }).scope, 'team');
+  assert.equal(resolve('detail', { deletedReview: 'deleted' }), undefined);
+  for (const intent of ['edit', 'preview', 'history', 'recovery', 'deletedReview'])
+    assert.equal(resolve(intent, { published: 'live', team: 'team' }), undefined);
+  assert.equal(resolve('edit', owner).revision, 'next');
+  assert.equal(resolve('preview', owner).revision, 'next');
+  assert.equal(resolve('history', { ...owner, history: 'old' }).revision, 'old');
+  assert.equal(resolve('recovery', { ...owner, recovery: 'saved' }).editable, false);
+  assert.equal(resolve('deletedReview', { deletedReview: 'removed' }).revision, 'removed');
+  for (const bad of [
+    '//example.org',
+    '/workspace\\evil',
+    '/workspace/../discover',
+    '/discover#hi',
+    '/discover?%0A',
+    '/authors/abc',
+    [],
+  ])
+    assert.equal(returnPath(bad), '/discover');
+  assert.equal(returnPath('/discover?q=abc&revision=x&resume=1&page=2'), '/discover?q=abc&page=2');
+  assert.equal(
+    returnPath('/authors/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa?page=2'),
+    '/authors/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa?page=2',
+  );
+});
+
+test('fixed schema provisioner allows runtime CRUD without runtime DDL', async (t) => {
+  const { PGlite } = await import('@electric-sql/pglite');
+  const db = new PGlite('memory://');
+  t.after(() => db.close());
+  await db.exec(await readFile(new URL('../experience-ops/install.sql', import.meta.url), 'utf8'));
+  await db.exec(
+    'CREATE ROLE ice_fixture LOGIN; GRANT USAGE ON SCHEMA ice_apps TO ice_fixture; GRANT SELECT,INSERT,UPDATE ON ice_apps.registry TO ice_fixture; GRANT EXECUTE ON FUNCTION ice_apps.provision(uuid) TO ice_fixture; SET SESSION AUTHORIZATION ice_fixture;',
+  );
+  const id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  await db.query("INSERT INTO ice_apps.registry(asset,path) VALUES($1,'/APP/test/app/')", [id]);
+  await db.query('SELECT ice_apps.provision($1)', [id]);
+  await db.query('SELECT ice_apps.provision($1)', [id]);
+  const ns = 'ice_' + id.replaceAll('-', '');
+  const result = await db.query(
+    "SELECT has_schema_privilege(current_user,$1,'CREATE') AS ddl,has_table_privilege(current_user,$2,'INSERT') AS writable",
+    [ns, ns + '.records'],
+  );
+  assert.deepEqual(result.rows, [{ ddl: false, writable: true }]);
+});

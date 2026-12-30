@@ -45,14 +45,14 @@ export function relationPanel(k?:Knowledge){
  const {id,net,csrf}=k;
  const form=(action:string,data:Record<string,string>,body:string)=>`<form method="post" action="${endpoint(id)}" class="kb-line" data-knowledge>${hidden({csrf,action,...data})}${body}</form>`;
  const add=csrf?form('link',{to:''},`<select name="kind" aria-label="关系类型">${options}</select><button type="button" data-choose>选择文档或资产</button><label><input type="checkbox" name="shared" value="1"> 两端公开时共享</label><button class="kb-primary" disabled>添加关系</button>`):'';
- const page=(n:number,label:string)=>`<a data-relation-page href="${csrf?'/workspace/'+id+'?read=1&amp;':'/assets/'+id+'?'}relationPage=${n}#asset-knowledge">${label}</a>`;
+ const page=(n:number,label:string)=>`<a data-relation-page href="/assets/${id}?relationPage=${n}#asset-knowledge">${label}</a>`;
  const pages=net.more||net.page>1?`<nav class="kb-line" aria-label="关联分页"><small>第 ${net.page} 页</small>${net.page>1?page(net.page-1,'上一页'):''}${net.more?page(net.page+1,'下一页'):''}</nav>`:'';
  const link=(href:string,text:string)=>`<a href="${esc(href)}" target="_blank" rel="noopener">${esc(text)}</a>`;
  const section=(out:boolean)=> {
   const rows=net.groups.map(g=>{
    const edges=g.edges.filter(e=>e.direction===(out?'out':'in'));
    if(!edges.length)return '';
-   return `<div class="kb-related"><div>${link(g.mine?'/workspace/'+g.id+'?read=1':'/assets/'+g.id,g.title)}</div><div>${edges.map(e=>{
+   return `<div class="kb-related"><div>${link('/assets/'+g.id,g.title)}</div><div>${edges.map(e=>{
     const own=csrf&&e.manage;
     const from=e.href?link(e.href,e.source):'';
     const to=e.targetHref?link(e.targetHref,e.target!):'';
@@ -69,7 +69,7 @@ export function relationPanel(k?:Knowledge){
 }
 type DocumentBody={body:string;bodyHtml?:string};
 export function documentPage(id:string,rows:Entry[],csrf:string,assetTitle:string,editing:boolean,n?:Entry,data?:DocumentBody,parent=''){
- const back=csrf?'/workspace/'+id+'?read=1':'/assets/'+id;
+ const back='/assets/'+id;
  const trail=lineage(rows,n?.parent??parent);
  const crumb=`<div class="kb-crumb"><a href="${back}">${esc(assetTitle)}</a>${trail.map(r=>` / <a href="${docURL(id,r.id)}">${esc(r.title)}</a>`).join('')} / 子文档</div>`;
  if(editing)return `<div class="kb kb-writing">${crumb}<form id="studio-edit" data-note method="post" action="${endpoint(id)}">

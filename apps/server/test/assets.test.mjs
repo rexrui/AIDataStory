@@ -132,8 +132,8 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   assert.equal((await post('/workspace/capture',{csrf:'incorrect',type:'agent',note:'test'},owner)).statusCode,403);
   assert.equal((await post('/workspace/capture',{csrf,type:'other',note:'test'},owner)).statusCode,400);
   const mine=tagged.headers.location.split('?')[0];
-  assert.match((await get(mine+'?read=1',owner)).body,/只读预览/);
-  assert.equal((await get(mine+'?read=1',stranger)).statusCode,404);
+  assert.match((await get(mine+'?read=1',owner)).body,/已发布版/);
+  assert.equal((await get(mine+'?read=1',stranger)).statusCode,200);
   assert.match((await get('/workspace?type=prompt&sort=name',owner)).body,/标签迁移样例/);
   assert.doesNotMatch((await get('/workspace?type=agent',owner)).body,/标签迁移样例/);
   const filtered=(await get('/workspace?topic_id=office&type=prompt&status=public&q='+encodeURIComponent('标签迁移'),owner)).body;

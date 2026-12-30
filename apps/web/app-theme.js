@@ -1,6 +1,11 @@
 (()=>{
  const root=document.documentElement;
  document.addEventListener('DOMContentLoaded',()=>{
+  const edit=document.querySelector('.document-byline .doc-edit');
+  const source=document.querySelector('.detail-back');
+  if(edit?.pathname&&source&&source.origin===location.origin){
+   try{sessionStorage.setItem('catalog:back:'+edit.pathname.split('/').pop(),source.pathname+source.search);}catch{}
+  }
   const id=location.pathname.match(/^\/workspace\/([a-f0-9-]{36})$/)?.[1];
   const back=document.querySelector('.editor-back');
   if(!id||!back)return;
@@ -8,7 +13,7 @@
    const key='catalog:back:'+id,from=new URLSearchParams(location.search).get('from');
    if(from&&/^\/(workspace|discover)(\?|$)/.test(from))sessionStorage.setItem(key,from);
    const saved=sessionStorage.getItem(key);
-   if(saved&&/^\/(workspace|discover)(\?|$)/.test(saved)){
+   if(saved&&/^\/(workspace|discover|favorites|community|authors\/[a-f0-9-]{36}|moderation-notices|admin\/reports)(\?|$)/.test(saved)&&!/[\\#\x00-\x1f\x7f]/.test(saved)&&saved.length<=1024){
     back.href=saved;back.textContent='← 返回资产列表';
    }
   }catch{}

@@ -21,9 +21,6 @@ document.querySelector('[data-copy-source]')?.addEventListener('click',async e=>
  finally{button.disabled=false;}
 });
 
-for(const action of document.querySelectorAll('[data-use-section]')){
- action.onclick=()=>document.getElementById('tab-body')?.click();
-}
 
 document.querySelector('#copy-mcp')?.addEventListener('click',async()=>{
  const status=document.querySelector('#mcp-status');

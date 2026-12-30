@@ -23,7 +23,7 @@ export function workspace(list:Asset[],f:{q:string;status:string;type:string;sor
   const tags=splitTags(a.content.tags||'');
   const from=encodeURIComponent(active||current>1||f.page_size!=='20'||f.sort!=='recent'?'/workspace?'+new URLSearchParams(f):'/workspace');
   return `<div class="catalog-grid catalog-entry atlas-row" data-asset="${a.id}">
-   <div class="catalog-name"><div class="atlas-info">${icon(label(a.type))}</div><a class="atlas-title" title="${title}" href="/workspace/${a.id}?read=1&amp;from=${from}">${title}</a></div>
+   <div class="catalog-name"><div class="atlas-info">${icon(label(a.type))}</div><a class="atlas-title" title="${title}" href="/${a.deleted_at?'workspace':'assets'}/${a.id}?${a.deleted_at?'read=1&amp;':''}from=${from}">${title}</a></div>
    <div class="catalog-description" title="${summary}">${summary}</div>
    <div class="catalog-topic">${topicLabel(a.topic_name)}</div>
    <div class="catalog-tags" title="${esc(tags.join('、'))}"><div class="tag-lines">${tags.map(t=>`<span>${esc(t)}</span>`).join('')||'—'}</div></div>

@@ -397,3 +397,9 @@ html[data-editor-loading] #main .document-edit-field>:is([data-rich-source],.ric
  .asset-actions{gap:4px}
  #main .asset-actions :is(button,a){padding-inline:6px;gap:4px;font-size:13px}
 }
+
+/* Shared asset reader actions */
+#main .document-byline .doc-edit{color:white;background:var(--doc-accent);border-color:var(--doc-accent)}
+#main .document-byline .doc-edit:hover{background:#07554e}
+.document-overline .doc-modified{color:#965319}
+.document-overline{flex-wrap:wrap}

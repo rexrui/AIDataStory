@@ -11,12 +11,13 @@ import {cleanRich} from './rich-content.js';
 import {own,revision,revisions,restore,snapshots,privateCopy,differences,HistoryError,requireValid,type Snapshot} from './revisions.js';
 
 const names:Record<string,string>={title:'名称',summary:'用途',body:'正文',topic:'主题',tags:'标签',source:'来源',license:'许可',subtype:'工具类型',url:'入口',
- permissions:'权限',dependencies:'依赖',risks:'风险',goal:'目标',bounds:'能力边界',audience:'适用人群',workflow:'流程',releaseNote:'版本说明',files:'附件',materials:'引用资料'};
+ permissions:'权限',dependencies:'依赖',risks:'风险',goal:'目标',bounds:'能力边界',audience:'适用人群',workflow:'流程',releaseNote:'版本说明',experience:'体验包',files:'附件',materials:'引用资料'};
 const stamp=(s:Snapshot)=>new Date(s.created_at).toLocaleString('sv-SE',{timeZone:'Asia/Shanghai'});
 const head='<link rel="stylesheet" href="/history.css"><script type="module" src="/history.mjs"></script>';
 const hidden=(name:string,value:string)=>`<input type="hidden" name="${name}" value="${esc(value)}">`;
 function value(s:Snapshot,key:string,topics:Map<string,string>){
  const scope=(v:string)=>v==='private'?'仅自己':'跟随资产';
+ if(key==='experience')return s.experience?[s.experience.path,s.experience.data,s.experience.files+' 个文件',s.experience.sha256].join(' · '):'';
  if(key==='files')return s.files.map(f=>f.name+' · '+f.size+' B · '+scope(f.access)+' · '+f.id.slice(0,8)).join('\n');
  if(key==='materials')return s.materials.map(m=>m.title+' · '+m.href+' · '+scope(m.access)).join('\n');
  if(key==='topic')return topics.get(s.fields.topic)||s.fields.topic;
@@ -33,7 +34,7 @@ function pair(left:Snapshot,right:Snapshot,topics:Map<string,string>,historical:
    const action=!changed.includes(k)?'未变化':!value(right,k,topics)?'将移除':!value(left,k,topics)?'新增':k==='body'&&right.fields.body===left.fields.body?'格式变化':'修改';
    return `<div class="history-field"><strong>${names[k]}</strong> · ${action}<div class="revision-pair"><div><small>${historical?stamp(left):'当前工作版'}</small>${show(left,k)}</div><div><small>${historical?'':'恢复后 · '}${stamp(right)}</small>${show(right,k)}</div></div></div>`;
  }
- const same=[...Object.keys(right.fields),'files','materials'].filter(k=>!changed.includes(k));
+ const same=[...Object.keys(right.fields),...(right.experience?['experience']:[]),'files','materials'].filter(k=>!changed.includes(k));
  return {label:changed.length?'变更：'+changed.map(k=>names[k]).join('、'):'内容相同',changed:!!changed.length,
    html:changed.map(field).join('')+'<details><summary>查看全部字段 · '+same.length+' 项未变化</summary>'+same.map(field).join('')+'</details>'};
 }

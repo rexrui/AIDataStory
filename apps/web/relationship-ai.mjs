@@ -47,7 +47,7 @@ export function suggestions(panel,guide,refresh){
    const value=await response.json();
    if(closed)return;
    if(!response.ok)return load(value.error||'未能完成，请刷新后重试。');
-   if(action==='confirm')return refresh(panel,'/workspace/'+id+'?read=1');
+   if(action==='confirm')return refresh(panel,'/assets/'+id);
    if(action==='preview'){
     if(!value.token)return load('没有可核实的新线索，未发送。');
     return await run('analyze',{...data,token:value.token,authorize:'1'});
