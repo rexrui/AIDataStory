@@ -10,7 +10,7 @@ export interface Db {
 
 // 009-knowledge.sql is the retired pre-asset knowledge tree and stays intentionally
 // unregistered; never auto-scan the migrations directory (IB-02 / QA05 audit Q1).
-export const migrationFiles=['001-identity.sql','002-assets.sql','003-discovery.sql','004-community.sql','005-machine.sql','006-account-safety.sql','007-editor-tags.sql','008-documents.sql','010-asset-knowledge.sql','011-relationship-ai.sql','012-cli.sql','013-duplicates.sql','014-user-code.sql','015-owner-tags.sql','016-platform-tags.sql','017-assistant.sql','018-assistant-search.sql','019-usage.sql','020-asset-stars.sql','021-user-admin.sql','022-ads-ext-team-events.sql','023-ads-ext-visit-events.sql','024-ads-ext-visit-daily.sql'] as const;
+export const migrationFiles=['001-identity.sql','002-assets.sql','003-discovery.sql','004-community.sql','005-machine.sql','006-account-safety.sql','007-editor-tags.sql','008-documents.sql','010-asset-knowledge.sql','011-relationship-ai.sql','012-cli.sql','013-duplicates.sql','014-user-code.sql','015-owner-tags.sql','016-platform-tags.sql','017-assistant.sql','018-assistant-search.sql','019-usage.sql','020-asset-stars.sql','021-user-admin.sql','022-ads-ext-team-events.sql','023-ads-ext-visit-events.sql','024-ads-ext-visit-daily.sql','025-ads-ext-reuse.sql'] as const;
 // The 8d32168 baseline already applied 001-008 and 010-014 (idempotent replay on
 // every old boot). When that full baseline is detected we stamp these as applied
 // once instead of replaying them — in particular 007's global backfill/trigger.
@@ -22,6 +22,9 @@ const migrationLockKey='ads_schema_migrations';
 const baselineProbe=`SELECT editor_tags.active,users.user_code,users.disabled_at,assets.published_topic_id,machine_tokens.manage_assets,machine_tokens.can_publish,machine_tokens.can_withdraw,machine_tokens.can_delete FROM editor_tags,users,assets,topics,follows,machine_tokens,account_recovery,document_drafts,document_uploads,asset_documents,asset_links,knowledge_files,relationship_settings,relationship_previews,relationship_jobs,relationship_suggestions,duplicate_index,duplicate_decisions LIMIT 0`;
 
 async function assertReady(db:Db):Promise<TagHealth>{
+  const reuse=await db.query<{ok:boolean}>("SELECT has_table_privilege(current_user,'ads_ext_reuse','INSERT') AND has_table_privilege(current_user,'ads_ext_reuse','SELECT') AS ok");
+  if(!reuse.rows[0]?.ok)throw Error('Reuse ledger unavailable');
+  await db.query('SELECT id,asset_id,revision_id,seq,kind,payload,created_at FROM ads_ext_reuse LIMIT 0');
   await db.query('SELECT asset_id,user_id,viewed_at,downloaded_at,reused_at,rating,version FROM asset_usage LIMIT 0');
   await db.query('SELECT id,actor_id,target_id,action,reason,created_at FROM user_admin_events LIMIT 0');
   await db.query('SELECT user_id,event_id,disabled_at FROM user_admin_suspensions LIMIT 0');
@@ -84,6 +87,9 @@ async function assertReady(db:Db):Promise<TagHealth>{
     EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='asset_usage'::regclass AND contype='p'
       AND pg_get_constraintdef(oid)='PRIMARY KEY (asset_id, user_id)') AS ok`);
   if(!usage.rows[0]?.ok)throw new Error('Usage schema or permissions incomplete; refusing to start.');
+  const reuse=await db.query<{ok:boolean}>("SELECT has_table_privilege(current_user,'ads_ext_reuse','INSERT') AND has_table_privilege(current_user,'ads_ext_reuse','SELECT') AS ok");
+  if(!reuse.rows[0]?.ok)throw Error('Reuse ledger unavailable');
+  await db.query('SELECT id,asset_id,revision_id,seq,kind,payload,created_at FROM ads_ext_reuse LIMIT 0');
   await db.query('SELECT asset_id,user_id,created_at FROM asset_stars LIMIT 0');
   const stars=await db.query<{ok:boolean}>(`SELECT
     has_table_privilege(current_user,'asset_stars','INSERT') AND
