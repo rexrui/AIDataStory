@@ -1,3 +1,4 @@
+import { sociosync } from './sociosync/routes.js';
 import {markVisitProxy,visitProxy} from './assets/visit-origin.js';
 import {adminAnalytics} from './assets/admin-analytics.js';
 import {visitEvents,visitMarkup} from './assets/visit-events.js';
@@ -87,6 +88,10 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     if(req.routeOptions.url?.startsWith('/admin/analytics')||req.url.startsWith('/admin/analytics'))
       reply.headers({'cache-control':'private, no-store','referrer-policy':req.routeOptions.url==='/admin/analytics'?'strict-origin':'no-referrer'});
     if(req.url.startsWith('/workspace')||req.url.startsWith('/assets/')&&req.url.includes('/docs/'))reply.header('content-security-policy',"default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    // Only the SocioSync bearer-only path accepts CLI requests without Origin.
+    // Its auth hook never falls back to a cookie when Authorization is present.
+    if(req.method==='POST'&&req.routeOptions.url?.startsWith('/APP/RexHua/SocioSync/api/')&&
+       req.headers.authorization!==undefined&&req.headers.origin===undefined)return;
     if(req.method==='POST'&&managementWrites.has(req.routeOptions.url??'')){
       if(req.headers.origin!==undefined&&!postOrigins.has(req.headers.origin))return machineError(req,reply,'INVALID_ORIGIN');
       return;
@@ -151,6 +156,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     if(relationshipAI)await published(db,{owner,asset},previous)
       .catch(()=>process.stderr.write('Relationship enqueue failed.\n'));
   }
+  sociosync(app,db,context,files);
   machine(db,app,context,files,postOrigins,afterPublish);
   for (const [route,name] of [['/cli','README.md'],['/cli/README.md','README.md'],['/cli/aidatastory.mjs','aidatastory.mjs']] as const) {
     app.get(route,async(_req,reply)=>{

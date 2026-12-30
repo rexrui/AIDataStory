@@ -80,7 +80,8 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
   const token=await credential(req,reply,'whoami');
   if(!token)return;
   const {user_id,nickname,expires_at}=token;
-  return {user_id,nickname,expires_at,scopes:granted(token)};
+  const grant=(await db.query<{writable:boolean}>('SELECT writable FROM sociosync_grants g JOIN machine_tokens t ON g.token_id=t.id WHERE t.token_hash=$1',[digest(req.headers.authorization!.slice(7))])).rows[0];
+  return {user_id,nickname,expires_at,scopes:[...granted(token),...(grant?[grant.writable?'sociosync:write':'sociosync:read']:[])]};
  });
  management(app,db,origins,(req,reply)=>credential(req,reply,'manage'),machineError,afterPublish,files);
  app.get(listPath,async(req,reply)=>{

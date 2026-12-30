@@ -40,6 +40,7 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
   服务地址优先级  --url > AIDATASTORY_URL > http://127.0.0.1:60937
   附件连续 60 秒无数据时退出，可设 AIDATASTORY_DOWNLOAD_IDLE_MS (1000–600000)
   login (stdin / AIDATASTORY_TOKEN) | whoami | logout
+  sociosync list|get|history|create|update|command|resolve|report|weekly|upload [--file PATH] (JSON stdin or image file)
   topic list | tag list
     tag list 返回全平台共用标签的 id、name 和固定 scope=public（含未绑定、草稿和私有稿用词）。
     写入可用名称字符串或 {"id":"标签ID"}；旧版标签 ID 由服务端别名解析，失效/停用 ID 会被拒绝。
@@ -68,6 +69,7 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
 文档: https://iceblueai.com/cli/README.md`;
 const sourceOptions=['file','github','commit','directory','name','license','title','note'];
 const usage={
+ ...Object.fromEntries('list get history create update command resolve report weekly upload'.split(' ').map(op=>['sociosync '+op,['file']])),
  'source preview':[...sourceOptions,'online'],'source import':[...sourceOptions,'review','confirm'],
  'material segments':['file','pages','start-page'],'asset relations':[],
  search:['mode','type','subtype','topic','tag','days','sort','limit','cursor','mine'],show:['mine','relations','limit','cursor'],pull:['revision','out','mine'],export:['revision','out','mine'],
@@ -80,7 +82,7 @@ const usage={
  'asset publish':['version','confirm','confirm-duplicate'],'asset withdraw':['version','confirm'],'asset delete':['version','confirm']
 };
 const errorNames={2:'INVALID_ARGUMENT',3:'INVALID_CREDENTIAL',4:'ASSET_NOT_FOUND',5:'SERVICE_ERROR',6:'FILE_ERROR',7:'VERSION_CONFLICT'};
-async function inputObject(file){
+async function inputObject(file,limit=262144){
  const stdin=!file||file==='-';
  if(stdin&&process.stdin.isTTY)fail(2,'请从标准输入传入 JSON，或使用 --file。');
  const pieces=[];
@@ -89,7 +91,7 @@ async function inputObject(file){
   const source=stdin?process.stdin:createReadStream(file);
   for await(const part of source){
    bytes+=part.length;
-   if(bytes>262144)fail(2,'JSON 输入超过 256 KiB。');
+   if(bytes>limit)fail(2,'JSON 输入超过 '+(limit/1024)+' KiB。');
    pieces.push(part);
   }
  }catch(e){if(e instanceof Failure)throw e;fail(6,'无法读取 JSON 文件。');}
@@ -102,7 +104,7 @@ async function inputObject(file){
 }
 // Inspect only a named regular file. Never follow a final symlink or open a
 // pipe in blocking mode. Bound actual reads in case it grows after stat().
-async function localText(file,limit){
+async function localText(file,limit,binary=false){
  let stream;
  try{
   stream=await open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
@@ -116,6 +118,7 @@ async function localText(file,limit){
    used+=bytesRead;
   }
   if(used!==stat.size)fail(6,'文件读取过程中有变化，请重试。');
+  if(binary)return bytes.subarray(0,used);
   const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,used));
   if(/[\x00-\x08\x0b\x0e-\x1f\x7f-\x9f]/u.test(text)||/^\s*(?:%PDF-|GIF8[79]a|%![Pp][Ss]-Adobe-)/.test(text))
    fail(2,'文件疑似二进制，仅支持 UTF-8 文本，演示文稿和 PDF 请在网页处理。');
@@ -182,7 +185,7 @@ async function main(){
  if(names.length!==new Set(names).size)fail(2,'请勿重复传入参数。');
  if(v.help){console.log(v.json?JSON.stringify({usage:commands}):commands);return;}
  const [first,...parts]=args.positionals;
- const group=['asset','topic','tag','source','material'].includes(first);
+ const group=['asset','topic','tag','source','material','sociosync'].includes(first);
  const command=group?first+' '+parts.shift():first;
  const arg=parts[0];
  if(!Object.hasOwn(usage,command)||parts.length>1||Object.keys(v).some(k=>!['url','json',...usage[command]].includes(k)))fail(2,commands);
@@ -232,11 +235,12 @@ async function main(){
  if(!token&&(command==='login'||manage||v.mine))fail(3,'缺少凭证，请先登录或设置 AIDATASTORY_TOKEN。');
  const opts={redirect:'error',headers:{'x-ads-files':'all',...(token?{authorization:'Bearer '+token}:{})}};
  const request=async(path,params={},binary=false,body)=>{
-  const url=new URL('/api/v1/'+(manage?'manage':'assets')+path,base);
+  const social=first==='sociosync';
+  const url=new URL((social?'/APP/RexHua/SocioSync/api':'/api/v1/'+(manage?'manage':'assets'))+path,base);
   for(const [k,val] of Object.entries(params))if(val!==undefined)url.searchParams.set(k,val);
   if(v.mine)url.searchParams.set('scope','mine');
-  const init=body?{...opts,method:'POST',headers:{...opts.headers,'content-type':'application/json'},body:JSON.stringify(body)}:opts;
-  const writing=body&&!preview&&command!=='source preview';
+  const init=body?{...opts,method:'POST',headers:{...opts.headers,'content-type':Buffer.isBuffer(body)?'application/octet-stream':'application/json'},body:Buffer.isBuffer(body)?body:JSON.stringify(body)}:opts;
+  const writing=body&&(!social||['/command','/upload'].includes(path))&&!preview&&command!=='source preview';
   const idle=Number(process.env.AIDATASTORY_DOWNLOAD_IDLE_MS??60000);
   if(binary&&(!Number.isInteger(idle)||idle<1000||idle>600000))fail(2,'附件空闲超时须为 1000 至 600000 毫秒。');
   const controller=new AbortController();
@@ -292,6 +296,22 @@ async function main(){
   print({authorized:true,stored,scopes:identity.scopes,expires_at:identity.expires_at,
    ...(!stored?{hint:'凭证库不可用；后续调用请注入 AIDATASTORY_TOKEN。'}:{})});
   return;
+ }
+ if(first==='sociosync'){
+  let op=command.split(' ')[1];
+  if(op==='upload'){
+   if(!v.file)fail(2,'请用 --file 指定图片文件。');
+   print(await request('/upload',{},false,await localText(v.file,16*1024*1024,true)));return;
+  }
+  const body=!v.file&&['list','report','weekly'].includes(op)?{}:await inputObject(v.file,4*1024*1024);
+  if(op==='create'||op==='update'){
+   if(body.op!==undefined||!body.draft||!uuid.test(body.id)||!uuid.test(body.key)||!Number.isSafeInteger(body.base)||(op==='create'?body.base!==0:body.base<1))
+    fail(2,'需要 id、key、base 和 draft。新建 base=0，更新使用当前 seq。');
+   body.op='save';op='command';
+  }
+  const result=await request('/'+op,{},false,body);
+  if(result?.id&&uuid.test(result.id))result.current_url=new URL('/APP/RexHua/SocioSync/api/item/'+result.id,base).href;
+  print(result);return;
  }
  if(manage){
   if(source){

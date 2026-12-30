@@ -10,7 +10,7 @@ export interface Db {
 
 // 009-knowledge.sql is the retired pre-asset knowledge tree and stays intentionally
 // unregistered; never auto-scan the migrations directory (IB-02 / QA05 audit Q1).
-export const migrationFiles=['001-identity.sql','002-assets.sql','003-discovery.sql','004-community.sql','005-machine.sql','006-account-safety.sql','007-editor-tags.sql','008-documents.sql','010-asset-knowledge.sql','011-relationship-ai.sql','012-cli.sql','013-duplicates.sql','014-user-code.sql','015-owner-tags.sql','016-platform-tags.sql','017-assistant.sql','018-assistant-search.sql','019-usage.sql','020-asset-stars.sql','021-user-admin.sql','022-ads-ext-team-events.sql','023-ads-ext-visit-events.sql','024-ads-ext-visit-daily.sql'] as const;
+export const migrationFiles=['001-identity.sql','002-assets.sql','003-discovery.sql','004-community.sql','005-machine.sql','006-account-safety.sql','007-editor-tags.sql','008-documents.sql','010-asset-knowledge.sql','011-relationship-ai.sql','012-cli.sql','013-duplicates.sql','014-user-code.sql','015-owner-tags.sql','016-platform-tags.sql','017-assistant.sql','018-assistant-search.sql','019-usage.sql','020-asset-stars.sql','021-user-admin.sql','022-ads-ext-team-events.sql','023-ads-ext-visit-events.sql','024-ads-ext-visit-daily.sql','025-sociosync.sql'] as const;
 // The 8d32168 baseline already applied 001-008 and 010-014 (idempotent replay on
 // every old boot). When that full baseline is detected we stamp these as applied
 // once instead of replaying them — in particular 007's global backfill/trigger.
@@ -113,10 +113,14 @@ async function assertReady(db:Db):Promise<TagHealth>{
       AND indrelid='asset_revisions'::regclass AND indisvalid AND indisready AND indpred IS NULL
       AND pg_get_indexdef(indexrelid) LIKE '% USING gin (ads_title_pairs((content ->> ''title''::text)))%') AS ok`);
   if(!pending.rows[0]?.ok)throw new Error('Assistant search schema or permissions incomplete; refusing to start.');
+  await db.query('SELECT c.state,h.command,i.file,g.writable FROM sociosync_current c,sociosync_history h,sociosync_images i,sociosync_grants g LIMIT 0');
+  const grants=await db.query<{ok:boolean}>(`SELECT bool_and(has_table_privilege(current_user,relation,'INSERT')) AS ok
+    FROM (VALUES ('sociosync_history'),('sociosync_images'),('sociosync_grants')) AS tables(relation)`);
+  if(!grants.rows[0]?.ok)throw Error('SocioSync storage permissions incomplete; refusing to start.');
   const health=await verifyTagSchema(db);
   if(!health.ok){
     process.stderr.write(formatTagHealth(health)+'\n');
-    throw new Error('Tag schema self-check failed; refusing to start. Apply migrations 015 through 024 and reconcile bindings.');
+    throw new Error('Tag schema self-check failed; refusing to start. Apply migrations 015 through 025 and reconcile bindings.');
   }
   return health;
 }

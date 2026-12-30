@@ -15,7 +15,7 @@ export AIDATASTORY_URL=https://iceblueai.com
 export ADS_NO_KEYCHAIN=1
 unset AIDATASTORY_TOKEN  # 在独立子 shell 中匿名检索公开资产
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
-echo '2da0bd779a1bc8fda395c2bbd08d351a8adf349ca7b4593688e2eaf8adaaf747  aidatastory.mjs' | shasum -a 256 -c -
+echo 'dfd4f4751fffa294ccbdd200610620669eec0142da7b570b2f3d794362b8acf0  aidatastory.mjs' | shasum -a 256 -c -
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 )
@@ -325,3 +325,29 @@ node ./aidatastory.mjs asset restore "$ID" --revision "$REV" --version "$VERSION
 ### 团队发布与旧客户端
 
 默认检索只读全站公开版，指定 mine 只增加本人原有范围。命令行和 MCP 不提供团队名单、团队检索或团队发布。作者可以在网页中预览并确认团队版，后续保存工作稿不会更新该版本。如发布、撤回或删除返回团队范围冲突，请先在网页核对并撤回团队版，再读取最新版本号重试。不要自动重放旧请求。
+
+## SocioSync 私有作品库（云端 API）
+
+使用含本功能的服务版本。旧资产凭证没有作品库权限。由本人在已登录会话中明确选择权限，向同源 `POST /APP/RexHua/SocioSync/api/token` 发送 JSON `{"scope":"read"}` 或 `{"scope":"write"}`，带登录 Cookie、本站 Origin 和 `X-CSRF-Token`（可从同源 `GET /assistant/bootstrap` 的 csrf 字段取得）。此版本只提供授权 API。返回的一次性明文 token 由本人安全传入 CLI 登录标准输入或通过受控环境注入 AIDATASTORY_TOKEN，不把 Cookie、CSRF 或令牌传给代理、写进文件或命令参数。有效期 30 天，可在现有授权管理撤销。用 `whoami` 检查 `sociosync:read` 或 `sociosync:write`，后者含读权限。新凭证不授予资产管理权限。
+
+仅在用户明确要求时写入。先核对服务和账号。示例中的作品 id 和每次新操作 key 均需替换为独立的小写 UUID。创建时可省略空白字段，更新时传完整 master。不要自动覆盖较新的版本。
+
+```sh
+node aidatastory.mjs whoami --json
+node aidatastory.mjs sociosync list --json
+node aidatastory.mjs sociosync create --json <<'JSON'
+{"id":"bf0afa8f-b9b2-4f76-afb4-84b356f550bc","key":"63cb1972-5908-4526-8fd3-cd87d981bd88","base":0,"draft":{"title":"春日随笔","tags":"随笔"}}
+JSON
+echo '{"id":"bf0afa8f-b9b2-4f76-afb4-84b356f550bc"}' | node aidatastory.mjs sociosync get --json
+node aidatastory.mjs sociosync update --file edit.json --json
+node aidatastory.mjs sociosync history --file query.json --json
+node aidatastory.mjs sociosync upload --file original.gif --json
+node aidatastory.mjs sociosync report --json
+node aidatastory.mjs sociosync weekly --json
+```
+
+- `edit.json` 含 id、新 key、上次 get 的 seq 作为 base，以及基于返回 master 修改的 draft。创建和更新映射到 save。单作品响应含当前版本的登录后 JSON 链接 current_url。query.json 含 id，get 可另传整数 version（作品 seq）。history 按最新在前返回完整快照。
+- `list` 可通过 `--file` 指定 title、tag、archived，weekly 可指定上海日期 day 和 account。list、report、weekly 省略文件时使用默认条件。JSON 文件上限 4 MiB，`--file -` 从标准输入读取。
+- `upload` 只读指定的普通文件，PNG、JPEG、WebP 或 GIF 原件每张至多 16 MiB。将返回的 hash 和独立图片 UUID 组成 `photos` 条目 `{id,hash,name,source,caption}`，正文用 `{"type":"picture","attrs":{"slot":"图片 UUID"}}`，cover 填素材 UUID。授权原图经 `GET /APP/RexHua/SocioSync/api/asset/摘要` 读取。
+- `sociosync command --file action.json` 提交 OW4 操作，例如 `{"op":"restore","id":"作品 UUID","key":"新操作 UUID","base":5,"v":2}`，按母稿版本追加恢复。写入超时用 `sociosync resolve` 传原 id 和 key 核对。null 表示未查到，原样重试须保持相同 key 和完整 JSON 字段顺序。退出码 7 时保留本地文字，重新取最新稿并比较，禁止自动改 base 重提。退出码 3 表示身份或范围不符。
+- 云端仅保存草稿、人工登记和复盘。微信同步关闭，不会发表、群发、抓取指标或读取本机库。
