@@ -106,9 +106,9 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   app.addHook('onSend',async(req,reply,payload)=>{
     if(req.method==='GET'&&reply.statusCode===200&&typeof payload==='string'&&reply.getHeader('content-type')?.toString().includes('text/html')){
       try {
-        const markup=reviewPages.has(req)?'':visitMarkup(req);
+        const markup=reviewPages.has(req)?'':visitMarkup(req,reply);
         if(markup){
-          if(req.routeOptions.url==='/')reply.header('content-security-policy',String(reply.getHeader('content-security-policy')).replace("style-src 'unsafe-inline'", "connect-src 'self'; style-src 'self' 'unsafe-inline'"));
+          if(req.routeOptions.url==='/')reply.header('content-security-policy',String(reply.getHeader('content-security-policy')).replace("style-src 'unsafe-inline'", "connect-src 'self'; style-src 'unsafe-inline'"));
           payload=payload.replace('</head>',()=>markup+'</head>');
         }
       } catch { /* Optional measurement must not prevent rendering. */ }

@@ -24,9 +24,8 @@ export class Coverage {
 
 async function settle(db:Db,start:number,coverage:Coverage){
   return db.serialized!(ledger,async conn=>{
-    // Same transaction lock as ads_retention.prune(). Retry on the next tick
-    // if maintenance is busy. No changes to maintenance roles or privileges.
-    if(!(await conn.query<{held:boolean}>('SELECT pg_try_advisory_xact_lock(23993001) AS held')).rows[0].held)return;
+    // The maintenance role must always be free to take its own lock.
+    // GROUPING SETS reads all totals and rankings from a single MVCC snapshot.
     const now=+(await databaseTime(conn));
     if(start>=midnight(now)||start+day<=now-30*day)return;
     const date=dateOf(start);

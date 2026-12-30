@@ -44,7 +44,7 @@ test('Shanghai close is atomic, idempotent and separates zero, missing and survi
   assert.deepEqual([zero.status,zero.views,missing.status,missing.views],['complete',0,'missing',null]);
 });
 
-test('busy cleanup, interrupted transaction and lost commit acknowledgement converge after restart',async t=>{
+test('independent cleanup, interrupted transaction and lost commit acknowledgement converge after restart',async t=>{
   const db=await openDb({dataDir:'memory://'});
   t.after(()=>db.close());
   const yesterday=new Date(midnight(Date.now())-1);
@@ -54,15 +54,13 @@ test('busy cleanup, interrupted transaction and lost commit acknowledgement conv
     assert.equal(key,'ads_ext_visit_events');
     let inserts=0;
     const value=await db.serialized(key,conn=>work({query:async(sql,args)=>{
-      if(sql.includes('pg_try_advisory_xact_lock')&&phase==='busy')return {rows:[{held:false}]};
+      assert.doesNotMatch(sql,/advisory|23993001/i);
       if(sql.includes('INSERT INTO ads_ext_visit_daily')&&++inserts===2&&phase==='abort')throw Error('abort');
       return conn.query(sql,args);
     }}));
     if(phase==='lost')throw Error('lost');
     return value;
   }});
-  await rollupVisits(fault('busy'),new Coverage());
-  assert.equal(await stored(),0);
   await assert.rejects(rollupVisits(fault('abort'),new Coverage()),/abort/);
   assert.equal(await stored(),0);
   await assert.rejects(rollupVisits(fault('lost'),new Coverage()),/lost/);
