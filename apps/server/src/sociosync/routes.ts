@@ -1,3 +1,4 @@
+import { migrate } from './import.js'
 import { readFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
@@ -76,23 +77,36 @@ export function sociosync(app: FastifyInstance, db: Db, context: Context, files?
     api.addHook('onRequest', async (req, reply) => {
       reply.header('cache-control', 'private, no-store')
       const route = req.routeOptions.url!
+      const importing = route.startsWith(root + 'import/')
       const auth = req.headers.authorization
       if (auth !== undefined) {
         const raw = /^Bearer (ads_[a-f0-9]{64})$/.exec(auth)?.[1]
         if (!raw || route === root + 'token') return reply.code(403).send()
         const grant = (
-          await db.query<{ user_id: string; writable: boolean }>(
-            `SELECT t.user_id,g.writable
-      FROM machine_tokens t JOIN sociosync_grants g ON g.token_id=t.id JOIN users u ON u.id=t.user_id
+          await db.query<{ user_id: string; scope: string }>(
+            `SELECT t.user_id,g.scope
+      FROM public.machine_tokens t JOIN sociosync.grants g ON g.token_id=t.id JOIN public.users u ON u.id=t.user_id
       WHERE t.token_hash=$1 AND t.revoked_at IS NULL AND t.expires_at>now() AND u.disabled_at IS NULL`,
             [digest(raw)],
           )
         ).rows[0]
         if (!grant) return reply.code(401).send()
-        if (!grant.writable && [root + 'command', root + 'upload'].includes(route))
+        const migration = grant.scope === 'import'
+        if (importing && !migration) return reply.code(403).send()
+        if (migration) {
+          if (!importing && route !== root + 'upload') return reply.code(403).send()
+          if (route === root + 'upload' && req.headers['x-sociosync-owner'] !== grant.user_id)
+            return reply.code(403).send()
+          migrations.add(req)
+        }
+        if (
+          grant.scope !== 'write' &&
+          (route === root + 'command' || (route === root + 'upload' && !migration))
+        )
           return reply.code(403).send()
         actors.set(req, grant.user_id)
       } else {
+        if (importing) return reply.code(403).send()
         const { actor, csrf } = await context(req)
         if (!actor) return reply.code(401).send()
         const value = req.headers['x-csrf-token']
@@ -101,29 +115,51 @@ export function sociosync(app: FastifyInstance, db: Db, context: Context, files?
         actors.set(req, actor.id)
       }
     })
+    const migrations = new WeakSet<FastifyRequest>()
     const actors = new WeakMap<FastifyRequest, string>()
     const repo = (req: FastifyRequest) => new Repository(db, actors.get(req)!, files)
     api.post(root + 'token', async (req, reply) => {
       const { token } = await context(req),
         owner = actors.get(req)!
       const scope = (req.body as { scope?: string })?.scope
-      ensure(scope === 'read' || scope === 'write')
-      const raw = 'ads_' + randomToken(),
+      ensure(scope === 'read' || scope === 'write' || scope === 'import')
+      const binding = req.body as { owner?: string; token_hash?: string; confirm?: boolean }
+      if (scope === 'import')
+        ensure(
+          binding.owner === owner &&
+            binding.confirm === true &&
+            typeof binding.token_hash === 'string' &&
+            /^[a-f0-9]{64}$/.test(binding.token_hash),
+          '须本人确认迁移目标及本地凭证摘要',
+        )
+      const raw = scope === 'import' ? undefined : 'ads_' + randomToken(),
         id = randomUUID()
       const result = await withIdentity(db, token, owner, async (tx) => {
         const { rows } = await tx.query(
-          `INSERT INTO machine_tokens(id,user_id,token_hash,label,expires_at)
-      VALUES($1,$2,$3,$4,now()+interval '30 days') RETURNING expires_at`,
-          [id, owner, digest(raw), 'SocioSync ' + scope],
+          `INSERT INTO public.machine_tokens(id,user_id,token_hash,label,expires_at)
+      VALUES($1,$2,$3,$4,now()+CASE WHEN $4='SocioSync import' THEN interval '1 hour' ELSE interval '30 days' END) RETURNING expires_at`,
+          [id, owner, raw ? digest(raw) : binding.token_hash, 'SocioSync ' + scope],
         )
-        await tx.query('INSERT INTO sociosync_grants(token_id,writable) VALUES($1,$2)', [
-          id,
-          scope === 'write',
-        ])
-        return { id, scope, token: raw, expires_at: rows[0].expires_at }
+        await tx.query('INSERT INTO sociosync.grants(token_id,scope) VALUES($1,$2)', [id, scope])
+        return { id, scope, owner, ...(raw ? { token: raw } : {}), expires_at: rows[0].expires_at }
       })
       return result ?? reply.code(403).send()
     })
+    api.get(root + 'import/identity', async (req) => ({
+      user_id: actors.get(req),
+      scopes: ['sociosync:import'],
+    }))
+    for (const mode of ['preflight', 'apply', 'verify']) {
+      api.post(root + 'import/' + mode, { bodyLimit: maxImageBytes }, async (req) => {
+        const owner = actors.get(req)!,
+          buffer = req.body
+        ensure(Buffer.isBuffer(buffer) && req.headers['x-sociosync-owner'] === owner, '目标账号不匹配')
+        if (!db.serialized) throw new Unavailable()
+        return db.serialized('sociosync:' + owner, (tx) =>
+          migrate(tx, owner, files, buffer, mode, req.headers['x-sociosync-digest']),
+        )
+      })
+    }
     api.get(root + 'item/:id', async (req) => {
       const { id } = req.params as { id: string }
       return repo(req).get(id)
@@ -134,7 +170,18 @@ export function sociosync(app: FastifyInstance, db: Db, context: Context, files?
     })
     api.post(root + 'upload', { bodyLimit: maxImageBytes }, async (req) => {
       ensure(Buffer.isBuffer(req.body))
-      return repo(req).upload(req.body)
+      const owner = actors.get(req)!,
+        bytes = req.body
+      if (!db.serialized) throw new Unavailable()
+      return db.serialized('sociosync:' + owner, async (tx) => {
+        if (migrations.has(req))
+          ensure(
+            !(await tx.query('SELECT 1 FROM sociosync.history WHERE owner_id=$1 LIMIT 1', [owner])).rows
+              .length,
+            '目标已有作品，停止上传',
+          )
+        return new Repository(tx, owner, files).upload(bytes)
+      })
     })
     api.post(root + 'wechat', async (_req, reply) =>
       reply.code(503).send({ error: { code: 'WECHAT_DISABLED', message: '微信同步未启用' } }),

@@ -25,7 +25,7 @@ export class Repository {
   private async metadata(hash: string) {
     return (
       await this.db.query<{ file: Attachment }>(
-        'SELECT file FROM sociosync_images WHERE owner_id=$1 AND hash=$2',
+        'SELECT file FROM sociosync.images WHERE owner_id=$1 AND hash=$2',
         [this.owner, hash],
       )
     ).rows[0]?.file
@@ -51,7 +51,7 @@ export class Repository {
     await this.files.write(file, { name, bytes })
     // Only remove a known losing duplicate. A lost DB acknowledgement may mean a committed row.
     const inserted = await this.db.query(
-      'INSERT INTO sociosync_images(owner_id,hash,file) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING hash',
+      'INSERT INTO sociosync.images(owner_id,hash,file) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING hash',
       [this.owner, hash, file],
     )
     if (!inserted.rows.length) await this.files.remove(file)
@@ -60,7 +60,7 @@ export class Repository {
   async list() {
     return (
       await this.db.query<{ state: Item }>(
-        'SELECT state FROM sociosync_current WHERE owner_id=$1 ORDER BY at DESC,id',
+        'SELECT state FROM sociosync.current_items WHERE owner_id=$1 ORDER BY at DESC,id',
         [this.owner],
       )
     ).rows.map((r) => r.state)
@@ -70,7 +70,7 @@ export class Repository {
     ensure(version === undefined || (Number.isSafeInteger(version) && version > 0 && version <= 2147483647))
     const row = (
       await this.db.query<{ state: Item }>(
-        'SELECT state FROM sociosync_history WHERE owner_id=$1 AND id=$2 AND ($3::integer IS NULL OR seq=$3) ORDER BY seq DESC LIMIT 1',
+        'SELECT state FROM sociosync.history WHERE owner_id=$1 AND id=$2 AND ($3::integer IS NULL OR seq=$3) ORDER BY seq DESC LIMIT 1',
         [this.owner, id, version ?? null],
       )
     ).rows[0]
@@ -80,7 +80,7 @@ export class Repository {
   async history(id: string) {
     return (
       await this.db.query<Entry>(
-        'SELECT state AS item,label,at FROM sociosync_history WHERE owner_id=$1 AND id=$2 ORDER BY seq DESC',
+        'SELECT state AS item,label,at FROM sociosync.history WHERE owner_id=$1 AND id=$2 ORDER BY seq DESC',
         [this.owner, id],
       )
     ).rows
@@ -117,7 +117,7 @@ export class Repository {
       ensure(validId(c.key))
       const prior = (
         await this.db.query<{ signature: string; state: Item; seq: number }>(
-          'SELECT h.signature,h.state,v.seq FROM sociosync_history h JOIN sociosync_current v USING(owner_id,id) WHERE h.owner_id=$1 AND h.command=$2',
+          'SELECT h.signature,h.state,v.seq FROM sociosync.history h JOIN sociosync.current_items v USING(owner_id,id) WHERE h.owner_id=$1 AND h.command=$2',
           [this.owner, c.key],
         )
       ).rows[0]
@@ -175,14 +175,14 @@ export class Repository {
         const hashes = [...new Set(d.photos.map((p) => p.hash))]
         if (hashes.length) {
           const owned = await this.db.query(
-            'SELECT hash FROM sociosync_images WHERE owner_id=$1 AND hash=ANY($2::text[])',
+            'SELECT hash FROM sociosync.images WHERE owner_id=$1 AND hash=ANY($2::text[])',
             [this.owner, hashes],
           )
           ensure(owned.rows.length === hashes.length, '素材不可用')
         }
       }
       await this.db.query(
-        'INSERT INTO sociosync_history(owner_id,id,seq,command,signature,state,label,at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
+        'INSERT INTO sociosync.history(owner_id,id,seq,command,signature,state,label,at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
         [this.owner, c.id, item.seq, c.key, signature, JSON.stringify(item), label, at],
       )
       return item
@@ -200,7 +200,7 @@ export class Repository {
     if (path === 'wechat-preview') {
       ensure(c.kind === 'master' || c.kind === 'post')
       const d = item[c.kind]
-      ensure(d && c.version === d.v, '稿件版本已变更')
+      ensure(!item.archived && d && c.version === d.v, '稿件版本已变更')
       const edition = compactDraft(lib, d)
       return {
         html: edition.preview,
@@ -232,6 +232,19 @@ export class Repository {
       const kind = (c as { kind?: string }).kind
       ensure(kind === 'master' || kind === 'post')
       draft = current?.[kind]
+      // The preview may borrow the master cover without replacing an independently edited inline slot.
+      if (current && kind === 'post' && draft && !draft.cover && current.master.cover) {
+        const cover = current.master.photos.find((p) => p.id === current.master.cover)
+        if (cover) {
+          const slot = draft.photos.find((p) => p.id === cover.id)
+          const id = slot && slot.hash !== cover.hash ? 'standalone-cover' : cover.id
+          current.post = draft = {
+            ...draft,
+            cover: id,
+            photos: slot?.hash === cover.hash ? draft.photos : [...draft.photos, { ...cover, id }],
+          }
+        }
+      }
     } else if (publication) {
       const kind = c.sourceKind
       ensure(kind === 'master' || kind === 'post')

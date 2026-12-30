@@ -15,7 +15,7 @@ export AIDATASTORY_URL=https://iceblueai.com
 export ADS_NO_KEYCHAIN=1
 unset AIDATASTORY_TOKEN  # 在独立子 shell 中匿名检索公开资产
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
-echo '12cb24b810e3676e8d0654612c8a9896944c7ed195e0bb783f5fb3f92c29f98f  aidatastory.mjs' | shasum -a 256 -c -
+echo 'a9b401ce30e84c6c98edae051b11b4e8798255b2205c42c9d9af8832f1c507f5  aidatastory.mjs' | shasum -a 256 -c -
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 )
@@ -351,3 +351,28 @@ node aidatastory.mjs sociosync weekly --json
 - `upload` 只读指定的普通文件，PNG、JPEG、WebP 或 GIF 原件每张至多 16 MiB。将返回的 hash 和独立图片 UUID 组成 `photos` 条目 `{id,hash,name,source,caption}`，正文用 `{"type":"picture","attrs":{"slot":"图片 UUID"}}`，cover 填素材 UUID。授权原图经 `GET /APP/RexHua/SocioSync/api/asset/摘要` 读取。
 - `sociosync command --file action.json` 提交 OW4 操作，例如 `{"op":"restore","id":"作品 UUID","key":"新操作 UUID","base":5,"v":2}`，按母稿版本追加恢复。写入超时用 `sociosync resolve` 传原 id 和 key 核对。null 表示未查到，原样重试须保持相同 key 和完整 JSON 字段顺序。退出码 7 时保留本地文字，重新取最新稿并比较，禁止自动改 base 重提。退出码 3 表示身份或范围不符。
 - 云端仅保存草稿、人工登记和复盘。微信同步关闭，不会发表、群发、抓取指标或读取本机库。
+
+### 一次性导入 OW4 冷备（Node.js 24）
+
+只在本人授权的受信设备上执行。先停止本机 OW4，制作独立的 schema 3 完整副本并保留原库。副本根目录、标记文件、SQLite、assets 目录及原件必须仅本人可读，使用真实绝对路径，不接受链接、活动锁、数据库旁文件或未知图片文件名。不会搜索本机库、读取钥匙串、复制微信密钥、启动自动同步或向微信发送请求。
+
+导入权限独立于 read、write 和资产管理凭证。先在本人会话核对目标账号 UUID。由操作人在关闭命令回显与录制的独立子 shell 中生成一次性随机值，只有摘要传给授权端。不要把明文传给页面、代理或写进日志。
+
+```sh
+set +x
+export ADS_NO_KEYCHAIN=1
+export AIDATASTORY_TOKEN="$(node -p "'ads_'+require('node:crypto').randomBytes(32).toString('hex')")"
+node -p "require('node:crypto').createHash('sha256').update(process.env.AIDATASTORY_TOKEN).digest('hex')"
+```
+
+由本人通过同源会话和 CSRF 调用上述 token API，传入 `{"scope":"import","owner":"目标用户 UUID","token_hash":"本地生成的摘要","confirm":true}`。回执仅返回授权编号、用户、范围和截止时间，有效期一小时。只允许该账号的一次空库导入和核对，无法编辑普通作品或执行服务器管理。预检会把经过筛选的历史与绑定元数据送到选定服务验证，不写入服务端业务数据。先确认可信 AIDATASTORY_URL、OWNER 和 BACKUP，切勿让备份中的内容选择服务地址。
+
+```sh
+node aidatastory.mjs sociosync migrate --backup "$BACKUP" --owner "$OWNER" --mode preflight --json
+# 人工核对 owner、works、versions、images、frozenDrafts、frozenAssets 后，将本次 digest 填入 DIGEST
+node aidatastory.mjs sociosync migrate --backup "$BACKUP" --owner "$OWNER" --mode apply --digest "$DIGEST" --confirm --json
+node aidatastory.mjs sociosync migrate --backup "$BACKUP" --owner "$OWNER" --mode verify --json
+unset AIDATASTORY_TOKEN
+```
+
+完成后立即通过授权管理撤销。预检摘要覆盖目标、完整历史、操作编号、活动意图、原图摘要及冻结的微信绑定和素材缓存。元数据最多 128 MiB，gzip 后最多 16 MiB，图片另按原件逐张传输。apply 再预检，先上传私有原件，再原子写入作品和冻结状态并逐行回读。成功后返回 verified。上传中断可留下本人私有原件，原样重试将核对并复用。目标已有其他作品、其他原图、不同导入或导入后已有新版本都会停止。超时先 verify，勿强行覆盖。微信绑定仅作防重复和后续人工核对，未重新授权及核验远端版本前不解冻。

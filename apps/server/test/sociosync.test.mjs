@@ -284,9 +284,12 @@ test('isolated 024 upgrade and reopen without automatic migrations', async (t) =
   const dataDir = await mkdtemp(join(tmpdir(), 'ow5-db-'))
   t.after(() => rm(dataDir, { recursive: true, force: true }))
   let db = await openDb({ dataDir })
-  await db.query('DROP VIEW sociosync_current')
-  await db.query('DROP TABLE sociosync_history,sociosync_images,sociosync_grants')
-  await db.query("DELETE FROM ads_schema_migrations WHERE filename='025-sociosync.sql'")
+  await db.query('DROP VIEW sociosync.current_items')
+  await db.query('DROP TABLE sociosync.history,sociosync.images,sociosync.grants,sociosync.imports')
+  await db.query('DROP SCHEMA sociosync')
+  await db.query(
+    "DELETE FROM ads_schema_migrations WHERE filename IN ('025-sociosync.sql','026-sociosync-import.sql')",
+  )
   await db.close()
   db = await openDb({ dataDir })
   const app = createApp(db, { origin })
@@ -356,4 +359,185 @@ test('concurrent cross-work article deduplication is scoped to the owner', async
   assert.deepEqual(results.map((r) => r.statusCode).sort(), [200, 409])
   await create(b, ids[0])
   assert.equal((await attach(b, ids[0])).statusCode, 200)
+})
+
+test('OW4 cold migration via real CLI checks identity, original bytes, history, frozen guards, replay and conflicts', async (t) => {
+  const { app, db, account } = await setup(t)
+  const a = await account('CloudA'),
+    b = await account('CloudB')
+  const { DatabaseSync } = await import('node:sqlite')
+  const { mkdir, chmod, readFile, realpath } = await import('node:fs/promises')
+  const { createHash } = await import('node:crypto')
+  const { fresh } = await import('../dist/sociosync/model.js')
+  const sha = (value) => createHash('sha256').update(value).digest('hex')
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'ow4-frozen-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const path = join(dir, 'sociosync.sqlite')
+  await mkdir(join(dir, 'assets'), { mode: 0o700 })
+  await writeFile(join(dir, 'sociosync-s3.json'), '{"application":"SocioSync","schema":3}\n', { mode: 0o600 })
+  const sql = new DatabaseSync(path)
+  sql.exec(`PRAGMA application_id=0x53534333;PRAGMA user_version=3;
+ CREATE TABLE history(n integer primary key,id,seq,state,label,at,command,signature);
+ CREATE TABLE active(id,account,rid);
+ CREATE TABLE wx_drafts(account,work,kind,version,stage,expected,pendingId,mediaId,baseline);
+ CREATE TABLE wx_assets(account,role,hash,value);`)
+  const raw = Buffer.concat([Buffer.alloc(16 * 16 * 3, 50), Buffer.alloc(16 * 16 * 3, 200)])
+  const gif = await sharp(raw, { raw: { width: 16, height: 32, pageHeight: 16, channels: 3 } })
+    .gif({ delay: [100, 100] })
+    .toBuffer()
+  const hash = sha(gif),
+    id = uuid(),
+    photo = { id: uuid(), hash, name: 'animated.gif', source: '合成', caption: '' }
+  await writeFile(join(dir, 'assets', hash), gif, { mode: 0o600 })
+  const at = '2024-01-02T00:00:00.000Z',
+    master = {
+      ...fresh(),
+      v: 1,
+      at,
+      title: '历史',
+      cover: photo.id,
+      photos: [photo],
+      body: { type: 'doc', content: [{ type: 'picture', attrs: { slot: photo.id } }] },
+    }
+  const item = { id, seq: 1, archived: false, master }
+  const row = () =>
+    sql
+      .prepare('INSERT INTO history VALUES(?,?,?,?,?,?,?,?)')
+      .run(item.seq, id, item.seq, JSON.stringify(item), '保存', at, uuid(), sha('command' + item.seq))
+  row()
+  item.seq++
+  item.post = { ...master, from: 1, account: 'test', alias: '测试', approved: '' }
+  item.records = [
+    { id: 'R-test', account: 'test', state: '未提交', v: 1, history: [], observations: [], uncertain: true },
+  ]
+  sql.prepare('INSERT INTO active VALUES(?,?,?)').run(id, 'test', 'R-test')
+  row()
+  item.seq++
+  item.post.approved = at
+  item.publications = [
+    {
+      workId: id,
+      title: '已刊',
+      source: 'https://mp.weixin.qq.com/s/ArticleExample',
+      sourceKey: '/s/ArticleExample',
+      basis: { kind: 'master', version: 1 },
+      blocks: [{ tag: 'section', role: 'figure', text: '', breaks: 0, photo, gif: true }],
+    },
+  ]
+  row()
+  sql
+    .prepare('INSERT INTO wx_drafts VALUES(?,?,?,?,?,?,?,?,?)')
+    .run(sha('app'), id, 'post', 1, 'verify', sha('expected'), 'pending', 'draft', sha('baseline'))
+  sql.prepare('INSERT INTO wx_assets VALUES(?,?,?,?)').run(sha('app'), 'cover', hash, 'media')
+  sql.close()
+  await chmod(path, 0o600)
+  const original = sha(await readFile(path))
+  const url = await app.listen({ port: 0, host: '127.0.0.1' })
+  const owner = (await db.query("SELECT id FROM users WHERE nickname='CloudA'")).rows[0].id
+  const token = 'ads_' + sha(uuid())
+  assert.equal((await a.post('token', { scope: 'import' })).statusCode, 409)
+  const binding = ok(await a.post('token', { scope: 'import', owner, token_hash: sha(token), confirm: true }))
+  assert.equal(binding.owner, owner)
+  assert.equal('token' in binding, false)
+  assert.equal((await a.post('list', {}, { authorization: 'Bearer ' + token })).statusCode, 403)
+  const ordinary = ok(await a.post('token', { scope: 'write' })).token
+  const cli = async (mode, { digest, identity = owner, auth = token, code = 0 } = {}) =>
+    new Promise((resolve, reject) => {
+      const p = spawn(
+        process.execPath,
+        [
+          '../cli/aidatastory.mjs',
+          '--json',
+          'sociosync',
+          'migrate',
+          '--backup',
+          dir,
+          '--owner',
+          identity,
+          '--mode',
+          mode,
+          ...(digest ? ['--confirm', '--digest', digest] : []),
+        ],
+        { env: { ADS_NO_KEYCHAIN: '1', AIDATASTORY_URL: url, AIDATASTORY_TOKEN: auth } },
+      )
+      let out = '',
+        err = ''
+      p.stdout.on('data', (s) => (out += s))
+      p.stderr.on('data', (s) => (err += s))
+      p.on('error', reject)
+      p.on('close', (n) =>
+        n === code ? resolve(code ? null : JSON.parse(out)) : reject(new Error(n + ' ' + err + out)),
+      )
+    })
+  await cli('preflight', { identity: uuid(), code: 3 })
+  await cli('preflight', { auth: ordinary, code: 3 })
+  const plan = await cli('preflight')
+  assert.equal(plan.status, 'ready')
+  assert.equal(plan.versions, 3)
+  assert.deepEqual(ok(await a.post('list')), [])
+  assert.equal((await a.image(hash)).statusCode, 404)
+  await cli('apply', { digest: sha('wrong'), code: 7 })
+  const receipt = await cli('apply', { digest: plan.digest })
+  assert.equal(receipt.status, 'verified')
+  assert.equal(receipt.frozenDrafts, 1)
+  assert.deepEqual(await cli('verify'), receipt)
+  assert.deepEqual(await cli('apply', { digest: plan.digest }), receipt)
+  assert.deepEqual(ok(await a.post('get', { id })), item)
+  assert.equal(ok(await a.post('history', { id })).length, 3)
+  assert.deepEqual((await a.image(hash)).rawPayload, gif)
+  assert.equal((await b.image(hash)).statusCode, 404)
+  assert.deepEqual(ok(await b.post('list')), [])
+  const frozen = (await db.query('SELECT frozen_wechat FROM sociosync.imports WHERE owner_id=$1', [owner]))
+    .rows[0].frozen_wechat
+  assert.equal(frozen.drafts[0].stage, 'verify')
+  assert.equal(frozen.drafts[0].baseline, sha('baseline'))
+  assert.equal(frozen.assets[0].value, 'media')
+  ok(await a.post('command', { id, key: uuid(), base: 3, op: 'plan', plan: '' }))
+  await cli('apply', { digest: plan.digest, code: 7 })
+  assert.equal(ok(await a.post('get', { id })).seq, 4)
+  assert.equal(sha(await readFile(path)), original)
+  await writeFile(join(dir, 'assets', hash), 'corrupt')
+  await cli('preflight', { code: 6 })
+})
+
+test('schema stays private and the production privilege probe rejects owner, PUBLIC and excessive DML', async (t) => {
+  const { verifySocioSyncRole } = await import('../dist/db.js')
+  const db = await openDb({ dataDir: 'memory://' })
+  t.after(() => db.close())
+  const before = (await db.query('SHOW search_path')).rows[0]
+  const { rows } = await db.query(
+    "SELECT relname,relkind FROM pg_class JOIN pg_namespace ON pg_namespace.oid=relnamespace WHERE nspname='sociosync' ORDER BY relname",
+  )
+  assert.deepEqual(
+    rows.filter((r) => r.relkind === 'r').map((r) => r.relname),
+    ['grants', 'history', 'images', 'imports'],
+  )
+  assert.equal(rows.filter((r) => r.relkind === 'v').length, 1)
+  assert.equal(rows.filter((r) => r.relkind === 'i').length, 5)
+  assert.equal((await db.query("SELECT to_regclass('public.sociosync_history') AS old")).rows[0].old, null)
+  await assert.rejects(verifySocioSyncRole(db), /least-privileged/)
+  await db.query('CREATE ROLE ow5_runtime NOLOGIN')
+  await db.query('GRANT USAGE ON SCHEMA sociosync TO ow5_runtime')
+  await db.query(
+    'GRANT SELECT,INSERT ON sociosync.images,sociosync.imports,sociosync.history,sociosync.grants TO ow5_runtime',
+  )
+  await db.query('GRANT SELECT ON sociosync.current_items TO ow5_runtime')
+  await db.query('SET ROLE ow5_runtime')
+  await verifySocioSyncRole(db)
+  await db.query('SELECT * FROM sociosync.current_items LIMIT 0')
+  await assert.rejects(db.query('CREATE TABLE sociosync.blocked (id int)'), /permission denied/)
+  await assert.rejects(db.query('DELETE FROM sociosync.history'), /permission denied/)
+  await db.query('RESET ROLE')
+  for (const grant of [
+    'GRANT SELECT ON sociosync.images TO PUBLIC',
+    'GRANT UPDATE ON sociosync.history TO ow5_runtime',
+    'GRANT CREATE ON SCHEMA sociosync TO ow5_runtime',
+  ]) {
+    await db.query(grant)
+    await db.query('SET ROLE ow5_runtime')
+    await assert.rejects(verifySocioSyncRole(db), /least-privileged/)
+    await db.query('RESET ROLE')
+    await db.query(grant.replace('GRANT', 'REVOKE').replace(' TO ', ' FROM '))
+  }
+  assert.deepEqual((await db.query('SHOW search_path')).rows[0], before)
 })

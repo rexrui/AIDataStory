@@ -80,8 +80,8 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
   const token=await credential(req,reply,'whoami');
   if(!token)return;
   const {user_id,nickname,expires_at}=token;
-  const grant=(await db.query<{writable:boolean}>('SELECT writable FROM sociosync_grants g JOIN machine_tokens t ON g.token_id=t.id WHERE t.token_hash=$1',[digest(req.headers.authorization!.slice(7))])).rows[0];
-  return {user_id,nickname,expires_at,scopes:[...granted(token),...(grant?[grant.writable?'sociosync:write':'sociosync:read']:[])]};
+  const grant=(await db.query<{scope:string}>('SELECT g.scope FROM sociosync.grants g JOIN public.machine_tokens t ON g.token_id=t.id WHERE t.token_hash=$1',[digest(req.headers.authorization!.slice(7))])).rows[0];
+  return {user_id,nickname,expires_at,scopes:[...granted(token),...(grant?['sociosync:'+grant.scope]:[])]};
  });
  management(app,db,origins,(req,reply)=>credential(req,reply,'manage'),machineError,afterPublish,files);
  app.get(listPath,async(req,reply)=>{
@@ -136,9 +136,10 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
  app.get('/settings/tokens',async(req,reply)=>{
   const {actor,csrf}=await context(req);if(!actor)return reply.redirect('/login');
   // Only bound the history: every usable credential must have a revoke button.
-  const rows=(await db.query<Grants&{id:string;label:string;active:boolean;expires_at:Date;revoked_at:Date|null;last_used_at:Date|null}>(
+  const rows=(await db.query<Grants&{social_scope?:string;id:string;label:string;active:boolean;expires_at:Date;revoked_at:Date|null;last_used_at:Date|null}>(
    `WITH mine AS (
       SELECT id,label,private_read,manage_assets,can_publish,can_withdraw,can_delete,created_at,expires_at,revoked_at,last_used_at,
+       (SELECT scope FROM sociosync.grants g WHERE g.token_id=machine_tokens.id) AS social_scope,
        revoked_at IS NULL AND expires_at>now() AS active FROM machine_tokens WHERE user_id=$1
     )
     SELECT * FROM mine WHERE active
@@ -173,7 +174,7 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
     ${choices}<button class="primary" name="action" value="issue">生成凭证</button>
    </form>
    <div class="wb-list cli-grants">${rows.map(t=>`<article class="wb-row"><div><strong>${esc(t.label)}</strong>
-    <p>${granted(t).map(k=>permissions[k]).join('、')||'仅公开'} · ${t.revoked_at?'已撤销':t.active?new Date(t.expires_at).toISOString():'已过期'} · 最近使用：${t.last_used_at?new Date(t.last_used_at).toISOString():'未使用'}</p></div>
+    <p>${t.social_scope?'SocioSync '+(t.social_scope==='import'?'一次性导入':t.social_scope==='write'?'读写':'只读'):granted(t).map(k=>permissions[k]).join('、')||'仅公开'} · ${t.revoked_at?'已撤销':t.active?new Date(t.expires_at).toISOString():'已过期'} · 最近使用：${t.last_used_at?new Date(t.last_used_at).toISOString():'未使用'}</p></div>
     ${!t.active?'':`<form method="post">${csrfHTML(csrf)}<input type="hidden" name="id" value="${t.id}"><button class="secondary" name="action" value="revoke">撤销</button></form>`}
    </article>`).join('')}</div>`,actor,csrf));
  });

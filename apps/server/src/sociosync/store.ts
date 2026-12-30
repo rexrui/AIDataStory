@@ -23,7 +23,7 @@ export function format(b: Buffer) {
   if (['GIF87a', 'GIF89a'].includes(b.toString('ascii', 0, 6))) return 'gif'
   throw new Problem('请选择 PNG、JPEG、WebP 或 GIF 图片')
 }
-function validate(d: Draft) {
+export function validate(d: Draft) {
   for (const [key, t] of Object.entries(fresh())) {
     if (typeof t === 'string') ensure(typeof d[key as keyof Draft] === 'string')
   }

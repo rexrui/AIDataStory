@@ -10,7 +10,7 @@ export interface Db {
 
 // 009-knowledge.sql is the retired pre-asset knowledge tree and stays intentionally
 // unregistered; never auto-scan the migrations directory (IB-02 / QA05 audit Q1).
-export const migrationFiles=['001-identity.sql','002-assets.sql','003-discovery.sql','004-community.sql','005-machine.sql','006-account-safety.sql','007-editor-tags.sql','008-documents.sql','010-asset-knowledge.sql','011-relationship-ai.sql','012-cli.sql','013-duplicates.sql','014-user-code.sql','015-owner-tags.sql','016-platform-tags.sql','017-assistant.sql','018-assistant-search.sql','019-usage.sql','020-asset-stars.sql','021-user-admin.sql','022-ads-ext-team-events.sql','023-ads-ext-visit-events.sql','024-ads-ext-visit-daily.sql','025-sociosync.sql'] as const;
+export const migrationFiles=['001-identity.sql','002-assets.sql','003-discovery.sql','004-community.sql','005-machine.sql','006-account-safety.sql','007-editor-tags.sql','008-documents.sql','010-asset-knowledge.sql','011-relationship-ai.sql','012-cli.sql','013-duplicates.sql','014-user-code.sql','015-owner-tags.sql','016-platform-tags.sql','017-assistant.sql','018-assistant-search.sql','019-usage.sql','020-asset-stars.sql','021-user-admin.sql','022-ads-ext-team-events.sql','023-ads-ext-visit-events.sql','024-ads-ext-visit-daily.sql','025-sociosync.sql','026-sociosync-import.sql'] as const;
 // The 8d32168 baseline already applied 001-008 and 010-014 (idempotent replay on
 // every old boot). When that full baseline is detected we stamp these as applied
 // once instead of replaying them — in particular 007's global backfill/trigger.
@@ -21,7 +21,7 @@ const migrationLockKey='ads_schema_migrations';
 // Read-only probe proving the complete 8d32168 baseline schema is present.
 const baselineProbe=`SELECT editor_tags.active,users.user_code,users.disabled_at,assets.published_topic_id,machine_tokens.manage_assets,machine_tokens.can_publish,machine_tokens.can_withdraw,machine_tokens.can_delete FROM editor_tags,users,assets,topics,follows,machine_tokens,account_recovery,document_drafts,document_uploads,asset_documents,asset_links,knowledge_files,relationship_settings,relationship_previews,relationship_jobs,relationship_suggestions,duplicate_index,duplicate_decisions LIMIT 0`;
 
-async function assertReady(db:Db):Promise<TagHealth>{
+async function assertReady(db:Db,restricted=false):Promise<TagHealth>{
   await db.query('SELECT asset_id,user_id,viewed_at,downloaded_at,reused_at,rating,version FROM asset_usage LIMIT 0');
   await db.query('SELECT id,actor_id,target_id,action,reason,created_at FROM user_admin_events LIMIT 0');
   await db.query('SELECT user_id,event_id,disabled_at FROM user_admin_suspensions LIMIT 0');
@@ -113,16 +113,33 @@ async function assertReady(db:Db):Promise<TagHealth>{
       AND indrelid='asset_revisions'::regclass AND indisvalid AND indisready AND indpred IS NULL
       AND pg_get_indexdef(indexrelid) LIKE '% USING gin (ads_title_pairs((content ->> ''title''::text)))%') AS ok`);
   if(!pending.rows[0]?.ok)throw new Error('Assistant search schema or permissions incomplete; refusing to start.');
-  await db.query('SELECT c.state,h.command,i.file,g.writable FROM sociosync_current c,sociosync_history h,sociosync_images i,sociosync_grants g LIMIT 0');
+  await db.query('SELECT c.state,h.command,i.file,g.scope,m.frozen_wechat FROM sociosync.current_items c,sociosync.history h,sociosync.images i,sociosync.grants g,sociosync.imports m LIMIT 0');
   const grants=await db.query<{ok:boolean}>(`SELECT bool_and(has_table_privilege(current_user,relation,'INSERT')) AS ok
-    FROM (VALUES ('sociosync_history'),('sociosync_images'),('sociosync_grants')) AS tables(relation)`);
+    FROM (VALUES ('sociosync.history'),('sociosync.images'),('sociosync.grants'),('sociosync.imports')) AS tables(relation)`);
   if(!grants.rows[0]?.ok)throw Error('SocioSync storage permissions incomplete; refusing to start.');
+  if(restricted)await verifySocioSyncRole(db);
   const health=await verifyTagSchema(db);
   if(!health.ok){
     process.stderr.write(formatTagHealth(health)+'\n');
-    throw new Error('Tag schema self-check failed; refusing to start. Apply migrations 015 through 025 and reconcile bindings.');
+    throw new Error('Tag schema self-check failed; refusing to start. Apply migrations 015 through 026 and reconcile bindings.');
   }
   return health;
+}
+
+export async function verifySocioSyncRole(db:Db){
+    const access=await db.query<{ok:boolean}>(`SELECT
+      has_schema_privilege(current_user,'sociosync','USAGE')
+      AND NOT has_schema_privilege(current_user,'sociosync','CREATE')
+      AND NOT EXISTS (SELECT FROM pg_namespace n WHERE n.nspname='sociosync' AND
+        (pg_has_role(current_user,n.nspowner,'MEMBER') OR EXISTS (SELECT FROM aclexplode(coalesce(n.nspacl,acldefault('n',n.nspowner))) a WHERE a.grantee=0)))
+      AND NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid
+        WHERE n.nspname='sociosync' AND c.relkind IN ('r','v') AND (
+          pg_has_role(current_user,c.relowner,'MEMBER') OR
+          has_table_privilege(current_user,c.oid,'UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR
+          (c.relkind='v' AND has_table_privilege(current_user,c.oid,'INSERT')) OR
+          EXISTS (SELECT FROM aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a WHERE a.grantee=0)))
+      AS ok`);
+    if(!access.rows[0]?.ok)throw Error('SocioSync requires a separate least-privileged runtime role.');
 }
 
 async function ensureLedger(db:Db){
@@ -192,7 +209,7 @@ export async function openDb({databaseUrl, dataDir, migrate=true}: {databaseUrl?
           }catch(err){await client.query('ROLLBACK');throw err;}
           finally{client.release();}
         }};
-      await assertReady(db);
+      await assertReady(db,!migrate);
       return db;
     } catch(error) {
       await pool.end().catch(()=>{});
