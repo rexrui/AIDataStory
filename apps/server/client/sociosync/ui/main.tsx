@@ -269,6 +269,7 @@ function App({ items }: { items: Item[] }) {
       <main id="main" tabIndex={-1}>
         <div className="ow-page ow-gallery" hidden={page !== 1 || !!current}>
           <Assets
+            visible={page === 1 && !current}
             all={all}
             create={() => create()}
             open={(article) => navigate(1, article)}
