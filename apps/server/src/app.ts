@@ -152,8 +152,8 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       .catch(()=>process.stderr.write('Relationship enqueue failed.\n'));
   }
   machine(db,app,context,files,postOrigins,afterPublish);
-  for (const name of ['README.md','aidatastory.mjs']) {
-    app.get('/cli/'+name,async(_req,reply)=>{
+  for (const [route,name] of [['/cli','README.md'],['/cli/README.md','README.md'],['/cli/aidatastory.mjs','aidatastory.mjs']] as const) {
+    app.get(route,async(_req,reply)=>{
       const markdown=name.endsWith('.md');
       reply.header('Cache-Control','no-cache').header('X-Content-Type-Options','nosniff');
       if(!markdown)reply.header('Content-Disposition','attachment; filename="aidatastory.mjs"');

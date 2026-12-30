@@ -36,6 +36,7 @@ async function fromStdin(){
  return result.trim();
 }
 const commands=`aidatastory [--url ORIGIN] [--json] <command>
+  线上指引 https://iceblueai.com/cli  ·  线上服务 --url https://iceblueai.com
   服务地址优先级  --url > AIDATASTORY_URL > http://127.0.0.1:60937
   附件连续 60 秒无数据时退出，可设 AIDATASTORY_DOWNLOAD_IDLE_MS (1000–600000)
   login (stdin / AIDATASTORY_TOKEN) | whoami | logout

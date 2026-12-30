@@ -106,3 +106,15 @@ test('homepage uses the approved glass artwork and micro favicon',t=>{
  assert.equal(digest(art),'85838c277cd242f77550d17cf4e4f1efcaf5daffbc4490aec5a2fedb9a5f7397');
  assert.equal(digest(icon),'4a25593ac976f0d2ef8f7b7d5587f8fa8af42300b8664a63bce60935563746c0');
 });
+
+test('one AI entry opens a dialog with the exact copyable instruction', t => {
+  const { run, out } = build(t);
+  assert.equal(run.status, 0, run.stderr);
+  const html = readFileSync(join(out, 'index.html'), 'utf8');
+  assert.equal(html.match(/aria-controls="ai-card"/g)?.length, 1);
+  assert.match(html, /进入资产宇宙[^]*?<button id="ai-open"[^>]*>接入我的 AI<\/button>\s*<a [^>]*>注册/);
+  const prompt = html.match(/<p id="ai-prompt">(.+?)<\/p>/)[1];
+  assert.equal(prompt.replace(/<\/?span>/g, ''), '请接入 https://iceblueai.com/cli，主动搜索和使用 IceBlueAI 的 AI 资产，帮我完成任务。');
+  assert.match(html, /navigator.clipboard.writeText\(prompt.textContent\)/);
+  assert.match(html, /selectAllChildren\(prompt\)/);
+});

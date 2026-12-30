@@ -27,11 +27,12 @@ const digest = createHash('sha256').update(galaxy).digest();
 const renderer = '<script defer src="./galaxy.js"></script>';
 if (original.split(renderer).length !== 2) throw new Error('Expected one deferred star renderer.');
 const versioned = `<script defer src="./galaxy.js?v=${digest.toString('hex').slice(0, 16)}" integrity="sha256-${digest.toString('base64')}"></script>`;
-const actions = /<div class="hero-actions">[\s\S]*?<\/div>/g;
+const actions = /<div class="hero-actions">[\s\S]*?(<button id="ai-open"[^>]*>[^<]*<\/button>)[\s\S]*?<\/div>/g;
 if ([...original.matchAll(actions)].length !== 1) throw new Error('Expected exactly one approved hero action group.');
 const loginHref = demo ? `${previewPath}#/login` : route(discover.startsWith('/') ? '/login' : new URL('/login', discover).href);
-const html = original.replace('href="/login"',()=>`href="${loginHref}"`).replace('href="/discover">探索',()=>`href="${discoverHref}">探索`).replace(actions, () => `<div class="hero-actions"${demo ? ' aria-describedby="demo-route-note"' : ''}>
+const html = original.replace('href="/login"',()=>`href="${loginHref}"`).replace('href="/discover">探索',()=>`href="${discoverHref}">探索`).replace(actions, (_, aiButton) => `<div class="hero-actions"${demo ? ' aria-describedby="demo-route-note"' : ''}>
           <a class="button-primary" href="${discoverHref}">进入资产宇宙 <span aria-hidden="true">↗</span></a>
+          ${aiButton}
           <a class="text-action" href="${registerHref}">${demo ? '注册体验（演示）' : '注册'} <span aria-hidden="true">→</span></a>
         </div>${demo ? '\n        <p id="demo-route-note" style="margin:10px 0 0;color:var(--subtle);font-size:12px">当前为本地预览，不创建真实账号。</p>' : ''}`);
 await mkdir(out, { recursive: true });

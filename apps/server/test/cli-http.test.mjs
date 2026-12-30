@@ -25,6 +25,13 @@ test('agent links serve the exact published guide and single-file CLI',async t=>
   assert.equal(res.statusCode,200);
   assert.equal(res.body,await readFile(new URL('../../cli/'+name,import.meta.url),'utf8'));
   if(name.endsWith('.md')){
+   const guide=await app.inject('/cli');
+   assert.equal(guide.statusCode,200);
+   assert.equal(guide.body,res.body);
+   assert.equal(guide.headers['content-type'],res.headers['content-type']);
+   assert.equal(guide.headers['cache-control'],'no-cache');
+   for(const term of ['https://iceblueai.com/cli/aidatastory.mjs','search "写作"','show "<asset_id>"','payload'])
+    assert.ok(guide.body.includes(term),term);
    assert.match(res.headers['content-type'],/^text\/markdown/);
    assert.ok(res.body.includes(createHash('sha256').update(await readFile(entry)).digest('hex')));
    for (const name of ['asset create','asset update','--confirm','whoami','AIDATASTORY_TOKEN',
