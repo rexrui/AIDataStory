@@ -40,6 +40,12 @@ try{
     await auditContrast(page);
     const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);
     assert.ok(overflow<=1,[name,width,theme,'overflow',overflow].join(' '));
+    if(name==='edit'){
+     const paper=await page.locator('.doc-writing').boundingBox();
+     const inspector=await page.locator('#editor-01').boundingBox();
+     assert.ok(width>850?inspector.x>=paper.x+paper.width:inspector.y>=paper.y+paper.height,'visible property panel '+width);
+     if(evidence&&width<850)await page.screenshot({path:join(evidence,'properties-'+width+'-'+theme+'.png'),fullPage:true});
+    }
     if(evidence)await page.screenshot({path:join(evidence,name+'-'+width+'-'+theme+'.png')});
    }
   }
@@ -59,14 +65,14 @@ try{
   if(type==='agent')await check('agent');
  }
  await page.locator('.doc-assist summary').click();
- await page.route('**/studio/suggest',route=>route.fulfill({json:{suggestions:{title:'示例初稿',body:'要点'}}}));
- await field('快速记录原文').fill('示例');
- await btn('整理为字段').click();
+ await field('快速记录原文').fill('要点');
+ await btn('预览填入').click();
+ assert.equal(await page.locator('.tiptap').innerText().then(s=>s.trim()),'');
  await btn('填入勾选字段').click();
- assert.equal(await field('名称').inputValue(),'示例初稿');
  assert.equal(await page.locator('.tiptap').innerText(),'要点');
  await page.locator('.doc-assist summary').click();
- await page.locator('.tiptap').fill('');
+ await page.locator('.tiptap').press('ControlOrMeta+a');
+ await page.locator('.tiptap').press('Backspace');
  await field('名称').fill('从访谈记录到用户洞察 | User Insights');
  await field('用途说明').fill('把零散的访谈笔记整理成有证据、可追溯的产品机会，供团队复盘使用。');
  await field('主题').selectOption('knowledge');
@@ -138,7 +144,21 @@ try{
  await field('资产状态').selectOption('public');
  await btn('保存修改').click();
  await page.getByText('资产已公开，可通过公开版链接查看。',{exact:true}).waitFor();
+ await page.locator('.tag-picker').waitFor();
+ assert.equal(await page.locator('[data-doc-focus],[data-doc-properties],.doc-assist,#quick-run,#quick-text,#quick-result,.assistant-fields').count(),0);
  await check('edit');
+ const title=await field('名称').inputValue();
+ await page.evaluate(()=>document.dispatchEvent(new CustomEvent('assistant-preview',{detail:{title:'候选标题'}})));
+ await page.locator('.assistant-fields').waitFor();
+ await check('suggestion');
+ assert.equal(await field('名称').inputValue(),title);
+ assert.equal(await page.locator('.assistant-fields input').isChecked(),false);
+ await page.locator('.assistant-fields input').check();
+ await btn('填入勾选字段').click();
+ assert.equal(await field('名称').inputValue(),'候选标题');
+ await btn('关闭建议').click();
+ assert.equal(await page.locator('.assistant-fields').count(),0);
+ await field('名称').fill(title);
  await page.goto(url+'?read=1');
  await tab('资料').click();
  await page.locator('#document-attachment').getByText('notes.txt',{exact:true}).waitFor();
@@ -206,10 +226,12 @@ try{
  await page.getByText('资产已公开，可通过公开版链接查看。',{exact:true}).waitFor();
  await page.getByRole('link',{name:'历史版本'}).click();
  await page.locator('.revision-list').waitFor();
- assert.ok(await page.locator('.revision-list details').count()>=2);
- await page.locator('.revision-list summary').last().click();
+ assert.ok(await page.locator('.revision-list .history-row').count()>=2);
+ await page.locator('.revision-list .history-row > summary').last().click();
  await check('history');
- await page.getByRole('link',{name:'载入此版本'}).last().click();
+ await btn('恢复为新工作版').click();
+ await btn('取消').click();
+ await page.getByRole('link',{name:'← 编辑资产'}).click();
  await page.locator('.ProseMirror').waitFor();
  assert.match(await (await visitor.request.get(pub)).text(),/新的正文/);
  await page.goto(pub);
@@ -276,6 +298,13 @@ try{
  assert.equal((await returned).url(),url,'discard must return to the saved asset');
  await page.locator('.ProseMirror img').waitFor();
  assert.equal(await page.locator('[data-discard]').count(),0);
+ await page.getByRole('link',{name:'历史版本'}).click();
+ await page.locator('.history-row:has([data-open]) > summary').last().click();
+ await btn('恢复为新工作版').click();
+ await btn('确认恢复').click();
+ await page.waitForURL(url+'?restored=1');
+ await page.locator('.tiptap').waitFor();
+ assert.match(await (await visitor.request.get(pub)).text(),/新的正文/);
  assert.deepEqual(errors,[]);
  console.log('Document UI passed: five types, keyboard editing, focus, rich text roundtrip, read-only preview, private attachment, publish, Markdown, resizing, draft and revision recovery, themes and 3 widths');
 }finally{

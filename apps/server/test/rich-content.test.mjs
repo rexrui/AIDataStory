@@ -65,6 +65,12 @@ test('writing starts with title, summary and a single body before the property i
   assert.equal(markup.match(/name="visibility"/g)?.length,1);
   assert.match(markup,/data-doc-focus/);
   assert.match(markup,/data-doc-properties/);
+  assert.match(markup,/id="quick-run"/);
+  const content=contentFrom(type,{});
+  const current={id:'example',version:1,working_status:'private',content,type};
+  const edit=editor({type,content,current,csrf:'test',pending:true});
+  assert.doesNotMatch(edit,/data-doc-focus|data-doc-properties|doc-assist|quick-(?:record|text|run|result)|字段预览与填入/);
+  for(const item of ['id="editor-01"','name="tags"','/studio-assist.mjs','继续上次编辑','保存修改','data-rich-editor'])assert.ok(edit.includes(item),type+' '+item);
   assert.match(markup,/name="attachmentAccess"/);
  }
 });
