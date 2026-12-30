@@ -4,7 +4,9 @@ import { constants, createReadStream } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { basename, dirname, resolve, join } from 'node:path';
 import { open, mkdtemp, mkdir, writeFile, rename, rm, rmdir } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import {createHash,randomUUID} from 'node:crypto';
+import {link,unlink,readdir,lstat} from 'node:fs/promises';
+import { homedir,tmpdir } from 'node:os';
 
 class Failure extends Error{constructor(code,message){super(message);this.code=code;}}
 const fail=(code,message)=>{throw new Failure(code,message);};
@@ -38,7 +40,15 @@ async function fromStdin(){
 const commands=`aidatastory [--url ORIGIN] [--json] <command>
   服务地址优先级  --url > AIDATASTORY_URL > http://127.0.0.1:60937
   附件连续 60 秒无数据时退出，可设 AIDATASTORY_DOWNLOAD_IDLE_MS (1000–600000)
-  login (stdin / AIDATASTORY_TOKEN) | whoami | logout
+  init [--persist | --forget --confirm] | doctor
+  use ID [--revision UUID] [--team|--mine] | compose ID,ID [--save skill|agent --confirm]
+  install ID [--revision UUID] | list | update ID --against UUID --confirm | uninstall ID --against UUID --confirm
+  download ID --out DIRECTORY [--revision UUID]
+  asset trash | asset recover ID --version N --confirm
+  asset package ID | asset upload ID (--directory DIR | --file FILE --type TYPE --license own) --version N --seq N --rights --confirm
+  asset release|rollback ID --version N --seq N --target N --rights --confirm
+  asset disable ID --version N --seq N --confirm
+  login (stdin / AIDATASTORY_TOKEN) | whoami | logout | revoke --confirm
   topic list | tag list
     tag list 返回全平台共用标签的 id、name 和固定 scope=public（含未绑定、草稿和私有稿用词）。
     写入可用名称字符串或 {"id":"标签ID"}；旧版标签 ID 由服务端别名解析，失效/停用 ID 会被拒绝。
@@ -67,10 +77,15 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
 文档: https://iceblueai.com/cli/README.md`;
 const sourceOptions=['file','github','commit','directory','name','license','title','note'];
 const usage={
+ init:['persist','forget','confirm'],doctor:[],list:[],install:['revision'],update:['against','revision','confirm'],uninstall:['against','confirm'],
+ use:['revision','team','mine'],compose:['save','confirm','confirm-duplicate'],
+ 'asset trash':[],'asset recover':['version','confirm'],'asset package':[],
+ 'asset upload':['version','seq','confirm','rights','directory','file','type','license'],'asset disable':['version','seq','confirm'],
+ 'asset release':['version','seq','target','confirm','rights'],'asset rollback':['version','seq','target','confirm','rights'],
  'source preview':[...sourceOptions,'online'],'source import':[...sourceOptions,'review','confirm'],
  'material segments':['file','pages','start-page'],'asset relations':[],
- search:['mode','type','subtype','topic','tag','days','sort','limit','cursor','mine'],show:['mine','relations','limit','cursor'],pull:['revision','out','mine'],export:['revision','out','mine'],
- login:[],logout:[],whoami:[],'tag list':[],'topic list':[],
+ search:['team','mode','type','subtype','topic','tag','days','sort','limit','cursor','mine'],show:['team','mine','relations','limit','cursor'],pull:['revision','out','mine'],export:['revision','out','mine'],
+ revoke:['confirm'],login:[],logout:[],whoami:[],'tag list':[],'topic list':[],
  'asset list':['status','type','topic','tag','days','sort','query','limit','cursor'],'asset get':['revision'],
  'asset history':['limit','cursor'],'asset revision':['revision'],'asset compare':['revision','against'],
  'asset restore':['revision','version','confirm','confirm-duplicate'],
@@ -171,16 +186,73 @@ async function sourceInput(v){
  return {kind:'local',filename:basename(v.file),license,text,...common};
 }
 
+
+const home=join(homedir(),'.iceblueai');
+async function directory(path){
+ await mkdir(path,{mode:0o700,recursive:true});
+ const stat=await lstat(path);
+ if(!stat.isDirectory()||stat.mode&0o022)fail(6,'请选择本人独占目录。');
+}
+async function packageFiles(root){
+ const files=Object.create(null);
+ let size=0,count=0;
+ async function walk(dir,prefix){
+  if(!(await lstat(dir)).isDirectory()||prefix.length>180)fail(6,'目录路径无效。');
+  for(const item of await readdir(dir,{withFileTypes:true})){
+   const path=join(dir,item.name),name=prefix+item.name;
+   if(++count>96||item.name.startsWith('.')||item.isSymbolicLink()||name.includes('\\'))fail(6,'目录含隐藏项、链接或超过数量限制。');
+   if(item.isDirectory()){await walk(path,name+'/');continue;}
+   if(!item.isFile()||!(/^(?:iceblue\.json|workflow\.json|LICENSE|(?:TOOL|AGENT|PROMPT|APP|SKILL)\.md|app\/(?:index\.html|[\w-]+\.css)|(?:attachments|examples|references)\/.+\.(?:txt|json|csv|md))$/.test(name)))fail(6,'有不支持的文件，请先检查目录。');
+   const text=await localText(path,256*1024);
+   if((size+=Buffer.byteLength(text))>512*1024||/(?:ads_[0-9a-f]{64}|-----BEGIN [A-Z ]*PRIVATE KEY|(?:api[_-]?key|secret|password|authorization|access[_-]?token)["']?\s*[:=]\s*["']?[^\s"']{4}|(?:sk-|ghp_|AKIA)[\w-]{12})/i.test(text))fail(6,'文件超限或疑似含凭据。');
+   files[name]=text;
+  }
+ }
+ await walk(resolve(root),'');
+ return files;
+}
+async function localInstall(command,base,arg,request,v){
+ await directory(home);
+ const dir=join(home,createHash('sha256').update(base.origin).digest('hex'));
+ await directory(dir);
+ if(command==='list'){
+  const items=[];
+  for(const name of await readdir(dir))if(name.endsWith('.json')&&uuid.test(name.slice(0,-5))){
+   const data=JSON.parse(await localText(join(dir,name),2**20));
+   items.push({asset_id:data.asset_id,revision_id:data.revision_id,title:data.title});
+  }
+  return {items,directory:dir};
+ }
+ const path=join(dir,arg+'.json');
+ const old=await lstat(path).catch(e=>{if(e.code!=='ENOENT')throw e;});
+ if(command==='install'?old:!old?.isFile())fail(6,'请检查安装状态。');
+ if(old){
+  const data=JSON.parse(await localText(path,2**20));
+  if(data.asset_id!==arg||!v.confirm||data.revision_id!==v.against)fail(7,'请用 list 核对当前修订并提供 --against UUID --confirm。');
+ }
+ if(command==='uninstall'){await unlink(path);return {removed:arg};}
+ const a=await request('/'+arg+(v.revision?'/revisions/'+v.revision:''));
+ if(a.asset_id!==arg||!uuid.test(a.revision_id)||v.revision&&a.revision_id!==v.revision)fail(5,'清单与修订不一致。');
+ const tmp=join(dir,randomUUID()+'.tmp');
+ try{
+  await writeFile(tmp,JSON.stringify(a),{mode:0o600,flag:'wx'});
+  if(old)await rename(tmp,path);else await link(tmp,path);
+ }finally{await unlink(tmp).catch(()=>{});}
+ return {asset_id:arg,revision_id:a.revision_id,path,executed:false};
+}
+
 async function main(){
  let args;
- const options=Object.fromEntries([...sourceOptions,'review','pages','start-page','url','mode','type','subtype','topic','tag','days','sort','limit','cursor','revision','against','out','query','status','version','confirm-duplicate'].map(k=>[k,{type:'string'}]));
- for(const k of ['mine','json','help','confirm','relations','online'])options[k]={type:'boolean'};
+ const options=Object.fromEntries([...sourceOptions,'seq','target','save','review','pages','start-page','url','mode','type','subtype','topic','tag','days','sort','limit','cursor','revision','against','out','query','status','version','confirm-duplicate'].map(k=>[k,{type:'string'}]));
+ for(const k of ['persist','forget','rights','team','mine','json','help','confirm','relations','online'])options[k]={type:'boolean'};
  try{args=parseArgs({allowPositionals:true,options,tokens:true});}catch{fail(2,commands);}
  const v=args.values;
  const names=args.tokens.filter(t=>t.kind==='option').map(t=>t.name);
  if(names.length!==new Set(names).size)fail(2,'请勿重复传入参数。');
  if(v.help){console.log(v.json?JSON.stringify({usage:commands}):commands);return;}
- const [first,...parts]=args.positionals;
+ let [first,...parts]=args.positionals;
+ if(first==='download')first='export';
+ if(v.team&&v.mine)fail(2,'不能同时指定团队与本人。');
  const group=['asset','topic','tag','source','material'].includes(first);
  const command=group?first+' '+parts.shift():first;
  const arg=parts[0];
@@ -193,13 +265,13 @@ async function main(){
  const duplicate=v['confirm-duplicate'];
  if(duplicate!==undefined&&!duplicate.trim())fail(2,'请提供有效的重复确认值。');
  if(preview&&arg===undefined&&v.version!==undefined)fail(2,'编辑预检需要同时传入资产 ID 和 --version。');
- const needsId=(preview&&arg!==undefined)||['show','pull','export','asset relations','asset history','asset revision','asset compare','asset restore','asset get','asset update','asset publish','asset withdraw','asset delete'].includes(command);
+ const needsId=(preview&&arg!==undefined)||['asset recover','asset package','asset upload','asset release','asset rollback','asset disable','install','update','uninstall','use','show','pull','export','asset relations','asset history','asset revision','asset compare','asset restore','asset get','asset update','asset publish','asset withdraw','asset delete'].includes(command);
  if(['asset revision','asset compare','asset restore'].includes(command)||command==='asset get'&&v.revision!==undefined){
   if(!uuid.test(v.revision??'')||v.against!==undefined&&!uuid.test(v.against))fail(2,'需要有效的修订 UUID。');
  }
  if(command==='asset history'&&(v.cursor!==undefined&&!uuid.test(v.cursor)||v.limit!==undefined&&!/^(?:[1-9]|[1-4]\d|50)$/.test(v.limit)))fail(2,'请检查历史游标及每页条数（1–50）。');
  if(needsId&&!uuid.test(arg??''))fail(2,'资产 ID 格式错误。');
- if(!needsId&&command!=='search'&&parts.length)fail(2,'不接受额外参数或命令行凭证。');
+ if(!needsId&&!['search','compose'].includes(command)&&parts.length)fail(2,'不接受额外参数或命令行凭证。');
  const print=result=>console.log(JSON.stringify(result,null,v.json?0:2));
  if(command==='material segments'){print(await segments(v));return;}
  let source;
@@ -216,8 +288,10 @@ async function main(){
  const keyword=(command==='search'?arg:v.query)?.trim()||'';
  if(Array.from(keyword).length>200||keyword.split(/\s+/).length>12)fail(2,'搜索最多 200 个字符、12 个关键词，请缩短后再试。');
  if(v.days!==undefined&&!['7','30','90'].includes(v.days))fail(2,'时间范围须为 7、30 或 90 天。');
- const manage=group||command==='whoami'||command==='login';
- let base;try{base=new URL(v.url??process.env.AIDATASTORY_URL??'http://127.0.0.1:60937');}catch{fail(2,'服务地址无效。');}
+ const manage=group||command==='revoke'||command==='whoami'||command==='login';
+ const config=join(home,'site');
+ const persisted=await lstat(config).then(async st=>st.isFile()&&st.size===21&&(await localText(config,64))==='https://iceblueai.com',()=>false);
+ let base;try{base=new URL(v.url??process.env.AIDATASTORY_URL??(persisted?'https://iceblueai.com':'http://127.0.0.1:60937'));}catch{fail(2,'服务地址无效。');}
  if(base.username||base.password||base.pathname!=='/'||base.hash||base.search||!(base.protocol==='https:'||base.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(base.hostname)))fail(2,'非本地服务必须使用 HTTPS 地址。');
  if(v.url&&process.env.AIDATASTORY_TOKEN){
   const pinned=process.env.AIDATASTORY_URL;
@@ -225,14 +299,22 @@ async function main(){
   if(base.origin!==endpoint&&(pinned||!['localhost','127.0.0.1','[::1]'].includes(base.hostname)))
    fail(2,'不能将环境凭证发送到另一个站点，请在可信环境设置 AIDATASTORY_URL。');
  }
+ if(['init','doctor'].includes(command)){
+  if(v.persist&&v.forget||v.forget&&!v.confirm||v.persist&&base.origin!=='https://iceblueai.com')fail(2,'仅可持久化官网地址，移除需 --confirm。');
+  if(v.persist&&!persisted){await directory(home);await writeFile(config,base.origin,{mode:0o600,flag:'wx'});}
+  if(v.forget&&persisted){await directory(home);await unlink(config);}
+  print({node:process.versions.node,ready:Number(process.versions.node.split('.')[0])>=24,site:base.origin,profile:config,persisted:!v.forget&&(persisted||!!v.persist),next:'node aidatastory.mjs --url '+base.origin+' search TASK --limit 5 --json',uploads:false});return;
+ }
  if(command==='logout'){const cleared=Boolean(credential('delete',base.origin));print({local_credential_removed:cleared,environment_token:process.env.AIDATASTORY_TOKEN!==undefined});return;}
+ if(['list','uninstall'].includes(command)){print(await localInstall(command,base,arg,null,v));return;}
  const token=command==='login'?(process.env.AIDATASTORY_TOKEN??await fromStdin()):(process.env.AIDATASTORY_TOKEN??(credential('read',base.origin)||undefined));
  if(token!==undefined&&!key.test(token))fail(3,'凭证格式错误。');
- if(!token&&(command==='login'||manage||v.mine))fail(3,'缺少凭证，请先登录或设置 AIDATASTORY_TOKEN。');
+ if(!token&&(command==='login'||manage||v.mine||v.team||v.save))fail(3,'缺少凭证，请先登录或设置 AIDATASTORY_TOKEN。');
  const opts={redirect:'error',headers:{'x-ads-files':'all',...(token?{authorization:'Bearer '+token}:{})}};
- const request=async(path,params={},binary=false,body)=>{
-  const url=new URL('/api/v1/'+(manage?'manage':'assets')+path,base);
+ const request=async(path,params={},binary=false,body,management=manage)=>{
+  const url=new URL('/api/v1/'+(management?'manage':'assets')+path,base);
   for(const [k,val] of Object.entries(params))if(val!==undefined)url.searchParams.set(k,val);
+  if(v.team)url.searchParams.set('scope','team');
   if(v.mine)url.searchParams.set('scope','mine');
   const init=body?{...opts,method:'POST',headers:{...opts.headers,'content-type':'application/json'},body:JSON.stringify(body)}:opts;
   const writing=body&&!preview&&command!=='source preview';
@@ -284,6 +366,59 @@ async function main(){
   }catch(e){if(e instanceof Failure)throw e;if(binary)fail(5,controller.signal.aborted?'附件长时间无数据，请检查网络后重试。':'附件下载中断，请重试。');fail(5,writing?'写入响应无效，请查询后再决定是否重试。':'服务返回了无效响应。');}
   }finally{clearTimeout(timer);}
  };
+
+ if(['install','list','update','uninstall','use'].includes(command)){
+  if(v.revision!==undefined&&!uuid.test(v.revision))fail(2,'修订无效。');
+  if(command==='use'){
+   const data=await request('/'+arg+(v.revision?'/revisions/'+v.revision:''));
+   if(data.asset_id!==arg||v.revision&&v.revision!==data.revision_id)fail(5,'请重新核对版本。');
+   print({untrusted:true,execute:false,local_only:true,asset:data});return;
+  }
+  print(await localInstall(command,base,arg,request,v));return;
+ }
+ if(command==='compose'){
+  const ids=arg?.split(',')??[];
+  if(ids.length<2||ids.length>8||ids.some(id=>!uuid.test(id))||new Set(ids).size!==ids.length)fail(2,'请提供 2–8 个不同的公开资产 ID。');
+  const plan=await request('/compose',{ids:arg});
+  if(!v.save){print(plan);return;}
+  if(!['skill','agent'].includes(v.save)||!v.confirm||!plan.compatible||plan.steps?.length!==ids.length)fail(2,'请先核对组合并使用 --save skill|agent --confirm。');
+  const steps=plan.steps.map((step,i)=>{
+   if(step.asset_id!==ids[i]||!uuid.test(step.revision_id))fail(5,'组合步骤异常。');
+   return {asset_id:ids[i],revision_id:step.revision_id,package_version:step.package_version,input:i?'step'+i+'.output':'{{input}}',bindings:Object.fromEntries((step.parameters??[]).filter(p=>typeof p==='string'&&/^[\p{L}\p{N}_-]{1,48}$/u.test(p)).map((p,j)=>[p,i&&j===0?'step'+i+'.output':'{{step'+(i+1)+'.'+p+'}}']))};
+  });
+  const body=JSON.stringify({schema_version:1,steps},null,2);
+  const verified=await request('/compose',{ids:arg});
+  if(!verified.compatible||verified.steps.length!==steps.length||steps.some((s,i)=>s.asset_id!==verified.steps[i].asset_id||s.revision_id!==verified.steps[i].revision_id||s.package_version!==verified.steps[i].package_version))fail(7,'组合版本已变化，请重新预览。');
+  const saved=await request('/assets',{},false,{type:v.save,title:'组合工作流 | Local workflow',summary:'按固定版本顺序执行，使用前重新检查依赖与权限。',body,status:'draft',confirm_duplicate:v['confirm-duplicate']},true);
+  print({...saved,'workflow.json':JSON.parse(body)});return;
+ }
+ if(command==='asset trash'){print(await request('/trash'));return;}
+ if(['asset recover','asset package','asset upload','asset release','asset rollback','asset disable'].includes(command)){
+  const path='/assets/'+arg+(command==='asset recover'?'/recover':'/reuse');
+  if(command==='asset package'){print(await request(path));return;}
+  const version=Number(v.version),seq=Number(v.seq),target=Number(v.target),action=parts.length?command.slice(6):'';
+  if(!v.confirm||!Number.isSafeInteger(version)||version<1)fail(2,'请核对版本并指定 --version N --confirm。');
+  const payload={version,confirm:true};
+  if(action!=='recover'){
+   if(!Number.isSafeInteger(seq)||seq<0||action!=='disable'&&!v.rights)fail(2,'请核对包序号 --seq 和使用权 --rights。');
+   Object.assign(payload,{action,seq,rights:v.rights});
+   if(action==='upload'){
+    if(Boolean(v.directory)===Boolean(v.file))fail(2,'请指定一个文件或目录。');
+    if(v.directory)payload.files=await packageFiles(v.directory);
+    else{
+     const names={skill:'SKILL.md',tool:'TOOL.md',agent:'AGENT.md',prompt:'PROMPT.md',ai_app:'APP.md'};
+     if(!Object.hasOwn(names,v.type)||v.license!=='own'||!/[.](md|txt)$/i.test(v.file))fail(2,'仅本人原创 .md/.txt 文件可用 --type TYPE --license own。');
+     const text=await localText(v.file,256*1024);
+     if(/(?:ads_[0-9a-f]{64}|-----BEGIN [A-Z ]*PRIVATE KEY|(?:api[_-]?key|secret|password|authorization|access[_-]?token)["']?\s*[:=]|(?:sk-|ghp_|AKIA)[\w-]{12})/i.test(text))fail(6,'文件疑似包含凭据。');
+     payload.files={'iceblue.json':JSON.stringify({type:v.type,source:'author',license:'own'}),[names[v.type]]:text};
+    }
+   }else if(action!=='disable'){
+    if(!Number.isSafeInteger(target)||target<1)fail(2,'请提供 --target 序号。');
+    payload.target=target;
+   }
+  }
+  print(await request(path,{},false,payload));return;
+ }
  if(command==='login'){
   const identity=await request('/whoami');
   if(!identity?.user_id||!Array.isArray(identity.scopes))fail(5,'服务返回了无效身份。');
@@ -291,6 +426,10 @@ async function main(){
   print({authorized:true,stored,scopes:identity.scopes,expires_at:identity.expires_at,
    ...(!stored?{hint:'凭证库不可用；后续调用请注入 AIDATASTORY_TOKEN。'}:{})});
   return;
+ }
+ if(command==='revoke'){
+  if(!v.confirm)fail(2,'撤销当前授权需 --confirm。');
+  print(await request('/revoke',{},false,{confirm:true}));return;
  }
  if(manage){
   if(source){
@@ -364,6 +503,16 @@ async function main(){
    await mkdir(join(stage,'files'),{mode:0o700,recursive:true});
    const name=basename(String(file.name??'').replace(/[\\/\x00-\x1f\x7f]/g,'_')).slice(0,120)||'attachment';
    await writeFile(join(stage,'files',file.id+'-'+name),bytes,{flag:'wx',mode:0o600});
+  }
+  if(command==='export'&&a.capability?.package_version&&!v.mine){
+   const pkg=await request(route+'/package');
+   if(pkg.asset_id!==arg||pkg.revision_id!==rev||pkg.seq!==a.capability.package_version||createHash('sha256').update(JSON.stringify(pkg.files)).digest('hex')!==pkg.sha256)fail(7,'资源包已变化，请重新获取。');
+   for(const [path,text] of Object.entries(pkg.files)){
+    if(path.split('/').some(p=>!/^[_\p{L}\p{N}-][_\p{L}\p{N}. -]*$/u.test(p))||typeof text!=='string')fail(5,'资源路径无效。');
+    const target=join(stage,'package',path);
+    await mkdir(dirname(target),{mode:0o700,recursive:true});
+    await writeFile(target,text,{flag:'wx',mode:0o600});
+   }
   }
   if(command==='export'&&typeof a.payload?.body==='string')await writeFile(join(stage,'content.txt'),a.payload.body,{mode:0o600});
   await mkdir(out,{mode:0o700});reserved=true;

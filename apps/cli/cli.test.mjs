@@ -174,10 +174,11 @@ after(async () => {
 
 // Async spawn (not spawnSync) so this process's loop remains free to serve the
 // in-process fixture while the CLI waits for HTTP responses.
-function runCli(args, { token = TOKEN,envUrl,flag=true,idle } = {}) {
+function runCli(args, { token = TOKEN,envUrl,flag=true,idle,home } = {}) {
   // Clean environment on purpose: no developer AIDATASTORY_URL/TOKEN leakage,
   // and ADS_NO_KEYCHAIN keeps macOS Keychain/Secret Service out of the test.
   const env = { PATH: process.env.PATH, ADS_NO_KEYCHAIN: '1' };
+  if(home)env.HOME=home;
   if(envUrl)env.AIDATASTORY_URL=envUrl;
   if(idle)env.AIDATASTORY_DOWNLOAD_IDLE_MS=idle;
   if (token) env.AIDATASTORY_TOKEN = token;
@@ -387,4 +388,17 @@ test('local source preview requires opt-in for network and skips unknown license
   assert.equal((await runCli(['source','preview','--file',link,'--license','own'])).status,6);
  }
  assert.equal(requests.length,before);
+});
+
+test('init, install, pinned update and uninstall stay inside the chosen user profile',async t=>{
+ const home=tempDir(t),run=(...args)=>runCli([...args,'--json'],{home,token:''});
+ const init=await run('init');
+ assert.equal(init.status,0);
+ assert.equal(JSON.parse(init.stdout).persisted,false);
+ assert.equal((await run('install',PUB_ID)).status,0);
+ assert.equal(JSON.parse((await run('list')).stdout).items[0].revision_id,PUB_REV);
+ assert.equal((await run('update',PUB_ID,'--against',MINE_REV,'--confirm')).status,7);
+ assert.equal((await run('update',PUB_ID,'--against',PUB_REV,'--confirm')).status,0);
+ assert.equal((await run('uninstall',PUB_ID,'--against',PUB_REV,'--confirm')).status,0);
+ assert.deepEqual(JSON.parse((await run('list')).stdout).items,[]);
 });

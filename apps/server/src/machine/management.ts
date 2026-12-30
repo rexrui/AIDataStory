@@ -1,3 +1,4 @@
+import {reuseWrites,capability} from './reuse.js';
 import {unshared} from '../assets/team-access.js';
 import {registerSourceMachine,sourcePaths} from '../assets/source-import.js';
 import {own,meta,state,revision,revisions,snapshots,differences,restore,HistoryError,requireValid} from '../assets/revisions.js';
@@ -16,7 +17,7 @@ import {BadQuery,choices,discover,filters,readTopics} from '../discovery/store.j
 import {prepareBody} from '../knowledge/store.js';
 
 export type Grants=Record<'private_read'|'manage_assets'|'can_publish'|'can_withdraw'|'can_delete',boolean>;
-export type Credential=Grants&{user_id:string;nickname:string;expires_at:Date};
+export type Credential=Grants&{team_read?:boolean;user_id:string;nickname:string;expires_at:Date};
 export type AfterPublish=(owner:string,asset:string,previous?:string|null)=>Promise<void>;
 type Authorize=(req:FastifyRequest,reply:FastifyReply)=>Promise<Credential|null|undefined>;
 type Failure='INVALID_ARGUMENT'|'SCOPE_REQUIRED'|'ASSET_NOT_FOUND'|'CONFLICT';
@@ -29,7 +30,7 @@ const actions=['create','update','publish','withdraw','delete'] as const;
 type Action=typeof actions[number];
 const endpoint=(action:Action)=>action==='create'?listPath:listPath+'/:id/'+action;
 // The global Origin exception is keyed by the matched Fastify route, not the raw URL.
-export const managementWrites=new Set([...sourcePaths,...actions.map(endpoint),listPath+'/check',historyPath+'/:revision/restore']);
+export const managementWrites=new Set([prefix+'/revoke',...reuseWrites,...sourcePaths,...actions.map(endpoint),listPath+'/check',historyPath+'/:revision/restore']);
 
 function object(value:unknown):value is Form{
  return !!value&&typeof value==='object'&&!Array.isArray(value);
@@ -199,7 +200,7 @@ export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>
   if(!asset||asset.hidden_at)return reject(req,reply,'ASSET_NOT_FOUND');
   const {content}=prepareBody(asset.content,origins);
   const fields=Object.fromEntries(contentKeys(asset.type).map(k=>[k,content[k]??'']));
-  return {...fields,...summary(asset,statusOf(asset))};
+  return {...fields,...summary(asset,statusOf(asset)),capability:capability(asset.type,content)};
  });
 
  app.get(prefix+'/duplicates',async(req,reply)=>{
