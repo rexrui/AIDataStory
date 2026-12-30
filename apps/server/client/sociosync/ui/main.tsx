@@ -1,3 +1,4 @@
+import { card, type Card } from '../../../src/sociosync/card.ts'
 import { WeChatSettings } from './wechat.tsx'
 import React, { useState, useRef, useEffect, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -14,17 +15,50 @@ import {
   type Item,
 } from '../model.ts'
 import { mutation, api, start, command, message, Icon, Modal, Field } from './common.tsx'
-import { Details } from './side.tsx'
-import { Editor } from './editor.tsx'
 import { Preview } from './preview.tsx'
 import { DisputeList, RecordList, RecordPage } from './records.tsx'
 import { locked, stats, nextStep } from '../model.ts'
 import { Review, ReviewQueue } from './review.tsx'
 import { Weekly, type Selection } from './weekly.tsx'
 import { Assets, AssetDetail } from './assets.tsx'
+const Retry = () => (
+  <div className="empty">
+    <button onClick={() => location.reload()}>重新读取</button>
+  </div>
+)
+const Details = React.lazy(() =>
+  import('./side.tsx').then(({ Details }) => ({ default: Details })).catch(() => ({ default: Retry })),
+)
+const Editor = React.lazy(() =>
+  import('./editor.tsx').then(({ Editor }) => ({ default: Editor })).catch(() => ({ default: Retry })),
+)
+
 const pages = ['工作台', '作品库', '内容日历', '发布记录', '订阅号周报']
 const addDay = (day: string, n: number) => new Date(Date.parse(day) + n * 86400000).toISOString().slice(0, 10)
-function App({ items }: { items: Item[] }) {
+function App({ items, first }: { items: Item[]; first: Card[] }) {
+  const [cards, setCards] = useState(first)
+  const [loading, setLoading] = useState(true)
+  const generation = useRef(0)
+  async function refreshCards() {
+    const ticket = ++generation.current
+    try {
+      const rows = await api<Card[]>('cards')
+      if (ticket !== generation.current) return
+      setCards((old) => {
+        const latest = new Map(old.map((c) => [c.id, c]))
+        return rows.map((row) => {
+          const local = latest.get(row.id)
+          return local && local.seq > row.seq ? local : row
+        })
+      })
+      setLoading(false)
+    } catch (e) {
+      if (ticket === generation.current) error(message(e))
+    }
+  }
+  useEffect(() => {
+    void refreshCards()
+  }, [])
   const [requested] = useState(() => new URLSearchParams(location.search).get('work') || '')
   const [all, list] = useState(items),
     [page, go] = useState(1),
@@ -99,7 +133,15 @@ function App({ items }: { items: Item[] }) {
   const rows = active
     .filter((a) => page === 0 || a.master.plan.startsWith(day))
     .sort((a, b) => (a.master.plan || 'z').localeCompare(b.master.plan || 'z'))
+  function remember(i: Item) {
+    setCards((xs) =>
+      xs.some((x) => x.id === i.id && x.seq > i.seq) ? xs : [card(i), ...xs.filter((x) => x.id !== i.id)],
+    )
+  }
   function update(i: Item) {
+    generation.current++
+    remember(i)
+    if (loading) void refreshCards()
     list((xs) =>
       xs.some((x) => x.id === i.id && x.seq > i.seq) ? xs : [i, ...xs.filter((x) => x.id !== i.id)],
     )
@@ -124,6 +166,7 @@ function App({ items }: { items: Item[] }) {
       article === id &&
       current &&
       page === p &&
+      mode !== 'detail' &&
       !returningFromMaster &&
       !['detail', 'asset-edit'].includes(m)
     ) {
@@ -133,13 +176,20 @@ function App({ items }: { items: Item[] }) {
     }
     try {
       const result = p === 4 && !article ? await api<{ items: Item[]; at: string }>('report') : null
-      const next = result?.items ?? (await api<Item[]>('list'))
+      const gallery = p === 1 && (!article || m === 'detail')
+      const next = gallery
+        ? article
+          ? [await api<Item>('get', { id: article })]
+          : []
+        : (result?.items ?? (await api<Item[]>('list')))
       if (navId.current !== nav || (guard.current && !(await guard.current())) || navId.current !== nav)
         return
       if (article && !next.some((item) => item.id === article)) {
         error('在此库中找不到指定作品')
         return
       }
+      if (gallery && !article) void refreshCards()
+      if (gallery && article && cards.find((c) => c.id === article)?.seq !== next[0].seq) remember(next[0])
       if (result) setReport(result)
       const latest = next.find((a) => a.id === article)?.records?.find((x) => x.id === record)
       let returningTo: typeof reviewReturn = ''
@@ -245,11 +295,16 @@ function App({ items }: { items: Item[] }) {
       ))}
       <section className="recent">
         <small>最近编辑</small>
-        {active.slice(0, 5).map((a) => (
-          <button key={a.id} className={id === a.id ? 'selected' : ''} onClick={() => navigate(page, a.id)}>
-            {a.master.title || '无标题'}
-          </button>
-        ))}
+        {(page === 1
+          ? cards.filter((c) => !c.archived)
+          : active.map((a) => ({ id: a.id, title: a.master.title }))
+        )
+          .slice(0, 5)
+          .map((a) => (
+            <button key={a.id} className={id === a.id ? 'selected' : ''} onClick={() => navigate(page, a.id)}>
+              {a.title || '无标题'}
+            </button>
+          ))}
       </section>
       <section className="settings">
         <button aria-label="账号设置" onClick={() => show('账号设置')}>
@@ -270,7 +325,8 @@ function App({ items }: { items: Item[] }) {
         <div className="ow-page ow-gallery" hidden={page !== 1 || !!current}>
           <Assets
             visible={page === 1 && !current}
-            all={all}
+            all={cards}
+            loading={loading}
             create={() => create()}
             open={(article) => navigate(1, article)}
             refresh={() => navigate(1)}
@@ -278,32 +334,34 @@ function App({ items }: { items: Item[] }) {
           />
         </div>
         {current ? (
-          <Screen
-            key={current.id + mode + rid}
-            {...{
-              returnChild: returning.current,
-              reviewReturn,
-              visit: (id: string, m: string, r = '') => navigate(page, id, m, r),
-              refresh: () => navigate(page, id, 'detail'),
-              archive: () => run(() => command(current, 'archive')),
-              error: err,
-              derive: (link: ReviewLink) => create('', link),
-              origin: reviewSource ? '作品复盘' : pages[page],
-              item: current,
-              all,
-              update,
-              guard,
-              mode,
-              route,
-              rid,
-              back: () =>
-                reviewSource
-                  ? navigate(page, id, 'review', reviewSource.id)
-                  : mode === 'asset-edit'
-                    ? navigate(1, id, 'detail')
-                    : navigate(page),
-            }}
-          />
+          <React.Suspense fallback={null}>
+            <Screen
+              key={current.id + mode + rid}
+              {...{
+                returnChild: returning.current,
+                reviewReturn,
+                visit: (id: string, m: string, r = '') => navigate(page, id, m, r),
+                refresh: () => navigate(page, id, 'detail'),
+                archive: () => run(() => command(current, 'archive')),
+                error: err,
+                derive: (link: ReviewLink) => create('', link),
+                origin: reviewSource ? '作品复盘' : pages[page],
+                item: current,
+                all,
+                update,
+                guard,
+                mode,
+                route,
+                rid,
+                back: () =>
+                  reviewSource
+                    ? navigate(page, id, 'review', reviewSource.id)
+                    : mode === 'asset-edit'
+                      ? navigate(1, id, 'detail')
+                      : navigate(page),
+              }}
+            />
+          </React.Suspense>
         ) : page === 4 && report ? (
           <Weekly
             {...report}
@@ -505,7 +563,11 @@ function App({ items }: { items: Item[] }) {
                   value={d.title}
                   set={(title) => set({ ...d, title })}
                 />
-                {!parent.current && <Details d={d} patch={(p) => set({ ...d, ...p })} />}
+                {!parent.current && (
+                  <React.Suspense fallback={null}>
+                    <Details d={d} patch={(p) => set({ ...d, ...p })} />
+                  </React.Suspense>
+                )}
               </fieldset>
               <button
                 disabled={busy}
@@ -531,7 +593,9 @@ function App({ items }: { items: Item[] }) {
                 <details className="optional">
                   <summary>读者、写作目的与计划等（选填）</summary>
                   <fieldset disabled={!!creating.current}>
-                    <Details d={d} patch={(p) => set({ ...d, ...p })} />
+                    <React.Suspense fallback={null}>
+                      <Details d={d} patch={(p) => set({ ...d, ...p })} />
+                    </React.Suspense>
                   </fieldset>
                 </details>
               )}
@@ -577,7 +641,7 @@ function App({ items }: { items: Item[] }) {
 }
 const root = createRoot(document.getElementById('root')!)
 start()
-  .then((items) => root.render(<App items={items} />))
+  .then((props) => root.render(<App {...props} />))
   .catch((e) =>
     root.render(
       <div className="empty">

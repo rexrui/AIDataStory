@@ -1,3 +1,5 @@
+import { Displays } from './display.js'
+declare const SOCIO_FILES: { entry: string; css: string; files: string[]; preload: string[] }
 import { migrate } from './import.js'
 import { readFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
@@ -15,6 +17,7 @@ type Context = (
   req: FastifyRequest,
 ) => Promise<{ actor?: { id: string } | null; token: string; csrf: string }>
 export function sociosync(app: FastifyInstance, db: Db, context: Context, files?: AttachmentStorage) {
+  const displays = new Displays()
   const home = '/APP/RexHua/SocioSync/'
   app.get(home, async (req, reply) => {
     const { actor, csrf } = await context(req)
@@ -25,6 +28,7 @@ export function sociosync(app: FastifyInstance, db: Db, context: Context, files?
         303,
       )
     }
+    const preload = SOCIO_FILES.preload.map((file) => `<link rel="modulepreload" href="${file}">`).join('')
     reply.headers({
       'cache-control': 'private, no-store',
       'referrer-policy': 'no-referrer',
@@ -34,13 +38,14 @@ export function sociosync(app: FastifyInstance, db: Db, context: Context, files?
     return reply
       .type('text/html; charset=utf-8')
       .send(
-        `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="csrf" content="${csrf}"><meta name="color-scheme" content="only light"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SocioSync · 作品库</title><link rel="stylesheet" href="sociosync.css"><body><div id="root"></div><script src="sociosync.js"></script></body></html>`,
+        `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="sociosync-owner" content="${actor.id}"><meta name="csrf" content="${csrf}"><meta name="color-scheme" content="only light"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SocioSync · 作品库</title><link rel="stylesheet" href="${SOCIO_FILES.css}">${preload}<body><div id="root"><div class="rail" inert><nav><div class="brand"><svg width="28" height="26" viewBox="0 0 28 26"><path fill="#096553" d="M0 5L13 0V21L0 26Z M16 5L28 0V21L16 26Z"/><path stroke="white" stroke-width="2" d="M4 11L9 9M20 16 24 14"/></svg><span>SocioSync</span></div></nav></div><main aria-busy="true"><div class="ow-page ow-gallery"><div class="ow-inner"><header class="ow-head"><h1>作品库</h1></header></div></div></main></div><script type="module" src="${SOCIO_FILES.entry}"></script></body></html>`,
       )
   })
-  for (const file of ['sociosync.css', 'sociosync.js']) {
+  for (const file of SOCIO_FILES.files) {
     app.get(home + file, async (req, reply) => {
       if (!(await context(req)).actor) return reply.code(401).send()
       return reply
+        .header('cache-control', 'private, max-age=31536000, immutable')
         .type(file.endsWith('.css') ? 'text/css' : 'text/javascript')
         .send(await readFile(new URL('../../web/' + file, import.meta.url)))
     })
@@ -110,7 +115,10 @@ export function sociosync(app: FastifyInstance, db: Db, context: Context, files?
         const { actor, csrf } = await context(req)
         if (!actor) return reply.code(401).send()
         const value = req.headers['x-csrf-token']
-        if (req.method === 'POST' && (typeof value !== 'string' || !equalHex(value, csrf)))
+        if (
+          (req.method === 'POST' || value !== undefined) &&
+          (typeof value !== 'string' || !equalHex(value, csrf))
+        )
           return reply.code(403).send()
         actors.set(req, actor.id)
       }
@@ -161,6 +169,18 @@ export function sociosync(app: FastifyInstance, db: Db, context: Context, files?
         )
       })
     }
+    api.post(root + 'session', async () => ({ ok: true }))
+    api.post(root + 'cards', async (req) =>
+      repo(req).cards((req.body as { first?: boolean })?.first === true),
+    )
+    api.get(root + 'display/:size/:hash', async (req, reply) => {
+      const { hash, size } = req.params as { hash: string; size: string }
+      ensure(size === '480' || size === '1200')
+      const source = await repo(req).authorized(hash)
+      const result = await displays.get(actors.get(req)!, hash, size === '480' ? 480 : 1200, source)
+      if (result.gif) reply.header('x-sociosync-gif', '1')
+      return reply.type('image/webp').send(result.bytes)
+    })
     api.get(root + 'item/:id', async (req) => {
       const { id } = req.params as { id: string }
       return repo(req).get(id)
@@ -174,7 +194,7 @@ export function sociosync(app: FastifyInstance, db: Db, context: Context, files?
       const owner = actors.get(req)!,
         bytes = req.body
       if (!db.serialized) throw new Unavailable()
-      return db.serialized('sociosync:' + owner, async (tx) => {
+      const result = await db.serialized('sociosync:' + owner, async (tx) => {
         if (migrations.has(req))
           ensure(
             !(await tx.query('SELECT 1 FROM sociosync.history WHERE owner_id=$1 LIMIT 1', [owner])).rows
@@ -183,6 +203,8 @@ export function sociosync(app: FastifyInstance, db: Db, context: Context, files?
           )
         return new Repository(tx, owner, files).upload(bytes)
       })
+      displays.warm(owner, result.hash, bytes)
+      return result
     })
     api.post(root + 'wechat', async (_req, reply) =>
       reply.code(503).send({ error: { code: 'WECHAT_DISABLED', message: '微信同步未启用' } }),

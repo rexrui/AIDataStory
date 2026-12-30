@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
 import {mkdir,copyFile,readdir,readFile} from 'node:fs/promises';
@@ -46,9 +47,29 @@ await build({
   builder.onResolve({filter:/^\/[a-z0-9-]+\.mjs$/},args=>({path:fileURLToPath(new URL(args.path.slice(1),web))}));
  }}]
 });
+// Keep the exact authenticated asset allowlist inside the server bundle.
+const ui = await build({
+ entryPoints:{sociosync:new URL('client/sociosync/ui/main.tsx',root).pathname},
+ outdir:fileURLToPath(web), entryNames:'sociosync-[hash]', chunkNames:'sociosync-chunk-[hash]',
+ bundle:true,format:'esm',splitting:true,metafile:true,platform:'browser',target:'es2022',minify:true,legalComments:'eof'
+});
+const cssSource=new URL('client/sociosync/ui/style.css',root);
+const css='sociosync-'+createHash('sha256').update(await readFile(cssSource)).digest('hex').slice(0,16)+'.css';
+await copyFile(cssSource,new URL(css,web));
+const outputs=ui.metafile.outputs;
+const filename=path=>path.split('/').pop();
+const entry=Object.keys(outputs).find(path=>outputs[path].entryPoint?.endsWith('/main.tsx'));
+const preload=new Set();
+function dependencies(path){
+ for(const item of outputs[path].imports){
+  if(item.kind==='import-statement'&&!preload.has(item.path)){
+   preload.add(item.path);
+   dependencies(item.path);
+  }
+ }
+}
+dependencies(entry);
+const manifest={entry:filename(entry),css,files:[css,...Object.keys(outputs).map(filename)],preload:[...preload].map(filename)};
 // OW4 shares the server's model. Only sharp requires a native runtime package.
 await build({entryPoints:[new URL('src/sociosync.ts',root).pathname],outfile:new URL('dist/sociosync.js',root).pathname,
-  bundle:true,platform:'node',format:'esm',target:'node24',external:['sharp'],legalComments:'eof'});
-await build({entryPoints:[new URL('client/sociosync/ui/main.tsx',root).pathname],outfile:new URL('sociosync.js',web).pathname,
-  bundle:true,platform:'browser',target:'es2022',minify:true,legalComments:'eof'});
-await copyFile(new URL('client/sociosync/ui/style.css',root),new URL('sociosync.css',web));
+  define:{SOCIO_FILES:JSON.stringify(manifest)},bundle:true,platform:'node',format:'esm',target:'node24',external:['sharp'],legalComments:'eof'});

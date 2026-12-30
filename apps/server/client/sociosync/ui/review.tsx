@@ -1,3 +1,4 @@
+import { protectDraft } from './session.ts'
 import React, { useState, useRef, useEffect, useLayoutEffect } from 'react'
 import {
   display,
@@ -233,14 +234,18 @@ function ReviewBody({
   const [comparison, compare] = useState<Item>()
   const [dirty, changed] = useState(false)
   const [leaving, warn] = useState(false)
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!dirty || !dialog) return
+    const release = protectDraft(() => true)
     const keep = (e: BeforeUnloadEvent) => {
       e.preventDefault()
       e.returnValue = true
     }
     window.addEventListener('beforeunload', keep)
-    return () => window.removeEventListener('beforeunload', keep)
+    return () => {
+      release()
+      window.removeEventListener('beforeunload', keep)
+    }
   }, [dirty, dialog])
   const pending = useRef<ReturnType<typeof mutation> | null>(null)
   const restore = useRef('')
