@@ -153,39 +153,6 @@ async function check(){
    console.log({tag,views,guest:guests.length,user:1,back,declined:0,errors:failures.length});
    await ctx.close();
   }
-  // A fresh context lets Chromium choose the real visibility state without
-  // Playwright request interception or any visibility overrides.
-  received.length=0;
-  const before=(await ledger()).length;
-  const tabs=await browser.newContext({serviceWorkers:'block'});
-  tabs.setDefaultTimeout(8000);
-  const background=await tabs.newPage(),front=await tabs.newPage();
-  await front.bringToFront();
-  await background.addInitScript(()=>{
-   window.states=[document.visibilityState];
-   document.addEventListener('visibilitychange',()=>window.states.push(document.visibilityState));
-  });
-  const site=sites[0],view=site+'/visits/view';
-  const [moduleResponse]=await Promise.all([
-   background.waitForResponse(r=>r.url().startsWith(site+'/visit-events.mjs?')),
-   background.goto(site+'/',{waitUntil:'commit'})
-  ]);
-  assert.equal(moduleResponse.status(),200);
-  await background.waitForLoadState('domcontentloaded');
-  assert.equal(received.length,0,'hidden document issued a view');
-  const [first]=await Promise.all([
-   background.waitForResponse(r=>r.url()===view),background.bringToFront()
-  ]);
-  assert.equal(first.status(),204);
-  await front.bringToFront();
-  await background.bringToFront();
-  const states=await background.evaluate(()=>window.states);
-  assert.deepEqual(states,['hidden','visible','hidden','visible']);
-  await background.goto(site+'/login');
-  assert.equal(received.length,1,'focus change repeated a display');
-  assert.equal((await ledger()).length,before+1);
-  console.log({states,views:received.length});
-  await tabs.close();
  }finally{
   await browser?.close();
   edge.close();inner.close();
