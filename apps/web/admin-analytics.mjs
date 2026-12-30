@@ -35,6 +35,41 @@ export function pageBounds({offset,limit,total,items}) {
   return { start:items.length ? offset+1 : 0, end:offset+items.length, previous:Math.max(0,offset-limit),
     next:offset+limit, remaining:Math.max(0,total-offset-items.length) };
 }
+// Error pages, old server versions and interrupted checks cannot attest a role.
+export function accessResult(status,payload) {
+  if(payload?.ok!==false)return 'unknown';
+  if(status===401 && payload.code==='SESSION')return 'session';
+  if(status===403 && payload.code==='DENIED')return 'denied';
+  if(status===403 && ['ORIGIN','CSRF'].includes(payload.code))return 'verification';
+  return 'unknown';
+}
+
+// Keep one record per Shanghai date. Missing coverage must never become a zero
+// and an aggregate must never acquire a visitor key or a detail snapshot.
+const coverage={complete:'完整',partial:'部分',missing:'缺失'};
+export function dailyPage({items,next}) {
+  const validCount=n=>Number.isSafeInteger(n) && n>=0;
+  const invalid=()=>{throw Error('Invalid day summary');};
+  if(!Array.isArray(items)||!items.length||items.length>30||
+     !(next===null||typeof next==='string'&&next))invalid();
+  let last;
+  const days=items.map(({date,status,visitors,guests,users,views,pages})=>{
+    const stamp=Date.parse(date+'T00:00:00Z');
+    if(!Number.isFinite(stamp)||new Date(stamp).toISOString().slice(0,10)!==date||
+       last!==undefined && last-stamp!==86400000||!Object.hasOwn(coverage,status)||!Array.isArray(pages))invalid();
+    last=stamp;
+    const values=[visitors,guests,users,views];
+    if(status==='missing'){
+      if(pages.length||values.some(n=>n!==null))invalid();
+    }else if(!values.every(validCount)||visitors!==guests+users||visitors>views)invalid();
+    return {date,status,visitors,guests,users,views,pages:pages.map(({page,label,views,visitors})=>{
+      if(typeof page!=='string'||typeof label!=='string'||!validCount(views)||!validCount(visitors))invalid();
+      return {page,label,views,visitors};
+    })};
+  });
+  return {items:days,next};
+}
+
 function el(tag,cls,...children) {
   const node=document.createElement(tag);
   if(cls)node.className=cls;
@@ -194,14 +229,7 @@ function rankings(pages,project,open) {
   }
   return panel;
 }
-function overview(data,project,open) {
-  const view=el('div','an-overview');
-  const {active,start,reason}=data.collection;
-  const since=start?'自 '+shanghai(start).slice(0,16)+' 起统计':'尚无已覆盖的历史时段';
-  const reasonText={expired:'采集期限已到',retention:'留存条件未满足',limit:'已达到采集上限',off:'未开启采集'};
-  const banner=el('div',active?'an-coverage':'an-coverage an-paused',
-    el('strong','',active?'正在统计':reasonText[reason]||'已暂停采集'),since);
-  if(!active)banner.append(el('span','','暂停期间的访问不会计入'));
+function metricStrip(data,project,open) {
   const strip=el('div','an-metrics');
   for(const [field,label,kind] of metrics) {
     const row=project?el('div'):button('',()=>open(kind,null,row,field==='views'));
@@ -214,14 +242,121 @@ function overview(data,project,open) {
       row.title=action;
       title.append(icon('right'));
     }
-    row.append(title,el('span','an-number',value,el('small','',unit)));
+    const numeric=data[field]===null ? el('span','an-number','—') : el('span','an-number',value,el('small','',unit));
+    row.append(title,numeric);
     strip.append(row);
   }
-  view.append(strip,note('仅含已同意统计的访问。游客按浏览器、登录用户按账号分别去重，同一人可能计入两类。'));
-  if(!data.views)view.append(status(start?'这段时间暂无已同意的访问记录':'尚未开始统计，暂无访问记录'));
+  return strip;
+}
+function overview(data,project,open) {
+  const view=el('div','an-overview');
+  const {active,start,reason}=data.collection;
+  const since=start?'自 '+shanghai(start).slice(0,16)+' 起统计':'尚无已覆盖的历史时段';
+  const reasonText={expired:'采集期限已到',retention:'留存条件未满足',limit:'已达到采集上限',off:'未开启采集'};
+  const banner=el('div',active?'an-coverage':'an-coverage an-paused',
+    el('strong','',active?'正在统计':reasonText[reason]||'已暂停采集'),since);
+  if(!active)banner.append(el('span','','暂停期间的访问不会计入'));
+  const strip=metricStrip(data,project,open);
+  view.append(strip,note('明细仅保留 30 天。游客按浏览器、登录用户按账号分别去重，同一人可能计入两类。'));
+  if(!data.views)view.append(status(start?'所选时段没有访问记录。':'尚未开始统计，暂无访问记录'));
   else view.append(el('div','an-panels',trendPanel(data),rankings(data.pages,project,open)));
   if(active)view.append(banner);else view.prepend(banner);
   return view;
+}
+
+// 'before' is the server's cursor. Only the cursor path and a date are kept
+// when switching modes; the screen never uses a client clock to infer yesterday.
+function dailyOverview({items,next},position,controls,load){
+  const {cursors}=position;
+  const first=cursors.length===1;
+  const last=items.length-1;
+  const view=el('div','an-overview an-daily');
+  const strip=el('div');
+  const selected=el('span','an-day-fact');
+  selected.setAttribute('role','status');
+  const date=el('time','an-date');
+  const tableBox=el('section','an-panel an-days');
+  const panel=el('div','an-pages');
+  const list=table(['日期','覆盖状态','访问人数','浏览次数'],'上海自然日汇总，选择日期查看热门页面');
+  const scroll=el('div','an-day-scroll',list);
+  const rows=[];
+  let index;
+  function select(i){
+    const day=items[i];
+    index=i;
+    position.date=day.date;
+    rows.forEach(({row,choose},n)=>{
+      row.classList.toggle('is-current',n===i);
+      choose.setAttribute('aria-pressed',String(n===i));
+    });
+    date.dateTime=day.date;
+    date.textContent=day.date;
+    older.disabled=i===last && !next;
+    newer.disabled=first && i===0;
+    yesterday.disabled=first && i===0;
+    strip.replaceChildren(metricStrip(day,true));
+    selected.className='an-day-fact an-'+day.status;
+    selected.textContent=day.date+' · '+({complete:'完整记录',partial:'仅有部分记录',missing:'缺失'})[day.status];
+    const rank=rankings(day.pages,true);
+    rank.querySelector('h2').append(el('span','an-muted',day.date));
+    if(!day.pages.length){
+      const empty=day.status==='missing'?'这一天未覆盖访问统计。':
+        day.status==='partial'?'已覆盖时段没有访问记录。':'这一天没有访问记录。';
+      rank.querySelector('.an-page-rows').replaceWith(status(empty));
+    }
+    panel.replaceChildren(rank);
+    const row=rows[i].row;
+    const bounds=scroll.getBoundingClientRect(),rect=row.getBoundingClientRect();
+    const top=bounds.top+list.tHead.offsetHeight+4;
+    if(rect.top<top)scroll.scrollTop+=rect.top-top;
+    else if(rect.bottom>bounds.bottom-4)scroll.scrollTop+=rect.bottom-bounds.bottom+4;
+  }
+  const earlier=focus=>load([...cursors,next],false,focus);
+  const later=(tail,focus)=>load(cursors.slice(0,-1),tail,focus);
+  const older=button('an-button an-older',()=>{
+    if(index===last)earlier('.an-older');
+    else select(index+1);
+  },icon('left'),'前一天');
+  const newer=button('an-button an-newer',()=>{
+    if(!index)later(true,'.an-newer');
+    else select(index-1);
+  },'后一天',icon('right'));
+  const yesterday=button('an-button an-yesterday',()=>load([null],false,'.an-yesterday'),'回到昨日');
+  controls.replaceChildren(older,date,newer,yesterday);
+  for(const [i,day] of items.entries()){
+    const row=list.tBodies[0].insertRow();
+    const choose=button('an-link an-choose',()=>select(i),day.date);
+    choose.setAttribute('aria-label','查看 '+day.date+' 的汇总');
+    choose.onkeydown=e=>{
+      const target={ArrowUp:i-1,ArrowDown:i+1,Home:0,End:last}[e.key];
+      if(target===undefined)return;
+      e.preventDefault();
+      rows[Math.max(0,Math.min(target,last))].choose.focus();
+    };
+    row.insertCell().append(choose);
+    row.insertCell().append(el('span','an-kind an-'+day.status,coverage[day.status]));
+    row.insertCell().textContent=day.visitors===null?'—':count(day.visitors);
+    row.insertCell().textContent=day.views===null?'—':count(day.views);
+    row.onclick=e=>{
+      if(!choose.contains(e.target)&&window.getSelection()?.isCollapsed)choose.click();
+    };
+    rows.push({row,choose});
+  }
+  const back=button('an-button an-later',()=>later(false,'.an-later'),'更新日期');
+  const forward=button('an-button an-earlier',()=>earlier('.an-earlier'),'更早日期');
+  back.disabled=first;
+  forward.disabled=!next;
+  const heading=el('div','an-heading',el('h2','','每日访问'),selected);
+  const footer=el('div','an-panel-foot',note('上海时间 · 每日单独去重'),back,forward);
+  tableBox.append(heading,scroll,footer);
+  const tip=items.every(item=>item.status==='missing')?'所列日期均未覆盖访问统计。':'';
+  view.append(strip,note(tip+'各日人数不能相加作为多日访客数。长期仅保留每日匿名汇总，无法查看个人轨迹。'),
+    el('div','an-panels',tableBox,panel));
+  return {view,ready:()=>{
+    const match=items.findIndex(day=>day.date===position.date);
+    select(position.tail ? last : Math.max(0,match));
+    position.tail=false;
+  }};
 }
 
 function pager(result,load,unit) {
@@ -304,12 +439,20 @@ function mount(root){
   const body=document.body;
   let days=1, project=false, closed=false, paused=false, checking=false;
   let overviewPane, snapshot, selection, drawer, restore, clock;
+  let mode='recent', position={cursors:[null]};
+  const modes=switcher({recent:'近期明细',daily:'每日汇总'},mode,value=>{
+    if(mode===value || closed || paused)return;
+    mode=value;
+    for(const b of modes.children)b.setAttribute('aria-pressed',String(b===modes.children[mode==='daily'?1:0]));
+    refresh();
+  },'统计方式');
+  modes.classList.add('an-modes');
   const title=el('h1','','访问监控');
   const cutoff=el('span','an-muted');
   const toolbar=el('div','an-toolbar');
   const content=el('div','an-content');
   const brand=el('span','an-brand',el('i','glass-mark'),'AIDataStory');
-  const top=el('div','an-top',el('div','an-heading',brand,title,cutoff),toolbar);
+  const top=el('div','an-top',el('div','an-heading',brand,title,modes,cutoff),toolbar);
   const shell=el('div','an-dashboard',top,content);
   function clearDrawer(){
     const d=drawer;
@@ -320,8 +463,9 @@ function mount(root){
       d.remove();
     }
   }
-  function clearData(){
-    screen.cancel();
+  function clearData(read){
+    if(read!==screen)screen.cancel();
+    toolbar.replaceChildren();
     clearDrawer();
     restore=selection=overviewPane=snapshot=null;
     cutoff.textContent='';
@@ -329,28 +473,34 @@ function mount(root){
     content.removeAttribute('aria-busy');
     window.getSelection()?.removeAllRanges();
   }
-  function shield(){
+  function shield(read){
     paused=true;
     body.classList.add('an-shield');
     clearInterval(clock);
-    guard.cancel();
-    checking=false;
-    clearData();
+    if(read!==guard)guard.cancel();
+    checking=Boolean(read);
+    clearData(read);
     root.replaceChildren();
     document.querySelector('#admin-links')?.hidePopover?.();
   }
   function unavailable(){
     if(closed)return;
     shield();
-    root.replaceChildren(status('暂时无法核对管理权限，内容已隐藏。',resume,'重新核验'));
+    root.replaceChildren(status('暂时无法核验管理权限，内容已隐藏。',resume,'重新核验'));
   }
-  function deny(){
+  function refuse(reason){
     if(closed)return;
+    if(reason==='unknown'){unavailable();return;}
     closed=true;
     shield();
-    const link=el('a','an-button','返回网站');
-    link.href='/discover';
-    body.replaceChildren(el('main','an-denied',el('h1','','当前账号无法查看访问监控'),link));
+    const [message,action,url]={
+      session:['登录已过期，请重新登录。','重新登录','/login'],
+      denied:['当前账号无权查看访问监控。','返回网站','/discover'],
+      verification:['页面校验失败，请刷新后重试。','刷新页面','/admin/analytics']
+    }[reason];
+    const link=el('a','an-button',action);
+    link.href=url;
+    body.replaceChildren(el('main','an-denied an-'+reason,el('h1','',message),link));
     link.focus();
   }
   async function post(path,params,signal) {
@@ -360,19 +510,26 @@ function mount(root){
       signal:AbortSignal.any([signal,AbortSignal.timeout(12000)]),
       headers:{'Content-Type':'application/json'},body:JSON.stringify({csrf,...params})
     });
-    if(response.status===401 || response.status===403 || response.type==='opaqueredirect') {
-      deny();
-      throw Error('denied');
+    signal.throwIfAborted();
+    const json=response.headers.get('content-type')?.includes('application/json');
+    if(response.status===401 || response.status===403){
+      // Hide and invalidate everything on receipt of the status. Keep only this
+      // read alive to distinguish an explicit role refusal from a failed check.
+      shield(path==='check'?guard:screen);
+      const payload=json ? await response.json().catch(()=>null) : null;
+      signal.throwIfAborted();
+      refuse(accessResult(response.status,payload));
+      throw Error('blocked');
     }
-    if(!response.ok)throw Error(String(response.status));
-    if(!response.headers.get('content-type')?.includes('application/json')) {
-      deny();
+    if(response.type==='opaqueredirect'||response.ok&&!json){
+      unavailable();
       throw Error('invalid response');
     }
+    if(!response.ok)throw Error(String(response.status));
     return response.json();
   }
   function request(path,params,container,loading,render,retry){
-    if(closed || paused || (project && path!=='summary'))return;
+    if(closed || paused || ((project || mode==='daily') && !['summary','daily'].includes(path)))return;
     container.setAttribute('aria-busy','true');
     container.replaceChildren(status(loading));
     screen.run(signal=>post(path,params,signal),data=>{
@@ -384,14 +541,18 @@ function mount(root){
       if(err.message==='409' || err.message==='400'){
         clearData();
         tools();
+        if(mode==='daily')position={cursors:[null]};
         const message=err.message==='409'?'数据已过期，请刷新概览':'请重新选择统计范围';
         content.append(status(message,refresh,'刷新概览'));
         content.querySelector('button').focus();
-      }else container.replaceChildren(status('暂时无法加载，请稍后重试。',retry));
+      }else{
+        const failure=path==='daily'?'未能加载这一天的汇总。':'未能加载访问明细。';
+        container.replaceChildren(status(failure,retry));
+      }
     });
   }
   function tools() {
-    const range=switcher(periods,days,val=>{
+    const range=mode==='daily' ? el('div','an-day-nav') : switcher(periods,days,val=>{
       if(days!==Number(val)) {
         days=Number(val);
         refresh();
@@ -408,21 +569,41 @@ function mount(root){
       const cast=button('an-button an-cast',()=>{
         project=!project;
         body.classList.toggle('an-project',project);
-        clearData();
         if(project){
           document.querySelector('#admin-links')?.hidePopover?.();
           document.documentElement.requestFullscreen?.().catch(()=>{});
-        }else if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
-        refresh();
-        toolbar.querySelector('.an-cast').focus();
+          refresh();
+          toolbar.querySelector('.an-cast').focus();
+        }else{
+          if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
+          shield();
+          resume();
+        }
       },icon('display'),project?'退出投屏':'投屏');
       toolbar.append(cast);
     }
+    return range;
   }
-  function refresh(){
+  function move(cursors,tail,focus) {
+    position={cursors,tail};
+    refresh(focus);
+  }
+  function refresh(focus){
     if(closed || paused)return;
     clearData();
-    tools();
+    const range=tools();
+    if(mode==='daily'){
+      cutoff.textContent='上海时间';
+      request('daily',{before:position.cursors.at(-1)},content,'正在加载每日汇总…',response=>{
+        const {view,ready}=dailyOverview(dailyPage(response),position,range,move);
+        content.replaceChildren(view);
+        ready();
+        if(typeof focus==='string' && document.activeElement===body){
+          (root.querySelector(focus+':enabled')||root.querySelector('.an-choose[aria-pressed=true]'))?.focus();
+        }
+      },()=>refresh(focus));
+      return;
+    }
     request('summary',{days},content,'正在加载访问统计…',data=>{
       if(data.days!==days || !data.snapshot || !data.collection)throw Error();
       const pane=overview(data,project,openList);
@@ -444,7 +625,7 @@ function mount(root){
     restore=null;
   }
   function openList(kind,page,source,byViews=false){
-    if(closed || paused || project || !source.isConnected || selection)return;
+    if(closed || paused || project || mode!=='recent' || !source.isConnected || selection)return;
     restore={button:source,scroll:window.scrollY};
     overviewPane.hidden=true;
     selection={kind,page,byViews};
@@ -474,7 +655,7 @@ function mount(root){
       name.textContent='访客名单（'+count(data.total)+' 人）';
       if(!data.items.length){
         const reset=()=>{selection.kind='all';selection.page=null;showList(0);};
-        rows.replaceChildren(page || kind!=='all'?status('没有符合筛选条件的访客',reset,'清除筛选'):status('这段时间暂无已同意的访问记录'));
+        rows.replaceChildren(page || kind!=='all'?status('没有符合筛选条件的访客',reset,'清除筛选'):status('所选时段没有访问记录。'));
         return;
       }
       rows.replaceChildren(peopleTable(data.items,showDrawer),pager(data,showList,' 人'));
@@ -524,10 +705,10 @@ function mount(root){
   function verify(resume=false) {
     if(closed || document.hidden || checking || (paused && !resume))return;
     checking=true;
-    if(resume)root.replaceChildren(status('正在核对管理权限…'));
+    if(resume)root.replaceChildren(status('正在核验管理权限…'));
     guard.run(signal=>post('check',{},signal),data=>{
       checking=false;
-      if(data.ok!==true){deny();return;}
+      if(data?.ok!==true){unavailable();return;}
       if(!resume)return;
       paused=false;
       body.classList.remove('an-shield');
@@ -558,7 +739,7 @@ function mount(root){
     if(signingOut)session?.postMessage(null);
     signingOut=false;
   });
-  window.addEventListener('pageshow',resume);
+  window.addEventListener('pageshow',event=>{if(event.persisted)resume();});
   document.addEventListener('visibilitychange',()=>document.hidden?shield():resume());
   window.addEventListener('storage',e=>{if(e.key==='assistant:session-change')changed();});
   window.addEventListener('focus',()=>verify());

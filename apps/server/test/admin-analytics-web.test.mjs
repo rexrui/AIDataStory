@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {axisStep,buckets,latestRead,pageBounds,shanghai} from '../../web/admin-analytics.mjs';
+import {axisStep,buckets,latestRead,pageBounds,shanghai,dailyPage,accessResult} from '../../web/admin-analytics.mjs';
 
 test('Shanghai calendar labels, partial current hour and unobserved slots',()=>{
   const end='2026-12-23T16:42:00Z';
@@ -56,4 +56,34 @@ test('admin UI uses private, same-origin requests and no persisted visitors or H
   assert.match(src,/cache:'no-store'/);
   assert.match(src,/method:'POST'/);
   assert.doesNotMatch(src,/\b(?:innerHTML|outerHTML|insertAdjacentHTML|sessionStorage|localStorage|indexedDB|pushState|replaceState|sendBeacon|console)\b/);
+});
+
+test('permission failures require a matching response, never a guess from a 403',()=>{
+  const result=(status,code)=>accessResult(status,{ok:false,code});
+  assert.equal(result(401,'SESSION'),'session');
+  assert.equal(result(403,'DENIED'),'denied');
+  for(const code of ['ORIGIN','CSRF'])assert.equal(result(403,code),'verification');
+  assert.equal(result(401,'DENIED'),'unknown');
+  assert.equal(result(403,'unrecognized'),'unknown');
+  assert.equal(accessResult(403,null),'unknown');
+  assert.equal(accessResult(403,{ok:true,code:'DENIED'}),'unknown');
+});
+
+test('daily coverage distinguishes missing, incomplete and recorded zero without summing dates',()=>{
+  const zero={date:'2028-03-01',status:'complete',visitors:0,guests:0,users:0,views:0,pages:[]};
+  const partial={date:'2028-02-29',status:'partial',visitors:2,guests:1,users:1,views:4,
+    pages:[{page:'home',label:'宣传首页',views:4,visitors:2}]};
+  const missing={date:'2028-02-28',status:'missing',visitors:null,guests:null,users:null,views:null,pages:[]};
+  const page={items:[zero,partial,missing],next:'2028-02-28'};
+  assert.deepEqual(dailyPage(page),page);
+  const extended={...partial,key:'not-for-presentation',name:'not-for-presentation'};
+  assert.deepEqual(dailyPage({items:[extended],next:null}),{items:[partial],next:null});
+  assert.throws(()=>dailyPage({...page,items:[partial,zero]}));
+  assert.throws(()=>dailyPage({...page,items:[{...missing,views:0}]}));
+  assert.throws(()=>dailyPage({...page,items:[{...zero,date:'2028-02-30'}]}));
+  assert.throws(()=>dailyPage({...page,items:[{...partial,guests:null}]}));
+  assert.throws(()=>dailyPage({...page,items:[{...partial,users:3}]}));
+  assert.throws(()=>dailyPage({...page,items:[{...missing,pages:partial.pages}]}));
+  assert.throws(()=>dailyPage({...page,items:[]}));
+  assert.throws(()=>dailyPage({...page,items:Array(31).fill(zero)}));
 });
