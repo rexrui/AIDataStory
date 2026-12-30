@@ -27,7 +27,7 @@ async function fixture(t,attachmentStorage){
 }
 
 test('membership, revision and deletion gate mixed results and old recovery routes',async t=>{
- const {db,account}=await fixture(t);
+ const {db,account,app}=await fixture(t);
  const admin=await account('AdminTest',true),author=await account('WriterTest'),reader=await account('ReaderTest');
  const store=assetStore(db),content=contentFrom('skill',{title:'Orchid',summary:'Shared',body:'Steps',topic:'office'});
  const id=await store.create(author.id,'skill',content,'draft',false);
@@ -43,6 +43,36 @@ test('membership, revision and deletion gate mixed results and old recovery rout
  const submit=()=>author.post(share,{action:'publish',rights:1,redacted:1,proof});
  assert.equal((await submit()).statusCode,303);
  assert.equal((await submit()).statusCode,409);
+ const issue=async(team_read)=>{
+  const response=await reader.post('/settings/tokens',{action:'issue',label:'team',team_read});
+  const token=response.body.match(/ads_[a-f0-9]{64}/)[0];
+  return suffix=>app.inject({url:'/api/v1/assets'+suffix+'?scope=team',headers:{authorization:'Bearer '+token}});
+ };
+ const limited=await issue(0),read=await issue(1);
+ assert.equal((await limited('/'+id)).statusCode,403);
+ const list=(await read('')).json();
+ assert.deepEqual(list.items.map(item=>item.asset_id),[id]);
+ assert.equal(list.items[0].body,undefined);
+ const granted=(await read('/'+id)).json();
+ assert.deepEqual(granted.payload,{body:'Steps'});
+ assert.deepEqual(granted.files,[]);
+ const runtime='/api/v1/apps/'+id;
+ const writePackage=(actor,payload)=>app.inject({method:'POST',url:path+'/reuse/data',headers:{origin,cookie:actor.cookie,'x-csrf-token':actor.csrf},payload});
+ const upload={version:2,seq:0,action:'upload',confirm:true,rights:true,files:{
+  'iceblue.json':JSON.stringify({type:'skill',source:'author',license:'own'}),
+  'SKILL.md':'Private package source','app/index.html':'<p>Team application</p>',
+  'attachments/owner.txt':'Attachment is not shared'
+ }};
+ assert.equal((await writePackage(reader,upload)).statusCode,404);
+ assert.equal((await writePackage(author,upload)).statusCode,200);
+ assert.equal((await reader.get(runtime+'?preview=1')).statusCode,404);
+ assert.equal((await writePackage(author,{version:2,action:'release',seq:1,target:1,rights:true,confirm:true})).statusCode,200);
+ const appData=await reader.get(runtime);
+ assert.equal(appData.json().audience,'team');
+ assert.doesNotMatch(appData.body,/Private package|Attachment is not shared/);
+ assert.equal((await app.inject(runtime)).statusCode,404);
+ assert.equal((await admin.get(runtime)).statusCode,404);
+ assert.equal((await reader.get('/api/v1/assets/'+id+'/revisions/'+granted.revision_id+'/package')).statusCode,404);
  const stale=await author.post(path,{version:1,action:'save-draft',title:'New edit',body:'Draft </textarea><script>bad</script>'});
  assert.equal(stale.statusCode,409);
  assert.match(stale.body,/New edit/);
@@ -68,11 +98,20 @@ test('membership, revision and deletion gate mixed results and old recovery rout
  assert.deepEqual(all,[own,pub,id]);
  assert.equal((await admin.get(detail)).statusCode,404);
  assert.equal((await reader.get(detail)).statusCode,200);
- assert.equal((await author.post(path+'/delete',{version:2})).statusCode,303);
+ // A new team publication of the same revision requires a new app release.
+ const freshProof=async()=>(await author.get(share)).body.match(/name="proof" value="([^"]+)"/)[1];
+ assert.equal((await author.post(share,{action:'withdraw',proof:await freshProof()})).statusCode,303);
+ assert.equal((await reader.get(runtime)).statusCode,404);
+ assert.equal((await author.post(share,{action:'publish',rights:1,redacted:1,proof:await freshProof()})).statusCode,303);
+ assert.equal((await reader.get(detail)).statusCode,200);
+ assert.equal((await reader.get(runtime)).statusCode,404);
+ assert.equal((await author.post(path+'/delete',{version:4})).statusCode,303);
  assert.equal((await reader.get(detail)).statusCode,404);
+ assert.equal((await read('/'+id)).statusCode,404);
+ assert.equal((await reader.get(runtime)).statusCode,404);
  assert.equal((await admin.get(path)).statusCode,404);
- assert.equal((await admin.post(path,{action:'restore',visibility:'public',version:3})).statusCode,404);
- assert.deepEqual((await db.query('SELECT version,published_revision_id FROM assets WHERE id=$1',[id])).rows,[{version:3,published_revision_id:null}]);
+ assert.equal((await admin.post(path,{action:'restore',visibility:'public',version:5})).statusCode,404);
+ assert.deepEqual((await db.query('SELECT version,published_revision_id FROM assets WHERE id=$1',[id])).rows,[{version:5,published_revision_id:null}]);
  assert.equal((await db.query('SELECT kind FROM ads_ext_team_events WHERE asset_id=$1 ORDER BY seq DESC LIMIT 1',[id])).rows[0].kind,'withdraw');
 });
 

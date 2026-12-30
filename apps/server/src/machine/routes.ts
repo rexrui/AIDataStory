@@ -1,3 +1,4 @@
+import {describe,reuse,teamRead} from './reuse.js';
 import { withIdentity } from '../identity/access.js';
 import { sessionToken } from '../identity/security.js';
 import {usage,trackDownload,observeDownloads} from '../community/usage.js';
@@ -60,7 +61,7 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
   const hash=digest(raw);
   if(!limit('token:'+hash,120)){machineError(req,reply,'RATE_LIMITED');return null;}
   const found=(await db.query<Credential>(
-   `SELECT t.user_id,u.nickname,t.expires_at,t.private_read,t.manage_assets,t.can_publish,t.can_withdraw,t.can_delete
+   `SELECT EXISTS(SELECT FROM ads_ext_reuse e WHERE e.id=t.id AND e.kind='team_read') AS team_read,t.user_id,u.nickname,t.expires_at,t.private_read,t.manage_assets,t.can_publish,t.can_withdraw,t.can_delete
     FROM machine_tokens t JOIN users u ON u.id=t.user_id
     WHERE t.token_hash=$1 AND t.revoked_at IS NULL AND t.expires_at>now() AND u.disabled_at IS NULL`,[hash])).rows[0];
   if(!found){machineError(req,reply,'INVALID_CREDENTIAL');return null;}
@@ -76,14 +77,31 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
   if(token)readers.set(req,token.user_id);
   return scope==='mine'&&token?{owner:token.user_id}:{};
  }
+ app.post('/api/v1/manage/revoke',async(req,r)=>{
+  const token=await credential(req,r,'whoami');if(!token)return;
+  if((req.body as {confirm?:boolean})?.confirm!==true)return machineError(req,r,'INVALID_ARGUMENT');
+  await db.query('UPDATE machine_tokens SET revoked_at=now() WHERE user_id=$1 AND token_hash=$2 AND revoked_at IS NULL',[token.user_id,digest(req.headers.authorization!.slice(7))]);
+  return {revoked:true};
+ });
  app.get('/api/v1/manage/whoami',async(req,reply)=>{
   const token=await credential(req,reply,'whoami');
   if(!token)return;
   const {user_id,nickname,expires_at}=token;
-  return {user_id,nickname,expires_at,scopes:granted(token)};
+  return {user_id,nickname,expires_at,scopes:[...granted(token),...(token.team_read?['team_read']:[])]};
  });
+ reuse(app,db,(req,r)=>credential(req,r,'manage'),context);
+ async function team(req:FastifyRequest,r:FastifyReply){
+  const token=await credential(req,r,'whoami');if(!token)return;
+  if(!token.team_read)return machineError(req,r,'SCOPE_REQUIRED');
+  const {id,revision,file}=req.params as {id?:string;revision?:string;file?:string};
+  if(file)return machineError(req,r,'ASSET_NOT_FOUND');
+  if(id&&!uuid.test(id)||revision&&!uuid.test(revision))return machineError(req,r,'INVALID_ARGUMENT');
+  const result=await teamRead(db,token.user_id,req.query as Record<string,string>,id,revision);
+  return result??machineError(req,r,result===null?'ASSET_NOT_FOUND':'INVALID_ARGUMENT');
+ }
  management(app,db,origins,(req,reply)=>credential(req,reply,'manage'),machineError,afterPublish,files);
  app.get(listPath,async(req,reply)=>{
+  if((req.query as {scope?:string}).scope==='team')return team(req,reply);
   const scope=await access(req,reply);if(!scope)return;
   try{
    const result=await discover(db,filters(req.query),scope,origins);
@@ -97,6 +115,7 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
   catch(error){if(error instanceof BadQuery)return machineError(req,reply,'INVALID_ARGUMENT');throw error;}
  });
  for(const route of [listPath+'/:id',revisionPath,revisionPath+'/files/:file'])app.get(route,async(req,reply)=>{
+  if((req.query as {scope?:string}).scope==='team')return team(req,reply);
   const scope=await access(req,reply);if(!scope)return;
   const {id,revision,file}=req.params as {id:string;revision?:string;file?:string};
   if(!uuid.test(id)||revision&&!uuid.test(revision)||file&&!uuid.test(file))return machineError(req,reply,'INVALID_ARGUMENT');
@@ -120,13 +139,18 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
    const raw=content.tags.split(/[,，、]/u).map(t=>t.trim()).filter(Boolean);
    content={...content,tags:(await publicLabels(db,a.revision,raw)).join(', ')};
   }
-  const result={...manifest({...a,content},req.headers['x-ads-files']==='all',Boolean(scope.owner)),
+  const result={capability:await describe(db,{...a,content}),...manifest({...a,content},req.headers['x-ads-files']==='all',Boolean(scope.owner)),
     ...(!scope.owner&&!revision?{stats:(await usage(db,id)).stats}:{})};
   if(!include)return result;
   try{
     const relations=await manifestRelations(db,id,a.revision,scope.owner,Number(q.limit??20),q.cursor);
     if(!relations)return machineError(req,reply,'ASSET_NOT_FOUND');
-    return {...result,relations};
+    const reuse_relations=relations.items.map(({kind,direction,peer})=>({
+      asset_id:peer.asset_id,revision_id:peer.revision_id,evidence:'recommended',
+      role:kind==='alternative'?'alternative':kind==='depends'?'depends':kind==='calls'||kind==='derived'?
+        ((kind==='calls')===(direction==='out')?'after':'before'):'enhance'
+    }));
+    return {...result,relations:reuse_relations.length?{...relations,reuse:reuse_relations}:relations};
   }catch(error){
     if(error instanceof BadQuery)return machineError(req,reply,'INVALID_ARGUMENT');
     throw error;
@@ -184,10 +208,13 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
   if(action!=='issue'||!label||label.length>60)return reply.code(400).send();
   if(f.manage_assets!=='1'&&[f.can_publish,f.can_withdraw,f.can_delete].includes('1'))
    return reply.code(400).type('text/html').send(page('请勾选管理权限','<p>公开发布、撤回和删除需同时授予管理权限。</p><a href="/settings/tokens">返回授权管理</a>',actor,csrf));
-  const raw='ads_'+randomToken();
-  const issued=await withIdentity(db,sessionToken(req.headers.cookie),actor.id,tx=>tx.query(`INSERT INTO machine_tokens(id,user_id,token_hash,label,private_read,manage_assets,can_publish,can_withdraw,can_delete,expires_at)
+  const raw='ads_'+randomToken(),tokenId=randomUUID();
+  const issued=await withIdentity(db,sessionToken(req.headers.cookie),actor.id,async tx=>{await tx.query(`INSERT INTO machine_tokens(id,user_id,token_hash,label,private_read,manage_assets,can_publish,can_withdraw,can_delete,expires_at)
    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+interval '7 days')`,
-   [randomUUID(),actor.id,digest(raw),label,field(f,'private_read')==='1',f.manage_assets==='1',f.can_publish==='1',f.can_withdraw==='1',f.can_delete==='1']));
+   [tokenId,actor.id,digest(raw),label,field(f,'private_read')==='1',f.manage_assets==='1',f.can_publish==='1',f.can_withdraw==='1',f.can_delete==='1']);
+   if(f.team_read==='1')await tx.query("INSERT INTO ads_ext_reuse(id,kind,created_at) VALUES($1,'team_read',now())",[tokenId]);
+   return true;
+  });
   if(!issued)return reply.code(403).send();
   return reply.type('text/html').send(page('凭证已生成',`<p>仅在本页显示一次，不要把它发送给他人。</p><pre id="machine-token">${raw}</pre><a href="/settings/tokens">返回授权管理</a>`,actor,csrf));
  });

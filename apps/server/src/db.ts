@@ -10,7 +10,7 @@ export interface Db {
 
 // 009-knowledge.sql is the retired pre-asset knowledge tree and stays intentionally
 // unregistered; never auto-scan the migrations directory (IB-02 / QA05 audit Q1).
-export const migrationFiles=['001-identity.sql','002-assets.sql','003-discovery.sql','004-community.sql','005-machine.sql','006-account-safety.sql','007-editor-tags.sql','008-documents.sql','010-asset-knowledge.sql','011-relationship-ai.sql','012-cli.sql','013-duplicates.sql','014-user-code.sql','015-owner-tags.sql','016-platform-tags.sql','017-assistant.sql','018-assistant-search.sql','019-usage.sql','020-asset-stars.sql','021-user-admin.sql','022-ads-ext-team-events.sql','023-ads-ext-visit-events.sql','024-ads-ext-visit-daily.sql'] as const;
+export const migrationFiles=['001-identity.sql','002-assets.sql','003-discovery.sql','004-community.sql','005-machine.sql','006-account-safety.sql','007-editor-tags.sql','008-documents.sql','010-asset-knowledge.sql','011-relationship-ai.sql','012-cli.sql','013-duplicates.sql','014-user-code.sql','015-owner-tags.sql','016-platform-tags.sql','017-assistant.sql','018-assistant-search.sql','019-usage.sql','020-asset-stars.sql','021-user-admin.sql','022-ads-ext-team-events.sql','023-ads-ext-visit-events.sql','024-ads-ext-visit-daily.sql','025-ads-ext-reuse.sql'] as const;
 // The 8d32168 baseline already applied 001-008 and 010-014 (idempotent replay on
 // every old boot). When that full baseline is detected we stamp these as applied
 // once instead of replaying them — in particular 007's global backfill/trigger.
@@ -113,6 +113,15 @@ async function assertReady(db:Db):Promise<TagHealth>{
       AND indrelid='asset_revisions'::regclass AND indisvalid AND indisready AND indpred IS NULL
       AND pg_get_indexdef(indexrelid) LIKE '% USING gin (ads_title_pairs((content ->> ''title''::text)))%') AS ok`);
   if(!pending.rows[0]?.ok)throw new Error('Assistant search schema or permissions incomplete; refusing to start.');
+  const reuse=await db.query<{ok:boolean}>(`SELECT
+    has_table_privilege(current_user,'ads_ext_reuse','INSERT') AND has_table_privilege(current_user,'ads_ext_reuse','SELECT') AND
+    (SELECT array_agg(attname::text || ':' || atttypid::regtype::text ORDER BY attnum)
+      FROM pg_attribute WHERE attrelid='ads_ext_reuse'::regclass AND attnum>0 AND NOT attisdropped)
+      = ARRAY['id:uuid','asset_id:uuid','revision_id:uuid','seq:integer','kind:text','payload:text','created_at:timestamp with time zone'] AND
+    EXISTS (SELECT FROM pg_constraint WHERE conrelid='ads_ext_reuse'::regclass AND contype='p' AND pg_get_constraintdef(oid)='PRIMARY KEY (id)') AND
+    EXISTS (SELECT FROM pg_index WHERE indrelid='ads_ext_reuse'::regclass AND indisvalid AND indisready AND indpred IS NULL AND
+      split_part(pg_get_indexdef(indexrelid),' USING ',2)='btree (asset_id, revision_id, seq)') AS ok`);
+  if(!reuse.rows[0]?.ok)throw Error('Reuse ledger unavailable');
   const health=await verifyTagSchema(db);
   if(!health.ok){
     process.stderr.write(formatTagHealth(health)+'\n');
