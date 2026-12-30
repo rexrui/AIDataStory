@@ -31,12 +31,14 @@ function Cover({ photo }: { photo?: Photo }) {
 }
 
 export function Assets({
+  visible,
   all,
   open,
   create,
   refresh,
   error,
 }: {
+  visible: boolean
   all: Item[]
   open: (id: string) => void
   create: () => void
@@ -142,7 +144,7 @@ export function Assets({
           return (
             <button id={item.id} key={item.id} className="ow-card" onClick={() => open(item.id)}>
               <span className="ow-cover">
-                <Cover key={photo?.hash} photo={photo} />
+                {visible && <Cover key={photo?.hash} photo={photo} />}
               </span>
               <span className="ow-cardtext">
                 <strong>{d.title || '无标题'}</strong>
