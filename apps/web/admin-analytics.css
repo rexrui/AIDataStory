@@ -190,3 +190,57 @@ body:has(.an-drawer[open]) { overflow:hidden }
 @media print{
   body > :not(main),.an-toolbar,.an-list,.an-drawer[open] { display:none!important }
 }
+
+/* Historical days are anonymous, independent server summaries. */
+.an-day-nav,.an-days .an-heading,.an-rank h2 { display:flex; align-items:center; gap:12px }
+.an-day-nav { gap:8px }
+.an-date { min-width:102px; text-align:center; font-weight:600; white-space:nowrap }
+#admin-analytics .an-day-nav .an-button { padding-inline:10px; gap:2px }
+.an-rank h2,.an-days .an-heading { justify-content:space-between; flex-wrap:wrap }
+.an-rank h2 .an-muted { font-weight:450 }
+.an-days .an-panel-foot .an-note { margin-right:auto }
+.an-day-scroll { overflow:auto; height:269px; margin-top:10px; overscroll-behavior:contain; scroll-padding-top:48px }
+.an-day-scroll table { font-size:14px; font-variant-numeric:tabular-nums }
+#admin-analytics .an-day-scroll th { position:sticky; top:0; z-index:2 }
+#admin-analytics .an-day-scroll td { padding-block:0 }
+.an-day-scroll :is(th,td):nth-child(n+3) { text-align:right }
+.an-day-scroll tr.is-current { background:var(--tint); font-weight:600 }
+.an-day-scroll tbody tr { cursor:pointer }
+.an-day-scroll tbody tr:not(.is-current):hover { background:#f4f8fa }
+#admin-analytics button.an-choose { justify-content:start; gap:4px; padding:0; width:100% }
+#admin-analytics button.an-choose:focus-visible { outline-offset:-2px }
+.an-choose[aria-pressed=true]::after { content:'✓'; font-weight:700 }
+.an-day-fact { font-size:14px; font-weight:600 }
+.an-complete { color:var(--green) }
+.an-kind.an-complete { background:#e1f5ed }
+.an-partial { color:#864800 }
+.an-kind.an-partial { background:#fff0d1 }
+.an-missing { color:var(--muted) }
+.an-days .an-panel-foot { flex-wrap:wrap }
+.an-days .an-panel-foot .an-note { flex:1 }
+.an-pages { min-width:0 }
+.an-pages .an-status { flex:1; border:none; box-shadow:none }
+.an-denied { display:grid; justify-items:start; gap:20px; padding-top:10vh }
+.an-denied h1 { font-size:clamp(20px,3vw,26px); margin:0 }
+@media(max-width:1199px){
+  #admin-analytics .an-day-scroll :is(td,th) { padding-inline:6px }
+  .an-days .an-panel-foot { gap:6px }
+  .an-day-nav { gap:4px }
+}
+@media(max-width:600px){
+  .an-modes { order:3; width:100%; margin-top:8px }
+  .an-top>.an-heading { width:100%; justify-content:space-between }
+  .an-toolbar:has(.an-day-nav) { display:grid; grid-template-columns:1fr 100px 1fr }
+  .an-day-nav { display:contents }
+  #admin-analytics .an-toolbar:has(.an-day-nav) .an-button { padding:0 2px; gap:2px; font-size:14px }
+  .an-date { min-width:0 }
+  #admin-analytics .an-days .an-panel-foot .an-button { padding-inline:8px }
+  .an-days .an-panel-foot .an-note { flex-basis:100% }
+  #admin-analytics .an-day-scroll .an-kind { font-size:12px; padding-inline:4px }
+  .an-day-scroll table { table-layout:fixed }
+  .an-day-scroll th:first-child { width:38% }
+  #admin-analytics .an-day-scroll :is(th,td) { font-size:12px; padding-inline:1px }
+  #admin-analytics button.an-choose { gap:2px; font-size:13px }
+  .an-days .an-heading { gap:4px }
+  .an-day-fact { font-size:13px }
+}

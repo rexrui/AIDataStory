@@ -26,10 +26,12 @@ function heartbeat(uid:number,now:number) {
 
 export const visitPolicy = {
   status():Collection {
-    const {ADS_VISIT_GC_UID:uid='',ADS_VISIT_START:from='',ADS_VISIT_UNTIL:to=''}=process.env;
+    const {ADS_VISIT_GC_UID:uid='',ADS_VISIT_START:from='',ADS_VISIT_UNTIL:to,ADS_VISIT_CONTINUOUS:continuous}=process.env;
     const now=Date.now(),start=/^\d{10}$/.test(from)&&Number(from)*1000<=now?new Date(Number(from)*1000).toISOString():null;
-    if(!start||!/^\d{10}$/.test(to)||!/^\d+$/.test(uid)||to<=from)return {active:false,start,reason:'off'};
-    if(now>=Number(to)*1000)return {active:false,start,reason:'expired'};
+    const finite=continuous===undefined&&to!==undefined&&/^\d{10}$/.test(to)&&to>from;
+    const ongoing=continuous==='1'&&to===undefined;
+    if(!start||!/^\d+$/.test(uid)||(!finite&&!ongoing))return {active:false,start,reason:'off'};
+    if(finite&&now>=Number(to)*1000)return {active:false,start,reason:'expired'};
     if(!heartbeat(Number(uid),now))return {active:false,start,reason:'retention'};
     return {active:true,start,reason:null};
   }

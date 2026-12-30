@@ -1,3 +1,5 @@
+import {dailyVisits,validBefore} from './visit-daily.js';
+import {visitOrigin} from './visit-origin.js';
 import {createHmac,randomBytes,randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
@@ -63,7 +65,7 @@ async function trail(db:Db,s:Snapshot,person:Person,offset:number){
   return {total:rows[0]?.total??0,limit,offset,items:rows.map(({page,time})=>({page,time,label:visitPages[page]}))};
 }
 
-export function adminAnalytics(app:FastifyInstance,db:Db,context:Context){
+export function adminAnalytics(app:FastifyInstance,db:Db,context:Context,origins:ReadonlySet<string>){
   const snapshots=new Map<string,Snapshot>();
   const secret=randomBytes(32);
   const prune=()=>{for(const [id,s] of snapshots)if(expired(s))snapshots.delete(id);};
@@ -83,19 +85,26 @@ export function adminAnalytics(app:FastifyInstance,db:Db,context:Context){
       `<link rel="stylesheet" href="${root}/admin-analytics.css"><script type="module" src="${root}/admin-analytics.mjs"></script>`,'analytics'));
   });
 
-  for(const op of ['check','summary','visitors','trail'])app.post(root+'/'+op,{bodyLimit:2048},async(req,reply)=>{
-    const reject=(code:number)=>reply.code(code).send({ok:false});
+  for(const op of ['check','summary','visitors','trail','daily'])app.post(root+'/'+op,{bodyLimit:2048},async(req,reply)=>{
+    const reject=(status:number,code?:string)=>reply.code(status).send({ok:false,code});
     const {actor,csrf}=await context(req);
-    if(!actor)return reject(401);
-    if(actor.role!=='admin'||req.headers.authorization!==undefined)return reject(403);
-    if(!req.headers.origin||new URL(req.headers.origin).host!==req.headers.host||
-       req.headers['sec-fetch-site']&&req.headers['sec-fetch-site']!=='same-origin')return reject(403);
+    if(!actor)return reject(401,'SESSION');
+    if(actor.role!=='admin'||req.headers.authorization!==undefined)return reject(403,'DENIED');
+    if(!visitOrigin(req,origins))return reject(403,'ORIGIN');
     const b=req.body as Body;
     if(!req.headers['content-type']?.match(/^application\/json(?:;|$)/i)||!b||typeof b!=='object'||Array.isArray(b))return reject(400);
-    if(typeof b.csrf!=='string'||!equalHex(csrf,b.csrf))return reject(403);
+    if(typeof b.csrf!=='string'||!equalHex(csrf,b.csrf))return reject(403,'CSRF');
     if(op==='check')return exact(b)?{ok:true}:reject(400);
 
     try{
+      if(op==='daily'){
+        const before=b.before;
+        if(!exact(b,'before')||!validBefore(before))return reject(400);
+        const data=await read(conn=>dailyVisits(conn,before));
+        const current=await context(req);
+        if(current.actor?.role!=='admin'||current.actor.id!==actor.id||current.csrf!==csrf)return reject(403,'DENIED');
+        return data;
+      }
       prune();
       let result:unknown;
       let s:Snapshot;
@@ -128,7 +137,7 @@ export function adminAnalytics(app:FastifyInstance,db:Db,context:Context){
         }
       }
       const current=(await context(req)).actor;
-      if(current?.role!=='admin'||current.id!==actor.id)return reject(403);
+      if(current?.role!=='admin'||current.id!==actor.id)return reject(403,'DENIED');
       return expired(s)?reject(409):result;
     }catch{return reject(503);}
   });

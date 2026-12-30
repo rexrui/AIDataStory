@@ -26,8 +26,8 @@ test('analytics: protected assets, consent gate, Shanghai buckets, isolated snap
     assert.doesNotMatch(res.body,new RegExp(owner.id+'|'+member.id+'|'+'a'.repeat(64)));
     return res.json();
   }
-  for(const path of ['','/admin-analytics.css','/admin-analytics.mjs','/check','/summary','/visitors','/trail']){
-    const body=/^\/(check|summary|visitors|trail)$/.test(path)?{}:undefined;
+  for(const path of ['','/admin-analytics.css','/admin-analytics.mjs','/check','/summary','/visitors','/trail','/daily']){
+    const body=/^\/(check|summary|visitors|trail|daily)$/.test(path)?{}:undefined;
     for(const [who,headers,expected] of [[{}, {},401],[member,{},403],[owner,{authorization:'Bearer denied'},403]]){
       const res=await request(who,path,body,headers);
       assert.equal(res.statusCode,expected,path);
@@ -47,6 +47,16 @@ test('analytics: protected assets, consent gate, Shanghai buckets, isolated snap
   assert.equal((await request(owner,'/summary',{days:1,csrf:member.csrf})).statusCode,403);
   assert.equal((await request(owner,'/summary',{days:1},{origin:'https://example.invalid'})).statusCode,403);
   assert.equal((await request(owner,'/summary',{days:1,url:'forbidden'})).statusCode,400);
+  assert.equal((await request(owner,'/daily',{before:null,csrf:member.csrf})).json().code,'CSRF');
+  for(const headers of [{'sec-fetch-mode':'cors'},{'sec-fetch-site':'same-site'},
+    {host:'127.0.0.1:80','x-forwarded-host':new URL(origin).host,'sec-fetch-site':'same-origin','sec-fetch-mode':'same-origin'}]){
+    assert.equal((await request(owner,'/daily',{before:null},headers)).json().code,'ORIGIN');
+  }
+  for(const body of [{before:'2026-02-30'},{before:null,subject:owner.id},{}])
+    assert.equal((await request(owner,'/daily',body)).statusCode,400);
+  const history=await ok('daily',{before:null});
+  assert.equal(history.items.length,30);
+  assert.ok(history.items.every(d=>d.status==='missing'&&d.views===null));
   const signal=maintenanceSignal(t.mock,retentionIO);
   t.after(()=>signal.restore());
   assert.equal(visitPolicy.status().active,true);
@@ -112,6 +122,29 @@ test('visit ledger fails closed on an overdue row, missed heartbeat or exhausted
   process.env.ADS_VISIT_UNTIL=String(heartbeat);
   assert.equal(visitPolicy.status().reason,'expired');
   process.env.ADS_VISIT_UNTIL=end;
+  const prior=process.env.ADS_VISIT_CONTINUOUS;
+  t.after(()=>{
+    if(prior===undefined)delete process.env.ADS_VISIT_CONTINUOUS;
+    else process.env.ADS_VISIT_CONTINUOUS=prior;
+  });
+  process.env.ADS_VISIT_CONTINUOUS='1';
+  assert.equal(visitPolicy.status().reason,'off');
+  delete process.env.ADS_VISIT_UNTIL;
+  assert.equal(visitPolicy.status().active,true);
+  delete process.env.ADS_VISIT_CONTINUOUS;
+  assert.equal(visitPolicy.status().reason,'off');
+  process.env.ADS_VISIT_CONTINUOUS='true';
+  assert.equal(visitPolicy.status().reason,'off');
+  process.env.ADS_VISIT_CONTINUOUS='1';
+  const uid=process.env.ADS_VISIT_GC_UID;
+  delete process.env.ADS_VISIT_GC_UID;
+  assert.equal(visitPolicy.status().active,false);
+  process.env.ADS_VISIT_GC_UID=uid;
+  const from=process.env.ADS_VISIT_START;
+  process.env.ADS_VISIT_START=String(heartbeat+3600);
+  assert.equal(visitPolicy.status().active,false);
+  process.env.ADS_VISIT_START=from;
+  // Exercise the same overdue, heartbeat and quota gates in continuous mode.
   const stale=new Date(heartbeat*1000-720*3600000-1);
   await db.query("INSERT INTO ads_ext_visit_events VALUES($1,'guest',$2,'home',$3)",[randomUUID(),account,stale]);
   await assert.rejects(write(),/paused/);
