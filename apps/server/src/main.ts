@@ -1,3 +1,4 @@
+import {visitScheduler} from './assets/visit-daily.js';
 import {activate} from './assets/team-access.js';
 import {indexMissing} from './assets/duplicates.js';
 import { resolve } from 'node:path';
@@ -21,8 +22,9 @@ const additionalOrigins=(process.env.ADS_ADDITIONAL_ORIGINS??'').split(',').map(
 const attachmentStorage=await configuredTos(process.env);
 const db=await openDb({databaseUrl:process.env.DATABASE_URL,dataDir:local?resolve(process.env.ADS_DATA_DIR??'.data/identity'):undefined,migrate:!production});
 try{await activate(db);}catch(error){await db.close();throw error;}
-const app=createApp(db,{origin:url.origin,additionalOrigins,marketingDir:process.env.ADS_MARKETING_DIR,trustProxy:process.env.ADS_TRUST_LOCAL_PROXY==='1'?'127.0.0.1':false,attachmentDir:local&&!production?resolve(process.env.ADS_ATTACHMENT_DIR??'.data/attachments'):undefined,attachmentStorage,officePreviewDir:process.env.ADS_PREVIEW_DIR,relationshipAI:relationshipArk(process.env)});
+const app=createApp(db,{origin:url.origin,additionalOrigins,marketingDir:process.env.ADS_MARKETING_DIR,visitUpstreamHost:process.env.ADS_VISIT_UPSTREAM_HOST,trustProxy:process.env.ADS_TRUST_LOCAL_PROXY==='1'?'127.0.0.1':false,attachmentDir:local&&!production?resolve(process.env.ADS_ATTACHMENT_DIR??'.data/attachments'):undefined,attachmentStorage,officePreviewDir:process.env.ADS_PREVIEW_DIR,relationshipAI:relationshipArk(process.env)});
 let closing=false,active:Promise<void>|undefined,timer:NodeJS.Timeout|undefined;
+const visits=visitScheduler(db);
 async function index(){
  if(await businessAvailable(db)&&!closing)await indexMissing(db);
 }
@@ -30,8 +32,9 @@ async function stop(){
  if(closing)return;
  closing=true;
  clearInterval(timer);
+
  try{
-  await Promise.allSettled([active,app.close()]).then(results=>{
+  await Promise.allSettled([active,app.close(),visits.close()]).then(results=>{
    if(results[1].status==='rejected')throw Error('Shutdown failed');
   });
  }finally{await db.close();}
@@ -40,6 +43,7 @@ function signal(){void stop().catch(()=>{process.exitCode=1;});}
 process.on('SIGINT',signal);
 process.on('SIGTERM',signal);
 try{
+ visits.start();
  active=index();
  await active;
  active=undefined;

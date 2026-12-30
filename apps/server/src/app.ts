@@ -1,3 +1,4 @@
+import {markVisitProxy,upstreamHost} from './assets/visit-origin.js';
 import {adminAnalytics} from './assets/admin-analytics.js';
 import {visitEvents,visitMarkup} from './assets/visit-events.js';
 import {workspaceHandoff} from './assets/workspace-handoff.js';
@@ -62,8 +63,9 @@ type Form=Record<string,string|string[]>;
 const field=(form:Form,key:string)=>typeof form[key]==='string'?form[key]:'';
 const send=(reply:FastifyReply,body:string,code=200)=>reply.code(code).type('text/html; charset=utf-8').send(body);
 const emailPattern=/^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustProxy=false,attachmentDir,attachmentStorage,officePreviewDir,relationshipAI}:{origin:string;additionalOrigins?:readonly string[];marketingDir?:string;trustProxy?:string|false;attachmentDir?:string;attachmentStorage?:AttachmentStorage;officePreviewDir?:string;relationshipAI?:RelationshipAI}) {
+export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustProxy=false,visitUpstreamHost,attachmentDir,attachmentStorage,officePreviewDir,relationshipAI}:{origin:string;additionalOrigins?:readonly string[];marketingDir?:string;trustProxy?:string|false;visitUpstreamHost?:string;attachmentDir?:string;attachmentStorage?:AttachmentStorage;officePreviewDir?:string;relationshipAI?:RelationshipAI}) {
   const app=Fastify({bodyLimit:8192,logger:false,trustProxy,requestTimeout:15000});
+  const upstream=upstreamHost(visitUpstreamHost);
   const postOrigins=new Set([origin,...additionalOrigins]);
   // The local preview is reachable through both exact loopback names.
   // Keep scheme/port exact; never apply this exception to public origins.
@@ -72,6 +74,8 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const alias=new URL(origin);alias.hostname=previewOrigin.hostname==='localhost'?'127.0.0.1':'localhost';
     postOrigins.add(alias.origin);
   }
+  if(upstream&&(trustProxy!=='127.0.0.1'||[...postOrigins].some(o=>new URL(o).host===upstream)))
+    throw Error('Visit upstream requires a trusted local proxy and a distinct internal Host');
   const store=identityStore(db),assets=assetStore(db,postOrigins),secure=new URL(origin).protocol==='https:';
   const files=attachmentStorage??(attachmentDir?diskAttachments(attachmentDir):undefined);
   const attempts=new Map<string,{count:number;until:number}>();
@@ -80,6 +84,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   app.register(formbody);
   app.register(multipart,{limits:{fileSize:maxFileBytes,files:1}});
   app.addHook('onRequest',async (req,reply)=>{
+    markVisitProxy(req,trustProxy,upstream);
     reply.headers({'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'same-origin','content-security-policy':"default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"});
     if(req.routeOptions.url?.startsWith('/admin/analytics')||req.url.startsWith('/admin/analytics'))
       reply.headers({'cache-control':'private, no-store','referrer-policy':req.routeOptions.url==='/admin/analytics'?'strict-origin':'no-referrer'});
@@ -89,6 +94,8 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       return;
     }
     if(req.url.startsWith('/api/v1/')&&!['GET','HEAD'].includes(req.method))return machineError(req,reply,'ASSET_NOT_FOUND');
+    if(req.method==='POST' && (!req.headers.origin || !postOrigins.has(req.headers.origin)) &&
+       req.routeOptions.url?.startsWith('/admin/analytics/'))return reply.code(403).send({ok:false,code:'ORIGIN'});
     if(req.method==='POST' && (!req.headers.origin || !postOrigins.has(req.headers.origin))) return send(reply,page('请求来源不符','<p>请重新打开本站登录页后再提交。</p><a href="/login">返回登录</a>'),403);
   });
   // Only fixed, same-origin UI files can be revalidated. Never cache API, HTML or user files.
@@ -134,7 +141,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     return {token,actor,csrf:token?csrfFor(token):''};
   };
   visitEvents(app,db,context,postOrigins);
-  adminAnalytics(app,db,context);
+  adminAnalytics(app,db,context,postOrigins);
   const hydrate:typeof resolveRefs=(conn,viewer,content,edit)=>resolveRefs(conn,viewer,content,edit,postOrigins);
   documents(app,db,files,context,postOrigins);
   knowledge(app,db,context,files,officePreviewDir,postOrigins);
