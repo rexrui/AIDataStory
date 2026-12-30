@@ -1,24 +1,17 @@
+import { assetBlob, displayBlob } from './images.ts'
+export { assetBlob }
 import React, { useRef, useLayoutEffect } from 'react'
 import type { Item, Action, Entry } from '../model.ts'
 let csrf = ''
 // Thumbnails and the editor read the same asset. Keep only its decoded ratio in this page.
 const ratios = new Map<string, string>()
 export const imageRatio = (hash: string) => ratios.get(hash)
-export async function assetBlob(hash: string, signal?: AbortSignal) {
-  const response = await fetch('api/asset/' + hash, {
-    credentials: 'same-origin',
-    redirect: 'error',
-    signal,
-  })
-  if (!response.ok) throw Error('原图无法读取')
-  return response.blob()
-}
 export function loadImage(img: HTMLImageElement, hash: string, measured?: (ratio: string) => void) {
   const controller = new AbortController()
   let url = ''
   const key = crypto.randomUUID()
   img.dataset.ticket = key
-  assetBlob(hash, controller.signal)
+  displayBlob(hash, controller.signal)
     .then((b) => {
       if (!controller.signal.aborted && img.dataset.ticket === key) {
         url = URL.createObjectURL(b)

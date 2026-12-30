@@ -190,8 +190,15 @@ function App({ items }: { items: Item[] }) {
   }, [id])
   useEffect(() => {
     if (page !== 1 || (id && mode !== 'detail') || modal) return
-    const refresh = () => {
-      void navigate(1, id, 'detail')
+    let refreshing = false
+    const refresh = async () => {
+      if (refreshing) return
+      refreshing = true
+      try {
+        await navigate(1, id, 'detail')
+      } finally {
+        refreshing = false
+      }
     }
     window.addEventListener('focus', refresh)
     return () => window.removeEventListener('focus', refresh)
