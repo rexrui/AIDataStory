@@ -150,7 +150,7 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
       role:kind==='alternative'?'alternative':kind==='depends'?'depends':kind==='calls'||kind==='derived'?
         ((kind==='calls')===(direction==='out')?'after':'before'):'enhance'
     }));
-    return {...result,relations:{...relations,reuse:reuse_relations}};
+    return {...result,relations:reuse_relations.length?{...relations,reuse:reuse_relations}:relations};
   }catch(error){
     if(error instanceof BadQuery)return machineError(req,reply,'INVALID_ARGUMENT');
     throw error;

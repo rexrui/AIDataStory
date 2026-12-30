@@ -98,13 +98,20 @@ test('membership, revision and deletion gate mixed results and old recovery rout
  assert.deepEqual(all,[own,pub,id]);
  assert.equal((await admin.get(detail)).statusCode,404);
  assert.equal((await reader.get(detail)).statusCode,200);
- assert.equal((await author.post(path+'/delete',{version:2})).statusCode,303);
+ // A new team publication of the same revision requires a new app release.
+ const freshProof=async()=>(await author.get(share)).body.match(/name="proof" value="([^"]+)"/)[1];
+ assert.equal((await author.post(share,{action:'withdraw',proof:await freshProof()})).statusCode,303);
+ assert.equal((await reader.get(runtime)).statusCode,404);
+ assert.equal((await author.post(share,{action:'publish',rights:1,redacted:1,proof:await freshProof()})).statusCode,303);
+ assert.equal((await reader.get(detail)).statusCode,200);
+ assert.equal((await reader.get(runtime)).statusCode,404);
+ assert.equal((await author.post(path+'/delete',{version:4})).statusCode,303);
  assert.equal((await reader.get(detail)).statusCode,404);
  assert.equal((await read('/'+id)).statusCode,404);
  assert.equal((await reader.get(runtime)).statusCode,404);
  assert.equal((await admin.get(path)).statusCode,404);
- assert.equal((await admin.post(path,{action:'restore',visibility:'public',version:3})).statusCode,404);
- assert.deepEqual((await db.query('SELECT version,published_revision_id FROM assets WHERE id=$1',[id])).rows,[{version:3,published_revision_id:null}]);
+ assert.equal((await admin.post(path,{action:'restore',visibility:'public',version:5})).statusCode,404);
+ assert.deepEqual((await db.query('SELECT version,published_revision_id FROM assets WHERE id=$1',[id])).rows,[{version:5,published_revision_id:null}]);
  assert.equal((await db.query('SELECT kind FROM ads_ext_team_events WHERE asset_id=$1 ORDER BY seq DESC LIMIT 1',[id])).rows[0].kind,'withdraw');
 });
 

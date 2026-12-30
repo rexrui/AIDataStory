@@ -22,7 +22,7 @@ const guidance={
 const entry={skill:'SKILL.md',prompt:'PROMPT.md',tool:'TOOL.md',agent:'AGENT.md',ai_app:'APP.md'};
 type Bundle=Record<string,string>;
 type Descriptor={description?:string;parameters?:string[];input?:string;output?:string;modes?:string[]};
-type Report={bundle:Bundle;descriptor:Descriptor;rights:boolean;source:string;sha256:string};
+type Report={teamPublication?:string;bundle:Bundle;descriptor:Descriptor;rights:boolean;source:string;sha256:string};
 type Event={id:string;seq:number;kind:string;payload:string;created_at:Date};
 const prefix='/api/v1/manage/assets/:id';
 export const reuseWrites=[prefix+'/reuse',prefix+'/recover'];
@@ -80,24 +80,28 @@ async function released(db:Db,id:string,revision:string){
  return {event,report:JSON.parse(event.payload) as Report};
 }
 export async function describe(db:Db,a:{type:AssetType;id:string;revision:string;content:Content}){
- const live=await released(db,a.id,a.revision);
+ const release=await released(db,a.id,a.revision);
+ const live=release?.report.teamPublication?undefined:release;
  return {...capability(a.type,a.content,live?.report),app:live?.report.bundle['app/index.html']?'/api/v1/apps/'+a.id:null,
   package_version:live?.event.seq??null,relations:['before','after','depends','alternative','enhance']};
 }
 
-type Row={id:string;type:AssetType;version:number;working_revision_id:string;published_revision_id:string|null;team:string|null;content:Content};
+type Row={team_publication:string|null;id:string;type:AssetType;version:number;working_revision_id:string;published_revision_id:string|null;team:string|null;content:Content};
 type Auth=(req:FastifyRequest,reply:FastifyReply)=>Promise<Credential|null|undefined>;
 type Session=(req:FastifyRequest)=>Promise<{actor?:Profile;csrf:string}>;
 const error=(code:string)=>({error:{code,message:({CONFLICT:'已有更新，请比较后保存',SCOPE_REQUIRED:'需要对应权限',ASSET_NOT_FOUND:'内容不可用',INVALID_ARGUMENT:'请核对文件、来源、许可、版本与确认参数'} as Record<string,string>)[code]}});
 const bad=error('INVALID_ARGUMENT'),missing=error('ASSET_NOT_FOUND'),conflict=error('CONFLICT'),denied=error('SCOPE_REQUIRED');
 async function current(db:Db,owner:string,id:string,lock=false){
- return (await db.query<Row>(`SELECT a.id,a.type,a.version,a.working_revision_id,a.published_revision_id,r.content,`+teamRevision+` AS team
+ return (await db.query<Row>(`SELECT a.id,a.type,a.version,a.working_revision_id,a.published_revision_id,r.content,
+ (SELECT id FROM ads_ext_team_events WHERE asset_id=a.id AND kind='publish' ORDER BY seq DESC LIMIT 1) team_publication,`+teamRevision+` AS team
  FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id AND r.asset_id=a.id
  JOIN users u ON u.id=a.owner_id AND u.disabled_at IS NULL WHERE a.owner_id=$1 AND a.id=$2 AND a.deleted_at IS NULL AND a.hidden_at IS NULL`+(lock?' FOR UPDATE OF a':''),[owner,id])).rows[0];
 }
 async function status(db:Db,a:Row){
  const rev=a.working_revision_id;
- const last=await latest(db,a.id,rev), live=await released(db,a.id,rev);
+ const last=await latest(db,a.id,rev), release=await released(db,a.id,rev);
+ const live=release&&(a.published_revision_id===rev&&!release.report.teamPublication||
+  a.team===rev&&release.report.teamPublication===a.team_publication)?release:undefined;
  const candidate=last&&last.kind!=='disable'?JSON.parse(last.payload) as Report:undefined;
  const history=(await db.query(`SELECT seq,kind,created_at FROM ads_ext_reuse WHERE asset_id=$1 AND revision_id=$2 ORDER BY seq DESC LIMIT 50`,[a.id,rev])).rows;
  return {asset_id:a.id,version:a.version,revision_id:rev,seq:last?.seq??0,history,
@@ -136,6 +140,10 @@ async function change(tx:Db,owner:string,id:string,b:Record<string,unknown>,reco
  }else if(!await released(tx,id,rev))return conflict;
  if(op!=='disable'){
   if(!report)return bad;
+  if(op!=='upload'&&a.team===rev){
+   if(!a.team_publication)return conflict;
+   report.teamPublication=a.team_publication;
+  }
   const license=JSON.parse(report.bundle['iceblue.json']).license;
   if(report.bundle['app/index.html']&&!sanitize(report.bundle['app/index.html'],{allowedTags:[],allowedAttributes:{}}).trim())return bad;
   if((a.content.license&&a.content.license!==license)||(a.content.source&&a.content.source!==report.source))return bad;
@@ -221,6 +229,7 @@ export function reuse(app:FastifyInstance,db:Db,authorize:Auth,context:Session){
    AND e.kind IN ('release','disable') ORDER BY e.seq DESC LIMIT 1`,[id,revision])).rows[0];
   if(event?.kind!=='release')return r.code(404).send(missing);
   const report=JSON.parse(event.payload) as Report;
+  if(report.teamPublication)return r.code(404).send(missing);
   return {asset_id:id,revision_id:revision,seq:event.seq,files:report.bundle,sha256:report.sha256};
  });
 }
@@ -246,7 +255,7 @@ export async function teamRead(db:Db,owner:string,q:Record<string,string>,id?:st
 // Never serve uploaded HTML, scripts or assets as same-origin documents.
 export async function application(db:Db,id:string,viewer?:string,preview?:number){
  if(!uuid.test(id))return;
- const item=(await db.query<{revision:string;type:AssetType;audience:string;payload:string;seq:number;kind:string}>(`
+ const item=(await db.query<{revision:string;team_publication:string|null;type:AssetType;audience:string;payload:string;seq:number;kind:string}>(`
  WITH visible AS (
    SELECT a.id,a.type,CASE WHEN $3::integer IS NOT NULL THEN 'owner' WHEN a.published_revision_id IS NOT NULL THEN 'public' ELSE 'team' END audience,
     CASE WHEN $3 IS NOT NULL THEN CASE WHEN a.owner_id=$1 THEN a.working_revision_id END
@@ -254,12 +263,14 @@ export async function application(db:Db,id:string,viewer?:string,preview?:number
    FROM assets a JOIN users u ON u.id=a.owner_id AND u.disabled_at IS NULL
    WHERE a.id=$2 AND a.hidden_at IS NULL AND a.deleted_at IS NULL
  )
- SELECT v.type,v.revision,v.audience,e.payload,e.seq,e.kind FROM visible v
+ SELECT v.type,v.revision,v.audience,e.payload,e.seq,e.kind,
+ (SELECT id FROM ads_ext_team_events WHERE asset_id=v.id AND kind='publish' ORDER BY seq DESC LIMIT 1) team_publication FROM visible v
  JOIN ads_ext_reuse e ON e.asset_id=v.id AND e.revision_id=v.revision
  WHERE ($3 IS NULL AND e.kind IN ('release','disable')) OR ($3 IS NOT NULL AND e.seq=$3 AND e.kind='upload')
  ORDER BY e.seq DESC LIMIT 1`,[viewer??null,id,preview??null])).rows[0];
  if(!item||item.kind==='disable')return;
  const stored=JSON.parse(item.payload) as Report;
+ if(item.audience==='team'&&item.team_publication!==stored.teamPublication||item.audience==='public'&&stored.teamPublication)return;
  const report=inspectPackage(item.type,stored.bundle);
  if(!report||stored.sha256!==report.sha256||!report.bundle['app/index.html'])return;
  const html=sanitize(report.bundle['app/index.html'],{
