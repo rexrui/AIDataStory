@@ -22,9 +22,6 @@ const migrationLockKey='ads_schema_migrations';
 const baselineProbe=`SELECT editor_tags.active,users.user_code,users.disabled_at,assets.published_topic_id,machine_tokens.manage_assets,machine_tokens.can_publish,machine_tokens.can_withdraw,machine_tokens.can_delete FROM editor_tags,users,assets,topics,follows,machine_tokens,account_recovery,document_drafts,document_uploads,asset_documents,asset_links,knowledge_files,relationship_settings,relationship_previews,relationship_jobs,relationship_suggestions,duplicate_index,duplicate_decisions LIMIT 0`;
 
 async function assertReady(db:Db):Promise<TagHealth>{
-  const reuse=await db.query<{ok:boolean}>("SELECT has_table_privilege(current_user,'ads_ext_reuse','INSERT') AND has_table_privilege(current_user,'ads_ext_reuse','SELECT') AS ok");
-  if(!reuse.rows[0]?.ok)throw Error('Reuse ledger unavailable');
-  await db.query('SELECT id,asset_id,revision_id,seq,kind,payload,created_at FROM ads_ext_reuse LIMIT 0');
   await db.query('SELECT asset_id,user_id,viewed_at,downloaded_at,reused_at,rating,version FROM asset_usage LIMIT 0');
   await db.query('SELECT id,actor_id,target_id,action,reason,created_at FROM user_admin_events LIMIT 0');
   await db.query('SELECT user_id,event_id,disabled_at FROM user_admin_suspensions LIMIT 0');
@@ -116,6 +113,15 @@ async function assertReady(db:Db):Promise<TagHealth>{
       AND indrelid='asset_revisions'::regclass AND indisvalid AND indisready AND indpred IS NULL
       AND pg_get_indexdef(indexrelid) LIKE '% USING gin (ads_title_pairs((content ->> ''title''::text)))%') AS ok`);
   if(!pending.rows[0]?.ok)throw new Error('Assistant search schema or permissions incomplete; refusing to start.');
+  const reuse=await db.query<{ok:boolean}>(`SELECT
+    has_table_privilege(current_user,'ads_ext_reuse','INSERT') AND has_table_privilege(current_user,'ads_ext_reuse','SELECT') AND
+    (SELECT array_agg(attname::text || ':' || atttypid::regtype::text ORDER BY attnum)
+      FROM pg_attribute WHERE attrelid='ads_ext_reuse'::regclass AND attnum>0 AND NOT attisdropped)
+      = ARRAY['id:uuid','asset_id:uuid','revision_id:uuid','seq:integer','kind:text','payload:text','created_at:timestamp with time zone'] AND
+    EXISTS (SELECT FROM pg_constraint WHERE conrelid='ads_ext_reuse'::regclass AND contype='p' AND pg_get_constraintdef(oid)='PRIMARY KEY (id)') AND
+    EXISTS (SELECT FROM pg_index WHERE indrelid='ads_ext_reuse'::regclass AND indisvalid AND indisready AND indpred IS NULL AND
+      split_part(pg_get_indexdef(indexrelid),' USING ',2)='btree (asset_id, revision_id, seq)') AS ok`);
+  if(!reuse.rows[0]?.ok)throw Error('Reuse ledger unavailable');
   const health=await verifyTagSchema(db);
   if(!health.ok){
     process.stderr.write(formatTagHealth(health)+'\n');
