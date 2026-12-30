@@ -310,7 +310,7 @@ async function main(){
    body.op='save';op='command';
   }
   const result=await request('/'+op,{},false,body);
-  if(result?.id&&uuid.test(result.id))result.current_url=new URL('/APP/RexHua/SocioSync/api/item/'+result.id,base).href;
+  if(result?.id&&uuid.test(result.id))result.current_url=new URL('/APP/RexHua/SocioSync/?work='+result.id,base).href;
   print(result);return;
  }
  if(manage){

@@ -15,7 +15,7 @@ export AIDATASTORY_URL=https://iceblueai.com
 export ADS_NO_KEYCHAIN=1
 unset AIDATASTORY_TOKEN  # 在独立子 shell 中匿名检索公开资产
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
-echo 'dfd4f4751fffa294ccbdd200610620669eec0142da7b570b2f3d794362b8acf0  aidatastory.mjs' | shasum -a 256 -c -
+echo '12cb24b810e3676e8d0654612c8a9896944c7ed195e0bb783f5fb3f92c29f98f  aidatastory.mjs' | shasum -a 256 -c -
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 )
@@ -346,7 +346,7 @@ node aidatastory.mjs sociosync report --json
 node aidatastory.mjs sociosync weekly --json
 ```
 
-- `edit.json` 含 id、新 key、上次 get 的 seq 作为 base，以及基于返回 master 修改的 draft。创建和更新映射到 save。单作品响应含当前版本的登录后 JSON 链接 current_url。query.json 含 id，get 可另传整数 version（作品 seq）。history 按最新在前返回完整快照。
+- `edit.json` 含 id、新 key、上次 get 的 seq 作为 base，以及基于返回 master 修改的 draft。创建和更新映射到 save。单作品响应含当前版本的登录后作品链接 current_url。query.json 含 id，get 可另传整数 version（作品 seq）。history 按最新在前返回完整快照。
 - `list` 可通过 `--file` 指定 title、tag、archived，weekly 可指定上海日期 day 和 account。list、report、weekly 省略文件时使用默认条件。JSON 文件上限 4 MiB，`--file -` 从标准输入读取。
 - `upload` 只读指定的普通文件，PNG、JPEG、WebP 或 GIF 原件每张至多 16 MiB。将返回的 hash 和独立图片 UUID 组成 `photos` 条目 `{id,hash,name,source,caption}`，正文用 `{"type":"picture","attrs":{"slot":"图片 UUID"}}`，cover 填素材 UUID。授权原图经 `GET /APP/RexHua/SocioSync/api/asset/摘要` 读取。
 - `sociosync command --file action.json` 提交 OW4 操作，例如 `{"op":"restore","id":"作品 UUID","key":"新操作 UUID","base":5,"v":2}`，按母稿版本追加恢复。写入超时用 `sociosync resolve` 传原 id 和 key 核对。null 表示未查到，原样重试须保持相同 key 和完整 JSON 字段顺序。退出码 7 时保留本地文字，重新取最新稿并比较，禁止自动改 base 重提。退出码 3 表示身份或范围不符。

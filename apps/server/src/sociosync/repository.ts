@@ -1,3 +1,4 @@
+import { compactDraft } from './wx-preview.js'
 import { randomUUID } from 'node:crypto'
 import type { Db } from '../db.js'
 import type { AttachmentStorage } from '../assets/files.js'
@@ -87,6 +88,7 @@ export class Repository {
   async run(
     path: string,
     c: Action & {
+      kind?: 'master' | 'post'
       version?: number
       title?: string
       tag?: string
@@ -195,6 +197,21 @@ export class Repository {
     const item = lib.list().find((i) => i.id === c.id)
     if (!item) throw new NotFound()
     ensure(item.seq === c.base, '版本过期')
+    if (path === 'wechat-preview') {
+      ensure(c.kind === 'master' || c.kind === 'post')
+      const d = item[c.kind]
+      ensure(d && c.version === d.v, '稿件版本已变更')
+      const edition = compactDraft(lib, d)
+      return {
+        html: edition.preview,
+        limitError: edition.limitError,
+        gifs: edition.gifs,
+        cover: edition.thumb.hash,
+        staticImages: edition.images
+          .filter((i) => i.media)
+          .map(({ number, caption, hash }) => ({ number, caption, hash })),
+      }
+    }
     if (path === 'publication-preview')
       return preparePublication(lib, item, c.sourceKind, c.publication, c.sourceVersion)
     if (path === 'package') return Buffer.from(packageFor(lib, c.id, c.rid!, c.base))
@@ -211,7 +228,11 @@ export class Repository {
       publication || ['restore', 'restorePost', 'derive'].includes(op) ? await this.history(c.id) : []
     const images = new Map<string, Buffer>()
     let draft
-    if (publication) {
+    if (path === 'wechat-preview') {
+      const kind = (c as { kind?: string }).kind
+      ensure(kind === 'master' || kind === 'post')
+      draft = current?.[kind]
+    } else if (publication) {
       const kind = c.sourceKind
       ensure(kind === 'master' || kind === 'post')
       draft =

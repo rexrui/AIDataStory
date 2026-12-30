@@ -218,7 +218,7 @@ test('real CLI, explicit grants, legacy denial and revocation', async (t) => {
   assert.match(hash, /^[a-f0-9]{64}$/)
   const first = await cli(write.token, 'create', create)
   assert.equal(first.seq, 1)
-  assert.equal(first.current_url, url + root + 'item/' + id)
+  assert.equal(first.current_url, url + '/APP/RexHua/SocioSync/?work=' + id)
   assert.equal((await app.inject({ url: root + 'item/' + id })).statusCode, 401)
   assert.equal(ok(await app.inject({ url: root + 'item/' + id, headers: { cookie: a.cookie } })).id, id)
   assert.deepEqual(await cli(read.token, 'get', { id }), first)
@@ -259,6 +259,11 @@ test('two original GIFs, separate cover and version-bound handoff ZIP', async (t
   await act('save', {}, { draft: { title: '交接', photos, cover: photos[2].id, body } })
   await act('final')
   await act('derive', { alias: '测试', account: 'test' })
+  const preview = ok(
+    await a.post('wechat-preview', { id, kind: 'post', base: item.seq, version: item.post.v }),
+  )
+  assert.equal(preview.gifs.length, 2)
+  assert.equal(preview.cover, photos[2].hash)
   await act('approve', { facts: 'yes', rights: 'yes' })
   await act('consent', { checked: 'yes' })
   const data = { id, base: item.seq, rid: item.records[0].id }

@@ -53,3 +53,6 @@
 !/outputs/aidatastory-product-prototype/src/
 !/outputs/aidatastory-product-prototype/styles/
 !/outputs/aidatastory-product-prototype/assets/
+
+/apps/web/sociosync.js
+/apps/web/sociosync.css

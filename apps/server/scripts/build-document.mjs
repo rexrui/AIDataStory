@@ -46,3 +46,9 @@ await build({
   builder.onResolve({filter:/^\/[a-z0-9-]+\.mjs$/},args=>({path:fileURLToPath(new URL(args.path.slice(1),web))}));
  }}]
 });
+// OW4 shares the server's model. Only sharp requires a native runtime package.
+await build({entryPoints:[new URL('src/sociosync.ts',root).pathname],outfile:new URL('dist/sociosync.js',root).pathname,
+  bundle:true,platform:'node',format:'esm',target:'node24',external:['sharp'],legalComments:'eof'});
+await build({entryPoints:[new URL('client/sociosync/ui/main.tsx',root).pathname],outfile:new URL('sociosync.js',web).pathname,
+  bundle:true,platform:'browser',target:'es2022',minify:true,legalComments:'eof'});
+await copyFile(new URL('client/sociosync/ui/style.css',root),new URL('sociosync.css',web));

@@ -99,12 +99,28 @@ export const schema = new Schema({
   nodes: {
     doc: { content: 'block+' },
     text: { group: 'inline' },
-    paragraph: { content: 'text*', group: 'block' },
-    heading: { content: 'text*', group: 'block' },
-    quote: { content: 'text*', group: 'block' },
-    picture: { group: 'block', atom: true, attrs: { slot: {} } },
+    ...Object.fromEntries(
+      [
+        ['paragraph', 'p'],
+        ['heading', 'h2'],
+        ['quote', 'blockquote'],
+      ].map(([key, tag]) => [
+        key,
+        { content: 'text*', group: 'block', parseDOM: [{ tag }], toDOM: () => [tag, 0] },
+      ]),
+    ),
+    picture: {
+      group: 'block',
+      atom: true,
+      draggable: true,
+      attrs: { slot: {} },
+      toDOM: () => ['figure', '图片'],
+    },
   },
-  marks: { strong: {}, em: {} },
+  marks: {
+    strong: { parseDOM: [{ tag: 'strong' }, { tag: 'b' }], toDOM: () => ['strong', 0] },
+    em: { parseDOM: [{ tag: 'em' }, { tag: 'i' }], toDOM: () => ['em', 0] },
+  },
 })
 export const words = (d: Draft) => schema.nodeFromJSON(d.body).textContent
 export const slots = (d: Draft) =>

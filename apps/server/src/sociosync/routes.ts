@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { Db } from '../db.js'
@@ -13,6 +14,36 @@ type Context = (
   req: FastifyRequest,
 ) => Promise<{ actor?: { id: string } | null; token: string; csrf: string }>
 export function sociosync(app: FastifyInstance, db: Db, context: Context, files?: AttachmentStorage) {
+  const home = '/APP/RexHua/SocioSync/'
+  app.get(home, async (req, reply) => {
+    const { actor, csrf } = await context(req)
+    if (!actor) {
+      const work = (req.query as { work?: string }).work
+      return reply.redirect(
+        '/login?app=sociosync' + (work && /^[a-f0-9-]{36}$/.test(work) ? '&work=' + work : ''),
+        303,
+      )
+    }
+    reply.headers({
+      'cache-control': 'private, no-store',
+      'referrer-policy': 'no-referrer',
+      'content-security-policy':
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
+    })
+    return reply
+      .type('text/html; charset=utf-8')
+      .send(
+        `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="csrf" content="${csrf}"><meta name="color-scheme" content="only light"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SocioSync · 作品库</title><link rel="stylesheet" href="sociosync.css"><body><div id="root"></div><script src="sociosync.js"></script></body></html>`,
+      )
+  })
+  for (const file of ['sociosync.css', 'sociosync.js']) {
+    app.get(home + file, async (req, reply) => {
+      if (!(await context(req)).actor) return reply.code(401).send()
+      return reply
+        .type(file.endsWith('.css') ? 'text/css' : 'text/javascript')
+        .send(await readFile(new URL('../../web/' + file, import.meta.url)))
+    })
+  }
   app.register(async (api) => {
     api.addContentTypeParser(
       'application/octet-stream',
@@ -119,6 +150,7 @@ export function sociosync(app: FastifyInstance, db: Db, context: Context, files?
       'check',
       'package',
       'publication-preview',
+      'wechat-preview',
     ]) {
       api.post(root + path, { bodyLimit: 4 * 1024 * 1024 }, async (req, reply) => {
         const data = req.body as Parameters<Repository['run']>[1]
@@ -129,7 +161,7 @@ export function sociosync(app: FastifyInstance, db: Db, context: Context, files?
             !Array.isArray(data),
         )
         const owner = actors.get(req)!
-        if (['command', 'check', 'package', 'publication-preview'].includes(path)) {
+        if (['command', 'check', 'package', 'publication-preview', 'wechat-preview'].includes(path)) {
           if (!db.serialized) throw new Unavailable()
           const result = await db.serialized('sociosync:' + owner, (tx) =>
             new Repository(tx, owner, files).run(path, data),
