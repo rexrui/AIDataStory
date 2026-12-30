@@ -570,3 +570,252 @@ test('MCP SDK, CLI and HTTP agree on pages, revision reads and revocation',{skip
   assert.match(denied.content[0].text,/INVALID_CREDENTIAL/);
  }
 });
+
+test('experience V3 real CLI: immutable packages, preview, publication, data and rollback',async t=>{
+ const root=await (await import('node:fs/promises')).realpath(await mkdtemp(join(tmpdir(),'ice-v3-')));
+ const {mkdir,symlink,unlink}=await import('node:fs/promises');
+ const dist=join(root,'dist');
+ await mkdir(dist);
+ const env={ICE_APP_ROOT:root,ICE_APP_DATA:'postgres-v1',ICE_APP_DOMAIN:'apps.example.test',ICE_APP_ISOLATION:'nginx-v1'};
+ for(const [key,value] of Object.entries(env)){
+  const previous=process.env[key];process.env[key]=value;
+  t.after(()=>{if(previous===undefined)delete process.env[key];else process.env[key]=previous;});
+ }
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const {check,app,db,cookie,post}=await cliSetup(t);
+ assert.match((await check(['--help'])).usage,/files\.upload\(base64,name,type\)/);
+ const pack=['--app',dist],perf=['asset','check',...pack,'--performance'];
+ await writeFile(join(dist,'index.html'),'<main>demo</main><script src="./app.js"></script>');
+ await check(perf,2);
+ await writeFile(join(dist,'app.js'),'throw Error("must never execute")');
+ await symlink('app.js',join(dist,'alias.js'));
+ await check(perf,2);
+ await unlink(join(dist,'alias.js'));
+ // Static hosting must work on the existing ledger without a DDL grant.
+ delete process.env.ICE_APP_DATA;
+ const staticInput=type=>JSON.stringify({type,title:type+' demo',body:'sample '+type});
+ for(const type of ['agent','skill']){
+  const created=await check(['asset','create',...pack],0,staticInput(type));
+  assert.equal(created.experience.data,'static');
+  const detail=await app.inject({url:'/assets/'+created.asset_id,headers:{cookie}});
+  assert.ok(detail.body.includes(created.experience.path+'?preview=1'));
+  assert.equal((await app.inject('/assets/'+created.asset_id)).statusCode,404);
+ }
+ await check(['asset','create',...pack],2,staticInput('tool'));
+ const declare=fields=>writeFile(join(dist,'schema.json'),JSON.stringify({collections:{notes:fields}}));
+ await declare({text:'string'});
+ await check(['asset','create',...pack],2,staticInput('agent'));
+ process.env.ICE_APP_DATA='postgres-v1';
+ const sql=await readFile(new URL('../experience-ops/install.sql',import.meta.url),'utf8');
+ for(const statement of sql.replace(/--[^\n]+/g,'').split(/;\s*(?=BEGIN;|DO |CREATE (?:TABLE IF NOT EXISTS ice_apps|INDEX|SCHEMA IF NOT EXISTS ice_apps|OR REPLACE FUNCTION)|REVOKE ALL ON (?:SCHEMA ice_apps|FUNCTION)|COMMIT;|$)/))if(statement.trim())await db.query(statement);
+ const diag=await check(perf);
+ assert.deepEqual(diag.measured,[]);
+ assert.equal(diag.targets_ms.api_p95,300);
+ const asset=JSON.stringify({type:'ai_app',title:'体验 | Example',topic:'office',summary:'示例工具',audience:'用户',body:'规则',url:'https://github.com/example'});
+ await check(['asset','check',...pack],0,asset);
+ assert.equal((await db.query('SELECT * FROM ice_apps.registry')).rows.length,0);
+ const {asset_id:id,experience:e}=await check(['asset','create',...pack],0,asset);
+ assert.equal(e.sha256,diag.sha256);
+ const get=()=>check(['asset','get',id]);
+ assert.equal((await get()).url,'https://github.com/example');
+ const publish=v=>check(['asset','publish',id,'--version',String(v),'--confirm']);
+ const update=v=>['asset','update',id,'--version',String(v)];
+ const enter=async(session,preview=false,target=e)=>{
+  const page=await app.inject({url:target.path+(preview?'?preview=1':''),headers:{cookie:session}});
+  assert.equal(page.statusCode,302,page.body);
+  const u=new URL(page.headers.location);
+  const headers={host:u.host,'x-ice-proxy':'v1',origin:u.origin,'x-ice-app':'1'};
+  const redeem=()=>app.inject({url:'/_ice/'+u.pathname.slice(1)+u.search,headers});
+  const grant=await redeem();
+  assert.equal(grant.statusCode,303,grant.body);
+  assert.equal((await redeem()).statusCode,404);
+  headers.cookie=grant.headers['set-cookie'].split(';')[0];
+  return (path='',method='GET',payload)=>app.inject({url:'/_ice/'+path,headers,method,payload});
+ };
+ assert.equal((await app.inject(e.path)).statusCode,404);
+ assert.equal((await app.inject(e.path+'?preview=1')).statusCode,404);
+ const draft=await enter(cookie,true);
+ assert.match((await draft()).headers['x-accel-redirect'],/index.html$/);
+ await publish(1);
+ const original=(await check(['asset','history',id])).published_revision_id;
+ if(process.env.ICE_TEST_NGINX==='1'){
+  const {execFileSync}=await import('node:child_process');
+  const {promisify}=await import('node:util');
+  const exec=promisify((await import('node:child_process')).execFile);
+  const config=await readFile(new URL('../experience-ops/nginx.conf.example',import.meta.url),'utf8');
+  const address=app.server.address();
+  const net=await import('node:net');
+  const listener=net.createServer();
+  await new Promise(resolve=>listener.listen(0,'127.0.0.1',resolve));
+  const port=listener.address().port;
+  await new Promise(resolve=>listener.close(resolve));
+  await writeFile(join(root,'nginx.conf'),config.replace('18443',String(port)).replace('60937',String(address.port)).replace('/srv/ice-bundles/',root+'/'));
+  execFileSync('openssl','req -x509 -newkey rsa:2048 -nodes -subj /CN=fixture.invalid -days 1 -keyout fixture.key -out fixture.crt'.split(' '),{cwd:root,stdio:'ignore'});
+  const args=['-p',root+'/','-c','nginx.conf'];
+  execFileSync('nginx',[...args,'-t']);
+  execFileSync('nginx',args,{stdio:'ignore'});
+  try{
+   const host=new URL((await app.inject(e.path)).headers.location).host;
+   const request=async path=>(await exec('curl',['-ksS','--max-time','5','--noproxy','*','-i','-H','Host: '+host,'https://127.0.0.1:'+port+'/'+path])).stdout;
+   const home=await request('');
+   assert.match(home,/200 OK/);
+   assert.match(home,/Content-Type: text\/html/i);
+   assert.match(home,/worker-src 'none'/);
+   assert.match(home,/<main>demo/);
+   assert.match(await request('app.js'),/throw Error/);
+   assert.match(await request('_ice_static/'+id+'/'+e.sha256+'/index.html'),/404 Not Found/);
+   assert.match(await request('settings/tokens'),/404 Not Found/);
+  }finally{execFileSync('nginx',[...args,'-s','quit']);}
+ }
+ const live=await enter(cookie);
+ assert.equal((await live('schema.json')).statusCode,404);
+ assert.equal((await check(['show',id])).experience.sha256,e.sha256);
+ assert.equal((await check(['search','Example'])).items[0].experience.path,e.path);
+ const notes='_data/notes';
+ const sdk=await live('_sdk.js');
+ assert.equal(sdk.statusCode,200);
+ const module=await import('data:text/javascript;base64,'+sdk.rawPayload.toString('base64'));
+ assert.equal(module.files.url('example',true),'/_data/~files/example/thumb');
+ const fetchBefore=globalThis.fetch;
+ try{
+  globalThis.fetch=async(url,init)=>{
+   const r=await live(url.slice(1),init.method,init.body?JSON.parse(init.body):undefined);
+   return new Response(r.rawPayload,{status:r.statusCode});
+  };
+  const client=module.collection('notes');
+  const example=await client.create({text:'sdk'});
+  assert.equal((await client.get(example.id)).value.text,'sdk');
+  assert.equal((await client.update(example.id,{text:'patched'})).value.text,'patched');
+  assert.equal((await client.list()).items.length,1);
+  await client.remove(example.id);
+  const txt=await module.files.upload('YQ==','sdk.txt','text/plain');
+  assert.equal(txt.size,1);
+  const url=module.files.url(txt.id).slice(1);
+  assert.equal((await live(url)).body,'a');
+  await module.files.remove(txt.id);
+  assert.equal((await live(url)).statusCode,404);
+ }finally{globalThis.fetch=fetchBefore;}
+ const created=await live(notes,'POST',{text:'first'});
+ assert.equal(created.statusCode,200,created.body);
+ const item=notes+'/'+created.json().id;
+ assert.equal((await live(item,'PATCH',{text:'second'})).json().value.text,'second');
+ assert.equal((await live(item,'PATCH',{sql:'no'})).statusCode,400);
+ assert.equal((await draft(item)).statusCode,404);
+ const other=await post('/register',{user_code:'Another',nickname:'another',email:'another@example.test',password:'test-only'});
+ const second=await enter(other.headers['set-cookie'].split(';')[0]);
+ assert.equal((await second(item)).statusCode,404);
+ await live(notes,'POST',{text:'more'});
+ const cursor=(await live(notes+'?limit=1')).json().next_cursor;
+ assert.ok(cursor);
+ assert.equal((await live(notes+'?after='+cursor)).json().items.length,1);
+ const sharp=(await import('sharp')).default;
+ const image=await sharp({create:{width:4,height:4,channels:3,background:'red'}}).png().toBuffer();
+ const file=await live('_data/~files','POST',{base64:image.toString('base64')});
+ assert.equal(file.statusCode,200,file.body);
+ const key='_data/~files/'+file.json().id;
+ assert.deepEqual((await live(key)).rawPayload,image);
+ assert.equal((await live(key+'/thumb')).headers['content-type'],'image/webp');
+ assert.equal((await second(key)).statusCode,404);
+ assert.equal((await live(key,'DELETE')).statusCode,200);
+ const alt=await check(['asset','create',...pack],0,JSON.stringify({...JSON.parse(asset),title:'气象 | Rainfall Monitor',body:'气象站读数记录'}));
+ await check(['asset','publish',alt.asset_id,'--version','1','--confirm']);
+ const b=await enter(cookie,false,alt.experience);
+ const put=(name,bytes,type,send=live)=>send('_data/~files','POST',{name,type,base64:bytes.toString('base64')});
+ const savedFiles=[];
+ for(const [name,type,content] of [
+  ['说明 1.txt','text/plain','中文\r\n'],
+  ['readme.MD','text/markdown','# 示例\n'],
+  ['sheet.csv','text/csv','a,b\r\n1,2'],
+  ['doc.pdf','application/pdf','%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n'],
+ ]){
+  const bytes=Buffer.from(content);
+  const upload=await put(name,bytes,name.endsWith('.csv')?undefined:type);
+  assert.equal(upload.statusCode,200,upload.body);
+  const {id:fileId,...metadata}=upload.json();
+  assert.deepEqual(metadata,{name,type,size:bytes.length});
+  const path='_data/~files/'+fileId;
+  savedFiles.push({path,bytes});
+  const download=await live(path);
+  assert.deepEqual(download.rawPayload,bytes);
+  assert.equal(download.headers['content-type'].split(';')[0],type);
+  assert.equal(download.headers['content-disposition'],"attachment; filename*=UTF-8''"+encodeURIComponent(name));
+  assert.equal(download.headers['x-content-type-options'],'nosniff');
+  assert.equal((await live(path+'/thumb')).statusCode,404);
+  for(const denied of [draft,second,b]){
+   assert.equal((await denied(path)).statusCode,404);
+   assert.equal((await denied(path,'DELETE')).statusCode,404);
+  }
+ }
+ for(const [name,content,type] of [
+  ['../a.txt','a'],['x\r\n.txt','a'],['x\u202e.txt','a'],['x'.repeat(147)+'.txt','a'],
+  ['x.html','a'],['x.exe','a'],['x.pdf','abc'],['x.pdf','%PDF-1.7\n'],
+  ['x.txt','%PDF-1.7\n%%EOF'],['x.md','x','text/csv'],['x.csv','\0'],['x.txt',Buffer.of(255)],
+  ['empty.txt',''],['x.txt',image],['x.txt',Buffer.alloc(2100001,65)],
+ ])assert.equal((await put(name,Buffer.from(content),type)).statusCode,400,name);
+ // Fill a separate user's partition and race the final slot.
+ const table='ice_'+id.replaceAll('-','')+'.files';
+ const one=await put('one.txt',Buffer.from('1'),undefined,second);
+ assert.equal(one.statusCode,200);
+ await db.query('INSERT INTO '+table+' SELECT preview,actor,gen_random_uuid(),original,thumb,filename,mime FROM '+table+' CROSS JOIN generate_series(1,98) WHERE id=$1',[one.json().id]);
+ const race=await Promise.all([1,2].map(()=>put('slot.txt',Buffer.from('x'),undefined,second)));
+ assert.deepEqual(race.map(r=>r.statusCode).sort(),[200,413]);
+ assert.equal(race.find(r=>r.statusCode===413).json().error,'FILE_QUOTA_EXCEEDED');
+ assert.equal((await second('_data/~files/'+one.json().id,'DELETE')).statusCode,200);
+ assert.equal((await second('_data/~files','POST',{base64:image.toString('base64')})).statusCode,200);
+ assert.equal((await put('max.txt',Buffer.alloc(2100000,65),undefined,b)).statusCode,200);
+ const altTable='ice_'+alt.asset_id.replaceAll('-','')+'.files';
+ await db.query('INSERT INTO '+altTable+' SELECT preview,actor,gen_random_uuid(),original,thumb,filename,mime FROM '+altTable+' CROSS JOIN generate_series(1,8)');
+ const nearLimit=await put('rest.txt',Buffer.alloc(20*1024*1024-9*2100000,65),undefined,b);
+ assert.equal(nearLimit.statusCode,200);
+ const over=await put('extra.txt',Buffer.from('a'),undefined,b);
+ assert.equal(over.statusCode,413);
+ assert.equal(over.json().error,'FILE_QUOTA_EXCEEDED');
+ await declare({text:'boolean'});
+ await check([...update(2),...pack],2);
+ await declare({text:'string',active:'boolean'});
+ const replacement=await check([...update(2),...pack]);
+ assert.notEqual(replacement.experience.sha256,e.sha256);
+ assert.equal((await check(['show',id])).experience.sha256,e.sha256);
+ await check([...update(2),'--remove-app'],7);
+ await check(update(3),0,JSON.stringify({summary:'新说明'}));
+ assert.equal((await get()).experience.sha256,replacement.experience.sha256);
+ const view=async(url,session=cookie)=>(await app.inject({url,headers:{cookie:session}})).body;
+ const detail='/assets/'+id;
+ const author=await view(detail),guest=await view(detail,'');
+ assert.match(author,/有未发布修改/);
+ assert.match(author,/编辑资产/);
+ assert.doesNotMatch(author,/新说明/);
+ assert.doesNotMatch(guest,/有未发布修改|编辑资产|新说明/);
+ assert.match(guest,/在线体验 ↗/);
+ assert.doesNotMatch(guest,/外部入口 ↗/);
+ const body=html=>html.split('<div class="document-layout">')[1].split('</article>')[0];
+ for(const from of ['/discover?q=Example','/workspace?sort=name','/favorites?page=2','/discover?view=relations','/discover?view=graph']){
+  assert.equal(body(await view(detail+'?from='+encodeURIComponent(from))),body(author));
+ }
+ assert.equal(body(await view('/workspace/'+id+'?read=1')),body(author));
+ assert.match(await view('/workspace/'+id),/新说明/);
+ assert.match(await view('/workspace/'+id+'/history'),/体验包/);
+ assert.match(await view(detail+'?preview=1'),/新说明/);
+ assert.equal((await app.inject(detail+'?preview=1')).statusCode,404);
+ assert.match(await view(detail+'?from=%2F%2Fexample.test'),/class="detail-back" href="\/discover"/);
+ await publish(4);
+ assert.equal((await live()).statusCode,404);
+ const next=await enter(cookie);
+ assert.equal((await next(item)).json().value.text,'second');
+ await check([...update(5),'--remove-app']);
+ assert.equal((await get()).experience,undefined);
+ await publish(6);
+ assert.equal((await next()).statusCode,404);
+ await check(['asset','restore',id,'--revision',original,'--version','7','--confirm']);
+ await publish(8);
+ const restored=await enter(cookie);
+ assert.equal((await restored(item)).json().value.text,'second');
+ for(const {path,bytes} of savedFiles){
+  assert.deepEqual((await restored(path)).rawPayload,bytes);
+  assert.equal((await restored(path,'DELETE')).statusCode,200);
+  assert.equal((await restored(path)).statusCode,404);
+ }
+ assert.equal((await restored(item,'DELETE')).statusCode,200);
+ await check(['asset','withdraw',id,'--version','9','--confirm']);
+ assert.equal((await restored()).statusCode,404);
+});

@@ -40,7 +40,7 @@ function renderCard(card,labels){
  box.dataset.kind=type;
  if(card.action==='update'){
    const link=node('a','',target.title);
-   link.href='/workspace/'+encodeURIComponent(target.id)+'?read=1';
+   link.href='/assets/'+encodeURIComponent(target.id);
    link.target='_blank';link.rel='noopener';
    const heading=node('h3','','修改草稿 · ');
    heading.append(link);
@@ -542,8 +542,8 @@ export function mountChat({trigger,data,state,resumeStudio,accountForm,remember,
          else{
            const link=node('a','',item.title);
            link.title=item.version?'打开来源 · 修订 '+item.version:'打开来源';
-           link.href=publicResultLink(item.href,location);
-           link.addEventListener('click',()=>{exitContext=turn.group;link.href=publicResultLink(item.href,location);});
+           link.href=publicResultLink(item.href.replace(/^\/workspace\//,'/assets/'),location);
+           link.addEventListener('click',()=>{exitContext=turn.group;link.href=publicResultLink(item.href.replace(/^\/workspace\//,'/assets/'),location);});
            const meta=node('div','result-meta');
            meta.append(node('span','',String(item.n).padStart(2,'0')),node('small','',item.type+' · '+(item.href.startsWith('/workspace/')?'我的资产':'公开')));
            box.append(meta,link,node('p','',item.summary||'暂无摘要'));

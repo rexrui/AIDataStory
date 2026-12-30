@@ -1,3 +1,6 @@
+import {assetDestination,returnPath} from './assets/destination.js';
+import {hostedPath,builtinOrigins,builtinPaths,isRegisteredHtml,configuration,verifySaved} from './assets/experience-package.js';
+import {experienceRoutes} from './assets/experience-routes.js';
 import { sociosync } from './sociosync.js';
 import {markVisitProxy,visitOrigin,visitProxy} from './assets/visit-origin.js';
 import {adminAnalytics} from './assets/admin-analytics.js';
@@ -7,7 +10,7 @@ import {StudioError} from './assets/studio-protocol.js';
 import {studioRoutes} from './assets/studio-routes.js';
 import {withIdentity} from './identity/access.js';
 import {activate,appendEvent,unshared,seat,scopeStamp} from './assets/team-access.js';
-import {teamRoutes,myTeam,shared,teamDetail,publicationBar} from './identity/teams.js';
+import {teamRoutes,myTeam,shared,publicationBar} from './identity/teams.js';
 import {register as sourcePage} from './assets/source-import.js';
 import {register as materialsPage} from './assets/material-skill.js';
 import {register as extractionPage} from './assets/extract-skill.js';
@@ -84,6 +87,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   app.register(multipart,{limits:{fileSize:maxFileBytes,files:1}});
   app.addHook('onRequest',async (req,reply)=>{
     markVisitProxy(req,proxy);
+    if(req.routeOptions.url==='/_ice/*'){reply.headers({'cache-control':'private, no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'; frame-ancestors 'none'"});return;}
     reply.headers({'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'same-origin','content-security-policy':"default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"});
     if(req.routeOptions.url?.startsWith('/admin/analytics')||req.url.startsWith('/admin/analytics'))
       reply.headers({'cache-control':'private, no-store','referrer-policy':req.routeOptions.url==='/admin/analytics'?'strict-origin':'no-referrer'});
@@ -133,6 +137,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   app.setNotFoundHandler((req,reply)=>req.url.startsWith('/api/v1/')?machineError(req,reply,'ASSET_NOT_FOUND'):reply.code(404).send());
   app.setErrorHandler((error,req,reply)=>{
     const status=(error as {statusCode?:number}).statusCode;
+    if(req.routeOptions.url==='/_ice/*')return reply.code(status&&status<500?status:503).send({error:'UNAVAILABLE'});
     if(req.url.startsWith('/api/v1/'))return machineError(req,reply,status&&status<500?'INVALID_ARGUMENT':'INTERNAL_ERROR');
     if(status && status>=400 && status<500) return send(reply,page('请求无效','<p>请返回后重试。</p>'),status);
     process.stderr.write('AIDataStory request failed.\n');
@@ -159,6 +164,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       .catch(()=>process.stderr.write('Relationship enqueue failed.\n'));
   }
   sociosync(app,db,context,files);
+  experienceRoutes(app,db,postOrigins);
   machine(db,app,context,files,postOrigins,afterPublish);
   for (const [route,name] of [['/cli','README.md'],['/cli/README.md','README.md'],['/cli/aidatastory.mjs','aidatastory.mjs']] as const) {
     app.get(route,async(_req,reply)=>{
@@ -328,7 +334,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     if(found.onlyDeleted)reviewPages.add(req);
     const rows=found.items.map(a=>({...a,version:0,working_status:'draft' as const,working_revision_id:a.revision,published_revision_id:a.revision,hidden_at:null}));
     const tabs=actor?`<div class="feed-tabs"><a href="/discover" class="secondary"${found.mixed&&!found.mine?' aria-current="page"':''}>全部资产</a><a href="/discover?scope=mine" class="secondary"${found.mine?' aria-current="page"':''}>仅看我的</a><a href="/discover?feed=following" class="secondary"${(req.query as Form).feed==='following'?' aria-current="page"':''}>我的关注</a>${actor.role==='admin'?'<a class="secondary" href="/discover?view=list&duplicates=1">疑似重复</a>':''}</div>`:'';
-    const fallback=`<ul class="asset-list">${found.items.map(a=>`<li><a href="${a.mine||a.visibility==='deleted'?'/workspace/':'/assets/'}${a.id}${a.visibility==='deleted'?'?read=1':''}">${esc(a.content.title||'未命名资产')}</a> · ${esc(a.topic_name||'未分类')}${a.visibility==='deleted'?' · 已删除':''}</li>`).join('')}</ul>`;
+    const fallback=`<ul class="asset-list">${found.items.map(a=>`<li><a href="${a.visibility==='deleted'?'/workspace/':'/assets/'}${a.id}${a.visibility==='deleted'?'?read=1':''}">${esc(a.content.title||'未命名资产')}</a> · ${esc(a.topic_name||'未分类')}${a.visibility==='deleted'?' · 已删除':''}</li>`).join('')}</ul>`;
     const restored=(req.query as {restored?:string}).restored;
     const notice=found.canRecover&&['draft','private','public'].includes(restored??'')?`<p class="atlas-recovery-notice" role="status">资产已恢复为${restored==='public'?'公开':restored==='private'?'私有':'草稿'}，原所有者不变。</p>`:'';
     const markup=discoveryView(discoveryData(found.items),found.mixed?fallback:assetList(rows,false),{
@@ -510,6 +516,12 @@ ${esc(String(form[k]))}</textarea></label>`).join('');
       if(!source)return notFound(reply);
       const {materials,valid:materialsValid}=await resolveMaterials(db,actor.id,assetId,recovery?undefined:form.materials,source.prior,postOrigins);
       const submitted=contentFrom(type,form,undefined,action==='resume'||action==='preview');
+      if(current?.content.experience)submitted.experience=current.content.experience;
+      if(source.revision&&current&&!recovery){
+        const revision=await historical(db,current.id,source.revision);
+        if(!revision)return notFound(reply);
+        submitted.experience=revision.experience??null;
+      }
       // A textarea submits CRLF even when its source uses mixed line endings.
       // Compare the raw field, before trimming, against this exact working revision.
       if(transfer&&current){
@@ -540,6 +552,10 @@ ${esc(String(form[k]))}</textarea></label>`).join('');
       const error=action==='preview'?'':validate(type,content,publish||(!selected&&status==='private'),available,publish||status==='private');
       if(error) return render(error,400);
       if(action==='preview') return send(reply,page('资产预览',assetPreview({type,content:await draft(),csrf,current,available,visibility,removeAttachment,reselect,values:{...form,sourceRevision:source.revision}}),actor,csrf),200);
+      if(publish&&content.experience){
+        try{await verifySaved(db,configuration(postOrigins),assetId,content.experience);}
+        catch{return render('体验包不可用，请核对工作稿和托管配置。',409);}
+      }
       const submissionError=await checkSubmission(db,content,publish,current?.content);
       if(submissionError)return render(submissionError,400);
       if(current?.hidden_at&&publish) return render('已隐藏的资产不能直接重新公开。',409);
@@ -711,6 +727,7 @@ ${esc(String(form[k]))}</textarea></label>`).join('');
   app.post('/workspace/new',{bodyLimit:768*1024},(req,reply)=>writeAsset(req,reply));
   historyRoutes(app,db,context,postOrigins,files);
   app.get('/workspace/:id',async(req,reply)=>{
+    if((req.query as Form).read==='1')return readAsset(req,reply);
     const {actor,csrf}=await context(req);
     if(!actor) return reply.redirect('/login');
     if(Object.hasOwn(req.query as object,'handoff'))return openProposal(req,reply,actor,csrf,(req.params as {id:string}).id);
@@ -719,20 +736,9 @@ ${esc(String(form[k]))}</textarea></label>`).join('');
     const current=await editable(actor,id);
     if(!current) return send(reply,page('未找到','<p>资产不存在或已被删除。</p>',actor,csrf),404);
     if(current.deleted_at)reviewPages.add(req);
-    const {saved,restored,withdrawn,read,from,index,relationPage}=req.query as {saved?:string;restored?:string;withdrawn?:string;read?:string;from?:string;index?:string;relationPage?:string};
+    const {saved,restored,withdrawn,relationPage}=req.query as {saved?:string;restored?:string;withdrawn?:string;read?:string;from?:string;index?:string;relationPage?:string};
     const {revision,resume}=req.query as {revision?:string;resume?:string};
     if(revision!==undefined&&resume!==undefined)return reply.code(400).send();
-    if(!current.deleted_at&&read==='1'){
-      const endpoint='/workspace/'+id;
-      const attachment=current.content.attachment?endpoint+'/files/'+current.content.attachment.id:undefined;
-      const back=typeof from==='string'&&/^\/(?:discover|workspace)(?:\?[^\r\n]{0,1000})?$/.test(from)?esc(from):'/workspace';
-      return send(reply,page('资产详情','<a class="editor-back" href="'+back+'">← 返回资产列表</a><div class="reading-bar"><p>只读预览 · 当前工作版本</p><a class="secondary" href="'+endpoint+'">编辑资产</a></div>'+assetDetail(current.type,await hydrate(db,actor.id,current.content),attachment,undefined,undefined,choices(await readTopics(db)).find(([k])=>k===current.content.topic)?.[1],undefined,await connections(db,id,actor.id,csrf,{index,relationPage}))+picker,actor,csrf));
-    }
-    if(current.deleted_at&&read==='1'){
-      const endpoint='/workspace/'+id,back=typeof from==='string'&&/^\/(?:discover|workspace)(?:\?[^\r\n]{0,1000})?$/.test(from)?esc(from):'/discover?deleted=1';
-      const file=current.content.attachment?endpoint+'/files/'+current.content.attachment.id:undefined;
-      return send(reply,page('资产详情',`<div class="asset-studio asset-reading"><a class="editor-back" href="${back}">← 返回资产列表</a><div class="reading-bar"><div><p class="eyebrow">仅管理员可见</p><p class="reading-notice">已删除</p><p>所有者：${esc(current.author??'')}</p></div><a class="secondary studio-button" href="${endpoint}">编辑资产</a></div>`+assetDetail(current.type,await hydrate(db,null,{...current.content,materials:undefined}),file,undefined,undefined,current.topic_name??undefined)+'</div>',actor,csrf));
-    }
     const notice=restored==='1'&&!current.deleted_at&&!current.hidden_at
       ?'已恢复为新工作版'+(current.published_revision_id?'，公开版未改变':'')+'。'
       :saved==='published'&&current.published_revision_id===current.working_revision_id&&!current.hidden_at?'资产已公开，可通过公开版链接查看。':saved===current.working_status?`已保存${saved==='private'?'私有工作稿':'草稿'}。${current.published_revision_id?'当前公开版本没有改变。':withdrawn==='1'?'旧公开版本已下架。':''}`:'';
@@ -785,17 +791,45 @@ ${esc(String(form[k]))}</textarea></label>`).join('');
       return send(reply,page('版本已变更',`<p>资产已更新，请重新核对后再删除。</p><a href="/workspace/${id}">返回编辑</a>`,actor,csrf),409);
     return reply.redirect('/workspace?removed=1',303);
   });
-  app.get('/assets/:id',async(req,reply)=>{
+  app.get('/assets/:id',readAsset);
+  async function readAsset(req:FastifyRequest,reply:FastifyReply){
     const {actor,csrf}=await context(req);
     const {id}=req.params as {id:string};
-    if(!uuid.test(id)) return notFound(reply);
-    const list=await assets.visible(id);
-    const current=list[0];
-    if(!current&&actor){
-      const item=await shared(db,actor.id,id);
-      if(item)return send(reply,page('团队内公开',teamDetail(id,item),actor,csrf));
+    if(!uuid.test(id))return notFound(reply);
+    const {from,index,relationPage,preview}=req.query as Record<string,string>;
+    const back=returnPath(from);
+    const current=(await assets.visible(id))[0];
+    const working=actor&&(!current||preview==='1')?await editable(actor,id):undefined;
+    const team=actor&&!current&&!working?await shared(db,actor.id,id):undefined;
+    const review=working?.deleted_at&&req.routeOptions.url==='/workspace/:id';
+    const intent=review?'deletedReview':preview==='1'?'preview':'detail';
+    const target=assetDestination(intent,{
+      published:current?.published_revision_id??undefined,
+      working:working?.deleted_at?undefined:working?.working_revision_id??(actor&&actor.id===current?.owner?current.working_revision_id:undefined),
+      team:team?.revision,deletedReview:review?working?.working_revision_id:undefined
+    });
+    if(!target)return notFound(reply);
+    const copyScript='<script type="module" src="/asset-copy.mjs"></script>';
+    if(target.scope==='team'&&team){
+      // Team publication grants only these three plain text fields.
+      const {title,summary,body}=team.content;
+      const safe=contentFrom(team.type,{title,summary,body});
+      return send(reply,page('资产详情',assetDetail(team.type,safe,undefined,undefined,back,undefined,undefined,undefined,
+        {state:'团队内公开 · 已确认修订 '+team.revision.slice(0,8),teamCopy:'/assets/'+id+'/team-copy?revision='+team.revision}),actor,csrf,copyScript,'detail'));
     }
-    if(!current) return send(reply,page('未找到','<p>该资产不存在或未公开。</p>',actor,csrf),404);
+    if(target.scope!=='published'&&working&&actor){
+      if(review)reviewPages.add(req);
+      const endpoint='/workspace/'+id;
+      const file=working.content.attachment?endpoint+'/files/'+working.content.attachment.id:undefined;
+      const state=review?'已删除 · 仅管理员可见 · 所有者 '+(working.author??''):working.hidden_at?'已隐藏':intent==='preview'?'只读预览 · 当前工作版本':working.working_status==='private'?'私有工作稿':'草稿';
+      const content=await hydrate(db,review?null:actor.id,review?{...working.content,materials:undefined}:working.content);
+      const knowledge=review?undefined:await connections(db,id,actor.id,csrf,{index,relationPage});
+      const path=hostedPath(postOrigins,working.content.experience);
+      const experience=!review&&!working.hidden_at&&path?path+'?preview=1':undefined;
+      return send(reply,page('资产详情',assetDetail(working.type,content,file,undefined,review&&from===undefined?'/discover?deleted=1':back,working.topic_name??undefined,undefined,knowledge,
+        {edit:id,state,experience})+(review?'':picker),actor,csrf,copyScript,'detail'));
+    }
+    if(!current)return notFound(reply);
     const displayContent=attached({...current.content,materials:current.content.materials?.filter(m=>m.access==='follow'||actor?.id===current.owner)},fileList(current.content).filter(f=>f.access!=='private'||actor?.id===current.owner));
     // Public detail shows admin-governed display names; revision original text is untouched.
     if(displayContent.tags.trim()){
@@ -803,13 +837,14 @@ ${esc(String(form[k]))}</textarea></label>`).join('');
       displayContent.tags=(await publicLabels(db,current.published_revision_id??current.working_revision_id,rawTags)).join(', ');
     }
     const fileUrl=displayContent.attachment?`/assets/${id}/files/${displayContent.attachment.id}`:undefined;
-    const from=(req.query as {from?:string}).from;
-    const back=typeof from==='string'&&/^\/discover(?:\?[^\r\n]{0,1000})?$/.test(from)?from:'/discover';
     reply.header('content-security-policy',"default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
     if(actor&&actor.id!==current.owner)await recordView(db,req,id,actor.id);
     const extra=await social.details(current,{actor,csrf},(req.query as {reported?:string}).reported==='1');
-    return send(reply,page('资产详情',assetDetail(current.type,await hydrate(db,actor?.id??null,displayContent),fileUrl,current,back,undefined,undefined,await connections(db,id,actor?.id??null,'',req.query as {relationPage?:string},true))+extra,actor,csrf,'<script type="module" src="/asset-copy.mjs"></script>','detail'));
-  });
+    const experience=hostedPath(postOrigins,current.content.experience);
+    const reader={edit:target.editable?id:undefined,modified:'modified' in target&&target.modified,experience,
+      internal:isRegisteredHtml(displayContent.url,new Set([...builtinOrigins,...postOrigins]),builtinPaths)};
+    return send(reply,page('资产详情',assetDetail(current.type,await hydrate(db,actor?.id??null,displayContent),fileUrl,current,back,undefined,undefined,await connections(db,id,actor?.id??null,'',{relationPage},true),reader)+extra,actor,csrf,copyScript,'detail'));
+  }
   attachmentPreviews(app,files,async(req,scope)=>{
     const {id,fileId}=req.params as {id:string;fileId:string};
     if(!files||!uuid.test(id)||!uuid.test(fileId))return;

@@ -476,7 +476,7 @@ export function mountStudio({dialog,entry,log,account,csrf,ready,notice,run,lega
    if(item.unavailable){box.textContent=item.n+' · 来源已变更或不可用';continue;}
    const meta=el('div','','result-meta');
    meta.append(el('span',String(item.n).padStart(2,'0')),el('small',item.label+' · '+item.scope+' · '+item.reason));
-   const link=Object.assign(el('a',item.title),{href:item.href});
+   const link=Object.assign(el('a',item.title),{href:item.href.replace(/^\/workspace\//,'/assets/')});
    link.onclick=()=>{exitGroup=groupId;};
    const ref='第'+item.n+'个';
    box.append(meta,link,el('p',item.summary||'暂无摘要'));

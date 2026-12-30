@@ -38,7 +38,7 @@ export function manifest(a:Item,all=false,mine=false){
  const c=a.content;
  const keys=a.type==='prompt'||a.type==='skill'?['body']:a.type==='tool'?['body','subtype','url','permissions','dependencies','risks']:a.type==='agent'?['goal','bounds','url','body','workflow','audience','dependencies']:['audience','url','body'];
  const entries=keys.flatMap(k=>{const value=c[k as keyof typeof c];return typeof value==='string'&&value?[[k,value]]:[];});
- return {schema_version:1,asset_id:a.id,revision_id:a.revision,type:a.type,title:c.title,summary:c.summary,topic:a.topic_name??c.topic,tags:c.tags.split(/[,，、]/).map(t=>t.trim()).filter(Boolean),source:c.source,license:c.license,compatibility:'',updated_at:a.updated,payload:Object.fromEntries(entries),files:fileList(c).filter(f=>mine||f.access!=='private').slice(0,all?10:1).map(({id,name,size})=>({id,name,size})),links:[]};
+ return {...(c.experience?{experience:c.experience}:{}),schema_version:1,asset_id:a.id,revision_id:a.revision,type:a.type,title:c.title,summary:c.summary,topic:a.topic_name??c.topic,tags:c.tags.split(/[,，、]/).map(t=>t.trim()).filter(Boolean),source:c.source,license:c.license,compatibility:'',updated_at:a.updated,payload:Object.fromEntries(entries),files:fileList(c).filter(f=>mine||f.access!=='private').slice(0,all?10:1).map(({id,name,size})=>({id,name,size})),links:[]};
 }
 export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>Promise<Session>,files:AttachmentStorage|undefined,origins:ReadonlySet<string>,afterPublish:AfterPublish){
  observeDownloads(app);

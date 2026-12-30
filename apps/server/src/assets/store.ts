@@ -90,6 +90,10 @@ export function assetStore(db:Db,origins?:ReadonlySet<string>){
     async update(actor:string,id:string,expected:number,content:Content,status:string,publish:boolean,unpublish=false,restore=false,bindings:PlannedTag[]=[],preserveReferences=false){
       const rev=randomUUID();
       // A locked assistant patch retains the original rich text and reference IDs verbatim.
+      if(content.experience===undefined&&!preserveReferences){
+        const previous=(await db.query<{experience:Content['experience']}>("SELECT r.content->'experience' AS experience FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id WHERE a.id=$1 AND a.version=$2",[id,expected])).rows[0];
+        if(previous?.experience)content={...content,experience:previous.experience};
+      }
       if(!preserveReferences)content=await normalizeRefs(db,actor,content,origins);
       const result=await db.query(`WITH a AS (UPDATE assets SET working_revision_id=$4,
         published_revision_id=CASE WHEN $5::boolean THEN $4::uuid WHEN $9::boolean THEN NULL ELSE published_revision_id END,

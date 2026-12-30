@@ -88,13 +88,8 @@ export async function publicationBar(db:Db,actor:string,id:string,revision:strin
   <a href="/workspace/import?asset=${id}">来源与关系</a></nav>`;
 }
 export async function shared(db:Db,actor:string,id:string){
- return (await db.query<{revision:string;content:Draft['content']}>(`SELECT r.id revision,r.content FROM assets a
+ return (await db.query<{type:import('../assets/model.js').AssetType;revision:string;content:Draft['content']}>(`SELECT a.type,r.id revision,r.content FROM assets a
  JOIN asset_revisions r ON r.asset_id=a.id AND r.id=${teamRevision} WHERE a.id=$2`,[actor,id])).rows[0];
-}
-export function teamDetail(id:string,item:NonNullable<Awaited<ReturnType<typeof shared>>>){
- return `<article class="wb-paper team-space"><p>团队内公开 · 已确认修订 ${item.revision.slice(0,8)}</p>${display(item.content)}
- <button type="button" data-copy-source="/assets/${id}/team-copy?revision=${item.revision}" data-team>复制正文</button>
- <p role="status" data-copy-status></p></article><script type="module" src="/asset-copy.mjs"></script>`;
 }
 export function teamRoutes(app:FastifyInstance,db:Db,context:Context){
  app.get('/admin/teams',async(req,r)=>{

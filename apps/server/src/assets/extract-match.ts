@@ -18,5 +18,5 @@ export async function similar(db:Db,owner:string,title:string,body:string){
  )
  SELECT id,title,mine,exact FROM scored WHERE exact OR hits>=greatest(2,cardinality($3::text[])*0.45)
  ORDER BY exact DESC,hits DESC,id LIMIT 5`,[owner,title.trim(),terms]);
- return rows.map(r=>({id:r.id,title:r.title||'未命名',href:(r.mine?'/workspace/':'/assets/')+r.id,reason:r.exact?'标题相同':'方法关键词相近'}));
+ return rows.map(r=>({id:r.id,title:r.title||'未命名',href:'/assets/'+r.id,reason:r.exact?'标题相同':'方法关键词相近'}));
 }

@@ -5,6 +5,7 @@ import {matches} from '../knowledge/search.js';
 import {choices,readTopics} from '../discovery/store.js';
 import {planTags,TagPolicyError} from '../tags/store.js';
 import {assetStore,type Asset} from './store.js';
+import {configuration,verifySaved} from '../assets/experience-package.js';
 import {contentKeys,fileList,uuid,validate,type Content} from './model.js';
 import {draftFor,historical,safeMetadata} from './documents.js';
 import {inspect,ReviewUnavailable,type Review} from './duplicates.js';
@@ -45,7 +46,7 @@ export async function revisions(db:Db,id:string,limit:number,offset=0,cursor?:st
  return {rows:rows.slice(0,limit),next_cursor:rows.length>limit?rows[limit-1].revision_id:null};
 }
 export function meta(a:Asset,row:Row){
- return {revision_id:row.revision_id,created_at:row.created_at,title:row.content.title,
+ return {...(row.content.experience?{experience:row.content.experience}:{}),revision_id:row.revision_id,created_at:row.created_at,title:row.content.title,
    working:row.revision_id===a.working_revision_id,published:row.revision_id===a.published_revision_id};
 }
 // Resolve both sides under today's permissions. Never spread stored Content into a response.
@@ -62,7 +63,7 @@ export async function snapshots(db:Db,owner:string,a:Asset,rows:Row[],origins:Re
 }
 export type Snapshot=Awaited<ReturnType<typeof snapshots>>[number];
 export function differences(from:Snapshot,to:Snapshot){
- const values=(s:Snapshot):Record<string,unknown>=>({...s.fields,files:s.files,materials:s.materials});
+ const values=(s:Snapshot):Record<string,unknown>=>({...s.fields,experience:s.experience??null,files:s.files,materials:s.materials});
  const left=values(from),right=values(to);
  return Object.keys(left).filter(k=>JSON.stringify(left[k])!==JSON.stringify(right[k])||k==='body'&&from.html!==to.html)
    .map(field=>({field,before:left[field],after:right[field],...(field==='body'&&left.body===right.body?{format_only:true}:{})}));
@@ -108,6 +109,7 @@ export async function restore(db:Db,owner:string,id:string,rev:string,version:nu
    if(tags.length!==splitTags(content.tags||'').length)blocked('历史标签已停用或绑定缺失，无法完整恢复。');
    const plan=await planTags(conn,owner,tags.map(t=>({id:t.selected_id})),rev);
    if(plan.bindings.length!==tags.length)blocked('历史标签已合并，无法完整恢复。');
+   if(content.experience)try{await verifySaved(conn,configuration(origins),id,content.experience);}catch{blocked('体验包暂不可用。');}
    await verifyFiles(content,files);
    const review=await inspect(conn,owner,id,a.type,content,'history',version,confirmation,true,owner,rev);
    if(review.confirmation)throw new HistoryError(409,'发现高度重复资产，请核对后再确认。',review);

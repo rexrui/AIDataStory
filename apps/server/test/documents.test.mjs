@@ -206,6 +206,12 @@ test('multiple staged attachments, inline images, privacy, revocation and old cl
  const publicPage='/assets/'+id;
  const html=(await app.inject(publicPage)).body;
  assert.match(html,/alpha.png/);assert.match(html,/beta.png/);
+ for(const entry of [publicPage,url+'?read=1',publicPage+'?from=%2Ffavorites']){
+  const viewer=await other.get(entry);
+  assert.equal(viewer.statusCode,200);
+  assert.match(viewer.body,/alpha.png/);
+  assert.doesNotMatch(viewer.body,new RegExp(c.id+'|private.png|class="doc-action doc-edit"'));
+ }
  assert.match(html,new RegExp(a.id+'/image'));assert.doesNotMatch(html,new RegExp(c.id+'|private.png|example.test/t.png'));
  assert.equal((await app.inject(publicPage+'/files/'+a.id+'/image')).statusCode,200);
  assert.equal((await app.inject(publicPage+'/files/'+c.id+'/image')).statusCode,404);

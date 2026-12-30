@@ -26,8 +26,8 @@ const publicFields=`a.id,a.type,r.content->>'title' AS title,r.content->>'summar
  u.nickname AS author,to_char(r.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD') AS updated`;
 const publicJoins=`JOIN asset_revisions r ON r.id=a.published_revision_id AND r.asset_id=a.id
  JOIN users u ON u.id=a.owner_id AND u.disabled_at IS NULL LEFT JOIN topics t ON t.id=r.content->>'topic'`;
-const assetsHTML=(rows:AssetRow[])=>rows.length?rows.map(a=>`<article class="wb-row community-asset" data-asset="${a.id}">
- <div><h2><a href="/assets/${a.id}" title="${esc(a.title)}">${esc(a.title)}</a></h2>
+const assetsHTML=(rows:AssetRow[],from:string)=>rows.length?rows.map(a=>`<article class="wb-row community-asset" data-asset="${a.id}">
+ <div><h2><a href="/assets/${a.id}?from=${encodeURIComponent(from)}" title="${esc(a.title)}">${esc(a.title)}</a></h2>
  <p>${esc(a.summary||'')}</p><div class="asset-byline">${topicLabel(a.topic_name)}<span>${esc(a.author)}</span><time>${esc(a.updated)}</time></div></div>
  <span class="wb-pill">${types[a.type]}</span></article>`).join(''):empty;
 const batch=20;
@@ -35,8 +35,8 @@ function listPage(req:FastifyRequest){
  const value=(req.query as {page?:unknown}).page??'1';
  return typeof value==='string'&&/^[1-9]\d{0,6}$/.test(value)?Number(value):0;
 }
-function communityList(rows:AssetRow[],current:number,s:Session,heading=''){
- return `<section class="wb-paper wb-list" data-community data-account="${s.actor?.id??'guest'}">${heading}${assetsHTML(rows.slice(0,batch))}
+function communityList(rows:AssetRow[],current:number,s:Session,from:string,heading=''){
+ return `<section class="wb-paper wb-list" data-community data-account="${s.actor?.id??'guest'}">${heading}${assetsHTML(rows.slice(0,batch),from)}
  <nav data-pages>${current>1?`<a rel="prev" href="?page=${current-1}">上一页</a>`:''}
  ${rows.length>batch?`<a rel="next" href="?page=${current+1}">下一页</a>`:''}</nav></section>
  <script type="module" src="/page-list.mjs"></script>`;
@@ -54,7 +54,7 @@ export function community(db:Db,app:FastifyInstance,context:(req:FastifyRequest)
   const current=listPage(req);
   if(!current)return reply.code(400).send();
   const rows=(await db.query<AssetRow>(`SELECT ${publicFields} FROM assets a ${publicJoins} WHERE ${publicWhere} AND a.owner_id=$1 ORDER BY r.created_at DESC,a.id DESC LIMIT $2 OFFSET $3`,[id,batch+1,(current-1)*batch])).rows;
-  return send(reply,person.nickname,`<p class="wb-lead">${esc(person.bio)}</p>${s.actor&&s.actor.id!==id?`<form method="post" action="/authors/${id}/follow">${token(s.csrf)}${button('action',person.followed?'remove':'add',person.followed?'取消关注':'关注作者')}</form>`:''}${communityList(rows,current,s,'<h2>公开资产</h2>')}`,s);
+  return send(reply,person.nickname,`<p class="wb-lead">${esc(person.bio)}</p>${s.actor&&s.actor.id!==id?`<form method="post" action="/authors/${id}/follow">${token(s.csrf)}${button('action',person.followed?'remove':'add',person.followed?'取消关注':'关注作者')}</form>`:''}${communityList(rows,current,s,req.url,'<h2>公开资产</h2>')}`,s);
  });
  app.post('/authors/:id/follow',async(req,reply)=>{
   const s=await context(req),f=form(req),id=getId(req),action=field(f,'action');
@@ -70,14 +70,14 @@ export function community(db:Db,app:FastifyInstance,context:(req:FastifyRequest)
   const current=listPage(req);
   if(!current)return reply.code(400).send();
   const rows=(await db.query<AssetRow>(`SELECT ${publicFields} FROM favorites f JOIN assets a ON a.id=f.asset_id ${publicJoins} WHERE f.user_id=$1 AND ${publicWhere} ORDER BY f.created_at DESC,a.id DESC LIMIT $2 OFFSET $3`,[s.actor.id,batch+1,(current-1)*batch])).rows;
-  return send(reply,'我的收藏',communityList(rows,current,s),s);
+  return send(reply,'我的收藏',communityList(rows,current,s,req.url),s);
  });
  app.get('/moderation-notices',async(req,reply)=>{
   const s=await context(req);if(!s.actor)return reply.redirect('/login');
   const rows=(await db.query<{asset_id:string;decision:string;title:string;topic_name:string|null}>(`SELECT r.asset_id,r.decision,rev.content->>'title' AS title,t.name AS topic_name FROM reports r JOIN assets a ON a.id=r.asset_id
  JOIN asset_revisions rev ON rev.id=a.working_revision_id AND rev.asset_id=a.id
  LEFT JOIN topics t ON t.id=rev.content->>'topic' WHERE a.owner_id=$1 AND r.status='hidden' AND a.deleted_at IS NULL ORDER BY r.created_at DESC LIMIT 100`,[s.actor.id])).rows;
-  return send(reply,'治理结果',rows.map(r=>`<article class="wb-row community-asset"><div><h2><a href="/workspace/${r.asset_id}">${esc(r.title||'未命名资产')}</a></h2><div class="asset-byline">${topicLabel(r.topic_name)}<span>资产已下架</span></div><p>${esc(r.decision)}</p></div></article>`).join('')||empty,s);
+  return send(reply,'治理结果',rows.map(r=>`<article class="wb-row community-asset"><div><h2><a href="/assets/${r.asset_id}?from=%2Fmoderation-notices">${esc(r.title||'未命名资产')}</a></h2><div class="asset-byline">${topicLabel(r.topic_name)}<span>资产已下架</span></div><p>${esc(r.decision)}</p></div></article>`).join('')||empty,s);
  });
  app.get('/assets/:id/comments',async(req,reply)=>{
   const id=getId(req),s=await context(req);

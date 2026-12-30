@@ -15,7 +15,7 @@ export AIDATASTORY_URL=https://iceblueai.com
 export ADS_NO_KEYCHAIN=1
 unset AIDATASTORY_TOKEN  # 在独立子 shell 中匿名检索公开资产
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
-echo '0ab8577b4f88d40bccf12eb4c8e02a299203902895cbf17fb50c34460004e759  aidatastory.mjs' | shasum -a 256 -c -
+echo 'e5d9b57d68e505126804f27784422e76c7c692b683158057ba251e5b5f0748dd  aidatastory.mjs' | shasum -a 256 -c -
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 )
@@ -147,7 +147,7 @@ node ./aidatastory.mjs asset publish "$ID" --version "$VERSION" --confirm --conf
 | skill | body 或网页已上传的附件 | 方法、步骤与示例 |
 | tool | subtype、url、permissions、dependencies、risks | subtype 取 mcp_server、api、cli、plugin 或 other |
 | agent | goal、bounds | audience、url、dependencies、workflow |
-| ai_app | audience，另提供 url、body 或已有附件之一 | 使用说明 |
+| ai_app | audience，另提供体验包、url、body 或已有附件之一 | 使用说明 |
 
 `url` 为无用户名和密码的 HTTP(S) 入口。更新仅传改动项；标签整组替换，空数组用于清空。省略正文可保留现有富文本，**替换正文会改为纯文本**。附件、材料、子文档和关系请在网页管理；发布前在网站核对完整内容、随资产共享的材料及附件，不能只看 CLI 摘要。
 
@@ -161,7 +161,88 @@ node ./aidatastory.mjs asset publish "$ID" --version "$VERSION" --confirm --conf
 | 停止公开 | `node ./aidatastory.mjs asset withdraw "$ID" --version "$VERSION" --confirm --json` | draft |
 | 逻辑删除 | `node ./aidatastory.mjs asset delete "$ID" --version "$VERSION" --confirm --json` | deleted |
 
-不能直接更新有公开版本的资产。需要先经用户确认撤回，再读取新版本编辑，重新公开需另外确认。CLI 不支持恢复、彻底删除和批量写入。撤回或删除不会抹去已下载的副本。
+未涉及体验包的普通资产不能直接更新公开版本。需要先经用户确认撤回，再读取新版本编辑，重新公开需另外确认。CLI 不支持恢复已删除资产、彻底删除和批量写入。撤回或删除不会抹去已下载的副本。
+
+## V3 体验包和 AI Work
+
+资产正文供 AI 读取规则。体验包给人打开已构建好的应用。仅本人 Skill、Agent、AI App 可绑定。已有外部 url 独立保留，GitHub 等外站仍是外链。没有包的资产沿用原返回格式。服务端须先启用隔离托管，否则拒绝绑定。无需安装全局工具，以下简写在当前 Bash 或 zsh 会话生效。
+
+```sh
+ICEBLUE_CLI="$PWD/aidatastory.mjs"
+iceblue() { node "$ICEBLUE_CLI" "$@"; }
+iceblue asset check --app ./dist --performance --json
+iceblue asset check --file asset.json --app ./dist --json
+iceblue asset create --file asset.json --app ./dist --json
+iceblue asset get "$ID" --json
+```
+
+asset.json 示例（先通过 topic list 核实主题）
+
+```json
+{"type":"ai_app","title":"清单 | Checklist","summary":"逐项检查","topic":"office","audience":"项目成员","body":"按条目检查完成状态。"}
+```
+
+每次只执行用户选择的动作。每次写入前重新读取 version。仅换包可省略 --file，合并改说明使用 --file changes.json 或 --file - 显式读取标准输入。仅改说明沿用当前包。--remove-app 解除工作版绑定，保留历史和业务数据。不要把 app 或 remove_app 放进 JSON。
+
+```sh
+iceblue asset update "$ID" --version "$VERSION" --app ./dist --json
+iceblue asset update "$ID" --version "$VERSION" --file changes.json --json
+iceblue asset update "$ID" --version "$VERSION" --remove-app --json
+```
+
+工作版或公开版带包，或本次添加包时，允许在保留公开版的同时编辑工作版。通过 asset get 读取工作版 experience 的 path、sha256、files、bytes、data。作者登录主站后在 path 末尾追加 ?preview=1 预览，预览写入独立。确认内容、目标和公开范围且用户明确同意后，才执行下列发布命令。重新读取公开结果，比对 sha256 与本地静态报告，并核实入口实际可访问。需要回退时先按「本人历史版本与恢复」比较和恢复，再单独确认发布。移除包要发布才影响公开版，withdraw 会撤回整个公开资产。
+
+```sh
+iceblue asset publish "$ID" --version "$VERSION" --confirm --json
+iceblue show "$ID" --json
+iceblue search "Checklist" --json
+iceblue asset history "$ID" --json
+```
+
+只提交干净的静态产物目录，入口为 index.html。最多 512 个文件、单件 8 MiB、总计 16 MiB，使用 ASCII 字母数字、下划线、短横线及非开头的点。支持 HTML、CSS、JS/MJS、JSON、PNG/JPEG/WebP/GIF/AVIF/ICO/SVG、WOFF/WOFF2、MP3/MP4。依赖放包内并用相对路径，模块也须使用相对路径，平台 SDK 除外。拒绝符号链接、依赖目录和不支持的文件。不要包含配置、密钥、用户数据或源项目。静态检查覆盖常见字面量引用，运行时拼接、第三方代码行为及浏览器兼容性需另测。
+
+--performance 离线运行，不上传、不改源文件、不执行应用脚本。AI Work 读取 findings、large、suggestions 和 safe_optimizations，先向用户说明证据，再在获准副本上优化。measured 为空表示没有实测，unmeasured 列出未测项。targets_ms 为合成目标，框架 500、主内容或首封面 1000、普通首屏图 2000、接口 p95 300、返回 200。按 retest 用同一合成数据、设备和网络复测，动图、音视频和大原件单列 exceptions，禁止用文件体积推算达标。
+
+### 应用数据与 SDK
+
+纯静态数据直接随 JS/JSON 分发，对可访问该包的人可见。需要持久化时，根目录 schema.json 只接受以下声明格式，每包最多 32 个集合，每集合最多 32 个可选字段。名称为小写字母开头的字母数字下划线，最长 40。支持 string、number、boolean。兼容升级可加字段、隐藏旧字段，不允许改变已有类型。所有版本累计上限 64 个集合，每集合 64 个字段。隐藏和回退不会删除已有值。
+
+```json
+{"collections":{"notes":{"text":"string","done":"boolean","rank":"number"}}}
+```
+
+浏览器通过主站入口登录跳转，使用隔离域的短期会话。访客可看公开静态资源，持久化数据只对当前应用、当前模式和当前登录用户开放。应用代码不得索取 CLI 凭证、数据库地址、主站 Cookie 或 SQL 权限。
+
+```js
+import {collection,files} from '/_sdk.js';
+const notes=collection('notes');
+const item=await notes.create({text:'示例',done:false});
+await notes.update(item.id,{done:true});
+const saved=await notes.get(item.id);
+const {items,next_cursor}=await notes.list(20);
+if(next_cursor) await notes.list(20,next_cursor);
+await notes.remove(item.id);
+const image=await files.upload(base64); // 纯 Base64，无 data: 前缀
+const thumb=files.url(image.id,true);
+const original=files.url(image.id);
+await files.remove(image.id);
+const doc=await files.upload('YSxiCjEsMg==','明细.csv','text/csv');
+const download=files.url(doc.id); // 用作下载链接，按需将 id 存入集合
+await files.remove(doc.id); // 永久删除，已有下载链接失效
+```
+
+接口位于同源 /_data/{集合}，GET 列表支持 limit 1–100 和 after 游标，POST 创建，/{id} 支持 GET、PATCH 和 DELETE。单次记录写入最多 32 KiB。
+
+PG 模式的业务文件只用登录后的隔离应用会话读写。CLI 的 --app 上传静态包，不传业务文件，机器令牌不代替用户会话。下列路径均相对于 /_data/~files。
+
+- POST JSON 的 base64 必填，使用带标准填充的纯 Base64，无空白或 data: 前缀。单件原件 1–2,100,000 字节，最多 2,800,000 个编码字符，整个请求体上限 3 MiB。
+- 图片保持 {"base64":"…"}，返回 {id}。支持 PNG、JPEG、GIF 或 WebP，限 1600 万输入像素，GET /{id}/thumb 返回首帧 WebP，最长边 320 像素且不放大。
+- 普通附件用 {"base64":"YSxiCjEsMg==","name":"明细.csv","type":"text/csv"}，返回 {id,name,type,size}，size 为原字节数。name 最多 150 UTF-8 字节，以字母、数字、下划线或短横线开头，后续还可用空格、点和英文括号。拒绝目录、控制字符和 Windows 常用设备名。扩展名忽略大小写，type 可省略，填写时须精确匹配。
+- 仅 .txt text/plain、.md text/markdown、.csv text/csv 和 .pdf application/pdf。前三种要求 UTF-8，拒绝 PDF 文件头、DEL 和除制表符及换行回车外的 ASCII 控制符。PDF 检查 1.0–1.7 或 2.0 版本行与末尾 1024 字节内的 %%EOF 结束标志。仅做格式初筛，不解析文档、校验 CSV 语义或查毒。普通附件无缩略图，访问 /thumb 返回 404。
+- GET /{id} 以 attachment 下载原件，普通附件带 UTF-8 文件名和对应类型，平台不执行或内嵌渲染。DELETE /{id} 删除并返回 {id}。恢复应用修订保留尚存数据，不找回已删除文件。
+- 每个应用、用户及预览或公开分区独立计算，图片与普通附件合计最多 100 件、20 MiB（原件加缩略图）。超额返回 413 FILE_QUOTA_EXCEEDED，删除后释放额度。已有超额数据可读可删。
+
+写请求须带同源 Origin 和 X-Ice-App: 1。缺会话返回 401，来源不符 403，越权资源或已撤回版本 404，参数错误 400。
 
 ## 本机材料分段清单
 

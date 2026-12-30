@@ -10,7 +10,7 @@ export type Attachment={id:string;name:string;size:number;objectKey?:string;sha2
 export const fields={title:120,summary:800,topic:50,tags:240,source:240,license:120,body:40000,subtype:30,url:1024,permissions:300,dependencies:300,risks:300,goal:500,bounds:600,audience:300,releaseNote:500,workflow:3000};
 export type Material={kind:'asset';id:string;access:'private'|'follow'}|{kind:'url';name:string;url:string;access:'private'|'follow'};
 export type MaterialView=Material&{title:string;href:string;type:string};
-export type Content=Record<keyof typeof fields,string>&{attachment?:Attachment;attachments?:Attachment[];bodyHtml?:string;refs?:string[];materials?:Material[];materialViews?:MaterialView[]};
+export type Content=Record<keyof typeof fields,string>&{experience?:import('./experience-package.js').Experience|null;attachment?:Attachment;attachments?:Attachment[];bodyHtml?:string;refs?:string[];materials?:Material[];materialViews?:MaterialView[]};
 export function fileList(c:Content):Attachment[]{return c.attachments??(c.attachment?[c.attachment]:[]);}
 export function withFiles(c:Content,list:Attachment[]):Content {
   return {...c,attachment:list[0],attachments:list.length>1?list:undefined};
@@ -51,6 +51,6 @@ export function validate(type:AssetType,c:Content,complete:boolean,available:rea
   if((type==='prompt'&&!c.body)||(type==='skill'&&!c.body&&!c.attachment)) return '请填写正文，或为 Skill 上传小附件。';
   if(type==='tool'&&(!Object.hasOwn(subtypes,c.subtype)||!c.url||!c.permissions||!c.dependencies||!c.risks)) return '请补齐工具类型、入口、权限、依赖和风险。';
   if(type==='agent'&&(!c.goal||!c.bounds)) return '请填写目标和能力边界。';
-  if(type==='ai_app'&&(!c.audience||(!c.url&&!c.attachment&&!c.body))) return '请填写适用人群，并提供展示材料或外部入口。';
+  if(type==='ai_app'&&(!c.audience||(!c.experience&&!c.url&&!c.attachment&&!c.body))) return '请填写适用人群，并提供展示材料或外部入口。';
   return '';
 }

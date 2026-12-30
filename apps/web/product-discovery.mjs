@@ -138,15 +138,8 @@ function save(){
 }
 function detail(id){
  const record=focus.center?.id===id?focus.center:lookup(id);
- if(record?.href){
-  const url=new URL(record.href,location.origin);
-  if(url.origin===location.origin){
-   url.searchParams.set('from',location.pathname+location.search);
-   return url.pathname+url.search;
-  }
- }
  const from=encodeURIComponent(location.pathname+location.search);
- if(record?.visibility==='deleted'||(record?.mine&&(record.modified||record.visibility!=='public'||!lookup(id))))return '/workspace/'+encodeURIComponent(id)+'?read=1&from='+from;
+ if(record?.visibility==='deleted')return '/workspace/'+encodeURIComponent(id)+'?read=1&from='+from;
  return '/assets/'+encodeURIComponent(id)+'?from='+from;
 }
 function showStatus(){
