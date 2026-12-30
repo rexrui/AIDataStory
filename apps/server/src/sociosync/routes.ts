@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { Db } from '../db.js'
 import type { AttachmentStorage } from '../assets/files.js'
-import { digest, equalHex, randomToken } from '../identity/security.js'
+import { digest, equalHex } from '../identity/security.js'
 import { withIdentity } from '../identity/access.js'
 import { ensure, format, Problem } from './store.js'
 import { InputError, maxImageBytes } from './local-protocol.js'
@@ -121,27 +121,28 @@ export function sociosync(app: FastifyInstance, db: Db, context: Context, files?
     api.post(root + 'token', async (req, reply) => {
       const { token } = await context(req),
         owner = actors.get(req)!
-      const scope = (req.body as { scope?: string })?.scope
+      const binding = req.body as { scope?: string; owner?: string; token_hash?: string; confirm?: boolean }
+      const scope = binding?.scope
       ensure(scope === 'read' || scope === 'write' || scope === 'import')
-      const binding = req.body as { owner?: string; token_hash?: string; confirm?: boolean }
-      if (scope === 'import')
-        ensure(
+      ensure(
+        req.headers['content-type']?.split(';')[0].trim() === 'application/json' &&
+          Object.keys(binding).length === 4 &&
           binding.owner === owner &&
-            binding.confirm === true &&
-            typeof binding.token_hash === 'string' &&
-            /^[a-f0-9]{64}$/.test(binding.token_hash),
-          '须本人确认迁移目标及本地凭证摘要',
-        )
-      const raw = scope === 'import' ? undefined : 'ads_' + randomToken(),
-        id = randomUUID()
+          binding.confirm === true &&
+          typeof binding.token_hash === 'string' &&
+          /^[a-f0-9]{64}$/.test(binding.token_hash),
+        '须本人确认账号、权限及本地凭证摘要',
+      )
+      const id = randomUUID()
       const result = await withIdentity(db, token, owner, async (tx) => {
         const { rows } = await tx.query(
           `INSERT INTO public.machine_tokens(id,user_id,token_hash,label,expires_at)
-      VALUES($1,$2,$3,$4,now()+CASE WHEN $4='SocioSync import' THEN interval '1 hour' ELSE interval '30 days' END) RETURNING expires_at`,
-          [id, owner, raw ? digest(raw) : binding.token_hash, 'SocioSync ' + scope],
+      VALUES($1,$2,$3,$4,now()+CASE WHEN $4='SocioSync import' THEN interval '1 hour' ELSE interval '30 days' END) ON CONFLICT (token_hash) DO NOTHING RETURNING expires_at`,
+          [id, owner, binding.token_hash, 'SocioSync ' + scope],
         )
+        ensure(rows.length === 1, '请重新生成独立凭证')
         await tx.query('INSERT INTO sociosync.grants(token_id,scope) VALUES($1,$2)', [id, scope])
-        return { id, scope, owner, ...(raw ? { token: raw } : {}), expires_at: rows[0].expires_at }
+        return { id, scope, owner, expires_at: rows[0].expires_at }
       })
       return result ?? reply.code(403).send()
     })

@@ -1,5 +1,5 @@
 import { sociosync } from './sociosync.js';
-import {markVisitProxy,visitProxy} from './assets/visit-origin.js';
+import {markVisitProxy,visitOrigin,visitProxy} from './assets/visit-origin.js';
 import {adminAnalytics} from './assets/admin-analytics.js';
 import {visitEvents,visitMarkup} from './assets/visit-events.js';
 import {workspaceHandoff} from './assets/workspace-handoff.js';
@@ -88,6 +88,8 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     if(req.routeOptions.url?.startsWith('/admin/analytics')||req.url.startsWith('/admin/analytics'))
       reply.headers({'cache-control':'private, no-store','referrer-policy':req.routeOptions.url==='/admin/analytics'?'strict-origin':'no-referrer'});
     if(req.url.startsWith('/workspace')||req.url.startsWith('/assets/')&&req.url.includes('/docs/'))reply.header('content-security-policy',"default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    if(req.method==='POST'&&req.routeOptions.url==='/APP/RexHua/SocioSync/api/token'&&!visitOrigin(req,postOrigins))
+      return reply.code(403).send();
     // Only the SocioSync bearer-only path accepts CLI requests without Origin.
     // Its auth hook never falls back to a cookie when Authorization is present.
     if(req.method==='POST'&&req.routeOptions.url?.startsWith('/APP/RexHua/SocioSync/api/')&&
