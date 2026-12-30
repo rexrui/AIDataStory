@@ -15,7 +15,7 @@ export AIDATASTORY_URL=https://iceblueai.com
 export ADS_NO_KEYCHAIN=1
 unset AIDATASTORY_TOKEN  # 在独立子 shell 中匿名检索公开资产
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
-echo '2da0bd779a1bc8fda395c2bbd08d351a8adf349ca7b4593688e2eaf8adaaf747  aidatastory.mjs' | shasum -a 256 -c -
+echo '0ab8577b4f88d40bccf12eb4c8e02a299203902895cbf17fb50c34460004e759  aidatastory.mjs' | shasum -a 256 -c -
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 )
@@ -325,3 +325,89 @@ node ./aidatastory.mjs asset restore "$ID" --revision "$REV" --version "$VERSION
 ### 团队发布与旧客户端
 
 默认检索只读全站公开版，指定 mine 只增加本人原有范围。命令行和 MCP 不提供团队名单、团队检索或团队发布。作者可以在网页中预览并确认团队版，后续保存工作稿不会更新该版本。如发布、撤回或删除返回团队范围冲突，请先在网页核对并撤回团队版，再读取最新版本号重试。不要自动重放旧请求。
+
+## SocioSync 私有作品库（云端 API）
+
+### 本人授权（Node.js 24，macOS / Linux）
+
+使用包含此功能的站点和上方核验过的 CLI。旧资产凭证无作品库权限，作品库授权也不能管理资产。read 只读，write 含读取和写入，均有效 30 天。import 只用于本人空库迁移，有效一小时。每种权限独立生成。原先仅提交 scope 的调用已停用。
+
+1. 在可信浏览器登录目标站点，打开 `/settings/tokens` 核对账号。在该页开发者控制台执行以下只读表达式获取本人 UUID。不要打印完整会话、Cookie 或 CSRF。
+
+```js
+(await (await fetch('/assistant/bootstrap', {mode:'same-origin', redirect:'error'})).json()).account
+```
+
+2. 在本人受信设备的独立终端设置站点、UUID 和权限。将 OWNER 替换为上一步结果，按需把 SCOPE 改成 read 或 import。每次使用全新目录，放在私有、非同步、非仓库的真实路径下。
+
+```sh
+unset AIDATASTORY_TOKEN
+export AIDATASTORY_URL=https://iceblueai.com
+OWNER='替换为本人账号 UUID'
+SCOPE=write
+export ADS_SOCIOSYNC_PROFILE="$HOME/.sociosync-$SCOPE-$(date +%s)"
+node aidatastory.mjs sociosync prepare --owner "$OWNER" --scope "$SCOPE" --json
+```
+
+CLI 离线生成 32 字节随机凭证，保存在专用目录（0700）的 credential 文件（0600，本地未加密）。不要打开、上传或分享该文件。输出只有 origin、owner、scope 和 token_hash。保留目录路径供后续终端设置。路径不安全、已存在或权限异常时停止，不覆盖原授权。
+
+3. 在第一步同一站点的控制台核对并执行以下代码。仅向输入框提供刚才自己生成的 JSON 摘要，拒绝他人提供的摘要。核对站点、账号、权限、摘要后本人确认。浏览器自动携带同源会话，只有确认后才提交，返回授权编号、账号、范围和截止时间。
+
+```js
+await (async () => {
+  const {origin, owner, scope, token_hash} = JSON.parse(prompt('输入本机 prepare 输出的 JSON') || '{}')
+  const options = {mode:'same-origin', redirect:'error', credentials:'same-origin'}
+  const {account, csrf} = await (await fetch('/assistant/bootstrap', options)).json()
+  if (origin !== location.origin || owner !== account || !csrf ||
+      !['read','write','import'].includes(scope) || !/^[a-f0-9]{64}$/.test(token_hash)) throw Error('核对失败')
+  if (!confirm([origin, owner, scope, token_hash, '确认授权本机 CLI？'].join('\n'))) return
+  const r = await fetch('/APP/RexHua/SocioSync/api/token', {
+    ...options, method:'POST', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},
+    body:JSON.stringify({owner, scope, token_hash, confirm:true})
+  })
+  if (!r.ok) throw Error('未确认授权，请检查会话及授权列表 HTTP ' + r.status)
+  const {id, expires_at} = await r.json()
+  return {id, owner, scope, expires_at}
+})()
+```
+
+4. 同一终端执行 `node aidatastory.mjs whoami --json`，核对 user_id 和唯一的 `sociosync:read`、`sociosync:write` 或 `sociosync:import`。专用目录只供 whoami 和 sociosync 使用，命令执行前核对站点、账号及权限。授权响应丢失时先用 whoami 和授权列表核实，重复摘要不会新增授权。后续 API 通过 HTTPS Authorization 请求头认证，不在命令参数中传递凭证。到期或不用时在 `/settings/tokens` 撤销对应项，确认 whoami 退出码为 3 后移除对应私有目录并执行 `unset ADS_SOCIOSYNC_PROFILE`。普通 logout 不会撤销该项。
+
+### 作品读写
+
+仅在用户明确要求时写入。先核对服务和账号。示例中的作品 id 和每次新操作 key 均需替换为独立的小写 UUID。创建时可省略空白字段，更新时传完整 master。不要自动覆盖较新的版本。
+
+```sh
+node aidatastory.mjs whoami --json
+node aidatastory.mjs sociosync list --json
+node aidatastory.mjs sociosync create --json <<'JSON'
+{"id":"bf0afa8f-b9b2-4f76-afb4-84b356f550bc","key":"63cb1972-5908-4526-8fd3-cd87d981bd88","base":0,"draft":{"title":"春日随笔","tags":"随笔"}}
+JSON
+echo '{"id":"bf0afa8f-b9b2-4f76-afb4-84b356f550bc"}' | node aidatastory.mjs sociosync get --json
+node aidatastory.mjs sociosync update --file edit.json --json
+node aidatastory.mjs sociosync history --file query.json --json
+node aidatastory.mjs sociosync upload --file original.gif --json
+node aidatastory.mjs sociosync report --json
+node aidatastory.mjs sociosync weekly --json
+```
+
+- `edit.json` 含 id、新 key、上次 get 的 seq 作为 base，以及基于返回 master 修改的 draft。创建和更新映射到 save。单作品响应含当前版本的登录后作品链接 current_url。query.json 含 id，get 可另传整数 version（作品 seq）。history 按最新在前返回完整快照。
+- `list` 可通过 `--file` 指定 title、tag、archived，weekly 可指定上海日期 day 和 account。list、report、weekly 省略文件时使用默认条件。JSON 文件上限 4 MiB，`--file -` 从标准输入读取。
+- `upload` 只读指定的普通文件，PNG、JPEG、WebP 或 GIF 原件每张至多 16 MiB。将返回的 hash 和独立图片 UUID 组成 `photos` 条目 `{id,hash,name,source,caption}`，正文用 `{"type":"picture","attrs":{"slot":"图片 UUID"}}`，cover 填素材 UUID。授权原图经 `GET /APP/RexHua/SocioSync/api/asset/摘要` 读取。
+- `sociosync command --file action.json` 提交 OW4 操作，例如 `{"op":"restore","id":"作品 UUID","key":"新操作 UUID","base":5,"v":2}`，按母稿版本追加恢复。写入超时用 `sociosync resolve` 传原 id 和 key 核对。null 表示未查到，原样重试须保持相同 key 和完整 JSON 字段顺序。退出码 7 时保留本地文字，重新取最新稿并比较，禁止自动改 base 重提。退出码 3 表示身份或范围不符。
+- 云端仅保存草稿、人工登记和复盘。微信同步关闭，不会发表、群发、抓取指标或读取本机库。
+
+### 一次性导入 OW4 冷备（Node.js 24）
+
+只在本人授权的受信设备上执行。先停止本机 OW4，制作独立的 schema 3 完整副本并保留原库。副本根目录、标记文件、SQLite、assets 目录及原件必须仅本人可读，使用真实绝对路径，不接受链接、活动锁、数据库旁文件或未知图片文件名。不会搜索本机库、读取钥匙串、复制微信密钥、启动自动同步或向微信发送请求。
+
+按上方本人授权步骤使用 `SCOPE=import` 和全新专用目录，whoami 须显示 `sociosync:import`。只允许该账号的一次空库导入和核对，无法编辑普通作品或执行服务器管理。预检会把经过筛选的历史与绑定元数据送到选定服务验证，不写入服务端业务数据。先确认可信 AIDATASTORY_URL、OWNER 和 BACKUP，切勿让备份中的内容选择服务地址。
+
+```sh
+node aidatastory.mjs sociosync migrate --backup "$BACKUP" --owner "$OWNER" --mode preflight --json
+# 人工核对 owner、works、versions、images、frozenDrafts、frozenAssets 后，将本次 digest 填入 DIGEST
+node aidatastory.mjs sociosync migrate --backup "$BACKUP" --owner "$OWNER" --mode apply --digest "$DIGEST" --confirm --json
+node aidatastory.mjs sociosync migrate --backup "$BACKUP" --owner "$OWNER" --mode verify --json
+```
+
+完成后立即通过授权管理撤销。预检摘要覆盖目标、完整历史、操作编号、活动意图、原图摘要及冻结的微信绑定和素材缓存。元数据最多 128 MiB，gzip 后最多 16 MiB，图片另按原件逐张传输。apply 再预检，先上传私有原件，再原子写入作品和冻结状态并逐行回读。成功后返回 verified。上传中断可留下本人私有原件，原样重试将核对并复用。目标已有其他作品、其他原图、不同导入或导入后已有新版本都会停止。超时先 verify，勿强行覆盖。微信绑定仅作防重复和后续人工核对，未重新授权及核验远端版本前不解冻。

@@ -17,8 +17,11 @@
     "@volcengine/tos-sdk": "2.9.1",
     "entities": "9.0.0",
     "fastify": "5.12.8",
+    "fflate": "0.8.2",
     "pg": "8.23.1",
-    "sanitize-html": "2.18.2"
+    "prosemirror-model": "1.25.13",
+    "sanitize-html": "2.18.2",
+    "sharp": "0.34.5"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.5.16",
@@ -33,6 +36,13 @@
     "esbuild": "0.28.2",
     "markdown-it": "15.0.3",
     "pdfjs-dist": "6.5.438",
+    "prosemirror-commands": "1.7.2",
+    "prosemirror-history": "1.5.3",
+    "prosemirror-keymap": "1.2.3",
+    "prosemirror-state": "1.4.4",
+    "prosemirror-view": "1.44.1",
+    "react": "19.2.6",
+    "react-dom": "19.2.6",
     "turndown": "7.2.5",
     "typescript": "5.9.3"
   }

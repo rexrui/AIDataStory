@@ -4,6 +4,8 @@ import { constants, createReadStream } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { basename, dirname, resolve, join } from 'node:path';
 import { open, mkdtemp, mkdir, writeFile, rename, rm, rmdir } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { lstat, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 
 class Failure extends Error{constructor(code,message){super(message);this.code=code;}}
@@ -40,6 +42,9 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
   服务地址优先级  --url > AIDATASTORY_URL > http://127.0.0.1:60937
   附件连续 60 秒无数据时退出，可设 AIDATASTORY_DOWNLOAD_IDLE_MS (1000–600000)
   login (stdin / AIDATASTORY_TOKEN) | whoami | logout
+  sociosync prepare --owner UUID --scope read|write|import (set ADS_SOCIOSYNC_PROFILE to a new private directory)
+  sociosync migrate --backup DIR --owner UUID --mode preflight|apply|verify [--digest SHA256 --confirm]
+  sociosync list|get|history|create|update|command|resolve|report|weekly|upload [--file PATH] (JSON stdin or image file)
   topic list | tag list
     tag list 返回全平台共用标签的 id、name 和固定 scope=public（含未绑定、草稿和私有稿用词）。
     写入可用名称字符串或 {"id":"标签ID"}；旧版标签 ID 由服务端别名解析，失效/停用 ID 会被拒绝。
@@ -68,6 +73,9 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
 文档: https://iceblueai.com/cli/README.md`;
 const sourceOptions=['file','github','commit','directory','name','license','title','note'];
 const usage={
+ 'sociosync prepare':['owner','scope'],
+ 'sociosync migrate':['backup','owner','mode','digest','confirm'],
+ ...Object.fromEntries('list get history create update command resolve report weekly upload'.split(' ').map(op=>['sociosync '+op,['file']])),
  'source preview':[...sourceOptions,'online'],'source import':[...sourceOptions,'review','confirm'],
  'material segments':['file','pages','start-page'],'asset relations':[],
  search:['mode','type','subtype','topic','tag','days','sort','limit','cursor','mine'],show:['mine','relations','limit','cursor'],pull:['revision','out','mine'],export:['revision','out','mine'],
@@ -80,7 +88,7 @@ const usage={
  'asset publish':['version','confirm','confirm-duplicate'],'asset withdraw':['version','confirm'],'asset delete':['version','confirm']
 };
 const errorNames={2:'INVALID_ARGUMENT',3:'INVALID_CREDENTIAL',4:'ASSET_NOT_FOUND',5:'SERVICE_ERROR',6:'FILE_ERROR',7:'VERSION_CONFLICT'};
-async function inputObject(file){
+async function inputObject(file,limit=262144){
  const stdin=!file||file==='-';
  if(stdin&&process.stdin.isTTY)fail(2,'请从标准输入传入 JSON，或使用 --file。');
  const pieces=[];
@@ -89,7 +97,7 @@ async function inputObject(file){
   const source=stdin?process.stdin:createReadStream(file);
   for await(const part of source){
    bytes+=part.length;
-   if(bytes>262144)fail(2,'JSON 输入超过 256 KiB。');
+   if(bytes>limit)fail(2,'JSON 输入超过 '+(limit/1024)+' KiB。');
    pieces.push(part);
   }
  }catch(e){if(e instanceof Failure)throw e;fail(6,'无法读取 JSON 文件。');}
@@ -102,7 +110,7 @@ async function inputObject(file){
 }
 // Inspect only a named regular file. Never follow a final symlink or open a
 // pipe in blocking mode. Bound actual reads in case it grows after stat().
-async function localText(file,limit){
+async function localText(file,limit,binary=false){
  let stream;
  try{
   stream=await open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
@@ -116,6 +124,7 @@ async function localText(file,limit){
    used+=bytesRead;
   }
   if(used!==stat.size)fail(6,'文件读取过程中有变化，请重试。');
+  if(binary)return bytes.subarray(0,used);
   const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,used));
   if(/[\x00-\x08\x0b\x0e-\x1f\x7f-\x9f]/u.test(text)||/^\s*(?:%PDF-|GIF8[79]a|%![Pp][Ss]-Adobe-)/.test(text))
    fail(2,'文件疑似二进制，仅支持 UTF-8 文本，演示文稿和 PDF 请在网页处理。');
@@ -172,9 +181,110 @@ async function sourceInput(v){
  return {kind:'local',filename:basename(v.file),license,text,...common};
 }
 
+// Only explicit, stopped OW4 schema-3 backups. Never discover or open a live library.
+async function migrateSocioSync(v,request){
+ if(!v.backup||!uuid.test(v.owner??'')||!['preflight','apply','verify'].includes(v.mode)||
+    (v.mode==='apply'?!v.confirm||!/^([a-f0-9]{64})$/.test(v.digest??''):v.confirm||v.digest))
+  fail(2,'请指定 --backup 冷备目录、--owner 用户 UUID、--mode preflight|apply|verify。仅 apply 需要 --digest 预检摘要和 --confirm。');
+ const identity=await request('/import/identity');
+ if(identity.user_id!==v.owner||!identity.scopes?.includes('sociosync:import'))fail(3,'迁移凭证或目标账号不符。');
+ const {lstat,readdir,realpath}=await import('node:fs/promises');
+ const {gzipSync}=await import('node:zlib');
+ const {DatabaseSync}=await import('node:sqlite');
+ const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
+ const root=resolve(v.backup),originals=join(root,'assets'),dbFile=join(root,'sociosync.sqlite');
+ const check=(ok,message='请使用完整、停机、无符号链接且仅本人可读的 schema 3 冷备副本。')=>{if(!ok)fail(6,message);};
+ const safe=async(path,dir=false)=>{
+  const stat=await lstat(path);
+  check((dir?stat.isDirectory():stat.isFile()&&stat.nlink===1)&&!(stat.mode&0o077)&&
+   (typeof process.getuid!=='function'||stat.uid===process.getuid())&&await realpath(path)===path);
+ };
+ const image=async hash=>{
+  const file=join(originals,hash);
+  await safe(file);
+  const bytes=await localText(file,16*1024*1024,true);
+  check(sha(bytes)===hash,'备份图片摘要不一致。');
+  return bytes;
+ };
+ let backup;
+ try{
+  await safe(root,true);await safe(originals,true);await safe(dbFile);
+  const marker=join(root,'sociosync-s3.json');
+  await safe(marker);
+  check(await localText(marker,1024)==='{"application":"SocioSync","schema":3}\n');
+  const names=await readdir(root);
+  check(!names.some(n=>n.startsWith('sociosync.sqlite-')||n==='.sociosync-running'||n==='.sociosync-local'));
+  const images=(await readdir(originals)).sort();
+  for(const h of images){check(/^[a-f0-9]{64}$/.test(h));await image(h);}
+  const db=new DatabaseSync(dbFile,{readOnly:true,allowExtension:false});
+  try{
+   db.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; BEGIN');
+   const read=sql=>db.prepare(sql).all();
+   check(read('PRAGMA application_id')[0].application_id===0x53534333&&read('PRAGMA user_version')[0].user_version===3&&read('PRAGMA quick_check')[0].quick_check==='ok');
+   const tables=read("SELECT name FROM sqlite_schema WHERE type='table'").map(r=>r.name);
+   check(tables.includes('history')&&tables.includes('active')&&tables.includes('wx_drafts')===tables.includes('wx_assets'));
+   const history=read('SELECT n,id,seq,state,label,at,command,signature FROM history ORDER BY n');
+   const active=read('SELECT id,account,rid FROM active ORDER BY id,account');
+   const drafts=tables.includes('wx_drafts')?read('SELECT account,work,kind,version,stage,expected,pendingId,mediaId,baseline FROM wx_drafts ORDER BY account,work,kind'):[];
+   const assets=tables.includes('wx_assets')?read('SELECT account,role,hash,value FROM wx_assets ORDER BY account,role,hash'):[];
+   backup={owner:v.owner,history,images,active,drafts,assets};
+  }finally{db.close();}
+ }catch(e){if(e instanceof Failure)throw e;fail(6,'无法读取冷备，请核对路径、权限及 schema 3 完整性。');}
+ const json=Buffer.from(JSON.stringify(backup)),digest=sha(json);
+ check(json.length<=128*1024*1024,'备份元数据超过 128 MiB，已停止。');
+ const compressed=gzipSync(json);
+ check(compressed.length<=16*1024*1024,'备份元数据压缩后超过 16 MiB，已停止。');
+ if(v.mode==='apply'&&digest!==v.digest)fail(7,'冷备或目标已变化，请重新预检。');
+ const send=async mode=>{
+  const result=await request('/import/'+mode,{},false,compressed);
+  if(result.owner!==v.owner||result.digest!==digest)fail(7,'回执与目标或备份不一致，停止。');
+  return result;
+ };
+ if(v.mode==='verify')return send('verify');
+ const prior=await send('preflight');
+ if(v.mode==='preflight'||prior.status==='verified')return prior;
+ if(prior.status!=='ready')fail(7,'预检未通过。');
+ for(const hash of backup.images){
+  const result=await request('/upload',{},false,await image(hash));
+  if(result.hash!==hash)fail(7,'上传回执与原件不符，停止。');
+ }
+ await send('apply');
+ return send('verify');
+}
+
+// One private directory per site, account and scope. Never overwrite an existing grant.
+async function socialProfile(dir,origin,prepare,v){
+ if(!dir||resolve(dir)!==dir||!process.getuid)fail(2,'请指定 ADS_SOCIOSYNC_PROFILE 绝对目录（macOS/Linux）。');
+ const file=join(dir,'credential');
+ const scopes=['read','write','import'];
+ if(prepare&&(!uuid.test(v.owner??'')||!scopes.includes(v.scope)))fail(2,'请指定本人 UUID 和 read、write 或 import。');
+ try{
+  if(prepare){
+   if(await realpath(dirname(dir))!==dirname(dir))throw Error();
+   await mkdir(dir,{mode:0o700});
+  }
+  const folder=await lstat(dir);
+  if(!folder.isDirectory()||folder.uid!==process.getuid()||(folder.mode&0o077)||await realpath(dir)!==dir)throw Error();
+  if(prepare){
+   const token='ads_'+randomBytes(32).toString('hex');
+   const {owner,scope}=v;
+   await writeFile(file,JSON.stringify({origin,owner,scope,token}),{flag:'wx',mode:0o600});
+   return {origin,owner,scope,token_hash:createHash('sha256').update(token).digest('hex')};
+  }
+  const handle=await open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  try{
+   const stat=await handle.stat();
+   if(!stat.isFile()||stat.uid!==process.getuid()||stat.nlink!==1||(stat.mode&0o077)||stat.size>4096)throw Error();
+   const profile=JSON.parse(await handle.readFile('utf8'));
+   if(profile.origin!==origin||!uuid.test(profile.owner)||!scopes.includes(profile.scope)||!key.test(profile.token))throw Error();
+   return profile;
+  }finally{await handle.close();}
+ }catch{fail(6,'本机授权目录不可用，请核对站点、真实路径和私有权限。生成时须使用全新目录。');}
+}
+
 async function main(){
  let args;
- const options=Object.fromEntries([...sourceOptions,'review','pages','start-page','url','mode','type','subtype','topic','tag','days','sort','limit','cursor','revision','against','out','query','status','version','confirm-duplicate'].map(k=>[k,{type:'string'}]));
+ const options=Object.fromEntries([...sourceOptions,'scope','backup','owner','digest','review','pages','start-page','url','mode','type','subtype','topic','tag','days','sort','limit','cursor','revision','against','out','query','status','version','confirm-duplicate'].map(k=>[k,{type:'string'}]));
  for(const k of ['mine','json','help','confirm','relations','online'])options[k]={type:'boolean'};
  try{args=parseArgs({allowPositionals:true,options,tokens:true});}catch{fail(2,commands);}
  const v=args.values;
@@ -182,11 +292,11 @@ async function main(){
  if(names.length!==new Set(names).size)fail(2,'请勿重复传入参数。');
  if(v.help){console.log(v.json?JSON.stringify({usage:commands}):commands);return;}
  const [first,...parts]=args.positionals;
- const group=['asset','topic','tag','source','material'].includes(first);
+ const group=['asset','topic','tag','source','material','sociosync'].includes(first);
  const command=group?first+' '+parts.shift():first;
  const arg=parts[0];
  if(!Object.hasOwn(usage,command)||parts.length>1||Object.keys(v).some(k=>!['url','json',...usage[command]].includes(k)))fail(2,commands);
- if(v.mode!==undefined&&!['fulltext','semantic'].includes(v.mode))fail(2,'检索模式须为 fulltext 或 semantic。');
+ if(command!=='sociosync migrate'&&v.mode!==undefined&&!['fulltext','semantic'].includes(v.mode))fail(2,'检索模式须为 fulltext 或 semantic。');
  if(command==='show'&&((v.cursor!==undefined||v.limit!==undefined)&&!v.relations||
    v.limit!==undefined&&!/^(?:[1-9]|[1-4]\d|50)$/.test(v.limit)||v.cursor!==undefined&&!/^[\w-]{1,1200}$/.test(v.cursor)))
    fail(2,'关系分页需要 --relations，有效游标及 1–50 的条数。');
@@ -227,23 +337,27 @@ async function main(){
    fail(2,'不能将环境凭证发送到另一个站点，请在可信环境设置 AIDATASTORY_URL。');
  }
  if(command==='logout'){const cleared=Boolean(credential('delete',base.origin));print({local_credential_removed:cleared,environment_token:process.env.AIDATASTORY_TOKEN!==undefined});return;}
- const token=command==='login'?(process.env.AIDATASTORY_TOKEN??await fromStdin()):(process.env.AIDATASTORY_TOKEN??(credential('read',base.origin)||undefined));
+ const dir=process.env.ADS_SOCIOSYNC_PROFILE;
+ if(command==='sociosync prepare'){print(await socialProfile(dir,base.origin,true,v));return;}
+ const profile=dir!==undefined&&(first==='sociosync'||command==='whoami')?await socialProfile(dir,base.origin,false,v):null;
+ const token=profile?.token??(command==='login'?(process.env.AIDATASTORY_TOKEN??await fromStdin()):(process.env.AIDATASTORY_TOKEN??(credential('read',base.origin)||undefined)));
  if(token!==undefined&&!key.test(token))fail(3,'凭证格式错误。');
  if(!token&&(command==='login'||manage||v.mine))fail(3,'缺少凭证，请先登录或设置 AIDATASTORY_TOKEN。');
  const opts={redirect:'error',headers:{'x-ads-files':'all',...(token?{authorization:'Bearer '+token}:{})}};
  const request=async(path,params={},binary=false,body)=>{
-  const url=new URL('/api/v1/'+(manage?'manage':'assets')+path,base);
+  const social=first==='sociosync'&&path!=='/whoami';
+  const url=new URL((social?'/APP/RexHua/SocioSync/api':'/api/v1/'+(manage?'manage':'assets'))+path,base);
   for(const [k,val] of Object.entries(params))if(val!==undefined)url.searchParams.set(k,val);
   if(v.mine)url.searchParams.set('scope','mine');
-  const init=body?{...opts,method:'POST',headers:{...opts.headers,'content-type':'application/json'},body:JSON.stringify(body)}:opts;
-  const writing=body&&!preview&&command!=='source preview';
+  const init=body?{...opts,method:'POST',headers:{...opts.headers,...(v.owner?{'x-sociosync-owner':v.owner}:{}),...(v.digest?{'x-sociosync-digest':v.digest}:{}),'content-type':Buffer.isBuffer(body)?'application/octet-stream':'application/json'},body:Buffer.isBuffer(body)?body:JSON.stringify(body)}:opts;
+  const writing=body&&(!social||['/command','/upload','/import/apply'].includes(path))&&!preview&&command!=='source preview';
   const idle=Number(process.env.AIDATASTORY_DOWNLOAD_IDLE_MS??60000);
   if(binary&&(!Number.isInteger(idle)||idle<1000||idle>600000))fail(2,'附件空闲超时须为 1000 至 600000 毫秒。');
   const controller=new AbortController();
   let timer;
   const reset=()=>{
    clearTimeout(timer);
-   timer=setTimeout(()=>controller.abort(),binary?idle:15000);
+   timer=setTimeout(()=>controller.abort(),binary?idle:command==='sociosync migrate'?300000:15000);
    timer.unref();
   };
   reset();
@@ -258,7 +372,7 @@ async function main(){
   if(!r.ok){
    const code=({400:2,401:3,403:3,404:4,409:7,413:2,422:2})[r.status]??5;
    const result=await r.json().catch(()=>null);
-   const err=new Failure(code,'资产请求失败（HTTP '+r.status+'）。');
+   const err=new Failure(code,(social?'作品库':'资产')+'请求失败（HTTP '+r.status+'）。');
    const e=result?.error;
    if(typeof e?.code==='string'&&/^[A-Z_]{2,48}$/.test(e.code))err.kind=e.code;
    if(typeof e?.message==='string'&&e.message.length<=256&&!/[\u0000-\u001f]|ads_[a-f0-9]{64}/i.test(e.message))err.message=e.message;
@@ -285,6 +399,12 @@ async function main(){
   }catch(e){if(e instanceof Failure)throw e;if(binary)fail(5,controller.signal.aborted?'附件长时间无数据，请检查网络后重试。':'附件下载中断，请重试。');fail(5,writing?'写入响应无效，请查询后再决定是否重试。':'服务返回了无效响应。');}
   }finally{clearTimeout(timer);}
  };
+ if(profile){
+  const identity=await request('/whoami');
+  if(identity?.user_id!==profile.owner||identity.scopes?.length!==1||identity.scopes[0]!=='sociosync:'+profile.scope)
+   fail(3,'本机授权与当前账号或权限不符。');
+  if(command==='whoami'){print(identity);return;}
+ }
  if(command==='login'){
   const identity=await request('/whoami');
   if(!identity?.user_id||!Array.isArray(identity.scopes))fail(5,'服务返回了无效身份。');
@@ -292,6 +412,23 @@ async function main(){
   print({authorized:true,stored,scopes:identity.scopes,expires_at:identity.expires_at,
    ...(!stored?{hint:'凭证库不可用；后续调用请注入 AIDATASTORY_TOKEN。'}:{})});
   return;
+ }
+ if(command==='sociosync migrate'){print(await migrateSocioSync(v,request));return;}
+ if(first==='sociosync'){
+  let op=command.split(' ')[1];
+  if(op==='upload'){
+   if(!v.file)fail(2,'请用 --file 指定图片文件。');
+   print(await request('/upload',{},false,await localText(v.file,16*1024*1024,true)));return;
+  }
+  const body=!v.file&&['list','report','weekly'].includes(op)?{}:await inputObject(v.file,4*1024*1024);
+  if(op==='create'||op==='update'){
+   if(body.op!==undefined||!body.draft||!uuid.test(body.id)||!uuid.test(body.key)||!Number.isSafeInteger(body.base)||(op==='create'?body.base!==0:body.base<1))
+    fail(2,'需要 id、key、base 和 draft。新建 base=0，更新使用当前 seq。');
+   body.op='save';op='command';
+  }
+  const result=await request('/'+op,{},false,body);
+  if(result?.id&&uuid.test(result.id))result.current_url=new URL('/APP/RexHua/SocioSync/?work='+result.id,base).href;
+  print(result);return;
  }
  if(manage){
   if(source){
