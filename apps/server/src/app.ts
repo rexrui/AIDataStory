@@ -1,4 +1,4 @@
-import {markVisitProxy,upstreamHost} from './assets/visit-origin.js';
+import {markVisitProxy,visitProxy} from './assets/visit-origin.js';
 import {adminAnalytics} from './assets/admin-analytics.js';
 import {visitEvents,visitMarkup} from './assets/visit-events.js';
 import {workspaceHandoff} from './assets/workspace-handoff.js';
@@ -63,9 +63,8 @@ type Form=Record<string,string|string[]>;
 const field=(form:Form,key:string)=>typeof form[key]==='string'?form[key]:'';
 const send=(reply:FastifyReply,body:string,code=200)=>reply.code(code).type('text/html; charset=utf-8').send(body);
 const emailPattern=/^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustProxy=false,visitUpstreamHost,attachmentDir,attachmentStorage,officePreviewDir,relationshipAI}:{origin:string;additionalOrigins?:readonly string[];marketingDir?:string;trustProxy?:string|false;visitUpstreamHost?:string;attachmentDir?:string;attachmentStorage?:AttachmentStorage;officePreviewDir?:string;relationshipAI?:RelationshipAI}) {
+export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustProxy=false,visitUpstreamHost,visitProxyOrigins,attachmentDir,attachmentStorage,officePreviewDir,relationshipAI}:{origin:string;additionalOrigins?:readonly string[];marketingDir?:string;trustProxy?:string|false;visitUpstreamHost?:string;visitProxyOrigins?:readonly string[];attachmentDir?:string;attachmentStorage?:AttachmentStorage;officePreviewDir?:string;relationshipAI?:RelationshipAI}) {
   const app=Fastify({bodyLimit:8192,logger:false,trustProxy,requestTimeout:15000});
-  const upstream=upstreamHost(visitUpstreamHost);
   const postOrigins=new Set([origin,...additionalOrigins]);
   // The local preview is reachable through both exact loopback names.
   // Keep scheme/port exact; never apply this exception to public origins.
@@ -74,8 +73,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const alias=new URL(origin);alias.hostname=previewOrigin.hostname==='localhost'?'127.0.0.1':'localhost';
     postOrigins.add(alias.origin);
   }
-  if(upstream&&(trustProxy!=='127.0.0.1'||[...postOrigins].some(o=>new URL(o).host===upstream)))
-    throw Error('Visit upstream requires a trusted local proxy and a distinct internal Host');
+  const proxy=visitProxy(trustProxy,visitUpstreamHost,visitProxyOrigins,postOrigins);
   const store=identityStore(db),assets=assetStore(db,postOrigins),secure=new URL(origin).protocol==='https:';
   const files=attachmentStorage??(attachmentDir?diskAttachments(attachmentDir):undefined);
   const attempts=new Map<string,{count:number;until:number}>();
@@ -84,7 +82,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   app.register(formbody);
   app.register(multipart,{limits:{fileSize:maxFileBytes,files:1}});
   app.addHook('onRequest',async (req,reply)=>{
-    markVisitProxy(req,trustProxy,upstream);
+    markVisitProxy(req,proxy);
     reply.headers({'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'same-origin','content-security-policy':"default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"});
     if(req.routeOptions.url?.startsWith('/admin/analytics')||req.url.startsWith('/admin/analytics'))
       reply.headers({'cache-control':'private, no-store','referrer-policy':req.routeOptions.url==='/admin/analytics'?'strict-origin':'no-referrer'});

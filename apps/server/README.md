@@ -93,7 +93,13 @@ CLI：无需调整。管理接口只接受站主网页会话，写操作要求�
 
 访问监控只接受本站管理员浏览器会话。配置的 APP_ORIGIN 与 ADS_ADDITIONAL_ORIGINS 必须是精确来源。直连时浏览器 Origin 的主机及端口必须与 Host 相同。浏览器按 same-origin 模式请求，管理请求另验 CSRF。代理保留 Host 时无需额外设置。
 
-仅当受控本机代理确实改写 Host 时，才同时设置 ADS_TRUST_LOCAL_PROXY=1 和 ADS_VISIT_UPSTREAM_HOST，例如 gateway.internal:8080。后者须写回源请求实际使用的小写主机名或 IPv4 和可选端口，不能写方案、路径、通配、列表、空值或任一公开来源的 Host。缺省时不接受改写。仅真实 TCP 对端为 127.0.0.1、回源 Host 精确匹配、Origin 在白名单且 Sec-Fetch-Site 和 Sec-Fetch-Mode 都为 same-origin 时允许代理差异。不得根据转发头授权。
+仅当受控本机代理确实改写 Host 时，配置以下三项。示例仅用于说明格式。
+
+- ADS_TRUST_LOCAL_PROXY=1
+- ADS_VISIT_UPSTREAM_HOST=gateway.example.test:8080
+- ADS_VISIT_PROXY_ORIGINS=https://one.example.test,https://two.example.test
+
+回源 Host 须精确匹配代理实际使用的小写主机名或 IPv4 和可选端口，不写方案、路径、通配或列表。回源可以是本站允许的第三域。代理来源列表为 APP_ORIGIN 和 ADS_ADDITIONAL_ORIGINS 合并白名单的非空子集，按英文逗号分隔，不含空格、重复项、路径、尾斜线或与回源 Host 相同的项。仅列出确实经过该映射的浏览器来源，不自动授权其他站点。两项访问代理参数均未配置时仅按原域直连校验，缺一、非法或未开启本机代理信任时拒绝启动。即使已配置，也要求真实 TCP 对端为 127.0.0.1、来源与回源精确配对、Sec-Fetch-Site 和 Sec-Fetch-Mode 均为 same-origin。不得根据转发头授权。
 
 网页在受控范围内默认计数，保留旧浏览器的明确拒绝。游客按首方随机标识、登录按账号分别去重。命令行和机器接口不参与统计，也不能读取大屏。运行前须配置专用维护账号 ADS_VISIT_GC_UID 和启用时刻 ADS_VISIT_START（10 位 Unix 秒），并且仅选一种模式。
 

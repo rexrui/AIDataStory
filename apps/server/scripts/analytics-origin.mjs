@@ -1,5 +1,7 @@
 // Isolated browser → loopback reverse proxy → real app, synthetic identity only.
-import {createServer,request} from 'node:http';
+import {request} from 'node:http';
+import {createServer} from 'node:https';
+import {execFileSync} from 'node:child_process';
 import {mock} from 'node:test';
 import {maintenanceSignal} from './visit-events-check.mjs';
 import {midnight,retentionIO} from '../dist/assets/visit-store.js';
@@ -13,10 +15,13 @@ import {identityStore} from '../dist/identity/store.js';
 import {createApp} from '../dist/app.js';
 const {chromium}=await import(process.env.ADS_PLAYWRIGHT_MODULE?pathToFileURL(process.env.ADS_PLAYWRIGHT_MODULE).href:'playwright');
 let rewrite=false,upstream,browser,app;
-const edge=createServer((req,res)=>{
+// One ephemeral loopback certificate, never persisted or installed as trusted.
+const pem=execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
+  '-subj','/CN=one.test','-keyout','-','-out','-'],{stdio:['ignore','pipe','ignore']});
+const edge=createServer({key:pem,cert:pem},(req,res)=>{
   const headers={...req.headers};
   if(rewrite)headers.host=rewrite;
-  headers['x-forwarded-host']='gateway.test:8080';
+  headers['x-forwarded-host']='gateway.test';
   const forward=request(upstream+req.url,{headers,method:req.method},r=>{
     res.writeHead(r.statusCode,r.headers);r.pipe(res);
     if(req.method==='POST')console.log(req.url,headers['sec-fetch-site'],headers['sec-fetch-mode'],r.statusCode);
@@ -25,7 +30,7 @@ const edge=createServer((req,res)=>{
   req.pipe(forward);
 }).listen(0,'127.0.0.1');
 await once(edge,'listening');
-const sites=['127.0.0.1','localhost'].map(host=>'http://'+host+':'+edge.address().port);
+const sites=['https://one.test','https://two.test'];
 const db=await openDb({dataDir:'memory://'});
 const signal=maintenanceSignal(mock,retentionIO);
 try{
@@ -35,19 +40,23 @@ try{
   const store=identityStore(db);
   const token=await store.register('admin@example.test','示例','unused','OwnerExample');
   await db.query("UPDATE users SET role='admin' WHERE id=$1",[(await store.actor(token)).id]);
-  app=createApp(db,{origin:sites[0],additionalOrigins:sites.slice(1),trustProxy:'127.0.0.1',visitUpstreamHost:'gateway.test:8080'});
+  app=createApp(db,{origin:'https://gateway.test',additionalOrigins:[...sites,'https://other.test:8080'],
+    marketingDir:new URL('../../marketing/dist/',import.meta.url).pathname,
+    trustProxy:'127.0.0.1',visitUpstreamHost:'gateway.test',visitProxyOrigins:sites});
   upstream=await app.listen({host:'127.0.0.1',port:0});
-  browser=await chromium.launch({executablePath:process.env.ADS_CHROME});
-  const results=[];
-  for(const change of [false,'gateway.test:8080','other.test:8080'])for(const site of sites){
+  browser=await chromium.launch({executablePath:process.env.ADS_CHROME,args:[
+    '--no-proxy-server','--disable-background-networking',
+    '--host-resolver-rules=MAP *.test 127.0.0.1:'+edge.address().port+', MAP * ~NOTFOUND']});
+  const results=[],events=[];
+  for(const change of [false,'gateway.test','other.test:8080'])for(const site of sites){
     rewrite=change;
-    const tab=await browser.newPage();
+    const tab=await browser.newPage({ignoreHTTPSErrors:true});
     tab.setDefaultTimeout(6000);
     await tab.route('**/*',route=>new URL(route.request().url()).origin===site?route.continue():route.abort());
     const visit=tab.waitForResponse(r=>r.url()===site+'/visits/view');
-    await tab.goto(site+'/discover');
+    await tab.goto(site+'/');
     const event=await visit;
-    assert.equal(event.status(),rewrite==='other.test:8080'?403:204);
+    events.push(event.status());
     const meta=await event.request().allHeaders();
     assert.equal(meta.origin,site);
     assert.equal(meta.referer,undefined);
@@ -66,7 +75,8 @@ try{
     }
     await tab.context().close();
   }
-  assert.deepEqual(results,[200,200,200,200,403,403]);
+  console.log({events,results});
+  assert.deepEqual({events,results},{events:[204,204,204,204,403,403],results:[200,200,200,200,403,403]});
 }finally{
   signal.restore();await browser?.close();edge.close();await app?.close();await db.close();
 }

@@ -69,7 +69,7 @@ async function check(){
  const sites=['127.0.0.1','localhost'].map(h=>'http://'+h+':'+edge.address().port);
  const ledger=async()=> (await db.query('SELECT kind,subject,page FROM ads_ext_visit_events ORDER BY created_at,id')).rows;
  try{
-  app=createApp(db,{origin:sites[0],additionalOrigins:sites.slice(1),marketingDir,trustProxy:'127.0.0.1',visitUpstreamHost});
+  app=createApp(db,{origin:sites[0],additionalOrigins:[sites[1],'https://'+visitUpstreamHost],marketingDir,trustProxy:'127.0.0.1',visitUpstreamHost,visitProxyOrigins:sites});
   upstream=await app.listen({host:'127.0.0.1',port:0});
   const store=identityStore(db);
   const token=await store.register('person@example.test','合成会员','unused','VisitMember');
