@@ -64,7 +64,7 @@ async function setup(t) {
   return { app, db, account }
 }
 test('owner scope, original GIF, session concurrency, history, snapshots and manual observations', async (t) => {
-  const { account } = await setup(t),
+  const { app, account } = await setup(t),
     a = await account('Alpha'),
     b = await account('Beta'),
     other = await account('Alpha', true)
@@ -81,6 +81,28 @@ test('owner scope, original GIF, session concurrency, history, snapshots and man
   const { hash } = ok(await a.post('upload', bytes, headers))
   assert.deepEqual((await other.image(hash)).rawPayload, bytes)
   assert.equal((await b.image(hash)).statusCode, 404)
+  const display = (user,size) => app.inject({url:root+'display/'+size+'/'+hash,headers:{cookie:user.cookie}})
+  for (const size of [480,1200]) {
+    const preview = await display(a,size)
+    assert.equal(preview.statusCode,200)
+    assert.equal(preview.headers['content-type'],'image/webp')
+    assert.equal(preview.headers['x-sociosync-gif'],'1')
+    assert.match(preview.headers['cache-control'],/no-store/)
+    assert.equal((await display(b,size)).statusCode,404)
+  }
+  assert.equal((await display(a,481)).statusCode,409)
+  assert.deepEqual((await a.image(hash)).rawPayload,bytes)
+  const home = root.slice(0,-4)
+  const html = await app.inject({url:home,headers:{cookie:a.cookie}})
+  const names = Array.from(html.body.matchAll(/(?:href|src)="(sociosync-[\w-]+\.(?:js|css))"/g),m=>m[1])
+  assert.ok(names.length>=2)
+  for(const name of names){
+    const result=await app.inject({url:home+name,headers:{cookie:a.cookie}})
+    assert.equal(result.statusCode,200)
+    assert.match(result.headers['cache-control'],/private.*immutable/)
+    assert.equal((await app.inject({url:home+name})).statusCode,401)
+  }
+  assert.equal((await b.post('session',{}, {'x-csrf-token':a.csrf})).statusCode,403)
   const photo = { id: uuid(), name: 'sample.gif', source: '合成', caption: '图', hash }
   const title = '原创练习',
     draft = {
@@ -98,6 +120,13 @@ test('owner scope, original GIF, session concurrency, history, snapshots and man
   const create = { op: 'save', id, key, base: 0, draft }
   assert.equal((await b.post('command', create)).statusCode, 409)
   const first = ok(await a.post('command', create))
+  const cards = ok(await a.post('cards',{first:true}))
+  assert.deepEqual(cards,ok(await a.post('cards')))
+  assert.equal(cards[0].photo.hash,hash)
+  assert.equal(cards[0].excerpt,'正文')
+  assert.equal(cards[0].state,'写作中')
+  assert.equal(cards[0].master,undefined)
+  assert.deepEqual(ok(await b.post('cards')),[])
   assert.equal(first.seq, 1)
   assert.deepEqual(ok(await other.post('get', { id })), first)
   assert.deepEqual(ok(await b.post('list')), [])

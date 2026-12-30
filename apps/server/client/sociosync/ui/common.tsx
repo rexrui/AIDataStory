@@ -1,46 +1,81 @@
-import { assetBlob, displayBlob } from './images.ts'
+import { assetBlob, sharedImage, animations, bindSession, expire } from './images.ts'
 export { assetBlob }
 import React, { useRef, useLayoutEffect } from 'react'
 import type { Item, Action, Entry } from '../model.ts'
 let csrf = ''
-// Thumbnails and the editor read the same asset. Keep only its decoded ratio in this page.
+// A single observer gives the top row priority even when the browser batches entries out of order.
+const visible = new WeakMap<Element, () => void>()
+const observer = new IntersectionObserver((entries) => {
+  entries.sort(
+    (a, b) =>
+      a.boundingClientRect.top - b.boundingClientRect.top ||
+      a.boundingClientRect.left - b.boundingClientRect.left,
+  )
+  for (const { target, isIntersecting } of entries) {
+    if (!isIntersecting) continue
+    observer.unobserve(target)
+    visible.get(target)?.()
+    visible.delete(target)
+  }
+})
 const ratios = new Map<string, string>()
 export const imageRatio = (hash: string) => ratios.get(hash)
-export function loadImage(img: HTMLImageElement, hash: string, measured?: (ratio: string) => void) {
+export function loadImage(
+  img: HTMLImageElement,
+  hash: string,
+  measured?: (ratio: string) => void,
+  thumb = false,
+) {
   const controller = new AbortController()
   let url = ''
   const key = crypto.randomUUID()
   img.dataset.ticket = key
-  displayBlob(hash, controller.signal)
-    .then((b) => {
-      if (!controller.signal.aborted && img.dataset.ticket === key) {
-        url = URL.createObjectURL(b)
-        img.addEventListener(
-          'load',
-          () => {
-            const { naturalWidth: w, naturalHeight: h } = img
-            if (img.dataset.ticket !== key || img.currentSrc !== url || !w || !h) return
-            const ratio = w + ' / ' + h
-            ratios.set(hash, ratio)
-            if (ratios.size > 256) ratios.delete(ratios.keys().next().value!)
-            measured?.(ratio)
-          },
-          { once: true, signal: controller.signal },
-        )
-        img.src = url
-      }
-    })
-    .catch(() => {
-      if (!controller.signal.aborted && img.dataset.ticket === key) img.dispatchEvent(new Event('error'))
-    })
+  visible.set(img, () => {
+    void show((thumb ? '480/' : '1200/') + hash)
+  })
+  observer.observe(img)
+  function show(keyPath: string): Promise<void> {
+    return sharedImage(keyPath, controller.signal)
+      .then((b) => {
+        if (!controller.signal.aborted && img.dataset.ticket === key) {
+          if (url) URL.revokeObjectURL(url)
+          url = URL.createObjectURL(b)
+          img.addEventListener(
+            'load',
+            () => {
+              const { naturalWidth: w, naturalHeight: h } = img
+              if (img.dataset.ticket !== key || img.currentSrc !== url || !w || !h) return
+              const ratio = w + ' / ' + h
+              ratios.set(hash, ratio)
+              if (ratios.size > 256) ratios.delete(ratios.keys().next().value!)
+              measured?.(ratio)
+              if (!thumb && animations.has(b)) void show(hash)
+            },
+            { once: true, signal: controller.signal },
+          )
+          img.src = url
+        }
+      })
+      .catch((error) => {
+        if (controller.signal.aborted || url) return
+        if (keyPath !== hash && ![401, 403, 404].includes(error.status)) return show(hash)
+        if (!controller.signal.aborted && img.dataset.ticket === key) img.dispatchEvent(new Event('error'))
+      })
+  }
   return () => {
+    observer.unobserve(img)
+    visible.delete(img)
     controller.abort()
     if (url) URL.revokeObjectURL(url)
   }
 }
-export function Picture({ hash, ...props }: React.ImgHTMLAttributes<HTMLImageElement> & { hash: string }) {
+export function Picture({
+  hash,
+  thumb,
+  ...props
+}: React.ImgHTMLAttributes<HTMLImageElement> & { hash: string; thumb?: boolean }) {
   const ref = useRef<HTMLImageElement>(null)
-  useLayoutEffect(() => loadImage(ref.current!, hash), [hash])
+  useLayoutEffect(() => loadImage(ref.current!, hash, undefined, thumb), [hash, thumb])
   return <img ref={ref} {...props} />
 }
 export async function api<T>(url: string, data: unknown = {}): Promise<T> {
@@ -53,8 +88,10 @@ export async function api<T>(url: string, data: unknown = {}): Promise<T> {
     body: file ? data : JSON.stringify(data),
   })
   if (!r.ok) {
+    if (r.status === 401 || r.status === 403) expire()
     const e = (await r.json().catch(() => null))?.error
     throw Object.assign(Error(e?.message || '会话或权限已改变，请先备份未保存的文字并重新登录'), {
+      status: r.status,
       definitive: r.status < 500,
       field: e?.field,
     })
@@ -65,7 +102,20 @@ export async function api<T>(url: string, data: unknown = {}): Promise<T> {
 }
 export async function start() {
   csrf = document.querySelector<HTMLMetaElement>('meta[name="csrf"]')!.content
-  return api<Item[]>('list')
+  bindSession(csrf)
+  const id = new URLSearchParams(location.search).get('work')
+  const [first, items] = await Promise.all([
+    api<import('../../../src/sociosync/card.ts').Card[]>('cards', { first: true }),
+    id
+      ? api<Item>('get', { id })
+          .then((item) => [item])
+          .catch((error) => {
+            if ([404, 409].includes(error.status)) return []
+            throw error
+          })
+      : Promise.resolve([]),
+  ])
+  return { first, items }
 }
 export const historyOf = (item: Item) => api<Entry[]>('history', { id: item.id })
 // Retry the exact original command only when the server has no evidence of it.

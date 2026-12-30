@@ -1,3 +1,4 @@
+import type { Card } from '../../../src/sociosync/card.ts'
 import { Published } from './published.tsx'
 import { WeChatDraft } from './wechat.tsx'
 import React, { useState } from 'react'
@@ -6,14 +7,12 @@ import {
   local,
   phase,
   seriesKey,
-  slots,
   stats,
   tagList,
   validPoints,
   type Draft,
   type Entry,
   type Item,
-  type Photo,
 } from '../model.ts'
 import { historyOf, message, Modal, Picture, type EditProps } from './common.tsx'
 import { CopyBody } from './copy-body.tsx'
@@ -21,16 +20,17 @@ import { CopyBody } from './copy-body.tsx'
 const time = (at: string) => (at ? display(local(at)) : '未保存')
 const stateOf = (item: Item) => (item.archived ? '已归档' : phase(item.master))
 
-function Cover({ photo }: { photo?: Photo }) {
+function Cover({ photo, thumb }: { photo?: Card['photo']; thumb?: boolean }) {
   const [failed, fail] = useState(false)
   return photo && !failed ? (
-    <Picture hash={photo.hash} alt={photo.caption || photo.name} onError={() => fail(true)} />
+    <Picture thumb={thumb} hash={photo.hash} alt={photo.caption || photo.name} onError={() => fail(true)} />
   ) : (
     <span className="ow-no-cover">{photo ? '封面无法读取' : '无封面'}</span>
   )
 }
 
 export function Assets({
+  loading,
   visible,
   all,
   open,
@@ -38,8 +38,9 @@ export function Assets({
   refresh,
   error,
 }: {
+  loading: boolean
   visible: boolean
-  all: Item[]
+  all: Card[]
   open: (id: string) => void
   create: () => void
   refresh: () => void
@@ -49,24 +50,15 @@ export function Assets({
   const [tag, setTag] = useState('')
   const [state, setState] = useState('全部')
   const active = all.filter((item) => !item.archived)
-  const published = new Set(
-    active.flatMap(({ records }) =>
-      (records ?? [])
-        .filter((r) => r.state === '已发布' && r.proof?.work && r.success)
-        .map((r) => JSON.stringify([r.account, r.proof!.work])),
-    ),
-  )
+  const published = new Set(active.flatMap((item) => item.published))
   const rows = all
     .filter(
       (item) =>
-        (state === '已归档'
-          ? item.archived
-          : !item.archived && (state === '全部' || stateOf(item) === state)) &&
-        item.master.title.toLowerCase().includes(query.trim().toLowerCase()) &&
-        (!tag.trim() ||
-          tagList(item.master.tags).some((label) => label.toLowerCase() === tag.trim().toLowerCase())),
+        (state === '已归档' ? item.archived : !item.archived && (state === '全部' || item.state === state)) &&
+        item.title.toLowerCase().includes(query.trim().toLowerCase()) &&
+        (!tag.trim() || tagList(item.tags).some((label) => label.toLowerCase() === tag.trim().toLowerCase())),
     )
-    .sort((a, b) => b.master.at.localeCompare(a.master.at))
+    .sort((a, b) => b.at.localeCompare(a.at))
 
   const clear = () => {
     setQuery('')
@@ -87,15 +79,15 @@ export function Assets({
       <dl className="ow-overview" aria-label="未归档作品概览">
         <div>
           <dt>未归档作品</dt>
-          <dd>{active.length}</dd>
+          <dd>{loading ? '…' : active.length}</dd>
         </div>
         <div>
           <dt>草稿</dt>
-          <dd>{active.filter((item) => !item.master.final).length}</dd>
+          <dd>{loading ? '…' : active.filter((item) => !item.final).length}</dd>
         </div>
         <div>
           <dt>已确认发布 · 未归档范围</dt>
-          <dd>{published.size}</dd>
+          <dd>{loading ? '…' : published.size}</dd>
         </div>
       </dl>
       <div className="ow-filters">
@@ -118,7 +110,7 @@ export function Assets({
         </select>
       </div>
       {error && <p role="alert">{error}</p>}
-      {!rows.length && (
+      {!loading && !rows.length && (
         <section className="ow-empty">
           <h2>{all.length ? '没有匹配的作品' : '暂无作品'}</h2>
           {all.length ? (
@@ -133,25 +125,17 @@ export function Assets({
       )}
       <section className="ow-grid" aria-label="作品">
         {rows.map((item) => {
-          const d = item.master
-          const photo = d.photos.find((p) => p.id === (d.cover || slots(d)[0]))
-          const excerpt =
-            d.summary ||
-            d.body.content
-              .find((b) => b.type === 'paragraph' && b.content?.some((t) => t.text.trim()))
-              ?.content?.map((t) => t.text)
-              .join('')
+          const d = item
+          const { photo, excerpt } = item
           return (
             <button id={item.id} key={item.id} className="ow-card" onClick={() => open(item.id)}>
-              <span className="ow-cover">
-                {visible && <Cover key={photo?.hash} photo={photo} />}
-              </span>
+              <span className="ow-cover">{visible && <Cover thumb key={photo?.hash} photo={photo} />}</span>
               <span className="ow-cardtext">
                 <strong>{d.title || '无标题'}</strong>
                 <span className="ow-excerpt">{excerpt || '暂无摘要'}</span>
                 {d.tags && <span className="ow-tags">{tagList(d.tags).join(' · ')}</span>}
                 <small>
-                  {stateOf(item)} · {time(d.at)}
+                  {item.state} · {time(d.at)}
                 </small>
               </span>
             </button>
@@ -226,10 +210,17 @@ export function AssetDetail({
             )}
           </article>
           <aside className="ow-aside" aria-label="作品管理">
-            <Published key={(snapshot?.item ?? item).seq} item={snapshot?.item ?? item} update={update} historical={!!snapshot} />
+            <Published
+              key={(snapshot?.item ?? item).seq}
+              item={snapshot?.item ?? item}
+              update={update}
+              historical={!!snapshot}
+            />
             <section>
               <h2>版本与关联</h2>
-              {!snapshot && !item.archived && <WeChatDraft key={item.seq} item={item} draft={d} kind="master" />}
+              {!snapshot && !item.archived && (
+                <WeChatDraft key={item.seq} item={item} draft={d} kind="master" />
+              )}
               {d.reader && <p>读者 · {d.reader}</p>}
               {d.purpose && <p>写作目的 · {d.purpose}</p>}
               {d.reference && <p>参考来源 · {d.reference}</p>}

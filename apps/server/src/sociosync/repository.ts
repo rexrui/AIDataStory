@@ -1,3 +1,4 @@
+import { card } from './card.js'
 import { compactDraft } from './wx-preview.js'
 import { randomUUID } from 'node:crypto'
 import type { Db } from '../db.js'
@@ -30,13 +31,19 @@ export class Repository {
       )
     ).rows[0]?.file
   }
-  async image(hash: string) {
+  async authorized(hash: string) {
     const file = await this.metadata(hash)
     if (!file) throw new NotFound()
-    if (!this.files) throw new Unavailable()
-    const bytes = await this.files.read(file)
-    if (digest(bytes) !== hash) throw new Unavailable()
-    return bytes
+    const files = this.files
+    if (!files) throw new Unavailable()
+    return async () => {
+      const bytes = await files.read(file)
+      if (digest(bytes) !== hash) throw new Unavailable()
+      return bytes
+    }
+  }
+  async image(hash: string) {
+    return (await this.authorized(hash))()
   }
   async upload(bytes: Buffer) {
     if (!this.files) throw new Unavailable()
@@ -56,6 +63,14 @@ export class Repository {
     )
     if (!inserted.rows.length) await this.files.remove(file)
     return { hash }
+  }
+  async cards(first: boolean) {
+    const { rows } = await this.db.query<{ state: Item }>(
+      `SELECT state FROM sociosync.current_items WHERE owner_id=$1
+       ${first ? "AND NOT (state->>'archived')::boolean ORDER BY state->'master'->>'at' DESC,at DESC,id LIMIT 12" : 'ORDER BY at DESC,id'}`,
+      [this.owner],
+    )
+    return rows.map(({ state }) => card(state))
   }
   async list() {
     return (
