@@ -1,3 +1,4 @@
+import { protectDraft, suspended } from './session.ts'
 import React, { useEffect, useRef, useState } from 'react'
 import { display, local, phase, plain, words, slots, type Draft, type Item, type Entry } from '../model.ts'
 import { mutation, command, historyOf, message, Modal, Icon, type EditProps } from './common.tsx'
@@ -67,6 +68,7 @@ export function Editor({ visit, origin, item, update, guard, back, all, mode, ro
     err('')
   }
   async function flush() {
+    if (suspended()) return false
     if (uploading.current) {
       err('图片正在入库，请完成后再切换')
       return false
@@ -119,7 +121,12 @@ export function Editor({ visit, origin, item, update, guard, back, all, mode, ro
       running.current = null
     }))
   }
-  useEffect(() => {
+  React.useLayoutEffect(() => {
+    const release = protectDraft(() => {
+      const keep = !!(dirty.current || uploading.current || composing())
+      if (keep) clearTimeout(timer.current)
+      return keep
+    })
     guard.current = save
     const leave = (e: BeforeUnloadEvent) => {
       if (dirty.current || uploading.current || composing()) {
@@ -127,6 +134,11 @@ export function Editor({ visit, origin, item, update, guard, back, all, mode, ro
         e.returnValue = true
       }
     }
+    const restored = () => {
+      clearTimeout(timer.current)
+      if (dirty.current) err('已恢复原账号，请重试保存当前修改')
+    }
+    window.addEventListener('sociosync-restored', restored)
     const key = (e: KeyboardEvent) => {
       if (e.key.toLowerCase() === 's' && (e.metaKey || e.ctrlKey)) {
         e.preventDefault()
@@ -136,6 +148,8 @@ export function Editor({ visit, origin, item, update, guard, back, all, mode, ro
     window.addEventListener('beforeunload', leave)
     window.addEventListener('keydown', key)
     return () => {
+      release()
+      window.removeEventListener('sociosync-restored', restored)
       guard.current = null
       clearTimeout(timer.current)
       window.removeEventListener('beforeunload', leave)

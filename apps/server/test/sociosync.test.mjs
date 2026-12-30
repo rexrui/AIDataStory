@@ -94,6 +94,11 @@ test('owner scope, original GIF, session concurrency, history, snapshots and man
   assert.deepEqual((await a.image(hash)).rawPayload,bytes)
   const home = root.slice(0,-4)
   const html = await app.inject({url:home,headers:{cookie:a.cookie}})
+  const owner = ok(await app.inject({ url: '/assistant/bootstrap', headers: { cookie: other.cookie } })).account
+  assert.ok(html.body.includes(`name="sociosync-owner" content="${owner}"`))
+  assert.notEqual(owner, ok(await app.inject({ url: '/assistant/bootstrap', headers: { cookie: b.cookie } })).account)
+  assert.equal((await other.post('session', {}, { 'x-csrf-token': a.csrf })).statusCode, 403)
+  assert.deepEqual(ok(await other.post('session')), { ok: true })
   const names = Array.from(html.body.matchAll(/(?:href|src)="(sociosync-[\w-]+\.(?:js|css))"/g),m=>m[1])
   assert.ok(names.length>=2)
   for(const name of names){

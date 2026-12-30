@@ -1,3 +1,4 @@
+import { currentSession, expire } from './session.ts'
 // Limit display reads through body completion, including GIF upgrades.
 const pending = new Set<() => void>()
 let active = 0
@@ -24,15 +25,17 @@ function acquire(signal: AbortSignal) {
 }
 
 async function assetResponse(hash: string, signal?: AbortSignal) {
+  const { token: session, signal: lifetime } = currentSession()
   const response = await fetch(/^(480|1200)\//.test(hash) ? 'api/display/' + hash : 'api/asset/' + hash, {
     headers: session ? { 'X-CSRF-Token': session } : {},
     credentials: 'same-origin',
     redirect: 'error',
     cache: 'no-store',
-    signal,
+    signal: signal ? AbortSignal.any([signal, lifetime]) : lifetime,
   })
+  lifetime.throwIfAborted()
   if (!response.ok) {
-    await response.body?.cancel()
+    void response.body?.cancel().catch(() => {})
     if (session && [401, 403].includes(response.status)) expire()
     throw Object.assign(Error('原图无法读取'), { status: response.status })
   }
@@ -40,7 +43,10 @@ async function assetResponse(hash: string, signal?: AbortSignal) {
 }
 
 export async function assetBlob(hash: string, signal?: AbortSignal) {
-  return (await assetResponse(hash, signal)).blob()
+  const lifetime = currentSession().signal
+  const blob = await (await assetResponse(hash, signal)).blob()
+  lifetime.throwIfAborted()
+  return blob
 }
 
 export async function displayBlob(hash: string, signal: AbortSignal) {
@@ -88,54 +94,16 @@ export async function displayBlob(hash: string, signal: AbortSignal) {
 }
 
 export const animations = new WeakSet<Blob>()
-let session = ''
 const cache = new Map<string, Blob>()
 let used = 0
 type Job = { controller: AbortController; readers: number; result: Promise<Blob> }
 const jobs = new Map<string, Job>()
 
-function clearImages() {
+export function clearImages() {
   for (const job of jobs.values()) job.controller.abort()
   jobs.clear()
   cache.clear()
   used = 0
-}
-
-export function expire() {
-  clearImages()
-  document.body.replaceChildren()
-  location.reload()
-}
-
-export function bindSession(value: string) {
-  session = value
-  const verify = async () => {
-    try {
-      const r = await fetch('api/session', {
-        method: 'POST',
-        headers: { 'X-CSRF-Token': session },
-        redirect: 'error',
-      })
-      if (r.status === 401 || r.status === 403) expire()
-    } catch {
-      /* Offline editors keep their unsaved work. */
-    }
-  }
-  window.addEventListener('pagehide', clearImages)
-  window.addEventListener('pageshow', (e) => {
-    if (e.persisted) expire()
-  })
-  window.addEventListener('focus', verify)
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') void verify()
-  })
-  window.addEventListener('storage', (e) => {
-    if (e.key === 'assistant:session-change') void verify()
-  })
-  if (typeof BroadcastChannel !== 'undefined') {
-    const changes = new BroadcastChannel('assistant:session')
-    changes.onmessage = verify
-  }
 }
 
 // A document belongs to exactly one server session. URLs remain node-local.
