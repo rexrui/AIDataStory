@@ -5,9 +5,17 @@ import sharp from 'sharp';
 import { uuid } from './model.js';
 import { attachmentType } from './experience-data.js';
 import { chunk, MiB, part } from './sandbox-storage.js';
-import { budget, canonical, check, Denied, lease, root, schema, sha, type Tx } from './direct-core.js';
+import { budget, canonical, check, Denied, lease, root, schema, type Tx } from './direct-core.js';
 import { append, stage } from './direct-packages.js';
-import { describe, ensureObject, storage, verified, type Item } from './direct-objects.js';
+import {
+  describe,
+  ensureObject,
+  objectKey,
+  ownedKey,
+  storage,
+  verified,
+  type Item,
+} from './direct-objects.js';
 const path = (id: string, variant = 'original') => stage('file-' + id + '-' + variant);
 const visible = (x: any) => x.state === 'active' || (x.state === 'pending' && x.expires_at > Date.now());
 const info = (x: any) => ({
@@ -22,8 +30,8 @@ const where = 'preview=$1 AND actor=$2 AND id=$3';
 
 async function inspect(x: any, policy: any, asset: string) {
   const file = path(x.id);
-  const prefix = ['direct', asset, x.preview ? 'preview' : 'live', sha(x.actor), x.id].join('/') + '/';
-  const objects = [await describe(file, prefix + 'original', 'original')];
+  const scope = { asset, preview: x.preview, actor: x.actor, id: x.id };
+  const objects = [await describe(file, objectKey(scope, 'original'), 'original')];
   check(
     objects[0].bytes === x.bytes && canonical(objects[0].chunks) === canonical(x.parts),
     'DIGEST_MISMATCH',
@@ -50,7 +58,7 @@ async function inspect(x: any, policy: any, asset: string) {
           .toBuffer();
         check(out.length <= 4 * MiB);
         await writeFile(path(x.id, variant), out, { mode: 0o600, flush: true });
-        objects.push(await describe(path(x.id, variant), prefix + variant, variant));
+        objects.push(await describe(path(x.id, variant), objectKey(scope, variant), variant));
       }
     } else {
       const pdf = x.mime === 'application/pdf';
@@ -111,11 +119,24 @@ async function reserve(c: Tx, s: string, actor: string, preview: boolean, bytes:
   check(total + bytes <= 1024 * MiB && disk.bavail * disk.bsize >= bytes + 256 * MiB, 'QUOTA_EXCEEDED');
   if (total + bytes >= 819.2 * MiB) console.warn('Direct object budget >=80%');
 }
+const fields = new Map<string, string[]>([
+  ['fileBegin', ['policy', 'name', 'operationId', 'mime', 'bytes']],
+  ['filePart', ['id', 'offset', 'data', 'sha256']],
+  ['filePrepare', ['id', 'parts']],
+  ['fileFinish', ['id', 'parts']],
+  ['fileCancel', ['id']],
+  ['fileRemove', ['id', 'ifVersion']],
+  ['fileStat', ['id']],
+  ['fileRead', ['id', 'variant', 'offset']],
+]);
+
 export async function files(c: Tx, a: any, preview: boolean, r: any) {
   const policies = a.spec.manifest.files,
     s = schema(a.asset_id),
     actor = a.actor;
   check(policies, 'SCOPE_REQUIRED', 403);
+  const allowed = fields.get(r.op);
+  check(allowed && Object.keys(r).every((k) => k === 'op' || allowed.includes(k)));
   const args = [preview, actor, r.id];
   if (r.op === 'fileBegin') {
     await lease(a.backup_until);
@@ -160,12 +181,14 @@ export async function files(c: Tx, a: any, preview: boolean, r: any) {
   check(typeof r.id === 'string' && uuid.test(r.id));
   const x = (await c.query(`SELECT * FROM ${s}.files WHERE ${where} FOR UPDATE`, args)).rows[0];
   check(x && Object.hasOwn(policies, x.policy), 'NOT_FOUND', 404);
+  const scope = { asset: a.asset_id, preview, actor, id: r.id };
+  for (const item of x.objects) ownedKey(scope, item);
   if (r.op === 'fileStat' || r.op === 'fileRead') {
     check(visible(x), 'NOT_FOUND', 404);
     if (r.op === 'fileStat') return info(x);
     const i = x.objects.find((i: Item) => i.variant === r.variant);
     check(i, 'NOT_FOUND', 404);
-    const bytes = await verified(await storage(), i, r.offset);
+    const bytes = await verified((await storage())(scope), i, r.offset);
     return {
       data: bytes.toString('base64'),
       more: r.offset + bytes.length < i.bytes,
@@ -221,7 +244,7 @@ export async function files(c: Tx, a: any, preview: boolean, r: any) {
     return true;
   }
   check(x.state === 'prepared');
-  const store = await storage();
+  const store = (await storage())(scope);
   for (const i of x.objects) await ensureObject(store, i, path(x.id, i.variant));
   await c.query(
     `UPDATE ${s}.files SET state='pending',expires_at=now()+interval '24 hours' WHERE ${where}`,

@@ -1,9 +1,12 @@
+import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
 import { mkdir, link, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { part, chunk, durable, fileHash } from './sandbox-storage.js';
 import { check, root, sha } from './direct-core.js';
+import { uuid } from './model.js';
+import type { TosClient, ACLType } from '@volcengine/tos-sdk';
 import { stage } from './direct-packages.js';
 
 export type Item = { key: string; variant: string; bytes: number; sha256: string; chunks: string[] };
@@ -12,13 +15,22 @@ export type Store = {
   read: (item: Item, start: number, count: number) => Promise<Buffer>;
   remove: (item: Item) => Promise<void>;
 };
-function key(item: Item) {
+export type Scope = { asset: string; preview: boolean; actor: string; id: string };
+type OpenStore = (scope: Scope) => Store;
+export function objectKey({ asset, preview, actor, id }: Scope, variant: string) {
   check(
-    /^direct\/[a-f0-9-]{36}\/(?:preview|live)\/[a-f0-9]{64}\/[a-f0-9-]{36}\/(?:original|display|thumb)$/.test(
-      item.key,
-    ),
+    [asset, actor, id].every((v) => typeof v === 'string' && uuid.test(v)) &&
+      typeof preview === 'boolean' &&
+      ['original', 'display', 'thumb'].includes(variant),
+    'OBJECT_DAMAGED',
+    503,
   );
-  return item.key;
+  return ['direct', asset, preview ? 'preview' : 'live', sha(actor), id, variant].join('/');
+}
+export function ownedKey(scope: Scope, item: Item) {
+  const expected = objectKey(scope, item.variant);
+  check(item.key === expected, 'OBJECT_DAMAGED', 503);
+  return expected;
 }
 export async function describe(path: string, key: string, variant: string) {
   const bytes = (await stat(path)).size,
@@ -47,8 +59,8 @@ export async function ensureObject(store: Store, item: Item, path: string) {
   }
   for (let start = 0; start < item.bytes; start += chunk) await verified(store, item, start);
 }
-export function local(): Store {
-  const path = (i: Item) => join(root(), 'objects', key(i));
+function local(scope: Scope): Store {
+  const path = (i: Item) => join(root(), 'objects', ownedKey(scope, i));
   return {
     async put(i, file) {
       const target = path(i);
@@ -66,17 +78,20 @@ export function local(): Store {
     },
   };
 }
-export function tos(client: any, bucket: string): Store {
+export function tos(client: TosClient, bucket: string, scope: Scope): Store {
   return {
     async put(i, file) {
+      const key = ownedKey(scope, i);
       const body = createReadStream(file);
       try {
+        // A conflict can be returned before the SDK starts consuming the stream.
+        await once(body, 'open');
         await client.putObject({
           bucket,
-          key: key(i),
+          key,
           body,
           contentLength: i.bytes,
-          acl: 'private',
+          acl: 'private' as ACLType.ACLPrivate,
           forbidOverwrite: true,
           contentType: 'application/octet-stream',
         });
@@ -89,7 +104,7 @@ export function tos(client: any, bucket: string): Store {
         data: { content },
       } = await client.getObjectV2({
         bucket,
-        key: key(i),
+        key: ownedKey(scope, i),
         dataType: 'stream',
         rangeStart: start,
         rangeEnd: start + count - 1,
@@ -97,7 +112,7 @@ export function tos(client: any, bucket: string): Store {
       const b = Buffer.alloc(count);
       let n = 0;
       for await (const piece of content) {
-        check(n + piece.length <= count);
+        check(Buffer.isBuffer(piece) && n + piece.length <= count);
         b.set(piece, n);
         n += piece.length;
       }
@@ -105,11 +120,11 @@ export function tos(client: any, bucket: string): Store {
       return b;
     },
     async remove(i) {
-      await client.deleteObject({ bucket, key: key(i) });
+      await client.deleteObject({ bucket, key: ownedKey(scope, i) });
     },
   };
 }
-export async function storage(): Promise<Store> {
+export async function storage(env: NodeJS.ProcessEnv = process.env): Promise<OpenStore> {
   const {
     ICE_DIRECT_STORE: mode,
     ICE_DIRECT_BUCKET: bucket,
@@ -117,47 +132,62 @@ export async function storage(): Promise<Store> {
     ICE_DIRECT_ENDPOINT: endpoint,
     ICE_DIRECT_KEY: accessKeyId,
     ICE_DIRECT_SECRET: accessKeySecret,
-  } = process.env;
-  if (mode === 'local') return local();
+    ICE_DIRECT_ISOLATION: isolation = 'dedicated',
+  } = env;
+  if (mode === 'local') return local;
+  const shared = isolation === 'shared-prefix';
   check(
     mode === 'tos' &&
       bucket &&
-      bucket !== process.env.ADS_TOS_BUCKET &&
+      /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucket) &&
+      (shared
+        ? (!env.ADS_TOS_BUCKET || bucket === env.ADS_TOS_BUCKET) &&
+          env.ICE_DIRECT_POLICY_APPROVAL ===
+            sha(
+              JSON.stringify([
+                'shared-prefix-v1',
+                bucket,
+                region,
+                endpoint,
+                accessKeyId,
+                'direct/',
+                'private-unversioned',
+              ]),
+            )
+        : isolation === 'dedicated' && bucket !== env.ADS_TOS_BUCKET) &&
       region &&
       endpoint &&
       /^[a-z0-9.-]+\.volces\.com$/.test(endpoint) &&
       accessKeyId &&
-      accessKeyId !== process.env.ADS_TOS_ACCESS_KEY &&
+      accessKeyId.trim() === accessKeyId &&
+      accessKeyId !== env.ADS_TOS_ACCESS_KEY &&
       accessKeySecret &&
-      process.env.ICE_DIRECT_BUCKET_MODE === 'private-unversioned',
+      accessKeySecret.trim() === accessKeySecret &&
+      accessKeySecret !== env.ADS_TOS_SECRET_KEY &&
+      env.ICE_DIRECT_BUCKET_MODE === 'private-unversioned',
     'SERVICE_NOT_READY',
     503,
   );
   const { TosClient } = await import('@volcengine/tos-sdk');
-  return tos(
-    new TosClient({
-      region,
-      endpoint,
-      accessKeyId,
-      accessKeySecret,
-      secure: true,
-      maxRetryCount: 0,
-      requestTimeout: 60000,
-    }),
-    bucket,
-  );
+  const client = new TosClient({
+    region,
+    endpoint,
+    accessKeyId,
+    accessKeySecret,
+    secure: true,
+    maxRetryCount: 0,
+    requestTimeout: 60000,
+  });
+  return (scope) => tos(client, bucket, scope);
 }
 export async function probe(id: string, owner: string, preview: boolean) {
-  const store = await storage(),
-    file = randomUUID(),
+  const file = randomUUID(),
+    scope = { asset: id, actor: owner, preview, id: file },
+    store = (await storage())(scope),
     path = stage('probe-' + file);
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   await writeFile(path, file, { flag: 'wx', mode: 0o600 });
-  const i = await describe(
-    path,
-    ['direct', id, preview ? 'preview' : 'live', sha(owner), file, 'original'].join('/'),
-    'original',
-  );
+  const i = await describe(path, objectKey(scope, 'original'), 'original');
   try {
     await store.put(i, path);
     try {
