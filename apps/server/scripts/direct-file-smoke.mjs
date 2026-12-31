@@ -84,6 +84,37 @@ export async function fileSmoke({ temp, run, open, q, origin, second, verify, ro
     assert.deepEqual(await readFile(await downloaded.path()), gif);
     console.log('PASS GIF 2 frames / download / idempotent upload / multi-ref / cross-actor denial');
     if (mode === 'test') {
+      // A restored row must never point into another actor, app or environment.
+      const row = (await q('SELECT objects FROM ' + s + '.files WHERE id=$1', [saved.first.id]))[0];
+      const restore = (objects) =>
+        q('UPDATE ' + s + '.files SET objects=$2 WHERE id=$1', [saved.first.id, JSON.stringify(objects)]);
+      try {
+        for (const [position, value] of [
+          [1, randomUUID()],
+          [2, 'preview'],
+          [3, '0'.repeat(64)],
+          [4, saved.second.id],
+        ]) {
+          const changed = structuredClone(row.objects);
+          const parts = changed[0].key.split('/');
+          parts[position] = value;
+          changed[0].key = parts.join('/');
+          await restore(changed);
+          assert.equal(
+            await v.call((id) => IceBlue.files.read(id).catch((e) => e.code), saved.first.id),
+            'OBJECT_DAMAGED',
+          );
+          await assert.rejects(reconcile(false), /OBJECT_DAMAGED/);
+        }
+      } finally {
+        await restore(row.objects);
+      }
+      assert.equal((await reconcile(false)).damaged, 0);
+      assert.equal(
+        await v.call(async (id) => (await IceBlue.files.read(id)).size, saved.first.id),
+        gif.length,
+      );
+      console.log('PASS restored object scope mismatch denied and repaired');
       const checks = await v.call(async () => {
         const f = IceBlue.files,
           ac = new AbortController();

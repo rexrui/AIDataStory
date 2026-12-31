@@ -1,8 +1,8 @@
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { check, connections, enabled, lease, root, schema, sha } from './direct-core.js';
+import { check, connections, enabled, lease, root, schema } from './direct-core.js';
 import { clearStage } from './direct-files.js';
-import { storage, verified, type Item } from './direct-objects.js';
+import { storage, ownedKey, verified, type Item } from './direct-objects.js';
 import { chunk } from './sandbox-storage.js';
 
 export async function reconcile(collect = false) {
@@ -17,7 +17,7 @@ export async function reconcile(collect = false) {
       );
       for (const app of apps.rows) {
         const s = schema(app.asset_id),
-          store = await storage();
+          openStore = await storage();
         if (collect && !app.revoked && !app.stopped) {
           await lease(app.backup_until);
           summary.expired +=
@@ -31,11 +31,11 @@ export async function reconcile(collect = false) {
           await c.query(`SELECT f.*,expires_at<=now() AND coalesce(protected_until<=now(),true) AND NOT EXISTS
  (SELECT FROM ${s}.refs x WHERE (x.preview,x.actor,x.file_id)=(f.preview,f.actor,f.id)) AS eligible FROM ${s}.files f FOR UPDATE`);
         for (const row of rows.rows) {
-          const prefix =
-            ['direct', app.asset_id, row.preview ? 'preview' : 'live', sha(row.actor), row.id].join('/') +
-            '/';
+          const scope = { asset: app.asset_id, preview: row.preview, actor: row.actor, id: row.id };
+          const store = openStore(scope);
           for (const item of row.objects as Item[]) {
-            check(item.key === prefix + item.variant && !known.has(item.key), 'OBJECT_DAMAGED');
+            ownedKey(scope, item);
+            check(!known.has(item.key), 'OBJECT_DAMAGED');
             known.add(item.key);
           }
           if (collect && row.state === 'deleted' && row.eligible && !app.revoked && !app.stopped) {
