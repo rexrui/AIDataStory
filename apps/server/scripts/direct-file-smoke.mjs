@@ -110,6 +110,58 @@ export async function fileSmoke({ temp, run, open, q, origin, second, verify, ro
       assert.equal(collected.removed, 3);
       assert.equal(collected.damaged + collected.unknown, 0);
       console.log('PASS retention and physical collection', collected);
+      const actor = (await q('SELECT owner_id FROM direct_apps WHERE asset_id=$1', [id]))[0].owner_id;
+      const subject = await v.call(() =>
+        IceBlue.files.upload(new Blob(['a,b'], { type: 'text/csv' }), { policy: 'docs', name: 'quota.csv' }),
+      );
+      const request = () =>
+        v.call(
+          (id) =>
+            IceBlue.files.stat(id).then(
+              () => true,
+              (e) => e.code,
+            ),
+          subject.id,
+        );
+      for (const [scope, requests, bytes] of [
+        ['app', 1200, 2147483648],
+        [actor, 360, 805306368],
+      ]) {
+        const set = (n, b) =>
+          q(
+            "UPDATE direct_traffic SET minute=date_trunc('minute',now()),hour=date_trunc('hour',now()),requests=$3,bytes=$4 WHERE asset_id=$1 AND subject=$2",
+            [id, scope, n, b],
+          );
+        await set(requests - 1, 0);
+        assert.equal(await request(), true);
+        assert.equal(await request(), 'QUOTA_EXCEEDED');
+        await set(0, bytes - 1);
+        assert.equal(await request(), 'QUOTA_EXCEEDED');
+        await set(0, Math.floor(bytes * 0.8) - 1);
+        assert.equal(await request(), true);
+        await set(0, 0);
+      }
+      await q(
+        "UPDATE direct_traffic SET requests=1200,minute=date_trunc('minute',now()) WHERE asset_id=$1 AND subject='app'",
+        [id],
+      );
+      assert.equal(await v.call((x) => IceBlue.files.remove(x.id, x.version), subject), true);
+      await q(
+        "UPDATE direct_traffic SET minute=now()-interval '2 minutes',hour=now()-interval '2 hours' WHERE asset_id=$1",
+        [id],
+      );
+      assert.equal(
+        await v.call(
+          (id) =>
+            IceBlue.files.stat(id).then(
+              () => true,
+              (e) => e.code,
+            ),
+          saved.first.id,
+        ),
+        true,
+      );
+      console.log('PASS app and actor limits, alerts, window reset and cleanup exemption');
       if (process.env.DIRECT_LARGE === '1') {
         for (const mb of [101, 128]) {
           const got = await v.call(async (mb) => {
@@ -219,5 +271,21 @@ export async function fileSmoke({ temp, run, open, q, origin, second, verify, ro
     ];
   });
   assert.deepEqual(read, ['image/gif', 'image/gif', true, 'image/webp', 'image/webp', '合成正文', 2]);
+  if (mode === 'test') {
+    const active = (
+      await q(
+        'SELECT r.id,r.spec FROM direct_revisions r JOIN direct_apps a ON a.active=r.id WHERE a.asset_id=$1',
+        [id],
+      )
+    )[0];
+    const altered = structuredClone(active.spec);
+    altered.files.find((f) => f.path === 'index.html').sha256 = '0'.repeat(64);
+    await q('UPDATE direct_revisions SET spec=$2 WHERE id=$1', [active.id, altered]);
+    const denied = v.page.waitForResponse((res) => res.url() === origin + '/_sandbox/open');
+    await v.page.reload();
+    assert.equal((await denied).status(), 503);
+    await q('UPDATE direct_revisions SET spec=$2 WHERE id=$1', [active.id, active.spec]);
+    console.log('PASS frozen entry digest mismatch refused even with intact volume');
+  }
   console.log('PASS SDK original / thumb / display / Markdown / ordered photos');
 }

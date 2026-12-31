@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
-import { openDb } from '../dist/db.js';
+import pg from 'pg';
+import { openDb, migrationFiles } from '../dist/db.js';
 import { createApp } from '../dist/app.js';
 import { randomToken, digest } from '../dist/identity/security.js';
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -84,7 +85,22 @@ try {
     ICE_DIRECT_DATABASE_URL: role('ice_runtime'),
     ICE_DIRECT_EXECUTOR_URL: role('ice_executor'),
   });
-  db = await openDb({ databaseUrl, migrate: !verify });
+  // This fixture uses the synthetic migration account, never a production runtime identity.
+  // On restore require a full ledger first. A missing migration must not be silently applied.
+  if (verify) {
+    const audit = new pg.Client({ connectionString: databaseUrl });
+    await audit.connect();
+    try {
+      const rows = (await audit.query('SELECT filename FROM ads_schema_migrations ORDER BY filename')).rows;
+      assert.deepEqual(
+        rows.map((x) => x.filename),
+        [...migrationFiles],
+      );
+    } finally {
+      await audit.end();
+    }
+  }
+  db = await openDb({ databaseUrl });
   const q = async (sql, args) => (await db.query(sql, args)).rows;
   console.log('PostgreSQL', (await q('show server_version'))[0].server_version);
   const owner = '10101010-1111-4111-8111-111111111111',

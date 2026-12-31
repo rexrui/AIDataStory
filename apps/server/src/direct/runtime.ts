@@ -1,3 +1,4 @@
+import { meter } from './traffic.js';
 import { files, clearStage } from './files.js';
 import { budget } from './core.js';
 import { readFile } from 'node:fs/promises';
@@ -57,12 +58,32 @@ export function runtime() {
             'NOT_FOUND',
             404,
           );
+          const cleanup =
+            b &&
+            body.request?.op === 'direct' &&
+            ['fileCancel', 'fileRemove'].includes(body.request.request?.op);
+          if (!cleanup) await meter(c, id, a.actor, 0, 1);
+          const account = async (value: unknown) => {
+            if (!cleanup) await meter(c, id, a.actor, Buffer.byteLength(JSON.stringify(value)), 0);
+            return value;
+          };
           const dir = join(packages(), id, hash);
           if (!b) {
             const manifest = await readManifest(packages(), id, hash);
             const text = await readFile(join(dir, 'index.html'));
-            check(sha(text) === manifest['index.html'] && bindings.size < 10000, 'SERVICE_NOT_READY', 503);
+            const entry = a.spec.files.find((f: any) => f.path === 'index.html');
+            check(
+              entry &&
+                entry.size === text.length &&
+                sha(text) === entry.sha256 &&
+                entry.sha256 === manifest['index.html'] &&
+                bindings.size < 10000,
+              'SERVICE_NOT_READY',
+              503,
+            );
             const binding = randomToken();
+            const opening = { binding, plan: { ...plan(text.toString(), manifest), sdkVersion: 2 } };
+            await account(opening);
             bindings.set(digest(binding), {
               id,
               session,
@@ -73,17 +94,15 @@ export function runtime() {
               revision: a.id,
               expires: Date.now() + 3600000,
             });
-            return { binding, plan: { ...plan(text.toString(), manifest), sdkVersion: 2 } };
+            return opening;
           }
           const r = body.request;
           if (valid(r) && r.op === 'resource') {
             const file = a.spec.files.find((f: any) => f.path === r.path);
             check(file && file.path !== 'index.html');
-            return binary(
-              reply,
-              await checkedPart(join(dir, file.path), file.sha256, file.size, r.offset),
-              file.size > r.offset + chunk,
-            );
+            const bytes = await checkedPart(join(dir, file.path), file.sha256, file.size, r.offset);
+            await meter(c, id, a.actor, bytes.length, 0);
+            return { bytes, more: file.size > r.offset + chunk };
           }
           check(r?.op === 'direct' && r.request && typeof r.request.op === 'string');
           if (r.request.op.startsWith('file')) {
@@ -95,7 +114,7 @@ export function runtime() {
               'AUTH_REQUIRED',
               401,
             );
-            return { result };
+            return account({ result });
           }
           check(Buffer.byteLength(JSON.stringify(r.request)) <= 135168);
           const result = await data(c, a, a.actor, preview, r.request);
@@ -104,8 +123,16 @@ export function runtime() {
             'AUTH_REQUIRED',
             401,
           );
-          return { result };
+          return account({ result });
         });
+        if (
+          response &&
+          typeof response === 'object' &&
+          'bytes' in response &&
+          Buffer.isBuffer(response.bytes) &&
+          'more' in response
+        )
+          return binary(reply, response.bytes, !!response.more);
         const request = body.request?.request;
         if (
           response &&

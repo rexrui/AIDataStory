@@ -14,6 +14,9 @@ CREATE TABLE direct_grants(token_id uuid PRIMARY KEY REFERENCES machine_tokens O
 CREATE TABLE direct_apps(asset_id uuid PRIMARY KEY REFERENCES assets, owner_id uuid NOT NULL REFERENCES users,
  route text UNIQUE NOT NULL,active uuid,preview uuid,generation bigint NOT NULL DEFAULT 0,
  revoked boolean NOT NULL DEFAULT false,stopped boolean NOT NULL DEFAULT false,backup_until timestamptz NOT NULL);
+CREATE TABLE direct_traffic(asset_id uuid REFERENCES direct_apps,subject text,minute timestamptz NOT NULL,
+ hour timestamptz NOT NULL,requests integer NOT NULL,bytes bigint NOT NULL,PRIMARY KEY(asset_id,subject));
+GRANT SELECT,INSERT,UPDATE ON direct_traffic TO ice_runtime;
 CREATE TABLE direct_operations(id uuid PRIMARY KEY,owner_id uuid NOT NULL,asset_id uuid NOT NULL,
  fingerprint text NOT NULL,spec jsonb NOT NULL,received int NOT NULL DEFAULT 0,result jsonb,
  created_at timestamptz NOT NULL DEFAULT now());

@@ -690,3 +690,5 @@ URL.revokeObjectURL(url);
 stat 返回 id、name、mime、bytes、sha256、version。原件保留 MIME 和动画，thumb 与 display 是 320、1200 像素以内的静态 WebP。3 MiB 分块，read 拼成 Blob。用同一操作号与相同原件续传，取消调用 ac.abort()。取消在分块与提交边界生效，已提交的文件不会被超时自动删除。错误读取 e.code，取消为 AbortError。INVALID_FILE 表示类型或解码失败，INVALID_REFERENCE 表示引用不符合声明，FILE_IN_USE 表示仍被引用，QUOTA_EXCEEDED 表示超过上限。未绑定 24 小时过期，删除后至少 7 天隔离，保留标记和实际回收成功前仍占额度。
 
 加入 `DIRECT_LARGE=1` 复跑 direct-smoke.mjs 可测 101、128 MiB 包和 TXT、16 MiB GIF 及超限 1 字节。存储在临时私卷，TOS 只做离线客户端契约测试。安装和回收见 apps/server/experience-ops/direct.md。
+
+SDK 试点流量按数据库自然分钟和自然小时计算，预览和正式共用。每应用每分钟 1,200 次、每小时 2 GiB，每应用内每主体每分钟 360 次、每小时 768 MiB。按成功的沙箱打开、资源、记录和文件请求计量，JSON 含 Base64 或原始二进制响应字节。达到 80% 记录告警，超过限额返回 HTTP 429 和 QUOTA_EXCEEDED。取消、解除引用后的文件删除和运维回收不受流量限额阻断。管理命令沿用独立的凭证限流。这些计数不含云存储商账单或备份。
