@@ -1,4 +1,4 @@
-import { probe, storage } from './direct-objects.js';
+import { probe, storage, type OpenStore } from './direct-objects.js';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { rm } from 'node:fs/promises';
@@ -9,6 +9,7 @@ import {
   check,
   connections,
   directOwnerAllowed,
+  mainPool,
   ownerWriteLease,
   Denied,
   lease,
@@ -54,7 +55,7 @@ async function preflight(
   metadata(spec);
   if (spec.manifest.files) {
     check(g.files, 'SCOPE_REQUIRED', 403);
-    await storage();
+    await storage(process.env, g.store);
   }
   const m = spec.manifest;
   check((await c.query('SELECT 1 FROM topics WHERE id=$1', [m.topic])).rowCount, 'INVALID_MANIFEST');
@@ -96,7 +97,7 @@ async function publish(c: Tx, token: string, g: any, op: any) {
     spec = prior.spec;
   } else await preflight(c, g, spec, id, first, preview);
   const m = spec.manifest;
-  if (first) await lease(c);
+  const initialDeadline = first ? await lease(c) : undefined;
   check(
     !(
       await c.query(
@@ -108,11 +109,9 @@ async function publish(c: Tx, token: string, g: any, op: any) {
   );
   if (m.files) {
     check(g.files, 'SCOPE_REQUIRED', 403);
-    await probe(id, g.owner_id, preview);
+    if (!mainPool()) await probe(id, g.owner_id, preview);
   }
   await freeze(id, key, spec, !!req.revision_id);
-  await migrate(c, id, m, preview, first, false, rollback);
-  const until = await lease(c, a?.backup_until, schema(id), !!m.files);
   const current = await authorize(c, token);
   check(current.owner_id === g.owner_id && (preview || current.can_publish), 'SCOPE_REQUIRED', 403);
   if (first) {
@@ -124,7 +123,7 @@ async function publish(c: Tx, token: string, g: any, op: any) {
       id,
       g.owner_id,
       route,
-      until,
+      initialDeadline,
     ]);
   }
   if (!req.revision_id) {
@@ -144,11 +143,27 @@ async function publish(c: Tx, token: string, g: any, op: any) {
       g.token_id,
     ]);
   }
+  // Registration, provisioning, migration and publication are one transaction.
+  await migrate(c, id, m, preview, first, false, rollback);
+  await lease(c, a?.backup_until ?? initialDeadline, schema(id), !!m.files);
+  if (mainPool()) {
+    if (m.files) await probe(id, g.owner_id, preview, g.store);
+    const final = await authorize(c, token);
+    check(
+      final.token_id === g.token_id &&
+        final.owner_id === g.owner_id &&
+        (preview || final.can_publish) &&
+        (!m.files || final.files),
+      'SCOPE_REQUIRED',
+      403,
+    );
+    await c.query("SELECT set_config('ice_direct.operation',$1,true)", [key]);
+  }
   const updated = (
     await c.query(
       `UPDATE assets SET working_revision_id=$2,version=version+$3,updated_at=clock_timestamp()
- ${preview ? '' : ',published_revision_id=$2,published_topic_id=$4'} WHERE id=$1 AND version=${first ? 1 : a.version} AND deleted_at IS NULL AND hidden_at IS NULL RETURNING version`,
-      [id, rev, first ? 0 : 1, ...(preview ? [] : [m.topic])],
+ ${preview ? '' : ',published_revision_id=$2,published_topic_id=$4'} WHERE id=$1 AND version=${first ? 1 : a.version} AND deleted_at IS NULL AND hidden_at IS NULL AND owner_id=$${preview ? 4 : 5} RETURNING version`,
+      [id, rev, first ? 0 : 1, ...(preview ? [] : [m.topic]), g.owner_id],
     )
   ).rows[0];
   check(updated, 'VERSION_CONFLICT', 409);
@@ -182,10 +197,35 @@ async function publish(c: Tx, token: string, g: any, op: any) {
     url: site() + route,
   };
 }
-async function handle(c: Tx, token: string, r: any) {
-  const g = await authorize(c, token),
+async function handle(c: Tx, token: string, r: any, store?: OpenStore) {
+  const g = { ...(await authorize(c, token)), store },
     owner = g.owner_id;
   check(r && typeof r === 'object');
+  if (mainPool()) {
+    const bundle = ['manifest', 'manifest_sha256', 'bundle_sha256', 'files', 'bytes'];
+    const operation = ['operation_id', 'fingerprint'];
+    const fields = new Map([
+      ['check', [...bundle, 'asset_id']],
+      [
+        'begin',
+        [
+          ...bundle,
+          ...operation,
+          'action',
+          'mode',
+          'asset_id',
+          'version',
+          'revision_id',
+          'confirm_duplicate',
+        ],
+      ],
+      ['part', [...operation, 'offset', 'data', 'sha256']],
+      ['commit', operation],
+      ['status', ['operation_id']],
+    ]).get(r.op);
+    check(fields && Object.keys(r).every((k) => k === 'op' || fields.includes(k)));
+    if (r.action === 'create') check(!Object.hasOwn(r, 'asset_id') && !Object.hasOwn(r, 'version'));
+  }
   if (r.op === 'begin') {
     ownerWriteLease(c);
     const expired = await c.query(
@@ -321,15 +361,17 @@ async function handle(c: Tx, token: string, r: any) {
 }
 export function publisher(
   app: FastifyInstance,
+  db: import('../db.js').Db,
   auth: (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>,
+  store?: OpenStore,
 ) {
-  const pool = connections(true);
+  const pool = connections(true, db);
   app.addHook('onClose', async () => pool.close());
   async function route(req: FastifyRequest, reply: FastifyReply) {
     if (!(await auth(req, reply))) return;
     const r: any = req.method === 'GET' ? { op: 'status', operation_id: (req.params as any).id } : req.body;
     try {
-      const result = await pool.run((c) => handle(c, sha(req.headers.authorization!.slice(7)), r));
+      const result = await pool.run((c) => handle(c, sha(req.headers.authorization!.slice(7)), r, store));
       if (
         (r.op !== 'status' || process.env.ICE_DIRECT_OWNER_ID === undefined) &&
         ['published', 'preview', 'rejected'].includes(result.state)
@@ -355,9 +397,16 @@ export function publisher(
   }
   app.post('/api/v1/manage/apps', { bodyLimit: 5 * 1024 * 1024 }, route);
   app.get('/api/v1/manage/apps/operations/:id', route);
-  return async (token: string) =>
-    pool.run(async (c) => {
-      const grant = (await c.query('SELECT owner_id FROM direct_auth($1)', [token])).rows[0];
-      return !!grant && directOwnerAllowed(grant.owner_id, grant.owner_id);
-    });
+  return async (token: string) => {
+    try {
+      return await pool.run(async (c) => {
+        const grant = (await c.query('SELECT owner_id FROM direct_auth($1)', [token])).rows[0];
+        return !!grant && directOwnerAllowed(grant.owner_id, grant.owner_id);
+      });
+    } catch (e) {
+      // Keep the ordinary identity endpoint available when the optional platform extension is offline.
+      if (!mainPool()) throw e;
+      return false;
+    }
+  };
 }

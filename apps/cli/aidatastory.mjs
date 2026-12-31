@@ -43,6 +43,7 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
   附件连续 60 秒无数据时退出，可设 AIDATASTORY_DOWNLOAD_IDLE_MS (1000–600000)
   app init --template checklist --topic TOPIC [--files images] (空目录生成最简 HTML，保留已有 dist)
   app check [--online] | app status --operation OP
+  个人版直发用 whoami 核对 manage_assets、can_publish 和 can_provision_apps。
   app create (--preview | --publish --confirm) [--confirm-duplicate VALUE]
   app deploy ID --version N (--preview | --publish --confirm)
   app publish ID --revision REV --version N --confirm
@@ -678,7 +679,8 @@ async function runApp(action,id,v,origin,request,snapshot){
   const identity=await request('/whoami');
   expect(uuid.test(identity?.user_id)&&Array.isArray(identity.scopes));
   const required=['manage_assets',...(!status?['can_provision_apps']:[]),...(!status&&!check&&!v.preview?['can_publish']:[])];
-  if(!required.every(s=>identity.scopes.includes(s)))reject(3,'SCOPE_REQUIRED','需要权限 '+required.join(', ')+'。');
+  const missing=required.filter(s=>!identity.scopes.includes(s));
+  if(missing.length)reject(3,'SCOPE_REQUIRED','缺少权限 '+missing.join(', ')+'。请用 whoami 核对当前账号和站点授权。');
   const owner=identity.user_id;
   phase='preflight';
   current=await binding();
@@ -750,6 +752,7 @@ async function runApp(action,id,v,origin,request,snapshot){
   if(e.http===404&&['begin','preflight'].includes(phase)&&!e.kind){
    e.code=2;e.kind='UNSUPPORTED_CAPABILITY';
   }
+  if(e.kind==='UNSUPPORTED_CAPABILITY')e.message='站点不支持该直发能力，请检查服务模式和声明中的唯一索引。';
   if(['OPERATION_PENDING','SERVICE_NOT_READY','BACKUP_STALE'].includes(e.kind))e.code=5;
   if(['AUTH_REQUIRED','SCOPE_REQUIRED'].includes(e.kind))e.code=3;
   if(['VERSION_CONFLICT','OPERATION_CONFLICT'].includes(e.kind))e.code=7;

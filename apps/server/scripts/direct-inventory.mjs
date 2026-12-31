@@ -13,7 +13,7 @@ const hash = (x) => typeof x === 'string' && /^[0-9a-f]{64}$/.test(x);
 const fileKey = (row, id) => canonical([row.preview, row.actor, id]);
 const refKey = (row, field, id) => canonical([row.preview, row.actor, row.collection, row.id, field, id]);
 
-export function inspectRows(asset, models, files, records, refs) {
+export function inspectRows(asset, models, files, records, refs, owner) {
   const objects = new Map(),
     active = new Map(),
     expected = new Set();
@@ -35,7 +35,7 @@ export function inspectRows(asset, models, files, records, refs) {
     );
     const original = row.objects[0];
     requireMatch(original.bytes === row.bytes && same(original.chunks, row.parts), 'original');
-    const scope = { asset, preview, actor, id };
+    const scope = { owner, asset, preview, actor, id };
     for (const item of row.objects) {
       const key = ownedKey(scope, item);
       requireMatch(
@@ -101,7 +101,7 @@ export async function planRecovery(client) {
     'operation',
   );
   const apps = await rows(
-    'SELECT d.*, a.owner_id AS owner FROM public.direct_apps d LEFT JOIN public.assets a ON a.id=d.asset_id ORDER BY d.asset_id',
+    "SELECT d.*, a.owner_id AS owner, to_regprocedure('public.direct_provision(uuid)') IS NOT NULL AS personal FROM public.direct_apps d LEFT JOIN public.assets a ON a.id=d.asset_id ORDER BY d.asset_id",
   );
   const revisions = await rows(
     "SELECT d.*, r.content->'experience' AS experience FROM public.direct_revisions d LEFT JOIN public.asset_revisions r ON (r.id,r.asset_id)=(d.id,d.asset_id) ORDER BY d.id",
@@ -194,6 +194,7 @@ export async function planRecovery(client) {
       hasFiles ? await read('files') : [],
       await read('records'),
       hasFiles ? await read('refs') : [],
+      app.personal ? app.owner_id : undefined,
     );
     for (const [key, value] of items) objects.set(key, value);
   }

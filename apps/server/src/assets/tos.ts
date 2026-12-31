@@ -1,3 +1,4 @@
+import {personalTos} from './direct-objects.js';
 import {maxFileBytes} from './file-limits.js';
 import { Readable } from 'node:stream';
 import { attachmentResponse, type AttachmentStorage } from './files.js';
@@ -20,6 +21,8 @@ export async function configuredTos(env:NodeJS.ProcessEnv):Promise<AttachmentSto
    return content;
  };
  return {
+  direct:env.ICE_DIRECT_MAIN_POOL==='1' && env.ICE_DIRECT_OWNER_ID
+    ? personalTos(client,bucket,env.ICE_DIRECT_OWNER_ID) : undefined,
   stream,
   async read(file){
    if(!Number.isSafeInteger(file.size)||file.size<1||file.size>maxFileBytes)throw Error('Invalid attachment size');

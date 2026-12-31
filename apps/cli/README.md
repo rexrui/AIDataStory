@@ -15,7 +15,7 @@ export AIDATASTORY_URL=https://iceblueai.com
 export ADS_NO_KEYCHAIN=1
 unset AIDATASTORY_TOKEN  # 在独立子 shell 中匿名检索公开资产
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
-echo 'a5fd993745e63f22012c02e815be74d6aad485d977294291c5eedcfc1edffedc  aidatastory.mjs' | shasum -a 256 -c -
+echo '9b9fb32dbf871f9ab8a9df01c13867edd3abbfbe6f14fda3cafb29ef379ef88e  aidatastory.mjs' | shasum -a 256 -c -
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 )
@@ -586,9 +586,11 @@ init 独占新建 iceblue.app.json。仅新建 dist 成功时写入 dist/index.h
 
 标题沿用双语格式，标题、摘要、主题、适用人群分别最多 120、800、50、300 字符。集合与字段使用小写标识符，字段支持 string、boolean、number，可声明 required、同型 default 和字符串 maxLength。集合可带 indexes、uniqueIndexes（如 [["title"]]，每类至多 8 项，每项 1–3 个字段）。首次 schemaVersion 为 1，纯代码更新沿用版本。兼容新增可选字段或非唯一索引须逐版审核。删改字段、收紧约束、扩权或新增唯一约束不自动迁移。服务负责版本差异、审批、主体和预览隔离、读写探测及资源检查。程序回退须仍获授权且兼容，不降低物理版本、不清记录。
 
-仅提交声明和 dist 快照。目录沿用静态包规则（最多 512 个普通文件、总计 128 MiB），拒绝链接、隐藏文件、重复声明、疑似凭据和沙箱阻断项。静态扫描不能证明代码安全，发布前自行核查构建内容，凭据只用于认证。只读在线预检发送声明与包清单，不发送文件内容。使用受信隔离站点的 AIDATASTORY_URL 和现有登录机制。需 manage_assets，检查与写操作还需 can_provision_apps，公开操作另需 can_publish、--confirm。旧令牌不能自动获得新权限。
+仅提交声明和 dist 快照。目录沿用静态包规则（最多 512 个普通文件、总计 128 MiB），拒绝链接、隐藏文件、重复声明、疑似凭据和沙箱阻断项。静态扫描不能证明代码安全，发布前自行核查构建内容，凭据只用于认证。只读在线预检发送声明与包清单，不发送文件内容。使用受信隔离站点的 AIDATASTORY_URL 和现有登录机制。需 manage_assets，检查与写操作还需 can_provision_apps，公开操作另需 can_publish、--confirm。双角色部署按令牌单独开通。
 
-站点可通过 ICE_DIRECT_OWNER_ID 限制为本人使用。先用下方 whoami 对照本人账号和 can_provision_apps。未获准的令牌不能检查、发布、更新或查询直发操作（SCOPE_REQUIRED，退出码 3）。授权按令牌单独配置，默认不含文件。正式网址与预览都要求本人登录，其他账号打开应用内容会收到 NOT_FOUND。公开资产摘要和通用入口壳仍可见。写保护失效时，在线预检和新写入返回 BACKUP_STALE（退出码 5），可用 app status 核查原操作。此设置不改变离线 init 和 check。
+站点可通过 ICE_DIRECT_OWNER_ID 限制为本人使用。先用下方 whoami 对照本人账号和 can_provision_apps。未获准的令牌不能检查、发布、更新或查询直发操作（SCOPE_REQUIRED，退出码 3）。文件能力默认关闭。正式网址与预览都要求本人登录，其他账号打开应用内容会收到 NOT_FOUND。公开资产摘要和通用入口壳仍可见。写保护失效时，在线预检和新写入返回 BACKUP_STALE（退出码 5），可用 app status 核查原操作。此设置不改变离线 init 和 check。
+
+个人单池模式按本人账号开通。每次请求都核对当前登录、账号状态、资产归属、manage_assets 和 can_publish。原有符合条件的登录可直接使用，开通、撤销和恢复会动态改变 whoami 的 can_provision_apps，无需另签发直发凭证。权限不足或账号不匹配时停止操作。文件还需账号的文件权限和平台存储，缺存储返回 SERVICE_NOT_READY（退出码 5）。优先用上面的单集合无文件示例，先做在线预检。indexes 支持声明的等值筛选，不创建自定义数据库索引。非空 uniqueIndexes 在此模式下返回 UNSUPPORTED_CAPABILITY（退出码 2），离线 check 只校验通用格式。CLI 命令、操作号、回执和 SDK 版本不变。
 
 ~~~sh
 node "$CLI" whoami --json

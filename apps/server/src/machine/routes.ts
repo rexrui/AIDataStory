@@ -78,7 +78,7 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
   if(token)readers.set(req,token.user_id);
   return scope==='mine'&&token?{owner:token.user_id}:{};
  }
- const direct=enabled()?publisher(app,(req,reply)=>credential(req,reply,'manage')):undefined;
+ const direct=enabled()?publisher(app,db,(req,reply)=>credential(req,reply,'manage'),files?.direct):undefined;
  app.get('/api/v1/manage/whoami',async(req,reply)=>{
   const token=await credential(req,reply,'whoami');
   if(!token)return;

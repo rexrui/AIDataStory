@@ -1,6 +1,11 @@
 import { reconcile } from '../dist/assets/direct-maintenance.js';
 const mode = process.argv[2];
 if (!['audit', 'collect'].includes(mode)) throw Error('Expected audit or collect');
-const summary = await reconcile(mode === 'collect');
+const { mainPool } = await import('../dist/assets/direct-core.js');
+const { openDb } = await import('../dist/db.js');
+const { configuredTos } = await import('../dist/assets/tos.js');
+const platform = mainPool() ? await configuredTos(process.env) : undefined;
+const db = mainPool() ? await openDb({ databaseUrl: process.env.DATABASE_URL, migrate: false }) : undefined;
+const summary = await reconcile(mode === 'collect', db, platform?.direct).finally(() => db?.close());
 console.log(JSON.stringify(summary));
 if (summary.unknown || summary.failed || summary.damaged) process.exitCode = 1;

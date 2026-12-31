@@ -1,29 +1,43 @@
 import { uuid } from './model.js';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { check, connections, enabled, lease, ownerWriteLease, root, schema } from './direct-core.js';
+import {
+  check,
+  connections,
+  enabled,
+  lease,
+  mainPool,
+  ownerWriteLease,
+  root,
+  schema,
+} from './direct-core.js';
 import { clearStage } from './direct-files.js';
 import { storage, ownedKey, verified, type Item } from './direct-objects.js';
 import { chunk } from './sandbox-storage.js';
 
-export async function reconcile(collect = false) {
+export async function reconcile(
+  collect = false,
+  db?: import('../db.js').Db,
+  direct?: import('./direct-objects.js').OpenStore,
+) {
   check(enabled());
   const owner = process.env.ICE_DIRECT_OWNER_ID;
   check(owner === undefined || uuid.test(owner), 'SCOPE_REQUIRED', 403);
-  const pool = connections(true);
+  const pool = connections(true, db);
   try {
     return await pool.run(async (c) => {
       const summary = { checked: 0, expired: 0, removed: 0, damaged: 0, unknown: 0, failed: 0 };
       const known = new Set<string>();
       const apps = await c.query(
         `SELECT DISTINCT a.* FROM direct_apps a JOIN direct_revisions r USING(asset_id) WHERE r.spec->'manifest' ? 'files'
+ ${mainPool() ? 'AND EXISTS (SELECT FROM direct_grants g WHERE g.owner_id=a.owner_id AND NOT g.revoked AND g.files)' : ''}
  AND ($1::uuid IS NULL OR (a.owner_id=$1 AND EXISTS (
    SELECT FROM assets t WHERE t.id=a.asset_id AND t.owner_id=$1)))`,
         [owner ?? null],
       );
       for (const app of apps.rows) {
         const s = schema(app.asset_id),
-          openStore = await storage();
+          openStore = await storage(process.env, direct);
         if (collect && !app.revoked && !app.stopped) {
           await lease(c, app.backup_until, s, true);
           summary.expired +=
@@ -42,7 +56,13 @@ export async function reconcile(collect = false) {
           [owner ?? null],
         );
         for (const row of rows.rows) {
-          const scope = { asset: app.asset_id, preview: row.preview, actor: row.actor, id: row.id };
+          const scope = {
+            owner: mainPool() ? app.owner_id : undefined,
+            asset: app.asset_id,
+            preview: row.preview,
+            actor: row.actor,
+            id: row.id,
+          };
           const store = openStore(scope);
           for (const item of row.objects as Item[]) {
             ownedKey(scope, item);

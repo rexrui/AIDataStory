@@ -11,6 +11,7 @@ import {
   check,
   Denied,
   lease,
+  mainPool,
   ownerWriteLease,
   root,
   schema,
@@ -25,6 +26,7 @@ import {
   storage,
   verified,
   type Item,
+  type OpenStore,
 } from './direct-objects.js';
 const path = (id: string, variant = 'original') => stage('file-' + id + '-' + variant);
 const visible = (x: any) => x.state === 'active' || (x.state === 'pending' && x.expires_at > Date.now());
@@ -38,9 +40,9 @@ const info = (x: any) => ({
 });
 const where = 'preview=$1 AND actor=$2 AND id=$3';
 
-async function inspect(x: any, policy: any, asset: string) {
+async function inspect(x: any, policy: any, asset: string, owner?: string) {
   const file = path(x.id);
-  const scope = { asset, preview: x.preview, actor: x.actor, id: x.id };
+  const scope = { owner, asset, preview: x.preview, actor: x.actor, id: x.id };
   const objects = [await describe(file, objectKey(scope, 'original'), 'original')];
   check(
     objects[0].bytes === x.bytes && canonical(objects[0].chunks) === canonical(x.parts),
@@ -101,7 +103,12 @@ export async function fileTables(c: Tx, s: string) {
 }
 async function reserve(c: Tx, s: string, actor: string, preview: boolean, bytes: number) {
   const summaries = (
-    await c.query("SELECT DISTINCT asset_id FROM direct_revisions WHERE spec->'manifest' ? 'files'")
+    await c.query(
+      `SELECT DISTINCT r.asset_id FROM direct_revisions r
+      JOIN direct_apps d ON d.asset_id=r.asset_id JOIN assets a ON a.id=r.asset_id
+      WHERE r.spec->'manifest' ? 'files' AND ($1::uuid IS NULL OR (d.owner_id=$1 AND a.owner_id=$1))`,
+      [mainPool() ? actor : null],
+    )
   ).rows;
   let total = 0;
   for (const row of summaries) {
@@ -140,11 +147,13 @@ const fields = new Map<string, string[]>([
   ['fileRead', ['id', 'variant', 'offset']],
 ]);
 
-export async function files(c: Tx, a: any, preview: boolean, r: any) {
+export async function files(c: Tx, a: any, preview: boolean, r: any, direct?: OpenStore) {
   const policies = a.spec.manifest.files,
     s = schema(a.asset_id),
     actor = a.actor;
   check(policies, 'SCOPE_REQUIRED', 403);
+  const owner = mainPool() ? a.owner_id : undefined;
+  if (mainPool()) check(direct && owner === actor, 'SERVICE_NOT_READY', 503);
   const allowed = fields.get(r.op);
   check(allowed && Object.keys(r).every((k) => k === 'op' || allowed.includes(k)));
   const args = [preview, actor, r.id];
@@ -191,14 +200,14 @@ export async function files(c: Tx, a: any, preview: boolean, r: any) {
   check(typeof r.id === 'string' && uuid.test(r.id));
   const x = (await c.query(`SELECT * FROM ${s}.files WHERE ${where} FOR UPDATE`, args)).rows[0];
   check(x && Object.hasOwn(policies, x.policy), 'NOT_FOUND', 404);
-  const scope = { asset: a.asset_id, preview, actor, id: r.id };
+  const scope = { owner, asset: a.asset_id, preview, actor, id: r.id };
   for (const item of x.objects) ownedKey(scope, item);
   if (r.op === 'fileStat' || r.op === 'fileRead') {
     check(visible(x), 'NOT_FOUND', 404);
     if (r.op === 'fileStat') return info(x);
     const i = x.objects.find((i: Item) => i.variant === r.variant);
     check(i, 'NOT_FOUND', 404);
-    const bytes = await verified((await storage())(scope), i, r.offset);
+    const bytes = await verified((await storage(process.env, direct))(scope), i, r.offset);
     return {
       data: bytes.toString('base64'),
       more: r.offset + bytes.length < i.bytes,
@@ -244,7 +253,7 @@ export async function files(c: Tx, a: any, preview: boolean, r: any) {
   check(x.expires_at > Date.now() && ['uploading', 'prepared'].includes(x.state));
   if (r.op === 'filePrepare') {
     if (x.state === 'uploading') {
-      const objects = await inspect(x, policies[x.policy], a.asset_id);
+      const objects = await inspect(x, policies[x.policy], a.asset_id, owner);
       await c.query(`UPDATE ${s}.files SET state='prepared',objects=$4,reserved=$5 WHERE ${where}`, [
         ...args,
         JSON.stringify(objects),
@@ -254,7 +263,7 @@ export async function files(c: Tx, a: any, preview: boolean, r: any) {
     return true;
   }
   check(x.state === 'prepared');
-  const store = (await storage())(scope);
+  const store = (await storage(process.env, direct))(scope);
   for (const i of x.objects) {
     ownerWriteLease(c);
     await ensureObject(store, i, path(x.id, i.variant));

@@ -1,11 +1,25 @@
-import { reconcile } from '../dist/assets/direct-maintenance.js';
+import { reconcile as inspect } from '../dist/assets/direct-maintenance.js';
 import assert from 'node:assert/strict';
 import { readFile, writeFile, mkdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import sharp from 'sharp';
 
-export async function fileSmoke({ temp, run, open, q, origin, second, verify, root, mode, ownerOnly }) {
+export async function fileSmoke({
+  temp,
+  run,
+  open,
+  q,
+  origin,
+  second,
+  verify,
+  root,
+  mode,
+  ownerOnly,
+  site,
+  direct,
+}) {
+  const reconcile = (collect) => inspect(collect, site, direct);
   const dir = join(temp, 'with-files');
   let url, id;
   if (!verify) {
@@ -74,26 +88,30 @@ export async function fileSmoke({ temp, run, open, q, origin, second, verify, ro
     assert.equal(saved.first.sha256, createHash('sha256').update(gif).digest('hex'));
     assert.equal((await q('SELECT count(*) n FROM ' + s + '.refs'))[0].n, '3');
     const configured = process.env.ICE_DIRECT_OWNER_ID;
-    if (ownerOnly) delete process.env.ICE_DIRECT_OWNER_ID;
-    const peer = await open(url, second);
-    assert.equal(
-      await peer.call((id) => IceBlue.files.stat(id).catch((e) => e.code), saved.first.id),
-      'NOT_FOUND',
-    );
-    if (ownerOnly) {
-      process.env.ICE_DIRECT_OWNER_ID = configured;
+    if (!site) {
+      if (ownerOnly) delete process.env.ICE_DIRECT_OWNER_ID;
+      const peer = await open(url, second);
       assert.equal(
-        await peer.call(() =>
-          IceBlue.collection('tasks')
-            .list()
-            .catch((e) => e.code),
-        ),
+        await peer.call((id) => IceBlue.files.stat(id).catch((e) => e.code), saved.first.id),
         'NOT_FOUND',
       );
-      assert.equal(
-        await peer.call((id) => IceBlue.files.read(id).catch((e) => e.code), saved.first.id),
-        'NOT_FOUND',
-      );
+      if (ownerOnly) {
+        process.env.ICE_DIRECT_OWNER_ID = configured;
+        assert.equal(
+          await peer.call(() =>
+            IceBlue.collection('tasks')
+              .list()
+              .catch((e) => e.code),
+          ),
+          'NOT_FOUND',
+        );
+        assert.equal(
+          await peer.call((id) => IceBlue.files.read(id).catch((e) => e.code), saved.first.id),
+          'NOT_FOUND',
+        );
+      }
+    } else {
+      assert.throws(() => direct({ actor: randomUUID(), owner: configured }), /NOT_FOUND/);
     }
     const download = v.page.waitForEvent('download');
     await v.call((id) => IceBlue.files.download(id), saved.first.id);
@@ -150,7 +168,10 @@ export async function fileSmoke({ temp, run, open, q, origin, second, verify, ro
           assert.equal((await reconcile(false)).checked, 0);
           assert.equal((await reconcile(true)).removed, 0);
           delete process.env.ICE_DIRECT_OWNER_ID;
-          await assert.rejects(reconcile(false), /OBJECT_DAMAGED/);
+          await assert.rejects(
+            reconcile(false),
+            site ? /SERVICE_NOT_READY|INVALID_ARGUMENT/ : /OBJECT_DAMAGED/,
+          );
         } finally {
           process.env.ICE_DIRECT_OWNER_ID = configured;
           await q(`DELETE FROM ${s}.files WHERE actor=$1`, [outsider]);
