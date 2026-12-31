@@ -4,7 +4,8 @@ import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/
 import { join, isAbsolute } from 'node:path';
 import type { Db } from '../db.js';
 import { uuid, type Content } from '../assets/model.js';
-import { completed, copyRange, fileHash, part, reserve, durable, checkHeadroom, privateHost, checkStaged } from './sandbox-storage.js';
+import { withPrivateData } from './private-data.js';
+import { writeLease, checkPool, privatePg, completed, copyRange, fileHash, part, reserve, durable, checkHeadroom, privateHost, checkStaged } from './sandbox-storage.js';
 import { inspectBundle, sandboxReport } from './experience-validate.js';
 
 export type Experience = {
@@ -45,7 +46,7 @@ export function configuration(origins: ReadonlySet<string>): Config | undefined 
     return;
   }
   if (
-    process.env.ICE_APP_STORAGE !== undefined || process.env.ICE_APP_HOST_ROOT !== undefined ||
+    process.env.ICE_APP_DATA_URL !== undefined || process.env.ICE_APP_STORAGE !== undefined || process.env.ICE_APP_HOST_ROOT !== undefined ||
     !root ||
     !isAbsolute(root) ||
     !domain ||
@@ -113,14 +114,45 @@ export async function readManifest(root: string, id: string, hash: string): Prom
   if (!Object.hasOwn(files, 'index.html') || check.digest('hex') !== hash) throw new InvalidBundle('清单校验失败');
   return files;
 }
+async function registered(root:string,id:string,sha:string,path:string,schema:Declaration) {
+  try {
+    await withPrivateData(root,id,sha,path,schema,async()=>{});
+  } catch {
+    throw new InvalidBundle('独立应用库连接、权限、路径或字段登记不匹配，请核对审批。');
+  }
+}
+
+// Optional early check for large uploads. Final validation always uses actual bytes.
+export async function preflightData(db:Db,config:Config,owner:string,review:unknown) {
+  const {asset_id:id,sha256, declaration} = (review ?? {}) as Record<string,unknown>;
+  if (typeof id !== 'string' || typeof sha256 !== 'string' || !declaration ||
+      typeof declaration !== 'object' || JSON.stringify(declaration).length > 65536)
+    throw new InvalidBundle('请先创建资产，提供 UUID 和合法的应用声明。');
+  requireApproval(config,id,sha256);
+  const row = (await db.query<{path:string}>(`SELECT coalesce(
+    (SELECT content->'experience'->>'path' FROM asset_revisions
+      WHERE asset_id=a.id AND content->'experience'->>'path' IS NOT NULL ORDER BY created_at LIMIT 1),
+    '/APP/' || coalesce(u.user_code,u.id::text) || '/app-' || a.id::text || '/') AS path
+    FROM assets a JOIN users u ON u.id=a.owner_id WHERE a.id=$1 AND a.owner_id=$2 AND a.deleted_at IS NULL`,
+    [id,owner])).rows[0];
+  if (!row) throw new InvalidBundle('无法核验应用归属。');
+  await registered(config.root,id,sha256,row.path,declaration as Declaration);
+}
+
 export async function verifySaved(db: Db, config: Config | undefined, id: string, e: Experience) {
   if (!config) throw new InvalidBundle('体验隔离未启用');
   if (e.data === 'postgres') requireApproval(config, id, e.sha256);
   try {
+    writeLease();
     await verify(config.root, id, e.sha256, await readManifest(config.root, id, e.sha256));
-    if (e.data === 'postgres') await db.query('SELECT ice_apps.provision($1)', [id]);
+    if (e.data === 'postgres' && privatePg()) {
+      const schema = await readFile(join(config.root,id,e.sha256,'schema.json'));
+      if (checksum(schema) !== (await readManifest(config.root,id,e.sha256))['schema.json']) throw Error();
+      await registered(config.root,id,e.sha256,e.path,JSON.parse(schema.toString()).collections);
+    } else if (e.data === 'postgres') await db.query('SELECT ice_apps.provision($1)', [id]);
+    writeLease();
   } catch {
-    throw new InvalidBundle('已登记包缺失或校验失败');
+    throw new InvalidBundle('已登记包或应用库缺失或校验失败');
   }
 }
 type Piece = { path: string; size: number; sha256: string; text?: Buffer; start: number };
@@ -220,9 +252,11 @@ export async function prepareBundle(
       [id],
     )
   ).rows[0];
-  const path = prior?.path ?? '/APP/' + code + '/' + slug + '-' + id + '/';
+  const path = prior?.path ?? '/APP/' + code + '/' + (schema && privatePg() ? 'app' : slug) + '-' + id + '/';
   let fields: Declaration | undefined;
-  if (schema) {
+  if (schema && privatePg()) {
+    await registered(config.root,id,sha256,path,schema.collections);
+  } else if (schema) {
     fields = (await db.query<{ fields: Declaration }>(
       'SELECT fields FROM ice_apps.registry WHERE asset=$1 FOR UPDATE', [id],
     )).rows[0]?.fields ?? {};
@@ -239,6 +273,10 @@ export async function prepareBundle(
   content.experience = { path, sha256, bytes, files: contents.size, data: schema ? 'postgres' : 'static' };
   // Only materialize after validation, duplicate review and explicit consent.
   return async () => {
+    if (schema && privatePg()) {
+      requireApproval(config,id,sha256);
+      await registered(config.root,id,sha256,path,schema.collections);
+    }
     if (fields) {
       requireApproval(config, id, sha256);
       await db.query('INSERT INTO ice_apps.registry(asset,path) VALUES($1,$2) ON CONFLICT(asset) DO NOTHING', [id, path]);
@@ -256,6 +294,16 @@ export async function prepareBundle(
           throw new InvalidBundle('体验存储空间不足或忙，请核对当前版本');
         }
       }
+      if (privatePg()) {
+        // Reject pathological directory fan-out before allocating the stage.
+        const dirs = new Set<string>();
+        for (const name of contents.keys()) {
+          const parts = name.split('/');
+          while (parts.pop() && parts.length) dirs.add(parts.join('/'));
+        }
+        if ((dirs.size + contents.size + 2) * 4096 + 160 * 1024 > 6 * 1024 * 1024)
+          throw new InvalidBundle('目录及清单开销超出预留。');
+      }
       const manifest: Manifest = {};
       const parent = join(config.root, id);
       await mkdir(parent, { recursive: true, mode: config.sandbox ? 0o700 : 0o750 });
@@ -264,10 +312,13 @@ export async function prepareBundle(
         for (const [name, value] of contents) {
           const item = pieces?.get(name);
           manifest[name] = item?.sha256 ?? checksum(value);
+          privateHost(config.root);
+          writeLease();
           await mkdir(join(stage, name, '..'), { recursive: true, mode: config.sandbox ? 0o700 : 0o750 });
           if (item && incoming) await copyRange(incoming.path, join(stage, name), item.start, item.size);
           else await writeFile(join(stage, name), value, { flag: 'wx', mode: config.sandbox ? 0o600 : 0o640 });
         }
+        writeLease();
         await writeFile(join(stage, '.manifest'), JSON.stringify(manifest), { flag: 'wx', mode: 0o600 });
         if (config.sandbox) {
           for (const name of [...Object.keys(manifest), '.manifest']) {
@@ -281,8 +332,11 @@ export async function prepareBundle(
             throw new InvalidBundle('私卷实占、可用空间或文件数超限，未切换版本');
           }
         }
+        writeLease();
         await chmod(stage, config.sandbox ? 0o700 : 0o750);
         try {
+          privateHost(config.root);
+          writeLease();
           await rename(stage, join(parent, sha256));
         } catch (e) {
           if (!['EEXIST', 'ENOTEMPTY'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e;
@@ -292,9 +346,18 @@ export async function prepareBundle(
           await durable(config.root);
         }
         await verify(config.root, id, sha256, await readManifest(config.root, id, sha256));
+        if (privatePg()) {
+          await checkPool(config.root);
+          if (schema) await registered(config.root,id,sha256,path,schema.collections);
+        }
+        writeLease();
       } finally {
+        privateHost(config.root);
         await rm(stage, { recursive: true, force: true });
       }
+    } catch (error) {
+      if (error instanceof InvalidBundle || !process.env.ICE_APP_STORAGE) throw error;
+      throw new InvalidBundle('托管写入已暂停或存储异常，请核对版本。');
     } finally {
       release?.();
       await incoming?.close();

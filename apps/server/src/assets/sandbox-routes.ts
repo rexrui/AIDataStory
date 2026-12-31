@@ -9,7 +9,8 @@ import { approved, configuration, readManifest, type Experience, type Manifest }
 import { selection } from './experience-routes.js';
 import { digest, randomToken, sessionToken } from '../identity/security.js';
 import { visitOrigin } from './visit-origin.js';
-import { clean, checkedPart, hash, chunk, reserve } from './sandbox-storage.js';
+import { withPrivateData } from './private-data.js';
+import { privatePg, clean, checkedPart, hash, chunk, reserve } from './sandbox-storage.js';
 import { data } from './experience-data.js';
 import { valid, exact } from './sandbox-contract.js';
 import { fileOperation } from './sandbox-files.js';
@@ -231,6 +232,8 @@ export function sandboxRoutes(app: FastifyInstance, db: Db, origins: ReadonlySet
           return bytes.toString();
         };
         if (opening) {
+          if (pg && privatePg())
+            await withPrivateData(root,id,sha,row.app.path,JSON.parse(await text('schema.json')).collections,async()=>{});
           const content = plan(await text('index.html'), manifest);
           if (bindings.size >= 10000) return reply.code(503).send();
           const binding = randomToken();
@@ -260,31 +263,34 @@ export function sandboxRoutes(app: FastifyInstance, db: Db, origins: ReadonlySet
           return binary(reply, await checkedPart(file, manifest[r.path], size, r.offset), size > r.offset + chunk);
         }
         if (!pg || !actor || !manifest['schema.json']) return missing();
-        if (['begin', 'part', 'finish', 'cancel', 'download', 'thumbnail', 'removeFile', 'upload'].includes(r?.op))
-          return await fileOperation(db, reply, root, id, preview, actor, digest(body.binding), r);
-        if (!valid(r) || !('collection' in r)) return missing();
         const schema = JSON.parse(await text('schema.json')).collections;
-        const method = { list: 'GET', get: 'GET', remove: 'DELETE', create: 'POST', update: 'PATCH' }[r.op];
-        const release = ['POST', 'PATCH'].includes(method) ? await reserve(root, 'data', 131072, db) : undefined;
-        try {
-          return await data(
-            db,
-            {
-              method,
-              headers: { ...h, host: new URL(origin).host },
-              body: 'value' in r ? r.value : undefined,
-              query: r.op === 'list' ? { limit: String(r.limit), after: r.after } : {},
-            },
-            reply,
-            r.collection + ('id' in r ? '/' + r.id : ''),
-            id,
-            actor,
-            preview,
-            schema,
-          );
-        } finally {
-          release?.();
-        }
+        const execute = async (db:Db) => {
+          if (['begin', 'part', 'finish', 'cancel', 'download', 'thumbnail', 'removeFile', 'upload'].includes(r?.op))
+            return await fileOperation(db, reply, root, id, preview, actor, digest(body.binding), r);
+          if (!valid(r) || !('collection' in r)) return missing();
+          const method = { list: 'GET', get: 'GET', remove: 'DELETE', create: 'POST', update: 'PATCH' }[r.op];
+          const release = ['POST', 'PATCH'].includes(method) ? await reserve(root, 'data', 131072, db) : undefined;
+          try {
+            return await data(
+              db,
+              {
+                method,
+                headers: { ...h, host: new URL(origin).host },
+                body: 'value' in r ? r.value : undefined,
+                query: r.op === 'list' ? { limit: String(r.limit), after: r.after } : {},
+              },
+              reply,
+              r.collection + ('id' in r ? '/' + r.id : ''),
+              id,
+              actor,
+              preview,
+              schema,
+            );
+          } finally {
+            release?.();
+          }
+        };
+        return await (privatePg() ? withPrivateData(root,id,sha,row.app.path,schema,execute) : execute(db));
       } catch {
         return opening ? missing() : reply.code(422).send({ error: 'UNAVAILABLE' });
       }

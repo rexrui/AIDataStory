@@ -15,7 +15,7 @@ export AIDATASTORY_URL=https://iceblueai.com
 export ADS_NO_KEYCHAIN=1
 unset AIDATASTORY_TOKEN  # 在独立子 shell 中匿名检索公开资产
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
-echo '5d5a4212475a3c9ce40f723ae23aa86c8ef007a158b76ddc14fad0c82d0435ac  aidatastory.mjs' | shasum -a 256 -c -
+echo 'e2bc86b9498ecccb4ff0369a8237616b3d519e7c1f1494dcbc4157f72926ee9e  aidatastory.mjs' | shasum -a 256 -c -
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 )
@@ -544,3 +544,19 @@ node aidatastory.mjs sociosync migrate --backup "$BACKUP" --owner "$OWNER" --mod
 ```
 
 完成后立即通过授权管理撤销。预检摘要覆盖目标、完整历史、操作编号、活动意图、原图摘要及冻结的微信绑定和素材缓存。元数据最多 128 MiB，gzip 后最多 16 MiB，图片另按原件逐张传输。apply 再预检，先上传私有原件，再原子写入作品和冻结状态并逐行回读。成功后返回 verified。上传中断可留下本人私有原件，原样重试将核对并复用。目标已有其他作品、其他原图、不同导入或导入后已有新版本都会停止。超时先 verify，勿强行覆盖。微信绑定仅作防重复和后续人工核对，未重新授权及核验远端版本前不解冻。
+
+### 小卷与独立 PostgreSQL 试点
+
+先创建不带包的资产，取得 UUID。以下命令只读本地目录，不提交 SQL、凭证或审批。首次可省去 --against，按空声明对比。
+
+```sh
+node aidatastory.mjs asset check "$ASSET_ID" --app ./dist --performance --against ./previous --json
+node aidatastory.mjs asset check "$ASSET_ID" --version "$VERSION" --app ./dist --json
+node aidatastory.mjs asset update "$ASSET_ID" --version "$VERSION" --app ./dist --json
+```
+
+第一条的 declaration 为当前集合声明，review 包含 asset_id、实际包 sha256、对照包 baseline_sha256 和逐字段 changes。add 需核登记，retain 保留旧数据，incompatible 禁止改型。对照包不代表数据库累计登记。先由管理员核对完整代码、审核 UUID 与摘要、预建表和字段并启用，再执行后两条。缺审批、撤批、登记不符、连接或容量异常时，先核配置及版本。上传暂存可取消，失败孤儿由管理员停写对账。
+
+private-pg-v1 下静态历史、附件、目录及孤儿合计最多 512 MiB。应用包和单附件各最多 128 MiB，受剩余空间和单写限制。应用关系含索引及 TOAST 共 32 MiB，高于 31 MiB 暂停新增和更新，仍可读删，删除不会立即回收物理空间。宿主实余至少 4736 MiB，128 MiB 上传开始时私卷至少 796 MiB 和 13316 个空闲 inode。默认关闭，原静态模式不变。
+
+分块 PG 包的 begin 额外携带 review 对象，含 asset_id、sha256、declaration。服务在 private-pg-v1 下先核资产归属、登记与审批再分配暂存。普通静态分块协议保持不变。最终提交始终按实际文件重新校验，不信任预检声明。
