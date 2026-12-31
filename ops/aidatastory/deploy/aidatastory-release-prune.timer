@@ -1,0 +1,11 @@
+[Unit]
+Description=Check AIDataStory release retention every two minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=2min
+AccuracySec=10s
+Unit=aidatastory-release-prune.service
+
+[Install]
+WantedBy=timers.target

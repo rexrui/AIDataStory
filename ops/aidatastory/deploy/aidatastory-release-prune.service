@@ -1,0 +1,15 @@
+[Unit]
+Description=Prune inactive AIDataStory application releases
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -I /usr/local/lib/aidatastory/aidatastory-release-prune.py --apply
+Nice=15
+IOSchedulingClass=idle
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=15min
+StandardOutput=journal
+StandardError=journal
