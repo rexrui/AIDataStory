@@ -30,7 +30,12 @@ export async function migrate(
  GRANT USAGE ON SCHEMA ${s} TO ice_runtime;
  GRANT SELECT,INSERT,UPDATE,DELETE ON ${s}.records TO ice_runtime;
  GRANT SELECT,INSERT ON ${s}.receipts TO ice_runtime`);
-    if (m.files && !dry) await fileTables(c, s);
+    if (!dry) {
+      if (m.files) await fileTables(c, s);
+      await c.query(`GRANT USAGE ON SCHEMA ${s} TO ads_gate_dump;
+ GRANT SELECT ON ${s}.records,${s}.receipts,${s}.migrations TO ads_gate_dump`);
+      if (m.files) await c.query(`GRANT SELECT ON ${s}.files,${s}.refs TO ads_gate_dump`);
+    }
   } else {
     ok(exists?.owner === 'ice_executor');
     const shapes = (

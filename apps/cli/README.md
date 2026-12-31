@@ -647,7 +647,7 @@ const saved = await tasks.update(row.id, {title:'完成'}, latest.version);
 await tasks.remove(row.id, saved.version);
 ~~~
 
-list 按 ID 升序，1–100 条，after 为空表示结束。第三参数为声明索引对应的等值字段，如 `{done:false}`。行上限 32 KiB，事务上限 10 条、128 KiB。版本不符返回 VERSION_CONFLICT 和 version，重新读取后由调用方决定。程序发布凭证不能读取业务记录。旧客户端不得替换直发包。备份租约过期封写，撤销应用或修订会使现有绑定失效。
+list 按 ID 升序，1–100 条，after 为空表示结束。第三参数为声明索引对应的等值字段，如 `{done:false}`。行上限 32 KiB，事务上限 10 条、128 KiB。版本不符返回 VERSION_CONFLICT 和 version，重新读取后由调用方决定。程序发布凭证不能读取业务记录。旧客户端不得替换直发包。备份租约过期或服务端核验发现备份读权缺失、越权时封写。此时在线检查或发布可能返回 BACKUP_STALE（退出码 5），由运维核验权限和配对恢复后再按原操作号查询或续办。离线检查不验证数据库权限。撤销应用或修订会使现有绑定失效。
 
 使用 Node 24、已安装的服务端依赖、Playwright + Chromium 及本地 Docker 的 postgres:16.15-alpine，在仓库根执行以下命令。测试使用临时断网容器和回环，不下载镜像，结束自动清理。不会启用生产服务。
 

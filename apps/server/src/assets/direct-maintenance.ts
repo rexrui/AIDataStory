@@ -19,7 +19,7 @@ export async function reconcile(collect = false) {
         const s = schema(app.asset_id),
           openStore = await storage();
         if (collect && !app.revoked && !app.stopped) {
-          await lease(app.backup_until);
+          await lease(c, app.backup_until, s, true);
           summary.expired +=
             (
               await c.query(`UPDATE ${s}.files f SET state='deleted',expires_at=now()+interval '7 days'

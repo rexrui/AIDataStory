@@ -110,7 +110,7 @@ export async function data(c: Tx, a: any, actor: string, preview: boolean, r: an
     return prev.result;
   }
   if (r.op === 'resolve') return null;
-  await lease(a.backup_until);
+  await lease(c, a.backup_until, s, !!a.spec.manifest.files);
   const ops = r.op === 'commit' ? r.operations : [r];
   check(
     Array.isArray(ops) && ops.length > 0 && ops.length <= 10 && Buffer.byteLength(canonical(ops)) <= 131072,
@@ -151,6 +151,6 @@ export async function data(c: Tx, a: any, actor: string, preview: boolean, r: an
     result,
   ]);
   await budget(c, s);
-  await lease(a.backup_until);
+  await lease(c, a.backup_until, s, !!a.spec.manifest.files);
   return result;
 }

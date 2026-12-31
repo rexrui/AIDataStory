@@ -1,3 +1,4 @@
+import { missingReader, existingReader, checkReaders } from './direct-backup-smoke.mjs';
 import { fileSmoke } from './direct-file-smoke.mjs';
 // Synthetic, loopback only. No production configuration, Docker mounts or published ports.
 import { execFile, execFileSync, spawn } from 'node:child_process';
@@ -23,6 +24,7 @@ const listen = async (server) => {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   return server.address().port;
 };
+const noFiles = process.env.DIRECT_TEST_NO_FILES === '1';
 const mode = process.env.DIRECT_TEST_MODE ?? 'test';
 const root = process.env.DIRECT_TEST_ROOT ?? join(temp, 'volume');
 let browser, app, db, container, proxy;
@@ -136,14 +138,23 @@ try {
       await q(
         "DO $$ BEGIN IF NOT EXISTS(SELECT FROM pg_roles WHERE rolname='ice_executor') THEN CREATE ROLE ice_executor LOGIN NOINHERIT; CREATE ROLE ice_runtime LOGIN NOINHERIT; END IF; END $$",
       );
+      // Fresh disposable fixture only. Never run this bootstrap on an installed database.
+      await q(`CREATE ROLE ads_gate_dump LOGIN NOINHERIT;
+        CREATE ROLE site_fixture LOGIN NOINHERIT;
+        DO $$ BEGIN EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC',current_database()); END $$;
+        GRANT USAGE ON SCHEMA public,sociosync TO ads_gate_dump;
+        GRANT SELECT ON ALL TABLES IN SCHEMA public,sociosync TO ads_gate_dump;
+        GRANT SELECT ON ALL SEQUENCES IN SCHEMA public,sociosync TO ads_gate_dump`);
       await q(await readFile(new URL('../experience-ops/direct.sql', import.meta.url), 'utf8'));
+      await q(`GRANT SELECT ON public.direct_grants,public.direct_apps,public.direct_traffic,
+        public.direct_operations,public.direct_revisions TO ads_gate_dump`);
       await q(
         "INSERT INTO users(id,email,password_hash,nickname) VALUES($1,'one@example.invalid','disabled','one'),($2,'two@example.invalid','disabled','two')",
         [owner, other],
       );
       await q(
-        "WITH t AS (INSERT INTO machine_tokens(id,user_id,token_hash,label,expires_at,manage_assets,can_publish) VALUES(gen_random_uuid(),$1,$2,'synthetic',now()+interval '1 hour',true,true) RETURNING id) INSERT INTO direct_grants(token_id,files) SELECT id,true FROM t",
-        [owner, digest(token)],
+        "WITH t AS (INSERT INTO machine_tokens(id,user_id,token_hash,label,expires_at,manage_assets,can_publish) VALUES(gen_random_uuid(),$1,$2,'synthetic',now()+interval '1 hour',true,true) RETURNING id) INSERT INTO direct_grants(token_id,files) SELECT id,$3 FROM t",
+        [owner, digest(token), !noFiles],
       );
       await q("INSERT INTO sessions VALUES($1,$2,now()+interval '1 hour')", [digest(second), other]);
     }
@@ -163,6 +174,7 @@ try {
     let pub;
     if (!verify) {
       await run('init --template checklist --topic office');
+      if (container) await missingReader(databaseUrl);
       await run('check --online');
       pub = await run('create --publish --confirm');
       assert.equal(pub.state, 'published');
@@ -284,6 +296,12 @@ try {
               (e) => e.code,
             ),
         );
+      if (container) {
+        await existingReader(q, id, run, async () => {
+          assert.equal((await view.call(() => IceBlue.collection('tasks').list())).items.length, 1);
+          return failWrite();
+        });
+      }
       await q("UPDATE direct_apps SET backup_until=now()-interval '1 minute' WHERE asset_id=$1", [id]);
       assert.equal(await failWrite(), 'BACKUP_STALE');
       await q("UPDATE direct_apps SET backup_until=now()+interval '1 hour' WHERE asset_id=$1", [id]);
@@ -336,7 +354,8 @@ try {
         'preview',
       );
     }
-    if (mode !== 'pg-only') await fileSmoke({ temp, run, open, q, origin, second, verify, root, mode });
+    if (!noFiles && mode !== 'pg-only') await fileSmoke({ temp, run, open, q, origin, second, verify, root, mode });
+    if (container) await checkReaders(q, noFiles ? 1 : 2);
     await q('DELETE FROM sessions WHERE token_hash=ANY($1)', [[digest(session), digest(second)]]);
   }
 } catch (error) {
