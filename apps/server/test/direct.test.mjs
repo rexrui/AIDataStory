@@ -254,3 +254,32 @@ test('installed TOS SDK serializes private conditional writes and inclusive rang
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+import { directOwnerAllowed } from '../dist/assets/direct-core.js';
+
+test('single owner requires both authenticated actor and asset ownership', () => {
+  const owner = randomUUID(), other = randomUUID();
+  assert.equal(directOwnerAllowed(owner, owner, owner), true);
+  assert.equal(directOwnerAllowed(other, owner, owner), false);
+  assert.equal(directOwnerAllowed(owner, other, owner), false);
+  for (const invalid of ['', 'invalid', owner + ' ', 'ABCDEF00-0000-0000-0000-000000000000'])
+    assert.equal(directOwnerAllowed(invalid, invalid, invalid), false);
+});
+
+import { ownerWriteLease } from '../dist/assets/direct-core.js';
+
+test('owner writes additionally require a trusted guard path, shared mode is unchanged', () => {
+  const saved = process.env;
+  try {
+    process.env = { ...saved };
+    delete process.env.ICE_DIRECT_OWNER_ID;
+    delete process.env.ICE_APP_WRITE_LEASE;
+    ownerWriteLease({});
+    process.env.ICE_DIRECT_OWNER_ID = randomUUID();
+    assert.throws(() => ownerWriteLease({}), { code: 'BACKUP_STALE' });
+    process.env.ICE_APP_WRITE_LEASE = '/tmp/untrusted';
+    assert.throws(() => ownerWriteLease({}), { code: 'BACKUP_STALE' });
+  } finally {
+    process.env = saved;
+  }
+});

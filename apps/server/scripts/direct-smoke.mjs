@@ -1,3 +1,4 @@
+import { syntheticLease } from './direct-backup-smoke.mjs';
 import { missingReader, existingReader, checkReaders } from './direct-backup-smoke.mjs';
 import { fileSmoke } from './direct-file-smoke.mjs';
 // Synthetic, loopback only. No production configuration, Docker mounts or published ports.
@@ -27,7 +28,7 @@ const listen = async (server) => {
 const noFiles = process.env.DIRECT_TEST_NO_FILES === '1';
 const mode = process.env.DIRECT_TEST_MODE ?? 'test';
 const root = process.env.DIRECT_TEST_ROOT ?? join(temp, 'volume');
-let browser, app, db, container, proxy;
+let browser, app, db, container, proxy, guard;
 try {
   let databaseUrl = process.env.DIRECT_TEST_URL;
   if (!databaseUrl) {
@@ -174,7 +175,12 @@ try {
     let pub;
     if (!verify) {
       await run('init --template checklist --topic office');
-      if (container) await missingReader(databaseUrl);
+      if (container) {
+        await missingReader(databaseUrl);
+        guard = syntheticLease(owner);
+        await rm(join(root, 'backup-until'));
+        process.env.ICE_DIRECT_OWNER_ID = owner;
+      }
       await run('check --online');
       pub = await run('create --publish --confirm');
       assert.equal(pub.state, 'published');
@@ -251,8 +257,78 @@ try {
         return [updated.version, receipt.version, conflict, failed, (await t.list()).items.length];
       }, row);
       assert.deepEqual(checks, [2, 2, 'VERSION_CONFLICT', 'VERSION_CONFLICT', 1]);
+      if (container) {
+        assert.equal(
+          (await q("SELECT backup_until='9999-12-31T00:00:00Z' AS ready FROM direct_apps"))[0].ready,
+          true,
+        );
+        guard.setOwner(other);
+        await run('check --online', 5);
+        guard.setOwner(owner);
+        guard.expire();
+        await run('check --online', 5);
+        assert.deepEqual(await run('status --operation ' + pub.operation_id), pub);
+        assert.equal(
+          await view.call(() =>
+            IceBlue.collection('tasks')
+              .create({ title: 'blocked' })
+              .catch((e) => e.code),
+          ),
+          'BACKUP_STALE',
+        );
+        assert.equal(await view.call(async () => (await IceBlue.collection('tasks').list()).items.length), 1);
+        delete process.env.ICE_APP_WRITE_LEASE;
+        await run('check --online', 5);
+        guard.renew();
+        await run('check --online');
+        console.log('PASS synthetic guard expired / absent / renewed, status and reads preserved');
+        for (const setting of [other, '', 'invalid']) {
+          process.env.ICE_DIRECT_OWNER_ID = setting;
+          await run('check --online', 3);
+          await run('status --operation ' + pub.operation_id, 3);
+          assert.equal(
+            await view.call(() =>
+              IceBlue.collection('tasks')
+                .list()
+                .catch((e) => e.code),
+            ),
+            'NOT_FOUND',
+          );
+        }
+        process.env.ICE_DIRECT_OWNER_ID = owner;
+        for (const preview of [false, true]) {
+          const denied = await app.inject({
+            method: 'POST',
+            url: '/_sandbox/open',
+            headers: {
+              origin,
+              host: new URL(origin).host,
+              'sec-fetch-mode': 'same-origin',
+              'sec-fetch-site': 'same-origin',
+              'x-ice-app': '1',
+              cookie: 'ads_session=' + second,
+            },
+            payload: { path: new URL(url).pathname, preview },
+          });
+          assert.equal(denied.statusCode, 404);
+          assert.equal(denied.json().code, 'NOT_FOUND');
+        }
+        console.log('PASS owner-only CLI / live session / binding / malformed setting');
+        delete process.env.ICE_DIRECT_OWNER_ID;
+      }
       const peer = await open(url, second);
       assert.equal((await peer.call(() => IceBlue.collection('tasks').list())).items.length, 0);
+      if (container) {
+        process.env.ICE_DIRECT_OWNER_ID = owner;
+        assert.equal(
+          await peer.call(() =>
+            IceBlue.collection('tasks')
+              .list()
+              .catch((e) => e.code),
+          ),
+          'NOT_FOUND',
+        );
+      }
       const path = join(temp, 'iceblue.app.json'),
         m = JSON.parse(await readFile(path));
       m.data.schemaVersion = 2;
@@ -304,7 +380,11 @@ try {
       }
       await q("UPDATE direct_apps SET backup_until=now()-interval '1 minute' WHERE asset_id=$1", [id]);
       assert.equal(await failWrite(), 'BACKUP_STALE');
-      await q("UPDATE direct_apps SET backup_until=now()+interval '1 hour' WHERE asset_id=$1", [id]);
+      if (container) {
+        await q("UPDATE direct_apps SET backup_until='-infinity' WHERE asset_id=$1", [id]);
+        assert.equal(await failWrite(), 'BACKUP_STALE');
+        await q("UPDATE direct_apps SET backup_until='9999-12-31T00:00:00Z' WHERE asset_id=$1", [id]);
+      } else await q("UPDATE direct_apps SET backup_until=now()+interval '1 hour' WHERE asset_id=$1", [id]);
       await q('UPDATE direct_revisions SET revoked=true WHERE id=$1', [preview.revision_id]);
       assert.equal(await failWrite(), 'NOT_FOUND');
       await q('UPDATE direct_revisions SET revoked=false WHERE id=$1', [preview.revision_id]);
@@ -354,7 +434,8 @@ try {
         'preview',
       );
     }
-    if (!noFiles && mode !== 'pg-only') await fileSmoke({ temp, run, open, q, origin, second, verify, root, mode });
+    if (!noFiles && mode !== 'pg-only')
+      await fileSmoke({ temp, run, open, q, origin, second, verify, root, mode, ownerOnly: !!container });
     if (container) await checkReaders(q, noFiles ? 1 : 2);
     await q('DELETE FROM sessions WHERE token_hash=ANY($1)', [[digest(session), digest(second)]]);
   }
@@ -362,6 +443,7 @@ try {
   console.error(error.message);
   throw error;
 } finally {
+  guard?.restore();
   await browser?.close();
   await app?.close();
   await db?.close();

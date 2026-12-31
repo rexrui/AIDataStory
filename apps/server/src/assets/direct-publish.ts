@@ -4,13 +4,25 @@ import { join } from 'node:path';
 import { rm } from 'node:fs/promises';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { contentFrom, uuid } from './model.js';
-import { canonical, check, connections, Denied, lease, schema, sha, site, type Tx } from './direct-core.js';
+import {
+  canonical,
+  check,
+  connections,
+  directOwnerAllowed,
+  ownerWriteLease,
+  Denied,
+  lease,
+  schema,
+  sha,
+  site,
+  type Tx,
+} from './direct-core.js';
 import { append, capacity, freeze, metadata, stage, packages } from './direct-packages.js';
 import { migrate } from './direct-schema.js';
 
 async function authorize(c: Tx, token: string) {
   const grant = (await c.query('SELECT * FROM direct_auth($1)', [token])).rows[0];
-  check(grant, 'SCOPE_REQUIRED', 403);
+  check(grant && directOwnerAllowed(grant.owner_id, grant.owner_id), 'SCOPE_REQUIRED', 403);
   return grant;
 }
 async function target(c: Tx, id: string, owner: string, version?: number) {
@@ -175,9 +187,16 @@ async function handle(c: Tx, token: string, r: any) {
     owner = g.owner_id;
   check(r && typeof r === 'object');
   if (r.op === 'begin') {
-    const expired =
-      await c.query(`UPDATE direct_operations SET result=jsonb_build_object('state','rejected','code','UPLOAD_EXPIRED','status',422,'operation_id',id)
- WHERE result IS NULL AND created_at<now()-interval '24 hours' RETURNING id,asset_id,spec`);
+    ownerWriteLease(c);
+    const expired = await c.query(
+      `UPDATE direct_operations SET result=jsonb_build_object('state','rejected','code','UPLOAD_EXPIRED','status',422,'operation_id',id)
+ WHERE result IS NULL AND created_at<now()-interval '24 hours'
+ AND ($1::uuid IS NULL OR (owner_id=$1 AND NOT EXISTS (
+   SELECT FROM assets a LEFT JOIN direct_apps d ON d.asset_id=a.id
+   WHERE a.id=direct_operations.asset_id AND (a.owner_id<>$1 OR d.owner_id IS DISTINCT FROM $1))))
+ RETURNING id,asset_id,spec`,
+      [process.env.ICE_DIRECT_OWNER_ID ?? null],
+    );
     for (const x of expired.rows) {
       await rm(stage(x.id), { force: true });
       await rm(stage(x.id) + '-package', { recursive: true, force: true });
@@ -204,6 +223,23 @@ async function handle(c: Tx, token: string, r: any) {
   check(typeof key === 'string' && uuid.test(key));
   let op = (await c.query('SELECT * FROM direct_operations WHERE id=$1 AND owner_id=$2', [key, owner]))
     .rows[0];
+  if (op && process.env.ICE_DIRECT_OWNER_ID !== undefined) {
+    // A new upload has no asset until its first successful commit.
+    const existing = (
+      await c.query(
+        `SELECT a.owner_id, d.owner_id AS direct_owner FROM assets a
+       LEFT JOIN direct_apps d ON d.asset_id=a.id WHERE a.id=$1`,
+        [op.asset_id],
+      )
+    ).rows[0];
+    check(
+      existing
+        ? existing.owner_id === owner && existing.direct_owner === owner
+        : op.spec.action === 'create' && (!op.result || op.result.state === 'rejected'),
+      'NOT_FOUND',
+      404,
+    );
+  }
   const ack = () => ({ state: 'uploading', operation_id: key, offset: op.received });
   if (action === 'status') {
     check(op, 'NOT_FOUND', 404);
@@ -294,7 +330,10 @@ export function publisher(
     const r: any = req.method === 'GET' ? { op: 'status', operation_id: (req.params as any).id } : req.body;
     try {
       const result = await pool.run((c) => handle(c, sha(req.headers.authorization!.slice(7)), r));
-      if (['published', 'preview', 'rejected'].includes(result.state))
+      if (
+        (r.op !== 'status' || process.env.ICE_DIRECT_OWNER_ID === undefined) &&
+        ['published', 'preview', 'rejected'].includes(result.state)
+      )
         await rm(stage(result.operation_id), { force: true }).catch(() => {});
       if (result.state === 'rejected')
         throw new Denied(result.code, result.status, { confirmation: result.confirmation });
@@ -317,5 +356,8 @@ export function publisher(
   app.post('/api/v1/manage/apps', { bodyLimit: 5 * 1024 * 1024 }, route);
   app.get('/api/v1/manage/apps/operations/:id', route);
   return async (token: string) =>
-    pool.run(async (c) => !!(await c.query('SELECT 1 FROM direct_auth($1)', [token])).rowCount);
+    pool.run(async (c) => {
+      const grant = (await c.query('SELECT owner_id FROM direct_auth($1)', [token])).rows[0];
+      return !!grant && directOwnerAllowed(grant.owner_id, grant.owner_id);
+    });
 }

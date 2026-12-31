@@ -71,3 +71,54 @@ export async function checkReaders(q, count) {
   }
   console.log('PASS backup reader exact table sets', count);
 }
+
+// Only the self-created, networkless test cluster uses this Linux filesystem fixture.
+// All lease parsing and time comparisons still run through the production writeLease.
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+export function syntheticLease(owner) {
+  const parent = '/etc/aidatastory-direct', marker = parent + '/backup-ready';
+  let ready = 'direct-backup-v1 ' + owner + '\n';
+  const file = '/run/aidatastory-html-guard/lease',
+    boot = randomUUID();
+  const { realpathSync, lstatSync, readFileSync } = fs;
+  let ttl = 10000;
+  const now = () => Math.floor(process.uptime() * 1000);
+  fs.realpathSync = Object.assign(
+    (p, ...args) => (p === file || p === marker ? p : realpathSync(p, ...args)),
+    realpathSync,
+  );
+  fs.lstatSync = (p, ...args) =>
+    p === marker ? {isFile:()=>true,uid:0,gid:0,mode:0o444,nlink:1,size:ready.length} :
+    p === parent ? {isDirectory:()=>true,uid:0,gid:0,mode:0o755} :
+    p === file
+      ? { isFile: () => true, uid: 0, mode: 0o644, nlink: 1, size: 50 }
+      : p === file.slice(0, -6)
+        ? { isDirectory: () => true, uid: 0, mode: 0o755 }
+        : lstatSync(p, ...args);
+  fs.readFileSync = (p, ...args) =>
+    p === marker ? ready : p === file
+      ? boot + ' ' + (now() + ttl) + '\n'
+      : p === '/proc/uptime'
+        ? String(now() / 1000)
+        : p === '/proc/sys/kernel/random/boot_id'
+          ? boot
+          : readFileSync(p, ...args);
+  syncBuiltinESMExports();
+  process.env.ICE_APP_WRITE_LEASE = file;
+  return {
+    setOwner(id) { ready = 'direct-backup-v1 ' + id + '\n'; },
+    expire() {
+      ttl = -1;
+    },
+    renew() {
+      ttl = 10000;
+      process.env.ICE_APP_WRITE_LEASE = file;
+    },
+    restore() {
+      Object.assign(fs, { realpathSync, lstatSync, readFileSync });
+      syncBuiltinESMExports();
+      delete process.env.ICE_APP_WRITE_LEASE;
+    },
+  };
+}

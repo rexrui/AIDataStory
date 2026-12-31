@@ -1,6 +1,6 @@
 import { meter } from './direct-traffic.js';
 import { files, clearStage } from './direct-files.js';
-import { budget } from './direct-core.js';
+import { budget, directOwnerAllowed } from './direct-core.js';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { digest, randomToken } from '../identity/security.js';
@@ -48,6 +48,7 @@ export function runtime() {
           check(a.actor, 'AUTH_REQUIRED', 401);
           const hash = a.spec.bundle_sha256;
           check(
+            directOwnerAllowed(a.owner_id, a.actor) &&
             (!preview || a.actor === a.owner_id) &&
               (b
                 ? b.generation === a.generation &&
