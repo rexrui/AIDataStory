@@ -588,7 +588,7 @@ init 独占新建 iceblue.app.json。仅新建 dist 成功时写入 dist/index.h
 
 仅提交声明和 dist 快照。目录沿用静态包规则（最多 512 个普通文件、总计 128 MiB），拒绝链接、隐藏文件、重复声明、疑似凭据和沙箱阻断项。静态扫描不能证明代码安全，发布前自行核查构建内容，凭据只用于认证。只读在线预检发送声明与包清单，不发送文件内容。使用受信隔离站点的 AIDATASTORY_URL 和现有登录机制。需 manage_assets，检查与写操作还需 can_provision_apps，公开操作另需 can_publish、--confirm。旧令牌不能自动获得新权限。
 
-站点可通过 ICE_DIRECT_OWNER_ID 限制为本人使用。先用下方 whoami 对照本人账号和 can_provision_apps。未获准的令牌不能检查、发布、更新或查询直发操作（SCOPE_REQUIRED，退出码 3）。授权按令牌单独配置，默认不含文件。正式网址与预览都要求本人登录，其他账号打开应用内容会收到 NOT_FOUND。公开资产摘要和通用入口壳仍可见。此设置不改变离线 init 和 check。
+站点可通过 ICE_DIRECT_OWNER_ID 限制为本人使用。先用下方 whoami 对照本人账号和 can_provision_apps。未获准的令牌不能检查、发布、更新或查询直发操作（SCOPE_REQUIRED，退出码 3）。授权按令牌单独配置，默认不含文件。正式网址与预览都要求本人登录，其他账号打开应用内容会收到 NOT_FOUND。公开资产摘要和通用入口壳仍可见。写保护失效时，在线预检和新写入返回 BACKUP_STALE（退出码 5），可用 app status 核查原操作。此设置不改变离线 init 和 check。
 
 ~~~sh
 node "$CLI" whoami --json

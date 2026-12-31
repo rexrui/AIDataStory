@@ -5,7 +5,17 @@ import sharp from 'sharp';
 import { uuid } from './model.js';
 import { attachmentType } from './experience-data.js';
 import { chunk, MiB, part } from './sandbox-storage.js';
-import { budget, canonical, check, Denied, lease, root, schema, type Tx } from './direct-core.js';
+import {
+  budget,
+  canonical,
+  check,
+  Denied,
+  lease,
+  ownerWriteLease,
+  root,
+  schema,
+  type Tx,
+} from './direct-core.js';
 import { append, stage } from './direct-packages.js';
 import {
   describe,
@@ -245,7 +255,10 @@ export async function files(c: Tx, a: any, preview: boolean, r: any) {
   }
   check(x.state === 'prepared');
   const store = (await storage())(scope);
-  for (const i of x.objects) await ensureObject(store, i, path(x.id, i.variant));
+  for (const i of x.objects) {
+    ownerWriteLease(c);
+    await ensureObject(store, i, path(x.id, i.variant));
+  }
   await c.query(
     `UPDATE ${s}.files SET state='pending',expires_at=now()+interval '24 hours' WHERE ${where}`,
     args,

@@ -1,3 +1,4 @@
+import { syntheticLease } from './direct-backup-smoke.mjs';
 import { missingReader, existingReader, checkReaders } from './direct-backup-smoke.mjs';
 import { fileSmoke } from './direct-file-smoke.mjs';
 // Synthetic, loopback only. No production configuration, Docker mounts or published ports.
@@ -27,7 +28,7 @@ const listen = async (server) => {
 const noFiles = process.env.DIRECT_TEST_NO_FILES === '1';
 const mode = process.env.DIRECT_TEST_MODE ?? 'test';
 const root = process.env.DIRECT_TEST_ROOT ?? join(temp, 'volume');
-let browser, app, db, container, proxy;
+let browser, app, db, container, proxy, guard;
 try {
   let databaseUrl = process.env.DIRECT_TEST_URL;
   if (!databaseUrl) {
@@ -176,6 +177,7 @@ try {
       await run('init --template checklist --topic office');
       if (container) {
         await missingReader(databaseUrl);
+        guard = syntheticLease();
         process.env.ICE_DIRECT_OWNER_ID = owner;
       }
       await run('check --online');
@@ -255,6 +257,23 @@ try {
       }, row);
       assert.deepEqual(checks, [2, 2, 'VERSION_CONFLICT', 'VERSION_CONFLICT', 1]);
       if (container) {
+        guard.expire();
+        await run('check --online', 5);
+        assert.deepEqual(await run('status --operation ' + pub.operation_id), pub);
+        assert.equal(
+          await view.call(() =>
+            IceBlue.collection('tasks')
+              .create({ title: 'blocked' })
+              .catch((e) => e.code),
+          ),
+          'BACKUP_STALE',
+        );
+        assert.equal(await view.call(async () => (await IceBlue.collection('tasks').list()).items.length), 1);
+        delete process.env.ICE_APP_WRITE_LEASE;
+        await run('check --online', 5);
+        guard.renew();
+        await run('check --online');
+        console.log('PASS synthetic guard expired / absent / renewed, status and reads preserved');
         for (const setting of [other, '', 'invalid']) {
           process.env.ICE_DIRECT_OWNER_ID = setting;
           await run('check --online', 3);
@@ -412,6 +431,7 @@ try {
   console.error(error.message);
   throw error;
 } finally {
+  guard?.restore();
   await browser?.close();
   await app?.close();
   await db?.close();

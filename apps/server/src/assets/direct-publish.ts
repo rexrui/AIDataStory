@@ -9,6 +9,7 @@ import {
   check,
   connections,
   directOwnerAllowed,
+  ownerWriteLease,
   Denied,
   lease,
   schema,
@@ -186,6 +187,7 @@ async function handle(c: Tx, token: string, r: any) {
     owner = g.owner_id;
   check(r && typeof r === 'object');
   if (r.op === 'begin') {
+    ownerWriteLease(c);
     const expired = await c.query(
       `UPDATE direct_operations SET result=jsonb_build_object('state','rejected','code','UPLOAD_EXPIRED','status',422,'operation_id',id)
  WHERE result IS NULL AND created_at<now()-interval '24 hours'
@@ -328,7 +330,10 @@ export function publisher(
     const r: any = req.method === 'GET' ? { op: 'status', operation_id: (req.params as any).id } : req.body;
     try {
       const result = await pool.run((c) => handle(c, sha(req.headers.authorization!.slice(7)), r));
-      if (['published', 'preview', 'rejected'].includes(result.state))
+      if (
+        (r.op !== 'status' || process.env.ICE_DIRECT_OWNER_ID === undefined) &&
+        ['published', 'preview', 'rejected'].includes(result.state)
+      )
         await rm(stage(result.operation_id), { force: true }).catch(() => {});
       if (result.state === 'rejected')
         throw new Denied(result.code, result.status, { confirmation: result.confirmation });

@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { writeLease } from './sandbox-storage.js';
 import { createHash } from 'node:crypto';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
@@ -39,8 +40,22 @@ export function schema(id: string) {
   check(uuid.test(id));
   return 'ice_' + id.replaceAll('-', '');
 }
+// Remember transactions that entered the owner write path for a final check before commit.
+const writing = new WeakSet<Tx>();
+export function ownerWriteLease(c: Tx) {
+  const owner = process.env.ICE_DIRECT_OWNER_ID;
+  if (owner === undefined) return;
+  check(uuid.test(owner) && process.env.ICE_APP_WRITE_LEASE !== undefined, 'BACKUP_STALE', 503);
+  try {
+    writeLease();
+  } catch {
+    throw new Denied('BACKUP_STALE', 503);
+  }
+  writing.add(c);
+}
 // Run under the same advisory lock as the write. Never repair old ACLs here.
 export async function lease(c: Tx, until?: Date, app?: string, files = false) {
+  ownerWriteLease(c);
   const tables = app ? ['records', 'receipts', 'migrations'] : [];
   if (files) tables.push('files', 'refs');
   const reader = await c.query(
@@ -129,12 +144,14 @@ export function connections(executor: boolean) {
         check(role?.restricted, 'SERVICE_NOT_READY', 503);
         check(role.current_user === (executor ? 'ice_executor' : 'ice_runtime'), 'SERVICE_NOT_READY', 503);
         const value = await work(c);
+        if (writing.has(c)) ownerWriteLease(c);
         await c.query('COMMIT');
         return value;
       } catch (e) {
         await c.query('ROLLBACK').catch(() => {});
         throw e;
       } finally {
+        writing.delete(c);
         c.release();
       }
     },

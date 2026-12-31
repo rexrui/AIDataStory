@@ -1,6 +1,6 @@
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { check, connections, enabled, lease, root, schema } from './direct-core.js';
+import { check, connections, enabled, lease, ownerWriteLease, root, schema } from './direct-core.js';
 import { clearStage } from './direct-files.js';
 import { storage, ownedKey, verified, type Item } from './direct-objects.js';
 import { chunk } from './sandbox-storage.js';
@@ -39,8 +39,12 @@ export async function reconcile(collect = false) {
             known.add(item.key);
           }
           if (collect && row.state === 'deleted' && row.eligible && !app.revoked && !app.stopped) {
+            ownerWriteLease(c);
             try {
-              for (const i of row.objects) await store.remove(i);
+              for (const i of row.objects) {
+                ownerWriteLease(c);
+                await store.remove(i);
+              }
               await clearStage(row.id);
               await c.query(`DELETE FROM ${s}.files WHERE preview=$1 AND actor=$2 AND id=$3`, [
                 row.preview,

@@ -9,6 +9,8 @@ Run `npm --prefix apps/server run build` from the repository root. Package all e
 
 Set `ICE_DIRECT_OWNER_ID` on every direct service instance to the approved account's canonical lowercase UUID. An absent variable preserves shared live access with per-user data. Empty, malformed or mismatched settings deny direct authorization. Keep the service disabled when rolling back to code without this restriction. Removing the variable restores shared access. The generic shell and public asset metadata remain public. The application entry, resources, SDK data and files require an authenticated owner session on every request, including calls through existing bindings. This restriction applies to direct apps only.
 
+Owner mode additionally requires the existing `ICE_APP_WRITE_LEASE=/run/aidatastory-html-guard/lease` and its trusted Linux issuer. The original boot and uptime checks apply before writes and again before committing a guarded transaction. Keep the database and volume backup deadlines and ACL checks. A missing or stale guard returns BACKUP_STALE for online preflight and new writes. Authenticated reads and operation status remain available. Already issued storage requests cannot be recalled. Reconcile interrupted operations before retrying. The disposable smoke test simulates the Linux lease filesystem.
+
 A DBA must check the account and the exact machine token ID together. Under the existing provisioning lock, verify no other active direct grant for the account and bind just the approved token. For example, with bound UUIDs ($1 account, $2 token), require exactly one returned row or roll back. Review existing grants separately. Do not grant the service roles any new rights.
 
 ~~~sql
