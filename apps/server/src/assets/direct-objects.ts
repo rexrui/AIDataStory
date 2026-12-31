@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
 import { mkdir, link, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -83,6 +84,8 @@ export function tos(client: TosClient, bucket: string, scope: Scope): Store {
       const key = ownedKey(scope, i);
       const body = createReadStream(file);
       try {
+        // A conflict can be returned before the SDK starts consuming the stream.
+        await once(body, 'open');
         await client.putObject({
           bucket,
           key,

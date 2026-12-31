@@ -52,6 +52,7 @@ test('offline TOS client boundary uses immutable private streaming writes and ve
       deleted = false;
     const client = {
       async putObject(req) {
+        assert.equal(req.body.pending, false);
         assert.equal(req.bucket, 'isolated');
         assert.equal(req.acl, 'private');
         assert.equal(req.forbidOverwrite, true);
