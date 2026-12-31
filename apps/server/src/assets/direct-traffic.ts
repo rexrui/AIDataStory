@@ -1,5 +1,5 @@
-import { check, type Tx } from './core.js';
-import { MiB } from '../assets/sandbox-storage.js';
+import { check, type Tx } from './direct-core.js';
+import { MiB } from './sandbox-storage.js';
 
 // The caller already holds the publication/SDK transaction lock. Both scopes
 // share an atomic commit with the response and any changes to app data.

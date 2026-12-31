@@ -2,6 +2,9 @@
 
 This feature is off by default. Use only a dedicated synthetic PostgreSQL 16 database and private volume for validation. No production rollout or cloud bucket is implied. See the CLI README for the SDK and declaration.
 
+Run `npm --prefix apps/server run build` from the repository root. Package all eleven `dist/assets/direct-*.js` modules compiled from `src/assets/direct-*` for the runtime and reconciliation scripts.
+
+
 ## Installation
 
 Run the existing platform migrations first. The same database hosts public assets, direct control tables and one ice_<UUID without hyphens> schema per app. The platform service account must be separate from both direct roles. Have the DBA create ice_executor and ice_runtime as separate LOGIN NOINHERIT accounts without role memberships or administrative privileges. Do not grant public schema CREATE. Run direct.sql once as the installing DBA. Keep role credentials outside the tree. Use a separate database and roles for each independent trial. The CLI user must have manage_assets, can_publish for public actions, and an explicit direct_grants row for that machine token. Enable the files column only for file publishers. Never grant automatic inheritance to existing tokens.

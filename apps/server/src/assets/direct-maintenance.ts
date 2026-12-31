@@ -1,9 +1,9 @@
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { check, connections, enabled, lease, root, schema, sha } from './core.js';
-import { clearStage } from './files.js';
-import { storage, verified, type Item } from './objects.js';
-import { chunk } from '../assets/sandbox-storage.js';
+import { check, connections, enabled, lease, root, schema, sha } from './direct-core.js';
+import { clearStage } from './direct-files.js';
+import { storage, verified, type Item } from './direct-objects.js';
+import { chunk } from './sandbox-storage.js';
 
 export async function reconcile(collect = false) {
   check(enabled());

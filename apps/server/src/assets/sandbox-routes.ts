@@ -1,5 +1,5 @@
-import {enabled,site} from '../direct/core.js';
-import {runtime} from '../direct/runtime.js';
+import {enabled,site} from './direct-core.js';
+import {runtime} from './direct-runtime.js';
 import { join } from 'node:path';
 import { readFile, stat } from 'node:fs/promises';
 import type { FastifyInstance, FastifyReply } from 'fastify';

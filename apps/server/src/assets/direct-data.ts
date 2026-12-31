@@ -1,7 +1,7 @@
-import { references } from './files.js';
+import { references } from './direct-files.js';
 import { randomUUID } from 'node:crypto';
-import { uuid } from '../assets/model.js';
-import { budget, canonical, check, lease, schema, sha, type Tx } from './core.js';
+import { uuid } from './model.js';
+import { budget, canonical, check, lease, schema, sha, type Tx } from './direct-core.js';
 const object = (v: any) => v && typeof v === 'object' && !Array.isArray(v);
 function project(row: any, fields: any) {
   if (!row) return null;

@@ -1,4 +1,4 @@
-import { reconcile } from '../dist/direct/maintenance.js';
+import { reconcile } from '../dist/assets/direct-maintenance.js';
 import assert from 'node:assert/strict';
 import { readFile, writeFile, mkdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';

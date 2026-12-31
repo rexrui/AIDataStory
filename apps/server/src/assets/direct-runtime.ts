@@ -1,16 +1,16 @@
-import { meter } from './traffic.js';
-import { files, clearStage } from './files.js';
-import { budget } from './core.js';
+import { meter } from './direct-traffic.js';
+import { files, clearStage } from './direct-files.js';
+import { budget } from './direct-core.js';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { digest, randomToken } from '../identity/security.js';
-import { readManifest } from '../assets/experience-package.js';
-import { checkedPart, chunk } from '../assets/sandbox-storage.js';
-import { plan, binary } from '../assets/sandbox-routes.js';
-import { valid } from '../assets/sandbox-contract.js';
-import { check, connections, Denied, sha } from './core.js';
-import { data } from './data.js';
-import { packages } from './packages.js';
+import { readManifest } from './experience-package.js';
+import { checkedPart, chunk } from './sandbox-storage.js';
+import { plan, binary } from './sandbox-routes.js';
+import { valid } from './sandbox-contract.js';
+import { check, connections, Denied, sha } from './direct-core.js';
+import { data } from './direct-data.js';
+import { packages } from './direct-packages.js';
 import type { FastifyReply } from 'fastify';
 
 export function runtime() {

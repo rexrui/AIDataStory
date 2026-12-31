@@ -2,9 +2,9 @@ import { createReadStream } from 'node:fs';
 import { mkdir, link, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { part, chunk, durable, fileHash } from '../assets/sandbox-storage.js';
-import { check, root, sha } from './core.js';
-import { stage } from './packages.js';
+import { part, chunk, durable, fileHash } from './sandbox-storage.js';
+import { check, root, sha } from './direct-core.js';
+import { stage } from './direct-packages.js';
 
 export type Item = { key: string; variant: string; bytes: number; sha256: string; chunks: string[] };
 export type Store = {

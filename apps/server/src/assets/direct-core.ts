@@ -2,7 +2,7 @@ import pg from 'pg';
 import { createHash } from 'node:crypto';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { uuid } from '../assets/model.js';
+import { uuid } from './model.js';
 export type Tx = pg.PoolClient;
 export const sha = (v: string | Buffer) => createHash('sha256').update(v).digest('hex');
 export const canonical = (value: any) =>

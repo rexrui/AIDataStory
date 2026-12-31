@@ -2,12 +2,12 @@ import { createReadStream } from 'node:fs';
 import { statfs, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
-import { uuid } from '../assets/model.js';
-import { attachmentType } from '../assets/experience-data.js';
-import { chunk, MiB, part } from '../assets/sandbox-storage.js';
-import { budget, canonical, check, Denied, lease, root, schema, sha, type Tx } from './core.js';
-import { append, stage } from './packages.js';
-import { describe, ensureObject, storage, verified, type Item } from './objects.js';
+import { uuid } from './model.js';
+import { attachmentType } from './experience-data.js';
+import { chunk, MiB, part } from './sandbox-storage.js';
+import { budget, canonical, check, Denied, lease, root, schema, sha, type Tx } from './direct-core.js';
+import { append, stage } from './direct-packages.js';
+import { describe, ensureObject, storage, verified, type Item } from './direct-objects.js';
 const path = (id: string, variant = 'original') => stage('file-' + id + '-' + variant);
 const visible = (x: any) => x.state === 'active' || (x.state === 'pending' && x.expires_at > Date.now());
 const info = (x: any) => ({

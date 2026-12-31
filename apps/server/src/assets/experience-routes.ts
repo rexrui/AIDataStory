@@ -1,4 +1,4 @@
-import {enabled,site} from '../direct/core.js';
+import {enabled,site} from './direct-core.js';
 import {sandboxRoutes} from './sandbox-routes.js';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';

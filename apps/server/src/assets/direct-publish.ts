@@ -1,12 +1,12 @@
-import { probe, storage } from './objects.js';
+import { probe, storage } from './direct-objects.js';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { rm } from 'node:fs/promises';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import { contentFrom, uuid } from '../assets/model.js';
-import { canonical, check, connections, Denied, lease, sha, site, type Tx } from './core.js';
-import { append, capacity, freeze, metadata, stage, packages } from './packages.js';
-import { migrate } from './schema.js';
+import { contentFrom, uuid } from './model.js';
+import { canonical, check, connections, Denied, lease, sha, site, type Tx } from './direct-core.js';
+import { append, capacity, freeze, metadata, stage, packages } from './direct-packages.js';
+import { migrate } from './direct-schema.js';
 
 async function authorize(c: Tx, token: string) {
   const grant = (await c.query('SELECT * FROM direct_auth($1)', [token])).rows[0];

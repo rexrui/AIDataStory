@@ -1,5 +1,5 @@
-import { fileTables } from './files.js';
-import { budget, canonical, check, schema, sha, type Tx } from './core.js';
+import { fileTables } from './direct-files.js';
+import { budget, canonical, check, schema, sha, type Tx } from './direct-core.js';
 
 export async function migrate(
   c: Tx,

@@ -1,5 +1,5 @@
-import {publisher} from '../direct/publish.js';
-import {enabled} from '../direct/core.js';
+import {publisher} from '../assets/direct-publish.js';
+import {enabled} from '../assets/direct-core.js';
 import { withIdentity } from '../identity/access.js';
 import { sessionToken } from '../identity/security.js';
 import {usage,trackDownload,observeDownloads} from '../community/usage.js';

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { validateManifest } from '../dist/direct/manifest.js';
+import { validateManifest } from '../dist/assets/direct-manifest.js';
 
 test('direct declaration validation agrees with offline CLI', () => {
   const dir = mkdtempSync(join(tmpdir(), 'manifest-'));
@@ -37,7 +37,7 @@ test('direct declaration validation agrees with offline CLI', () => {
 });
 
 import { Readable } from 'node:stream';
-import { describe, ensureObject, tos, verified } from '../dist/direct/objects.js';
+import { describe, ensureObject, tos, verified } from '../dist/assets/direct-objects.js';
 
 test('offline TOS client boundary uses immutable private streaming writes and verified ranges', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'direct-store-'));

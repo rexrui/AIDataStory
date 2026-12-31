@@ -1,11 +1,11 @@
 import { dirname, join } from 'node:path';
 import { mkdir, open, readFile, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
-import { inspectBundle, sandboxReport } from '../assets/experience-validate.js';
-import { copyRange, durable, fileHash, chunk, MiB } from '../assets/sandbox-storage.js';
-import { verify, readManifest } from '../assets/experience-package.js';
-import { plan } from '../assets/sandbox-routes.js';
-import { validateManifest } from './manifest.js';
-import { canonical, check, Denied, root, sha, type Tx } from './core.js';
+import { inspectBundle, sandboxReport } from './experience-validate.js';
+import { copyRange, durable, fileHash, chunk, MiB } from './sandbox-storage.js';
+import { verify, readManifest } from './experience-package.js';
+import { plan } from './sandbox-routes.js';
+import { validateManifest } from './direct-manifest.js';
+import { canonical, check, Denied, root, sha, type Tx } from './direct-core.js';
 export const stage = (op: string) => join(root(), 'staging', op);
 export const packages = () => join(root(), 'packages');
 export function metadata(spec: any) {
