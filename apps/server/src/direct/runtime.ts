@@ -1,3 +1,5 @@
+import { files, clearStage } from './files.js';
+import { budget } from './core.js';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { digest, randomToken } from '../identity/security.js';
@@ -24,7 +26,7 @@ export function runtime() {
       reply: FastifyReply,
     ) {
       try {
-        return await pool.run(async (c) => {
+        const response = await pool.run(async (c) => {
           const a = (
             await c.query(
               `SELECT d.*,direct_actor($2) AS actor,r.id,r.spec FROM direct_apps d
@@ -83,7 +85,19 @@ export function runtime() {
               file.size > r.offset + chunk,
             );
           }
-          check(r?.op === 'direct' && r.request && Buffer.byteLength(JSON.stringify(r.request)) <= 135168);
+          check(r?.op === 'direct' && r.request && typeof r.request.op === 'string');
+          if (r.request.op.startsWith('file')) {
+            const result = await files(c, a, preview, r.request);
+            if (!['fileStat', 'fileRead', 'fileCancel', 'fileRemove'].includes(r.request.op))
+              await budget(c, 'ice_' + id.replaceAll('-', ''));
+            check(
+              (await c.query('SELECT direct_actor($1) AS actor', [session])).rows[0].actor === a.actor,
+              'AUTH_REQUIRED',
+              401,
+            );
+            return { result };
+          }
+          check(Buffer.byteLength(JSON.stringify(r.request)) <= 135168);
           const result = await data(c, a, a.actor, preview, r.request);
           check(
             (await c.query('SELECT direct_actor($1) AS actor', [session])).rows[0].actor === a.actor,
@@ -92,6 +106,14 @@ export function runtime() {
           );
           return { result };
         });
+        const request = body.request?.request;
+        if (
+          response &&
+          body.request?.op === 'direct' &&
+          (request?.op === 'fileFinish' || request?.op === 'fileCancel')
+        )
+          await clearStage(request.id).catch(() => {});
+        return response;
       } catch (e) {
         const err =
           e instanceof Denied

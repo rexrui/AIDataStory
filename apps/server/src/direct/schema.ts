@@ -1,3 +1,4 @@
+import { fileTables } from './files.js';
 import { budget, canonical, check, schema, sha, type Tx } from './core.js';
 
 export async function migrate(
@@ -29,6 +30,7 @@ export async function migrate(
  GRANT USAGE ON SCHEMA ${s} TO ice_runtime;
  GRANT SELECT,INSERT,UPDATE,DELETE ON ${s}.records TO ice_runtime;
  GRANT SELECT,INSERT ON ${s}.receipts TO ice_runtime`);
+    if (m.files && !dry) await fileTables(c, s);
   } else {
     ok(exists?.owner === 'ice_executor');
     const shapes = (

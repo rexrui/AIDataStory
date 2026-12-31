@@ -114,7 +114,7 @@ test('app offline declarations, existing dist preserved, dist isolation and cred
  await f.init(true);
  const m=f.read('iceblue.app.json');
  assert.equal(m.files,undefined);
- await f.run(2,'init --template checklist --topic office --files images');
+ await f.run(2,'init --template checklist --topic office --files unsupported');
  const legacy=await f.run(2,'asset check --app app');
  assert.equal(legacy.phase,undefined);
  await f.run(6,'init --template checklist --topic office');
@@ -232,4 +232,16 @@ test('app competing updates cannot replace an outstanding operation',async t=>{
  assert.equal(conflict.operation_id,original.operation_id);
  assert.equal(f.read('.iceblue.app.local.json').operation_id,original.operation_id);
  assert.equal(f.version,2);
+});
+
+test('app optional image policy uses the same minimal page and validates ordered references',async t=>{
+ const f=await fixture(t);
+ await f.run(0,'init --template checklist --topic office --files images');
+ const m=f.read('iceblue.app.json');
+ assert.equal(m.files.images.maxBytes,16777216);
+ assert.equal(m.data.collections.tasks.fields.photos.type,'files');
+ assert.equal((await f.run(0,'check',false)).offline,true);
+ m.files.images.maxBytes++;
+ f.write('iceblue.app.json',JSON.stringify(m));
+ assert.equal((await f.run(2,'check')).code,'INVALID_MANIFEST');
 });

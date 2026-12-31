@@ -40,7 +40,8 @@ export async function lease(until?: Date) {
   check(
     time.getTime() <= Date.now() + 86400000 &&
       time.getTime() > Date.now() &&
-      (!until || (until.getTime() > Date.now() && until.getTime() <= Date.now() + 86400000)),
+      (until === undefined ||
+        (until instanceof Date && until.getTime() > Date.now() && until.getTime() <= Date.now() + 86400000)),
     'BACKUP_STALE',
     503,
   );

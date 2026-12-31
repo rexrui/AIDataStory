@@ -1,3 +1,4 @@
+import { probe, storage } from './objects.js';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { rm } from 'node:fs/promises';
@@ -38,6 +39,10 @@ async function preflight(
   dry = false,
 ) {
   metadata(spec);
+  if (spec.manifest.files) {
+    check(g.files, 'SCOPE_REQUIRED', 403);
+    await storage();
+  }
   const m = spec.manifest;
   check((await c.query('SELECT 1 FROM topics WHERE id=$1', [m.topic])).rowCount, 'INVALID_MANIFEST');
   if (first && !dry) {
@@ -87,6 +92,10 @@ async function publish(c: Tx, token: string, g: any, op: any) {
     ).rowCount,
     'REVIEW_REQUIRED',
   );
+  if (m.files) {
+    check(g.files, 'SCOPE_REQUIRED', 403);
+    await probe(id, g.owner_id, preview);
+  }
   await freeze(id, key, spec, !!req.revision_id);
   await migrate(c, id, m, preview, first, false, rollback);
   const until = await lease(a?.backup_until);
@@ -155,7 +164,7 @@ async function publish(c: Tx, token: string, g: any, op: any) {
     version: updated.version,
     schema_version: m.data.schemaVersion,
     data: 'ready',
-    files: 'disabled',
+    files: m.files ? 'ready' : 'disabled',
     url: site() + route,
   };
 }
@@ -253,6 +262,19 @@ async function handle(c: Tx, token: string, r: any) {
   } catch (e) {
     if (!(e instanceof Denied) || e.status >= 500) throw e;
     await c.query('ROLLBACK TO install');
+    // The global lock excludes all switches. Never remove a prior revision's package.
+    const sum = op.spec.bundle_sha256;
+    if (
+      /^[a-f0-9]{64}$/.test(sum) &&
+      !(
+        await c.query("SELECT FROM direct_revisions WHERE asset_id=$1 AND spec->>'bundle_sha256'=$2", [
+          op.asset_id,
+          sum,
+        ])
+      ).rowCount
+    ) {
+      await rm(join(packages(), op.asset_id, sum), { recursive: true, force: true });
+    }
     result = { state: 'rejected', status: e.status, code: e.code, operation_id: key, ...e.extra };
   }
   await c.query('UPDATE direct_operations SET result=$2 WHERE id=$1', [key, result]);
@@ -276,19 +298,17 @@ export function publisher(
       return result;
     } catch (e) {
       const { status, code, extra } = e instanceof Denied ? e : new Denied('SERVICE_NOT_READY', 503);
-      return reply
-        .code(status)
-        .send({
-          error: {
-            state: status >= 500 ? 'pending' : 'rejected',
-            phase: r?.op,
-            code,
-            operation_id: r?.operation_id,
-            retryable: status >= 500,
-            next_action: status >= 500 ? 'retry' : 'review',
-          },
-          ...extra,
-        });
+      return reply.code(status).send({
+        error: {
+          state: status >= 500 ? 'pending' : 'rejected',
+          phase: r?.op,
+          code,
+          operation_id: r?.operation_id,
+          retryable: status >= 500,
+          next_action: status >= 500 ? 'retry' : 'review',
+        },
+        ...extra,
+      });
     }
   }
   app.post('/api/v1/manage/apps', { bodyLimit: 5 * 1024 * 1024 }, route);

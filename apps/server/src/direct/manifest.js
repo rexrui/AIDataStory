@@ -28,6 +28,7 @@ export function validateManifest(m) {
       'entry',
       'sdkVersion',
       'data',
+      'files',
     ]) &&
       m.manifestVersion === 1 &&
       m.type === 'ai_app' &&
@@ -45,6 +46,23 @@ export function validateManifest(m) {
   valid(parts.length === 2 && chinese(parts[0]) && !chinese(parts[1]) && /[a-z]/i.test(parts[1]), 'title');
   m.title = parts.join(' | ');
   valid(m.title.length <= 120, 'title');
+  if (m.files !== undefined) {
+    valid(table(m.files), 'files');
+    for (const [name, p] of Object.entries(m.files)) {
+      const images = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+      const docs = ['text/plain', 'text/markdown', 'text/csv', 'application/pdf'];
+      valid(
+        shape(p, ['accept', 'maxBytes', 'variants']) &&
+          positive(p.maxBytes) &&
+          Array.isArray(p.variants) &&
+          ((list(p.accept, images) &&
+            p.maxBytes <= 16777216 &&
+            (!p.variants.length || list(p.variants, ['thumb', 'display']))) ||
+            (list(p.accept, docs) && p.maxBytes <= 134217728 && !p.variants.length)),
+        'files.' + name,
+      );
+    }
+  }
   const d = m.data;
   valid(
     shape(d, ['engine', 'schemaVersion', 'access', 'collections']) &&
@@ -58,6 +76,17 @@ export function validateManifest(m) {
     valid(shape(c, ['fields', 'indexes', 'uniqueIndexes']) && table(c.fields), name);
     for (const [key, f] of Object.entries(c.fields)) {
       const path = name + '.' + key;
+      if (f?.type === 'file' || f?.type === 'files') {
+        valid(
+          shape(f, ['type', 'required', 'policy', 'maxItems']) &&
+            typeof f.policy === 'string' &&
+            Object.hasOwn(m.files ?? {}, f.policy) &&
+            (f.required === undefined || typeof f.required === 'boolean') &&
+            (f.type === 'file' ? f.maxItems === undefined : positive(f.maxItems) && f.maxItems <= 100),
+          path,
+        );
+        continue;
+      }
       valid(
         shape(f, ['type', 'required', 'maxLength', 'default']) &&
           ['string', 'boolean', 'number'].includes(f.type) &&
@@ -80,7 +109,10 @@ export function validateManifest(m) {
       valid(Array.isArray(c[k]) && c[k].length <= 8, name + '.' + k);
       for (const index of c[k]) {
         valid(
-          list(index, Object.keys(c.fields)) && index.length <= 3 && !indexes.has(index.join()),
+          list(index, Object.keys(c.fields)) &&
+            index.every((x) => !c.fields[x].type.startsWith('file')) &&
+            index.length <= 3 &&
+            !indexes.has(index.join()),
           name + '.' + k,
         );
         indexes.add(index.join());

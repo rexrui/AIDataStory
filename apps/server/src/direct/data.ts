@@ -1,3 +1,4 @@
+import { references } from './files.js';
 import { randomUUID } from 'node:crypto';
 import { uuid } from '../assets/model.js';
 import { budget, canonical, check, lease, schema, sha, type Tx } from './core.js';
@@ -16,6 +17,22 @@ function validate(fields: any, input: any, old: any) {
     if (!Object.hasOwn(value, k) && f.default !== undefined) value[k] = f.default;
     const v = value[k];
     if (v === undefined && !f.required) continue;
+    if (['file', 'files'].includes(f.type)) {
+      if (v === null && !f.required) {
+        delete value[k];
+        continue;
+      }
+      const ids = f.type === 'file' ? [v] : v;
+      check(
+        Array.isArray(ids) &&
+          (!f.required || ids.length > 0) &&
+          ids.length <= (f.maxItems ?? 1) &&
+          new Set(ids).size === ids.length &&
+          ids.every((id) => typeof id === 'string' && uuid.test(id)),
+        'INVALID_REFERENCE',
+      );
+      continue;
+    }
     check(
       typeof v === f.type &&
         (f.type !== 'number' || Number.isFinite(v)) &&
@@ -125,6 +142,7 @@ export async function data(c: Tx, a: any, actor: string, preview: boolean, r: an
       ? `INSERT INTO ${s}.records(preview,actor,collection,id,value) VALUES($1,$2,$3,$4,$5)`
       : `UPDATE ${s}.records SET value=$5,row_version=row_version+1,updated_at=now() WHERE ${cond} AND id=$4`;
     items.push(project((await c.query(stmt + ' RETURNING *', [...args, value])).rows[0], col.fields));
+    if (a.spec.manifest.files) await references(c, s, args, value);
   }
   const result = r.op === 'commit' ? { items } : items[0];
   await c.query(`INSERT INTO ${s}.receipts(preview,actor,id,digest,result) VALUES($1,$2,$3,$4,$5)`, [

@@ -41,7 +41,7 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
   线上指引 https://iceblueai.com/cli  ·  线上服务 --url https://iceblueai.com
   服务地址优先级  --url > AIDATASTORY_URL > http://127.0.0.1:60937
   附件连续 60 秒无数据时退出，可设 AIDATASTORY_DOWNLOAD_IDLE_MS (1000–600000)
-  app init --template checklist --topic TOPIC (空目录生成最简 HTML，保留已有 dist)
+  app init --template checklist --topic TOPIC [--files images] (空目录生成最简 HTML，保留已有 dist)
   app check [--online] | app status --operation OP
   app create (--preview | --publish --confirm) [--confirm-duplicate VALUE]
   app deploy ID --version N (--preview | --publish --confirm)
@@ -84,7 +84,7 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
 文档: https://iceblueai.com/cli/README.md`;
 const sourceOptions=['file','github','commit','directory','name','license','title','note'];
 const usage={
- 'app init':['template','topic'],'app check':['online'],'app status':['operation'],
+ 'app init':['template','topic','files'],'app check':['online'],'app status':['operation'],
  'app create':['preview','publish','confirm','confirm-duplicate'],'app deploy':['version','preview','publish','confirm'],
  'app publish':['revision','version','confirm'],'app rollback':['to','version','confirm'],
  'sociosync prepare':['owner','scope'],
@@ -506,7 +506,7 @@ function validateManifest(m){
  const shape=(o,keys)=>object(o)&&Object.keys(o).every(k=>keys.includes(k));
  const table=o=>object(o)&&Object.keys(o).length>0&&Object.keys(o).length<=32&&Object.keys(o).every(identifier);
  const list=(a,allowed)=>Array.isArray(a)&&a.length>0&&new Set(a).size===a.length&&a.every(x=>allowed.includes(x));
- valid(shape(m,['manifestVersion','type','title','summary','topic','audience','dist','entry','sdkVersion','data'])&&
+ valid(shape(m,['manifestVersion','type','title','summary','topic','audience','dist','entry','sdkVersion','data','files'])&&
   m.manifestVersion===1&&m.type==='ai_app'&&m.dist==='dist'&&m.entry==='index.html'&&m.sdkVersion===2&&!sensitive.test(JSON.stringify(m)),'manifestVersion/type/dist/entry/sdkVersion');
  for(const [k,max] of Object.entries({title:120,summary:800,topic:50,audience:300}))
   valid(typeof m[k]==='string'&&m[k].trim()&&m[k].length<=max&&!/[\x00-\x1f]/.test(m[k]),k);
@@ -516,12 +516,28 @@ function validateManifest(m){
  valid(parts.length===2&&chinese(parts[0])&&!chinese(parts[1])&&/[a-z]/i.test(parts[1]),'title');
  m.title=parts.join(' | ');
  valid(m.title.length<=120,'title');
+ if(m.files!==undefined){
+  valid(table(m.files),'files');
+  for(const [name,p] of Object.entries(m.files)){
+   const images=['image/jpeg','image/png','image/webp','image/gif'];
+   const docs=['text/plain','text/markdown','text/csv','application/pdf'];
+   valid(shape(p,['accept','maxBytes','variants'])&&positive(p.maxBytes)&&Array.isArray(p.variants)&&
+    (list(p.accept,images)&&p.maxBytes<=16777216&&(!p.variants.length||list(p.variants,['thumb','display']))||
+    list(p.accept,docs)&&p.maxBytes<=134217728&&!p.variants.length),'files.'+name);
+  }
+ }
  const d=m.data;
  valid(shape(d,['engine','schemaVersion','access','collections'])&&d.engine==='postgres'&&positive(d.schemaVersion)&&d.access==='per_user'&&table(d.collections),'data');
  for(const [name,c] of Object.entries(d.collections)){
   valid(shape(c,['fields','indexes','uniqueIndexes'])&&table(c.fields),name);
   for(const [key,f] of Object.entries(c.fields)){
    const path=name+'.'+key;
+   if(f?.type==='file'||f?.type==='files'){
+    valid(shape(f,['type','required','policy','maxItems'])&&typeof f.policy==='string'&&Object.hasOwn(m.files??{},f.policy)&&
+     (f.required===undefined||typeof f.required==='boolean')&&
+     (f.type==='file'?f.maxItems===undefined:positive(f.maxItems)&&f.maxItems<=100),path);
+    continue;
+   }
    valid(shape(f,['type','required','maxLength','default'])&&['string','boolean','number'].includes(f.type)&&
     (f.required===undefined||typeof f.required==='boolean'),path);
    valid(
@@ -534,7 +550,7 @@ function validateManifest(m){
    if(c[k]===undefined)continue;
    valid(Array.isArray(c[k])&&c[k].length<=8,name+'.'+k);
    for(const index of c[k]){
-    valid(list(index,Object.keys(c.fields))&&index.length<=3&&!indexes.has(index.join()),name+'.'+k);
+    valid(list(index,Object.keys(c.fields))&&index.every(x=>!c.fields[x].type.startsWith("file"))&&index.length<=3&&!indexes.has(index.join()),name+'.'+k);
     indexes.add(index.join());
    }
   }
@@ -575,6 +591,7 @@ save.addEventListener('click',async()=>{
 `;
 
 async function initApp(v){
+ if(v.files!==undefined&&v.files!=='images')fail(2,'仅支持 --files images。');
  if(v.template!=='checklist'||!v.topic)fail(2,'需要 --template checklist --topic TOPIC。');
  const m=validateManifest({
   manifestVersion:1,type:'ai_app',title:'简单记录 | Simple Notes',summary:'写入和回读个人记录。',topic:v.topic,audience:'个人用户',
@@ -583,6 +600,11 @@ async function initApp(v){
    title:{type:'string',required:true,maxLength:200}
   }}}}
  });
+ if(v.files==='images'){
+  m.files={images:{accept:['image/jpeg','image/png','image/webp','image/gif'],maxBytes:16777216,variants:['thumb','display']}};
+  m.data.collections.tasks.fields.photos={type:'files',policy:'images',maxItems:20};
+  validateManifest(m);
+ }
  await writeFile(manifestPath,JSON.stringify(m,null,2)+'\n',{flag:'wx',mode:0o600}).catch(()=>fail(6,'无法新建声明，已有文件不会覆盖。'));
  try{await mkdir('dist');}catch(e){
   if(e.code==='EEXIST')return {state:'initialized',manifest:manifestPath,html_generated:false,message:'已保留 dist，请核对入口和声明。'};
@@ -717,7 +739,7 @@ async function runApp(action,id,v,origin,request,snapshot){
   expect(['preview','published'].includes(r.state)&&(!bound||r.state===(bound.mode==='preview'?'preview':'published'))&&
    uuid.test(r.asset_id)&&(!target||target===r.asset_id)&&uuid.test(r.revision_id)&&(!bound?.revision_id||bound.revision_id===r.revision_id)&&
    positive(r.version)&&(!bound?.version||r.version>bound.version)&&positive(r.schema_version)&&(!bound?.schema_version||r.schema_version===bound.schema_version)&&
-   r.data==='ready'&&r.files==='disabled'&&
+   r.data==='ready'&&['disabled','ready'].includes(r.files)&&(!snapshot||r.files===(snapshot.metadata.manifest.files?'ready':'disabled'))&&
    typeof r.url==='string'&&r.url.startsWith(origin+'/APP/')&&new RegExp('^/APP/[a-zA-Z0-9_-]+/app-'+r.asset_id+'/$').test(r.url.slice(origin.length))&&
    !sensitive.test(r.url)&&(!bound?.url||bound.url===r.url));
   const {state,asset_id,revision_id,version,schema_version,data,files,url}=r;
@@ -744,7 +766,7 @@ async function runApp(action,id,v,origin,request,snapshot){
 
 async function main(){
  let args;
- const options=Object.fromEntries([...sourceOptions,'template','operation','to','app','scope','backup','owner','digest','review','pages','start-page','url','mode','type','subtype','topic','tag','days','sort','limit','cursor','revision','against','out','query','status','version','confirm-duplicate'].map(k=>[k,{type:'string'}]));
+ const options=Object.fromEntries([...sourceOptions,'files','template','operation','to','app','scope','backup','owner','digest','review','pages','start-page','url','mode','type','subtype','topic','tag','days','sort','limit','cursor','revision','against','out','query','status','version','confirm-duplicate'].map(k=>[k,{type:'string'}]));
  for(const k of ['preview','publish','performance','remove-app','mine','json','help','confirm','relations','online'])options[k]={type:'boolean'};
  try{args=parseArgs({allowPositionals:true,options,tokens:true});}catch{fail(2,commands);}
  const v=args.values;

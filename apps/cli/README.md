@@ -15,7 +15,7 @@ export AIDATASTORY_URL=https://iceblueai.com
 export ADS_NO_KEYCHAIN=1
 unset AIDATASTORY_TOKEN  # 在独立子 shell 中匿名检索公开资产
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
-echo '1b4066fca07eba1dce7747fcaed1b1b56f2f0d6759d912eb683a582910f6ecca  aidatastory.mjs' | shasum -a 256 -c -
+echo 'a5fd993745e63f22012c02e815be74d6aad485d977294291c5eedcfc1edffedc  aidatastory.mjs' | shasum -a 256 -c -
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 )
@@ -572,7 +572,7 @@ node "$CLI" app init --template checklist --topic office --json
 node "$CLI" app check --json
 ~~~
 
-init 独占新建 iceblue.app.json。仅新建 dist 成功时写入 dist/index.html，已有目录原样保留。页面无样式，只有一个输入框和写入、回读按钮。宿主需提供 window.IceBlue.collection('tasks') 的 create({title}) 和 list(20)，列表读取 items[].value.title。直接打开本地文件没有 SDK。支持 1–32 个集合，不提供图片、附件、外部后端、任意 SQL 或命令行读写业务数据。
+init 独占新建 iceblue.app.json。仅新建 dist 成功时写入 dist/index.html，已有目录原样保留。页面无样式，只有一个输入框和写入、回读按钮。宿主需提供 window.IceBlue.collection('tasks') 的 create({title}) 和 list(20)，列表读取 items[].value.title。直接打开本地文件没有 SDK。支持 1–32 个集合，文件按需声明，不提供外部后端、任意 SQL 或命令行读写业务数据。
 
 ~~~json
 {
@@ -610,7 +610,7 @@ node "$CLI" asset history "$ID" --json
 - check 返回 state=checked、policy_version、changes 字符串列表和 available_bytes，最终决策由发布事务复核。
 - begin 携带 operation_id、fingerprint、action、mode 和目标参数。create、deploy 附 manifest、manifest_sha256、bundle_sha256、files 清单和 bytes。指纹与声明摘要使用递归按键排序的紧凑 JSON 和 SHA-256。服务按账号、操作号、指纹去重。同号异内容须拒绝。
 - uploading 返回同号和 offset。按清单路径顺序串联文件，以最多 3 MiB 原始字节发送 part（offset、sha256、Base64 data），确认下一偏移后再发。commit 提交同号和指纹。晋级与回退直接由 begin 指定修订。
-- GET /apps/operations/{operation_id} 查询状态。pending 最多追加三次查询，各 HTTP 请求超时 15 秒。preview 仅作者预览，只有 published 表示公开成功。终态需匹配 operation_id、asset_id、revision_id、version、schema_version、data=ready、files=disabled 和同站固定 /APP/<代号>/app-<UUID>/ URL。
+- GET /apps/operations/{operation_id} 查询状态。pending 最多追加三次查询，各 HTTP 请求超时 15 秒。preview 仅作者预览，只有 published 表示公开成功。终态需匹配 operation_id、asset_id、revision_id、version、schema_version、data=ready、files=disabled（声明文件时为 ready） 和同站固定 /APP/<代号>/app-<UUID>/ URL。
 
 首次写请求前在项目根目录保存 .iceblue.app.local.json（不含凭据，请忽略提交）。同一目录绑定站点、账号与资产。未决时按原号查询或原样重跑，上传从服务确认的偏移续办。不要删除未决绑定或另起目录重建。若本地文件遗失，先向服务核对原操作和资产历史，status 在无绑定时仅查询。切勿并发修改本地文件。短时 .lock 目录保护绑定更新，异常退出残留时先确认无运行进程并核实原号。服务明确终止须返回 error.state=rejected、原 operation_id 和 retryable=false。未知结果保留原号。
 
@@ -656,3 +656,37 @@ npm --prefix apps/server run build
 node apps/server/scripts/direct-smoke.mjs
 node --test apps/cli/cli.test.mjs
 ~~~
+
+### 文件策略和引用
+
+`app init --template checklist --topic office --files images` 在声明中增加图片策略和 photos 字段，沿用相同的极简 HTML。省略参数时无文件授权或对象预留。仅在平台独立批准文件权限后可发布带策略的应用。首版固定策略，新增字段可以复用已有策略。顶层 files 示例如下。
+
+~~~json
+{
+  "images":{"accept":["image/jpeg","image/png","image/webp","image/gif"],"maxBytes":16777216,"variants":["thumb","display"]},
+  "docs":{"accept":["text/plain","text/markdown","text/csv","application/pdf"],"maxBytes":134217728,"variants":[]}
+}
+~~~
+
+字段声明 `"photos":{"type":"files","policy":"images","maxItems":20}` 或 `"body":{"type":"file","policy":"docs"}`。有序数组不重复，最多 100 项。只能用同一应用、环境、主体和策略的文件 ID。可选字段传 null 可解除引用。以下示例假定已有 row、同类型 File 对象 image，以及 UTF-8 正文 text。
+
+~~~js
+const f = IceBlue.files;
+const ac = new AbortController();
+const key = crypto.randomUUID();
+const photo = await f.upload(image, {policy:'images', name:'cover.gif', operationId:key,
+  signal:ac.signal, onProgress:ratio=>console.log(ratio)});
+const body = await f.upload(new Blob([text], {type:'text/markdown'}), {policy:'docs', name:'body.md'});
+await IceBlue.collection('tasks').update(row.id, {body:body.id,photos:[photo.id]}, row.version);
+const meta = await f.stat(photo.id);
+const animated = await f.read(photo.id, {variant:'original'});
+const firstFrame = await f.read(photo.id, {variant:'display'});
+const url = await f.thumbnail(photo.id);
+URL.revokeObjectURL(url);
+// 由用户点击时调用 await f.download(photo.id)
+// 解除全部引用后才可调用 await f.remove(photo.id, meta.version)
+~~~
+
+stat 返回 id、name、mime、bytes、sha256、version。原件保留 MIME 和动画，thumb 与 display 是 320、1200 像素以内的静态 WebP。3 MiB 分块，read 拼成 Blob。用同一操作号与相同原件续传，取消调用 ac.abort()。取消在分块与提交边界生效，已提交的文件不会被超时自动删除。错误读取 e.code，取消为 AbortError。INVALID_FILE 表示类型或解码失败，INVALID_REFERENCE 表示引用不符合声明，FILE_IN_USE 表示仍被引用，QUOTA_EXCEEDED 表示超过上限。未绑定 24 小时过期，删除后至少 7 天隔离，保留标记和实际回收成功前仍占额度。
+
+加入 `DIRECT_LARGE=1` 复跑 direct-smoke.mjs 可测 101、128 MiB 包和 TXT、16 MiB GIF 及超限 1 字节。存储在临时私卷，TOS 只做离线客户端契约测试。安装和回收见 apps/server/experience-ops/direct.md。

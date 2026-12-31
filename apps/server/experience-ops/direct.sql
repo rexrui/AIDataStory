@@ -41,6 +41,11 @@ GRANT SELECT ON topics,asset_revisions TO ice_executor;
 GRANT SELECT,INSERT,UPDATE ON direct_operations TO ice_executor;
 GRANT INSERT ON duplicate_pending,assets,asset_revisions,asset_events,direct_apps,direct_revisions TO ice_executor;
 GRANT UPDATE(working_revision_id,published_revision_id,published_topic_id,updated_at,version) ON assets TO ice_executor;
+CREATE FUNCTION direct_fence(app uuid) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+ UPDATE public.direct_apps SET backup_until='-infinity',generation=generation+1 WHERE asset_id=app
+$$;
+REVOKE ALL ON FUNCTION direct_fence(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION direct_fence(uuid) TO ice_executor;
 GRANT UPDATE(active,preview,generation) ON direct_apps TO ice_executor;
 GRANT UPDATE(published) ON direct_revisions TO ice_executor;
 -- Old clients may withdraw/delete, never replace the program or republish.

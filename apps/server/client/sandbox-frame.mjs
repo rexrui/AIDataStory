@@ -1,3 +1,4 @@
+import { directFiles } from './direct-files.mjs';
 import { sandboxSdk } from '../src/assets/sandbox-contract.ts';
 async function receive(e) {
   const { send, collection, files } = sandboxSdk(channel.port1);
@@ -13,18 +14,21 @@ async function receive(e) {
   }
   try {
     const { html, styles, scripts } = e.data;
-    const call=request=>send({op:'direct',request});
-    const key=()=>crypto.randomUUID();
-    const v2={
-      collection:collection=>({
-        list:(limit=20,after='',where={})=>call({op:'list',collection,limit,after,where}),
-        get:id=>call({op:'get',collection,id}),
-        create:(value,operationId=key())=>call({op:'create',collection,value,operationId}),
-        update:(id,value,ifVersion,operationId=key())=>call({op:'update',collection,id,value,ifVersion,operationId}),
-        remove:(id,ifVersion,operationId=key())=>call({op:'remove',collection,id,ifVersion,operationId})
+    const call = (request) => send({ op: 'direct', request });
+    const key = () => crypto.randomUUID();
+    const v2 = {
+      files: directFiles(call),
+      collection: (collection) => ({
+        list: (limit = 20, after = '', where = {}) => call({ op: 'list', collection, limit, after, where }),
+        get: (id) => call({ op: 'get', collection, id }),
+        create: (value, operationId = key()) => call({ op: 'create', collection, value, operationId }),
+        update: (id, value, ifVersion, operationId = key()) =>
+          call({ op: 'update', collection, id, value, ifVersion, operationId }),
+        remove: (id, ifVersion, operationId = key()) =>
+          call({ op: 'remove', collection, id, ifVersion, operationId }),
       }),
-      commit:(operations,operationId=key())=>call({op:'commit',operations,operationId}),
-      resolve:operationId=>call({op:'resolve',operationId})
+      commit: (operations, operationId = key()) => call({ op: 'commit', operations, operationId }),
+      resolve: (operationId) => call({ op: 'resolve', operationId }),
     };
     window.IceBlue = Object.freeze({
       collection,
@@ -34,7 +38,7 @@ async function receive(e) {
           URL.createObjectURL(new Blob([(await files.thumbnail(id)).bytes], { type: 'image/webp' })),
       },
       resource,
-      ...(e.data.sdkVersion===2?v2:{}),
+      ...(e.data.sdkVersion === 2 ? v2 : {}),
     });
     document.body.innerHTML = html;
     for (const item of styles) {

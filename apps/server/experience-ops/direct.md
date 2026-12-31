@@ -1,0 +1,33 @@
+# Direct app isolation and recovery
+
+This feature is off by default. Use only a dedicated synthetic PostgreSQL 16 database and private volume for validation. No production rollout or cloud bucket is implied. See the CLI README for the SDK and declaration.
+
+## Installation
+
+Run the existing platform migrations first. The same database hosts public assets, direct control tables and one ice_<UUID without hyphens> schema per app. The platform service account must be separate from both direct roles. Have the DBA create ice_executor and ice_runtime as separate LOGIN NOINHERIT accounts without role memberships or administrative privileges. Do not grant public schema CREATE. Run direct.sql once as the installing DBA. Keep role credentials outside the tree. Use a separate database and roles for each independent trial. The CLI user must have manage_assets, can_publish for public actions, and an explicit direct_grants row for that machine token. Enable the files column only for file publishers. Never grant automatic inheritance to existing tokens.
+
+Configure the platform as usual with DATABASE_URL. For the optional sandbox use ICE_DIRECT_ENABLED=1, ICE_DIRECT_DATABASE_URL for ice_runtime and ICE_DIRECT_EXECUTOR_URL for ice_executor in that database. ICE_DIRECT_ROOT must be a canonical absolute private directory owned by the process, mode 0700. ICE_DIRECT_ORIGIN must be an allowed site origin, either the canonical HTTPS site or an HTTP 127.0.0.1 origin with explicit port for isolation. Do not combine with the legacy nginx host. The pre-existing single-domain sandbox can coexist. The installer uses a separate restricted connection in the same process. Never expose that connection to a package. The HTTP runtime has shared DML on application tables. Identity isolation depends on server-side binding and predicates, not PostgreSQL RLS.
+
+Store a UTC ISO timestamp in backup-until at the volume root only after checking a recoverable baseline. Both this lease and direct_apps.backup_until must be current and no more than 24 hours ahead. The test fixture uses synthetic leases. All operational changes to grants, revisions, leases, retention holds and stops must use the same transaction lock as the service.
+
+~~~sql
+BEGIN;
+SELECT pg_advisory_xact_lock(932711);
+-- Stop the selected app before an incident investigation.
+UPDATE direct_apps SET stopped=true,generation=generation+1 WHERE asset_id=:'asset';
+COMMIT;
+~~~
+
+The lock serializes the trial globally, including file processing and publication. For backup hold it in an open transaction while another connection copies a consistent database snapshot including roles and ACLs, packages and objects to separate storage. Require zero pending operations and no uploading or prepared files. Include .manifest in each package. Staging and backup-until are excluded. Verify every original and derived object against files.objects, both directions of refs and records, generations and ownership. Restore to a new isolated instance. Fence all apps, invalidate historical sessions and grants, replace credentials, reconcile current revocations and verify through the SDK with fresh synthetic sessions before any decision to reopen. Never auto-promote a restored environment. Keep two independently verified generations. Use protected_until for backup holds.
+
+## Private file storage
+
+With no file declaration, no object access or namespace is needed. ICE_DIRECT_STORE=local uses the private objects directory for isolated tests. ICE_DIRECT_STORE=tos requires a dedicated private unversioned bucket with immutable writes, credentials scoped to direct/ and ICE_DIRECT_BUCKET_MODE=private-unversioned. Configure ICE_DIRECT_BUCKET, ICE_DIRECT_REGION, ICE_DIRECT_ENDPOINT, ICE_DIRECT_KEY and ICE_DIRECT_SECRET independently from site attachment storage. The adapter uses private streams, conditional creation, exact range reads, and named deletes. Bucket controls, network behavior, external backups and costs require separate qualification. The offline test does not verify a cloud account.
+
+Files move from uploading to prepared, then pending and active. Preparation persists exact keys and checksums before object writes. Resume with the same operation ID and bytes. Unknown objects stay isolated for review. Under the same environment run `node scripts/direct-reconcile.mjs audit` from apps/server to verify references' backing bytes. Missing or damaged active bytes fence writes by expiring the database lease. Local inventory additionally counts unknown files. The collect action also expires stale uploads and retires unreferenced, unprotected deleted files after the retention period. Run it on a maintenance schedule, inspect its JSON result and retry failures. It never clears a prefix. The pilot ceilings are 512 MiB and 500 files per app, 64 MiB and 50 files in preview, 384 MiB and 400 files per actor, 8 unfinished uploads per app and 1 GiB shared across apps. Physical PG ceilings are 8 MiB per app and 32 MiB shared. Reserve disk headroom and set independent traffic, WAL and backup budgets before any deployment.
+
+## Synthetic checks
+
+Use Node 24, Playwright with Chromium and the local postgres:16.15-alpine image. Run `npm --prefix apps/server run build` followed by `node apps/server/scripts/direct-smoke.mjs`. The default disposable container uses no published ports, network or host mounts. DIRECT_LARGE=1 adds boundary tests. The script stops the container and removes its temporary directory on completion.
+
+For a separate restoration exercise use a disposable, trusted loopback test proxy with DIRECT_TEST_URL pointing to a fresh database named synthetic and DIRECT_TEST_ROOT pointing to its private volume. DIRECT_TEST_MODE=seed migrates and populates the trial. verify requires both live apps, the preview, all three active references and matching original digests. stopped expects a stale lease and successful reads. pg-only is explicitly limited to a PG-only trial. exit requires all direct grants and revisions revoked, every app stopped and revoked with cleared pointers. It restarts the platform with direct hosting disabled and verifies health and static CLI endpoints. These modes leave caller-owned resources for the operator to clean up. They must never be pointed at real user data.

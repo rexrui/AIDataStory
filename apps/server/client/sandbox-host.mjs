@@ -27,7 +27,9 @@ function show(key) {
   link.hidden = !action;
   link.textContent = action || '';
   link.href =
-    key === 'login' ? '/login?sandbox=' + encodeURIComponent(location.pathname + location.search) : location.href;
+    key === 'login'
+      ? '/login?sandbox=' + encodeURIComponent(location.pathname + location.search)
+      : location.href;
   try {
     const source = new URL(document.referrer);
     if (source.origin === location.origin && /^\/(?:assets\/[a-f0-9-]{36}|discover)$/.test(source.pathname))
@@ -46,8 +48,8 @@ async function post(endpoint, body) {
     signal: AbortSignal.timeout(20000),
   });
   if (!res.ok) {
-    const detail=await res.json().catch(()=>({}));
-    throw Object.assign(Error(String(res.status)),{code:detail.code,version:detail.version});
+    const detail = await res.json().catch(() => ({}));
+    throw Object.assign(Error(String(res.status)), { code: detail.code, version: detail.version });
   }
   return res;
 }
@@ -75,7 +77,12 @@ async function start() {
     if (++loads > 1) show('denied');
   };
   const accept = (e) => {
-    if (!frame.isConnected || e.source !== frame.contentWindow || e.data !== challenge || e.ports.length !== 1)
+    if (
+      !frame.isConnected ||
+      e.source !== frame.contentWindow ||
+      e.data !== challenge ||
+      e.ports.length !== 1
+    )
       return;
     removeEventListener('message', accept);
     const target = frame.contentWindow,
@@ -87,7 +94,28 @@ async function start() {
       return post('call', { binding, request });
     };
     close = bindFrame(port, current, async (r) => {
-      if (r.op==='direct'&&plan.sdkVersion===2)return (await (await rpc(r)).json()).result;
+      if (r.op === 'direct' && plan.sdkVersion === 2) {
+        if (r.request?.op !== 'fileDownload') return (await (await rpc(r)).json()).result;
+        const chunks = [];
+        for (let offset = 0; offset < 134217728; offset += block) {
+          const { result } = await (
+            await rpc({
+              op: 'direct',
+              request: { op: 'fileRead', id: r.request.id, variant: 'original', offset },
+            })
+          ).json();
+          chunks.push(Uint8Array.from(atob(result.data), (x) => x.charCodeAt(0)));
+          if (!result.more && current()) {
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(new Blob(chunks, { type: 'application/octet-stream' }));
+            link.download = result.name;
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+            return true;
+          }
+        }
+        throw Error('Download failed');
+      }
       if (r.op === 'ready') {
         clearTimeout(timer);
         main.hidden = true;
