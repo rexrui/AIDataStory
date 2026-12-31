@@ -5,7 +5,7 @@ import sanitize from 'sanitize-html';
 import { DomUtils, parseDocument } from 'htmlparser2';
 import { uuid } from './model.js';
 import type { Db } from '../db.js';
-import { configuration, readManifest, type Experience, type Manifest } from './experience-package.js';
+import { approved, configuration, readManifest, type Experience, type Manifest } from './experience-package.js';
 import { selection } from './experience-routes.js';
 import { digest, randomToken, sessionToken } from '../identity/security.js';
 import { visitOrigin } from './visit-origin.js';
@@ -220,7 +220,7 @@ export function sandboxRoutes(app: FastifyInstance, db: Db, origins: ReadonlySet
       const pg = row.app.data === 'postgres',
         sha = row.app.sha256,
         dir = join(root, id, sha);
-      if (pg && (!config.postgres || !process.env.ICE_APP_APPROVED?.split(',').includes(id + ':' + sha)))
+      if (pg && !approved(config, id, sha))
         return missing();
       if (pg && !actor) return reply.code(opening ? 401 : 404).send();
       try {

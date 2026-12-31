@@ -15,7 +15,7 @@ export AIDATASTORY_URL=https://iceblueai.com
 export ADS_NO_KEYCHAIN=1
 unset AIDATASTORY_TOKEN  # 在独立子 shell 中匿名检索公开资产
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
-echo 'ffb79ece1354307f8b42e4932706ccc9e6a9d0e8c9c7c1a5b0f01a0b30eb898b  aidatastory.mjs' | shasum -a 256 -c -
+echo '5d5a4212475a3c9ce40f723ae23aa86c8ef007a158b76ddc14fad0c82d0435ac  aidatastory.mjs' | shasum -a 256 -c -
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 )
@@ -165,7 +165,7 @@ node ./aidatastory.mjs asset publish "$ID" --version "$VERSION" --confirm --conf
 
 ## V3 / V3.1 体验包和 AI Work
 
-资产正文供 AI 读取规则。体验包给人打开已构建好的应用。仅本人 Skill、Agent、AI App 可绑定。已有外部 url 独立保留，GitHub 等外站仍是外链。没有包的资产沿用原返回格式。服务端须先启用隔离托管，否则拒绝绑定。无需安装全局工具，以下简写在当前 Bash 或 zsh 会话生效。
+以下直接创建带包资产的示例仅适用于无 schema.json 的静态包。资产正文供 AI 读取规则。体验包给人打开已构建好的应用。仅本人 Skill、Agent、AI App 可绑定。已有外部 url 独立保留，GitHub 等外站仍是外链。没有包的资产沿用原返回格式。服务端须先启用隔离托管，否则拒绝绑定。无需安装全局工具，以下简写在当前 Bash 或 zsh 会话生效。
 
 ```sh
 ICEBLUE_CLI="$PWD/aidatastory.mjs"
@@ -217,6 +217,23 @@ iceblue asset check --app ./dist --performance --json
 公开静态应用可匿名打开。工作版预览仅作者登录可见。PG 应用必须登录且经资产 ID 和包摘要独立批准。换包须重新审核。静态内容视为可下载，浏览器无法完全阻止不可信脚本自行导航，禁止把敏感数据放入静态包。平台不向应用提供主站凭据。Video Remix 的详情入口只对登记的已发布 Skill 和精确来源补全，CLI 的 source、url、experience 返回语义不变。
 
 ### 应用数据与 SDK
+
+### 先取得资产 ID，再审批数据包
+
+离线报告保留 kind=static（静态分析），新增 data（static 或 postgres）和 requires_approval。它们描述包的需求，不查询线上审批状态。含 schema.json 的包不能直接随新资产创建。已有本人静态资产可复用其 UUID，或先创建无包草稿。
+
+```sh
+iceblue asset check --app ./dist --performance --json
+iceblue asset create --file asset.json --json  # 已有资产跳过
+# 将 asset_id 与上一步 sha256 一起送审，待服务启用并获批后执行
+iceblue asset get "$ID" --json
+iceblue asset check "$ID" --version "$VERSION" --app ./dist --json
+iceblue asset update "$ID" --version "$VERSION" --app ./dist --json
+```
+
+ID 和 VERSION 取自目标资产及最新工作版。需 manage_assets 权限。每次改包重新送审，历史恢复与发布也须保留目标摘要的审批。服务未启用或未批准时，在线绑定和发布返回 INVALID_ARGUMENT（退出 2），恢复受阻返回冲突（退出 7）。撤销会令对应运行入口失效。不要把授权凭证放入目录。
+
+可选私卷仅支持静态包，单进程全局一次写入，历史及新包合计上限 512 MiB。128 MiB 是单包上限，容量、目录和清单实占、空闲 inode 或并发限制都可能使较小的包也被拒绝。失败后先核对当前版本，保留原引用，勿自动清理历史。
 
 纯静态数据直接随 JS/JSON 分发，对可访问该包的人可见。需要持久化时，根目录 schema.json 只接受以下声明格式，每包最多 32 个集合，每集合最多 32 个可选字段。名称为小写字母开头的字母数字下划线，最长 40。支持 string、number、boolean。兼容升级可加字段、隐藏旧字段，不允许改变已有类型。所有版本累计上限 64 个集合，每集合 64 个字段。隐藏和回退不会删除已有值。
 

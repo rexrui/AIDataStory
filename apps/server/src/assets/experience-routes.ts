@@ -5,7 +5,7 @@ import { uuid } from './model.js';
 import type { FastifyInstance } from 'fastify';
 import type { Db } from '../db.js';
 import { digest, randomToken, sessionToken } from '../identity/security.js';
-import { configuration, hostFor, type Declaration, type Experience, readManifest } from './experience-package.js';
+import { approved, configuration, hostFor, type Declaration, type Experience, readManifest } from './experience-package.js';
 import { data, sdk } from './experience-data.js';
 
 type Active = { id: string; owner_id: string; app: Experience };
@@ -32,7 +32,7 @@ export function experienceRoutes(app: FastifyInstance, db: Db, origins: Readonly
     const enabled = configuration(origins);
     if (!enabled || enabled.root !== config?.root || enabled.domain !== config.domain) return;
     const row = (await db.query<Active>(selection(preview), [id])).rows[0];
-    if (!row?.app || (row.app.data === 'postgres' && !enabled.postgres)) return;
+    if (!row?.app || (row.app.data === 'postgres' && !approved(enabled, row.id, row.app.sha256))) return;
     return row;
   }
   app.get('/APP/:author/:slug/', async (req, reply) => {

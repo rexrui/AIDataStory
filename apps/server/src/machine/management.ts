@@ -1,5 +1,5 @@
 import {MiB,reserve,transfer} from '../assets/sandbox-storage.js';
-import {prepareBundle,configuration,InvalidBundle,verifySaved} from '../assets/experience-package.js';
+import {approved,prepareBundle,configuration,InvalidBundle,verifySaved} from '../assets/experience-package.js';
 import {unshared} from '../assets/team-access.js';
 import {registerSourceMachine,sourcePaths} from '../assets/source-import.js';
 import {own,meta,state,revision,revisions,snapshots,differences,restore,HistoryError,requireValid} from '../assets/revisions.js';
@@ -259,7 +259,7 @@ export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>
   const incoming=object(body.changes)?body.changes.app:body.app;
   const config=configuration(origins);
   let release:(()=>void)|undefined;
-  if(config?.sandbox&&config.postgres&&object(incoming)&&Array.isArray(incoming.files)&&
+  if(config?.sandbox&&object(incoming)&&typeof incoming.sha256==='string'&&approved(config,id,incoming.sha256)&&Array.isArray(incoming.files)&&
      incoming.files.some(f=>object(f)&&f.path==='schema.json')){
    try{release=await reserve(config.root,'data',MiB,db)}
    catch{return reject(req,reply,'INVALID_ARGUMENT','应用数据容量或登记状态不可用。')}

@@ -576,7 +576,7 @@ test('experience V3 real CLI: immutable packages, preview, publication, data and
  const {mkdir,symlink,unlink}=await import('node:fs/promises');
  const dist=join(root,'dist');
  await mkdir(dist);
- const env={ICE_APP_ROOT:root,ICE_APP_DATA:'postgres-v1',ICE_APP_DOMAIN:'apps.example.test',ICE_APP_ISOLATION:'nginx-v1'};
+ const env={ICE_APP_ROOT:root,ICE_APP_APPROVED:'',ICE_APP_DATA:'postgres-v1',ICE_APP_DOMAIN:'apps.example.test',ICE_APP_ISOLATION:'nginx-v1'};
  for(const [key,value] of Object.entries(env)){
   const previous=process.env[key];process.env[key]=value;
   t.after(()=>{if(previous===undefined)delete process.env[key];else process.env[key]=previous;});
@@ -612,9 +612,15 @@ test('experience V3 real CLI: immutable packages, preview, publication, data and
  assert.deepEqual(diag.measured,[]);
  assert.equal(diag.targets_ms.api_p95,300);
  const asset=JSON.stringify({type:'ai_app',title:'体验 | Example',topic:'office',summary:'示例工具',audience:'用户',body:'规则',url:'https://github.com/example'});
- await check(['asset','check',...pack],0,asset);
+ assert.equal(diag.data,'postgres');
+ assert.equal(diag.requires_approval,true);
+ await check(['asset','check',...pack],2,asset);
+ await check(['asset','create',...pack],2,asset);
+ const {asset_id:id}=await check(['asset','create'],0,asset);
+ process.env.ICE_APP_APPROVED=id+':'+diag.sha256;
+ await check(['asset','check',id,'--version','1',...pack]);
  assert.equal((await db.query('SELECT * FROM ice_apps.registry')).rows.length,0);
- const {asset_id:id,experience:e}=await check(['asset','create',...pack],0,asset);
+ const {experience:e}=await check(['asset','update',id,'--version','1',...pack]);
  assert.equal(e.sha256,diag.sha256);
  const get=()=>check(['asset','get',id]);
  assert.equal((await get()).url,'https://github.com/example');
@@ -636,7 +642,7 @@ test('experience V3 real CLI: immutable packages, preview, publication, data and
  assert.equal((await app.inject(e.path+'?preview=1')).statusCode,404);
  const draft=await enter(cookie,true);
  assert.match((await draft()).headers['x-accel-redirect'],/index.html$/);
- await publish(1);
+ await publish(2);
  const original=(await check(['asset','history',id])).published_revision_id;
  if(process.env.ICE_TEST_NGINX==='1'){
   const {execFileSync}=await import('node:child_process');
@@ -717,8 +723,11 @@ test('experience V3 real CLI: immutable packages, preview, publication, data and
  assert.equal((await live(key+'/thumb')).headers['content-type'],'image/webp');
  assert.equal((await second(key)).statusCode,404);
  assert.equal((await live(key,'DELETE')).statusCode,200);
- const alt=await check(['asset','create',...pack],0,JSON.stringify({...JSON.parse(asset),title:'气象 | Rainfall Monitor',body:'气象站读数记录'}));
- await check(['asset','publish',alt.asset_id,'--version','1','--confirm']);
+ const seed=await check(['asset','create'],0,JSON.stringify({...JSON.parse(asset),title:'气象 | Rainfall Monitor',body:'气象站读数记录'}));
+ await check(['asset','update',seed.asset_id,'--version','1',...pack],2);
+ process.env.ICE_APP_APPROVED+=','+seed.asset_id+':'+diag.sha256;
+ const alt=await check(['asset','update',seed.asset_id,'--version','1',...pack]);
+ await check(['asset','publish',alt.asset_id,'--version','2','--confirm']);
  const b=await enter(cookie,false,alt.experience);
  const put=(name,bytes,type,send=live)=>send('_data/~files','POST',{name,type,base64:bytes.toString('base64')});
  const savedFiles=[];
@@ -771,13 +780,15 @@ test('experience V3 real CLI: immutable packages, preview, publication, data and
  assert.equal(over.statusCode,413);
  assert.equal(over.json().error,'FILE_QUOTA_EXCEEDED');
  await declare({text:'boolean'});
- await check([...update(2),...pack],2);
+ process.env.ICE_APP_APPROVED+=','+id+':'+(await check(perf)).sha256;
+ await check([...update(3),...pack],2);
  await declare({text:'string',active:'boolean'});
- const replacement=await check([...update(2),...pack]);
+ process.env.ICE_APP_APPROVED+=','+id+':'+(await check(perf)).sha256;
+ const replacement=await check([...update(3),...pack]);
  assert.notEqual(replacement.experience.sha256,e.sha256);
  assert.equal((await check(['show',id])).experience.sha256,e.sha256);
- await check([...update(2),'--remove-app'],7);
- await check(update(3),0,JSON.stringify({summary:'新说明'}));
+ await check([...update(3),'--remove-app'],7);
+ await check(update(4),0,JSON.stringify({summary:'新说明'}));
  assert.equal((await get()).experience.sha256,replacement.experience.sha256);
  const view=async(url,session=cookie)=>(await app.inject({url,headers:{cookie:session}})).body;
  const detail='/assets/'+id;
@@ -798,16 +809,22 @@ test('experience V3 real CLI: immutable packages, preview, publication, data and
  assert.match(await view(detail+'?preview=1'),/新说明/);
  assert.equal((await app.inject(detail+'?preview=1')).statusCode,404);
  assert.match(await view(detail+'?from=%2F%2Fexample.test'),/class="detail-back" href="\/discover"/);
- await publish(4);
+ await publish(5);
  assert.equal((await live()).statusCode,404);
  const next=await enter(cookie);
  assert.equal((await next(item)).json().value.text,'second');
- await check([...update(5),'--remove-app']);
+ await check([...update(6),'--remove-app']);
  assert.equal((await get()).experience,undefined);
- await publish(6);
+ await publish(7);
  assert.equal((await next()).statusCode,404);
- await check(['asset','restore',id,'--revision',original,'--version','7','--confirm']);
- await publish(8);
+ const restore=['asset','restore',id,'--revision',original,'--version','8','--confirm'];
+ const approvals=process.env.ICE_APP_APPROVED;
+ process.env.ICE_APP_APPROVED='';
+ await check(restore,7);
+ assert.equal((await get()).version,8);
+ process.env.ICE_APP_APPROVED=approvals;
+ await check(restore);
+ await publish(9);
  const restored=await enter(cookie);
  assert.equal((await restored(item)).json().value.text,'second');
  for(const {path,bytes} of savedFiles){
@@ -816,7 +833,7 @@ test('experience V3 real CLI: immutable packages, preview, publication, data and
   assert.equal((await restored(path)).statusCode,404);
  }
  assert.equal((await restored(item,'DELETE')).statusCode,200);
- await check(['asset','withdraw',id,'--version','9','--confirm']);
+ await check(['asset','withdraw',id,'--version','10','--confirm']);
  assert.equal((await restored()).statusCode,404);
 });
 
@@ -857,6 +874,8 @@ test('single domain sandbox: CLI uploads, anonymous static, approved PG, private
  const perf=['asset','check',...pack,'--performance'];
  const report=await check(perf);
  assert.equal(report.bytes,size);
+ assert.equal(report.data,'static');
+ assert.equal(report.requires_approval,false);
  assert.deepEqual(report.sandbox.blockers,[]);
  assert.match(report.sandbox.summary,/未实测/);
  await truncate(media,134217729-rest);
@@ -914,8 +933,24 @@ test('single domain sandbox: CLI uploads, anonymous static, approved PG, private
  process.env.ICE_APP_DATA='postgres-v1';
  const sql=await readFile(new URL('../experience-ops/install.sql',import.meta.url),'utf8');
  for(const statement of sql.replace(/--[^\n]+/g,'').split(/;\s*(?=BEGIN;|DO |CREATE (?:TABLE IF NOT EXISTS ice_apps|INDEX|SCHEMA IF NOT EXISTS ice_apps|OR REPLACE FUNCTION)|REVOKE ALL ON (?:SCHEMA ice_apps|FUNCTION)|COMMIT;|$)/))if(statement.trim())await db.query(statement);
+ const pgReport=await check(perf);
+ assert.equal(pgReport.requires_approval,true);
+ for(const approval of ['',id+':'+e.sha256,'00000000-0000-0000-0000-000000000000:'+pgReport.sha256]){
+  process.env.ICE_APP_APPROVED=approval;
+  await check([...update(2),...pack],2);
+ }
+ assert.deepEqual((await db.query('SELECT * FROM ice_apps.registry')).rows,[]);
+ assert.equal((await db.query('SELECT to_regnamespace($1) AS n',['ice_'+id.replaceAll('-','')])).rows[0].n,null);
+ assert.deepEqual(await readdir(join(root,id)),[e.sha256]);
+ assert.equal((await check(['asset','get',id])).version,2);
+ process.env.ICE_APP_APPROVED=id+':'+pgReport.sha256;
  const replacement=await check([...update(2),...pack]);
+ assert.equal(replacement.experience.sha256,pgReport.sha256);
+ process.env.ICE_APP_APPROVED='';
+ await check(['asset','publish',id,'--version','3','--confirm'],2);
+ process.env.ICE_APP_APPROVED=id+':'+pgReport.sha256;
  await publish(3);
+ process.env.ICE_APP_APPROVED='';
  assert.equal((await call(live,resource('app.js'),'')).statusCode,404);
  assert.equal((await enter(e.path,false,cookie)).statusCode,404);
  process.env.ICE_APP_APPROVED=id+':'+replacement.experience.sha256;
@@ -1028,3 +1063,100 @@ async function browserCheck(app,path,cookie,big){
   console.log('Chromium opaque frame, 1280 dark + 390 light, SDK file roundtrip',size,file.sha256);
  }finally{await browser.close()}
 }
+
+test('private static volume: synthetic devices and real CLI preserve immutable versions',async t=>{
+ const fs=(await import('node:fs')).default;
+ const {syncBuiltinESMExports}=await import('node:module');
+ const {reserve,checkHeadroom,MiB,checkStaged}=await import('../dist/assets/sandbox-storage.js');
+ const host=fs.realpathSync(await mkdtemp(join(tmpdir(),'ice-volume-')));
+ const mount=join(host,'mnt'),root=join(mount,'apps'),dist=join(host,'dist');
+ for(const dir of [mount,root,dist])fs.mkdirSync(dir,{mode:0o700});
+ const previous={...process.env};
+ Object.assign(process.env,{ICE_APP_STORAGE:'private-static-v1',ICE_APP_HOST_ROOT:host,
+  ICE_APP_ISOLATION:'sandbox-v1',ICE_APP_DATA:'',ICE_APP_DOMAIN:'',ICE_APP_ROOT:root});
+ const stat=fs.statSync,space=fs.promises.statfs,sync=fs.statfsSync;
+ t.after(async()=>{
+  fs.statSync=stat; fs.statfsSync=sync; fs.promises.statfs=space; syncBuiltinESMExports();
+  for(const key of Object.keys(process.env).filter(k=>k.startsWith('ICE_APP_'))){
+   if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];
+  }
+  await rm(host,{recursive:true,force:true});
+ });
+ const claim=()=>reserve(root,'static',134*MiB);
+ await assert.rejects(claim()); // no mount
+ let hostMiB=4502,volumeMiB=796,inodes=13316,device=2,type=0xef53,failCommit=false;
+ const volume=()=>{
+  const entries=fs.readdirSync(root,{recursive:true});
+  const used=entries.reduce((sum,name)=>{
+   const st=fs.lstatSync(join(root,name));
+   return sum+Math.max(st.blocks*512,st.size,st.isDirectory()?4096:0);
+  },0);
+  return {type,blocks:1024*256,bsize:4096,bavail:Math.floor((volumeMiB*MiB-used)/4096),
+   files:65536,ffree:failCommit&&entries.some(name=>name.includes('.pending-'))?8191:inodes-entries.length};
+ };
+ fs.statSync=(path,...args)=>{
+  const st=stat(path,...args);
+  if(path===host)st.dev=1;
+  if(path===root||path===mount)st.dev=device;
+  return st;
+ };
+ fs.statfsSync=(path,...args)=>path===root?volume():sync(path,...args);
+ fs.promises.statfs=async(path,...args)=>path===root?volume():path===host?{bavail:hostMiB,bsize:MiB}:space(path,...args);
+ syncBuiltinESMExports();
+ const [one,two]=await Promise.allSettled([claim(),claim()]);
+ assert.equal(one.status,'fulfilled');
+ assert.equal(two.status,'rejected');
+ hostMiB=3478;await checkHeadroom(root);
+ hostMiB--;await assert.rejects(checkHeadroom(root));
+ hostMiB=4502;volumeMiB=534;inodes=8192;await checkHeadroom(root);
+ inodes--;await assert.rejects(checkHeadroom(root));
+ inodes=13316;volumeMiB--;await assert.rejects(checkHeadroom(root));
+ one.value();
+ volumeMiB=795;await assert.rejects(claim());
+ volumeMiB=960;device=1;await assert.rejects(claim());
+ device=2;type=0;await assert.rejects(claim());type=0xef53;
+ await assert.rejects(reserve(root,'data',134*MiB));
+ await assert.rejects(reserve(root,'static',134*MiB,undefined,async path=>{
+  if(path===root)throw Error('missing stats');
+  return {bavail:4502,bsize:MiB};
+ }));
+ process.env.ICE_APP_DATA='postgres-v1';await assert.rejects(claim());delete process.env.ICE_APP_DATA;
+ delete process.env.ICE_APP_HOST_ROOT;await assert.rejects(claim());process.env.ICE_APP_HOST_ROOT=host;
+ inodes=65536;
+ const {check}=await cliSetup(t,undefined,['https://iceblueai.com']);
+ const pack=['--app',dist],index=join(dist,'index.html'),media=join(dist,'demo.mp4');
+ const size=(process.env.ICE_TEST_LARGE==='1'?128:5)*MiB;
+ await writeFile(index,'<main>one</main>');
+ await writeFile(media,Buffer.from('000000186674797069736f6d','hex'));
+ fs.truncateSync(media,size-stat(index).size);
+ const seed=JSON.stringify({type:'ai_app',title:'Demo',body:'sample'});
+ const first=await check(['asset','create',...pack],0,seed);
+ const id=first.asset_id;
+ await writeFile(index,'<main>two</main>');
+ const second=await check(['asset','update',id,'--version','1',...pack]);
+ assert.notEqual(first.experience.sha256,second.experience.sha256);
+ for(const x of [first,second])assert.equal(x.experience.bytes,size);
+ const before=await check(['asset','get',id]);
+ const pending=join(root,id,'.pending-test');
+ fs.mkdirSync(pending);
+ await writeFile(join(pending,'.manifest'),'x');
+ fs.truncateSync(join(pending,'.manifest'),6*MiB);
+ await assert.rejects(checkStaged(root,pending,1));
+ fs.truncateSync(join(pending,'.manifest'),512*MiB);
+ await assert.rejects(claim());
+ await rm(pending,{recursive:true});
+ failCommit=true;
+ await writeFile(index,'<main>new</main>');
+ await fs.promises.truncate(media,100);
+ await check(['asset','update',id,'--version','2',...pack],2);
+ assert.deepEqual(fs.readdirSync(join(root,id)).sort(),[first.experience.sha256,second.experience.sha256].sort());
+ failCommit=false;
+ volumeMiB=128;
+ fs.truncateSync(media,size-stat(index).size);
+ await check(['asset','update',id,'--version','2',...pack],2);
+ assert.deepEqual(await check(['asset','get',id]),before);
+ for(const [x,label] of [[first,'one'],[second,'two']]){
+  assert.equal(await readFile(join(root,id,x.experience.sha256,'index.html'),'utf8'),'<main>'+label+'</main>');
+ }
+ assert.deepEqual(fs.readdirSync(join(root,'.incoming')),[]);
+});

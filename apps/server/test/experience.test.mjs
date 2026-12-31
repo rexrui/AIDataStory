@@ -130,3 +130,32 @@ test('storage reserves concurrent peak space and retains reads and cleanup under
  try{Date.now=()=>now()+1800001;await clean(root)}finally{Date.now=now}
  assert.deepEqual(await readdir(join(root,'.incoming')),[]);
 });
+
+test('unapproved or mismatched package cannot issue registry or provision SQL',async t=>{
+ const {prepareBundle,verifySaved,InvalidBundle}=await import('../dist/assets/experience-package.js');
+ const {mkdtemp,readdir,rm}=await import('node:fs/promises');
+ const root=await mkdtemp((await import('node:os')).tmpdir()+'/ice-approval-');
+ const previous=process.env.ICE_APP_APPROVED;
+ t.after(async()=>{
+  if(previous===undefined)delete process.env.ICE_APP_APPROVED;else process.env.ICE_APP_APPROVED=previous;
+  await rm(root,{recursive:true,force:true});
+ });
+ const config={root,domain:'',sandbox:true,postgres:true};
+ const id='00000000-0000-0000-0000-000000000001';
+ const files=['index.html','schema.json'].map((path,i)=>({
+  path,data:Buffer.from(i?'{"collections":{"demo":{"value":"number"}}}':'<main>test</main>').toString('base64')
+ }));
+ const {sha256}=inspectBundle(files);
+ let queries=0;
+ const db={query(){queries++;throw Error('unexpected SQL')}};
+ const content={title:'test'};
+ process.env.ICE_APP_APPROVED=id+':'+sha256;
+ const changed=files.map(f=>f.path==='index.html'?{...f,data:Buffer.from('<main>changed</main>').toString('base64')}:f);
+ await assert.rejects(prepareBundle(db,config,id,id,content,{sha256,files:changed}),InvalidBundle);
+ await assert.rejects(prepareBundle(db,config,id,id,content,{sha256:inspectBundle(changed).sha256,files:changed}),InvalidBundle);
+ process.env.ICE_APP_APPROVED='';
+ await assert.rejects(verifySaved(db,config,id,{sha256,data:'postgres'}),/审批/);
+ assert.equal(queries,0);
+ assert.deepEqual(content,{title:'test'});
+ assert.deepEqual(await readdir(root),[]);
+});
