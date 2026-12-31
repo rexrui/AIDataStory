@@ -15,7 +15,7 @@ export AIDATASTORY_URL=https://iceblueai.com
 export ADS_NO_KEYCHAIN=1
 unset AIDATASTORY_TOKEN  # 在独立子 shell 中匿名检索公开资产
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
-echo 'e2bc86b9498ecccb4ff0369a8237616b3d519e7c1f1494dcbc4157f72926ee9e  aidatastory.mjs' | shasum -a 256 -c -
+echo '00554e374f856ae2dfcdea2063a30ada4688abf449843f2e9ea4431f6cfac8fa  aidatastory.mjs' | shasum -a 256 -c -
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 )
@@ -560,3 +560,69 @@ node aidatastory.mjs asset update "$ASSET_ID" --version "$VERSION" --app ./dist 
 private-pg-v1 下静态历史、附件、目录及孤儿合计最多 512 MiB。应用包和单附件各最多 128 MiB，受剩余空间和单写限制。应用关系含索引及 TOAST 共 32 MiB，高于 31 MiB 暂停新增和更新，仍可读删，删除不会立即回收物理空间。宿主实余至少 4736 MiB，128 MiB 上传开始时私卷至少 796 MiB 和 13316 个空闲 inode。默认关闭，原静态模式不变。
 
 分块 PG 包的 begin 额外携带 review 对象，含 asset_id、sha256、declaration。服务在 private-pg-v1 下先核资产归属、登记与审批再分配暂存。普通静态分块协议保持不变。最终提交始终按实际文件重新校验，不信任预检声明。
+
+## app 单表直发契约（第一阶段）
+
+此版本提供本地命令与客户端协议。线上服务尚未实现直发，以下在线示例仅供支持该协议的隔离环境使用。不会回落到静态托管。旧 asset 体验包、历史和工作版恢复保持原语义。
+
+在新的项目目录内运行，CLI 指向已校验脚本的绝对路径。init 和默认 check 无需联网或登录。
+
+~~~sh
+node "$CLI" app init --template checklist --topic office --json
+node "$CLI" app check --json
+~~~
+
+init 独占新建 iceblue.app.json。仅新建 dist 成功时写入 dist/index.html，已有目录原样保留。页面无样式，只有一个输入框和写入、回读按钮。宿主需提供 window.IceBlue.collection('tasks') 的 create({title}) 和 list(20)，列表读取 items[].value.title。直接打开本地文件没有 SDK。当前仅支持一个集合，不提供图片、附件、外部后端、任意 SQL 或命令行读写业务数据。
+
+~~~json
+{
+  "manifestVersion":1,"type":"ai_app","title":"简单记录 | Simple Notes",
+  "summary":"写入和回读个人记录。","topic":"office","audience":"个人用户",
+  "dist":"dist","entry":"index.html","sdkVersion":2,
+  "data":{"engine":"postgres","schemaVersion":1,"access":"per_user",
+    "collections":{"tasks":{"fields":{"title":{"type":"string","required":true,"maxLength":200}}}}}
+}
+~~~
+
+标题沿用双语格式，标题、摘要、主题、适用人群分别最多 120、800、50、300 字符。集合与字段使用小写标识符，字段支持 string、boolean、number，可声明 required、同型 default 和字符串 maxLength。集合可带 indexes、uniqueIndexes（如 [["title"]]，每类至多 8 项，每项 1–3 个字段）。首次 schemaVersion 为 1，纯代码更新沿用版本。兼容新增可选字段或非唯一索引须逐版审核。删改字段、收紧约束、扩权或新增唯一约束不自动迁移。服务负责版本差异、审批、主体和预览隔离、读写探测及资源检查。程序回退须仍获授权且兼容，不降低物理版本、不清记录。
+
+仅提交声明和 dist 快照。目录沿用静态包规则（最多 512 个普通文件、总计 128 MiB），拒绝链接、隐藏文件、重复声明、疑似凭据和沙箱阻断项。静态扫描不能证明代码安全，发布前自行核查构建内容，凭据只用于认证。只读在线预检发送声明与包清单，不发送文件内容。使用受信隔离站点的 AIDATASTORY_URL 和现有登录机制。需 manage_assets，检查与写操作还需 can_provision_apps，公开操作另需 can_publish、--confirm。旧令牌不能自动获得新权限。
+
+~~~sh
+node "$CLI" whoami --json
+node "$CLI" topic list --json
+node "$CLI" app check --online --json
+# 首次创建二选一
+node "$CLI" app create --preview --json
+node "$CLI" app create --publish --confirm --json
+# ID、V、REV、OLD、OP 取自相应最新回执，每次修改后更新 V
+node "$CLI" app deploy "$ID" --version "$V" --preview --json
+node "$CLI" app publish "$ID" --revision "$REV" --version "$V" --confirm --json
+node "$CLI" app deploy "$ID" --version "$V" --publish --confirm --json
+node "$CLI" app rollback "$ID" --to "$OLD" --version "$V" --confirm --json
+node "$CLI" app status --operation "$OP" --json
+node "$CLI" asset get "$ID" --json
+node "$CLI" asset history "$ID" --json
+~~~
+
+协议位于 /api/v1/manage。GET /whoami 核验 user_id 与 scopes。POST /apps 使用 op 区分下列操作。
+
+- check 返回 state=checked、policy_version、changes 字符串列表和 available_bytes，最终决策由发布事务复核。
+- begin 携带 operation_id、fingerprint、action、mode 和目标参数。create、deploy 附 manifest、manifest_sha256、bundle_sha256、files 清单和 bytes。指纹与声明摘要使用递归按键排序的紧凑 JSON 和 SHA-256。服务按账号、操作号、指纹去重。同号异内容须拒绝。
+- uploading 返回同号和 offset。按清单路径顺序串联文件，以最多 3 MiB 原始字节发送 part（offset、sha256、Base64 data），确认下一偏移后再发。commit 提交同号和指纹。晋级与回退直接由 begin 指定修订。
+- GET /apps/operations/{operation_id} 查询状态。pending 最多追加三次查询，各 HTTP 请求超时 15 秒。preview 仅作者预览，只有 published 表示公开成功。终态需匹配 operation_id、asset_id、revision_id、version、schema_version、data=ready、files=disabled 和同站固定 /APP/<代号>/app-<UUID>/ URL。
+
+首次写请求前在项目根目录保存 .iceblue.app.local.json（不含凭据，请忽略提交）。同一目录绑定站点、账号与资产。未决时按原号查询或原样重跑，上传从服务确认的偏移续办。不要删除未决绑定或另起目录重建。若本地文件遗失，先向服务核对原操作和资产历史，status 在无绑定时仅查询。切勿并发修改本地文件。短时 .lock 目录保护绑定更新，异常退出残留时先确认无运行进程并核实原号。服务明确终止须返回 error.state=rejected、原 operation_id 和 retryable=false。未知结果保留原号。
+
+错误 JSON 的 error 包含 state、phase、code、operation_id、asset_id、retryable、next_action。退出 2 表示参数、声明、能力、迁移或额度拒绝，3 身份或权限不足，4 目标不可见，5 服务未就绪或结果未定，6 本地读写失败，7 版本或操作冲突，8 重复待确认。查重后仅在用户明确同意时给 create 增加 --confirm-duplicate VALUE。
+
+### 隔离复现
+
+~~~sh
+node --test apps/cli/cli.test.mjs
+# 可选。需本机已有 Docker 镜像 postgres:16.15-alpine、Playwright 和对应 Chromium
+# Playwright 不在默认模块目录时用 NODE_PATH 指向其所在 node_modules
+node apps/cli/app-pg.smoke.mjs
+~~~
+
+第一条使用回环 HTTP 和合成数据。第二条仅在独立断网容器预建一张 tasks 表，以测试宿主桥接 SDK，真实 Chromium 写入一条合成记录，换新浏览器上下文回读并核对行数。测试结束移除容器和临时目录。两者均不验证正式发布、平台 SDK 隔离、自动开库、迁移、备份或生产数据。
