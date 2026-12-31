@@ -2,7 +2,19 @@
 
 默认不设置任何 ICE_APP_* 项。关闭版与启用版是同一构建、同一 026 台账。既有应用保留原虚拟主机、location 和授权，本包不迁移它们。普通发布只包含现有目录下的服务端构建文件、产品静态文件和 CLI 两件套。此目录只提供单独审核的样例，部署客户端不上传或执行这里的 SQL、证书或配置。
 
-## 静态托管
+## V3.1 单域沙箱
+
+默认关闭。新模式与下方 nginx-v1 互斥。保留原主站 HTTPS、证书、单进程及独立应用路由，无须新域名。主域 /APP/作者/应用-UUID/ 只给可信外壳。/_sandbox/ 与 /api/v1/manage/app-upload 进入现有服务，禁缓存、禁转发外来的代理标记、禁记录正文及授权信息，禁止公开映射私有目录。6 MiB 请求限制内使用 3 MiB 原始块，JSON 接口上限 5 MiB。保留 SocioSync、Video Remix 及原业务优先级。
+
+1. 先验证同机可信代理。浏览器调用必须来自 https://iceblueai.com，Origin、Host 和两个 same-origin 元数据逐项检查。若上游改写 Host，仅复用既有 ADS_VISIT_UPSTREAM_HOST、ADS_VISIT_PROXY_ORIGINS、受信 127.0.0.1 对端，不信任转发头。主站 Cookie 只供外壳。框架仅 allow-scripts，独立 CSP、一次随机握手与 MessagePort，不向应用传递绑定或身份。壳认证有效期最长一小时，每次复查当前用户、预览权限、修订和开关。公开静态匿名，作者工作版需登录。外部连接、嵌套、表单、同源权限关闭。任意脚本仍可能自导航，不能保证已交付数据可收回或不被外发。
+2. 专项批准发布树外独占私有卷，ICE_APP_ROOT 为运行账户所有的真实绝对路径，0700，umask 0077，同卷支持 fsync、硬链接及原子 rename。禁止链接替换、其它写入器和多实例。设置 ICE_APP_ISOLATION=sandbox-v1，移除 ICE_APP_DOMAIN。先静态验证，禁用 ICE_APP_DATA。包目录按资产 UUID、包摘要组织。暂存 .incoming 30 分钟失效，每分钟及重启清理。异常退出残留的 .pending-* 或无引用包经离线对账处理。
+3. 数据服务须另审以下安装角色、install.sql、ACL 与备份恢复，不增运行角色权限。仅在完成后设置 ICE_APP_DATA=postgres-v1，ICE_APP_APPROVED 逐项列出逗号分隔的资产UUID:小写包SHA256。仅可信代码审查通过的摘要可获数据，每次换包重审。正式与预览按应用、用户、模式分区，文件 500 件、512 MiB，含缩略图。原件最大 128 MiB。新文件存 .files/文件UUID，原表 original 存 NUL 加 ASCII v31:长度:SHA256，缩略图及旧 bytea 保持可读。先持久化再提交引用。删除释放分区额度，磁盘孤儿保留待审。
+4. 静态池含历史 1024 MiB，业务池含 .files、登记、记录和文件表及索引 1024 MiB。单进程串行预留，静态按总量加 6 MiB，业务文件加 1 MiB，记录写 128 KiB，声明另留 1 MiB。在途按三倍预留量加 4 MiB 估计暂存、落盘和一份备份增量，私有卷预计可用低于 4096 MiB 告警，低于 3072 MiB 或统计失败拒新增，读删保留。上线另验磁盘、inode 硬限与代理临时空间。PG、WAL、旧备份及完整恢复峰值需要独立硬界和监控，未证明容量前不开写入。
+5. 停写、排空在途，配对备份主库、应用 schema 和私有卷。使用已批准只读连接及 ICE_APP_ROOT，执行 node apps/server/experience-ops/audit.mjs，存在应用库时追加 --postgres。仅写入私有受限文件，清单含用户与文件元数据。退出 1 表示异常，2 表示有未登记原件，先隔离并核查历史、备份和在途引用。还原到隔离环境，同命令重核并逐项比较，另核记录、ACL、原件下载与缩略图。停用先封入口，关闭 PG，再关闭隔离并重启。保留整个恢复点，写入新引用后不可切回旧写入器。
+6. Node 24 构建后在 apps/server 运行 node --test --test-concurrency=1 --test-name-pattern='single domain' test/cli-http.test.mjs。隔离浏览器验收可加 ICE_TEST_BROWSER=1，须可导入 Playwright 并已有 Chromium。ICE_TEST_LARGE=1 另需 ffmpeg，使用合成 MP4 和 128 MiB 文本。测试拦截页面请求转入本机服务，不能替代边缘与现场代理复核。
+
+## 旧版独立域
+
 
 1. 使用独立注册域的单层通配 DNS 和证书。主站和应用站不能共享注册域或会话。不得把应用站加入主站额外来源白名单。主站对 /_ice/ 和 /_ice_static/ 返回 404，清除外来的 X-Ice-Proxy。主站保留 /APP/RexHua/SocioSync/、/skills/RexHua/video-remix/ 等专属规则和原始 API。其余 /APP/作者/应用名-UUID/ 仅反代给本地服务。对 CLI create、update、check 独立允许 24 MiB JSON，配置请求速率、并发、超时和磁盘额度。
 2. 在发布树外提供本地私有目录。ICE_APP_ROOT 使用无符号链接的绝对真实路径，运行账户所有、专用代理组只读，目录 0750 文件 0640，进程 umask 0027。关闭目录列表和其它读取入口。核对可用空间、配额、备份、跨进程一致性。上传先暂存再同卷 rename，校验清单及文件后随修订事务切换，失败后可能留下无引用目录。清理前停写，检查所有历史引用与备份，不按当前版本直接删除。

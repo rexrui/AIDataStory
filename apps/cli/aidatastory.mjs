@@ -60,8 +60,9 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
   asset revision ID --revision UUID
   asset compare ID --revision UUID [--against UUID]
   asset restore ID --revision UUID --version N --confirm [--confirm-duplicate VALUE]
-  asset check --app ./dist --performance
-    PG app SDK /_sdk.js: files.upload(base64) for images, files.upload(base64,name,type) for TXT/MD/CSV/PDF downloads
+  asset check --app ./dist --performance  (offline static diagnostics, no execution)
+    V3.1: 128 MiB total, 3 MiB chunks, sandbox.blockers / sandbox.warnings, window.IceBlue SDK
+    Legacy PG app SDK /_sdk.js: files.upload(base64) for images, files.upload(base64,name,type) for TXT/MD/CSV/PDF downloads
   asset check [--app ./dist] [ID --version N] [--file JSON_FILE|-]
   asset duplicates [--limit N] [--cursor CURSOR]
   asset create [--app ./dist] [--file JSON_FILE|-] [--confirm-duplicate VALUE]
@@ -285,7 +286,7 @@ async function socialProfile(dir,origin,prepare,v){
 }
 
 // Shared verbatim with the standalone CLI. Never import or evaluate bundle code.
-export function inspectBundle(files){
+export function inspectBundle(files,verified=false){
  const requireValid=(valid,message)=>{if(!valid)throw Error(message)};
  requireValid(Array.isArray(files)&&files.length>0&&files.length<=512,'文件数量须为 1–512');
  const contents=new Map(),names=new Set(),hash=createHash('sha256');
@@ -296,6 +297,12 @@ export function inspectBundle(files){
     /\.(html|css|js|mjs|json|png|jpe?g|webp|gif|avif|ico|svg|woff2?|mp3|mp4)$/i.test(path)&&!/(^|\/)(package(-lock)?|tsconfig|credentials|secrets)\.json$/i.test(path)&&!names.has(path.toLowerCase()),'非法或重复的静态文件名');
   requireValid(!/^_(?:sdk\.js|data\/|open$)/i.test(path),'文件名与平台接口冲突');
   names.add(path.toLowerCase());
+  if(verified){
+   requireValid(Number.isSafeInteger(file.size)&&file.size>0&&(bytes+=file.size)<=134217728&&/^[a-f0-9]{64}$/.test(file.sha256),'单件与总量最多 128 MiB');
+   hash.update(JSON.stringify([path,file.sha256]));
+   contents.set(path,file.text??Buffer.alloc(0));
+   continue;
+  }
   requireValid(typeof data==='string'&&data.length<=12*1024*1024,'文件编码或大小错误');
   const value=Buffer.from(data,'base64');
   bytes+=value.length;
@@ -338,6 +345,40 @@ export function inspectBundle(files){
  return {contents,bytes,sha256:hash.digest('hex'),schema};
 }
 
+// Advisory only. A clean scan cannot establish confinement of arbitrary code.
+export function sandboxReport(contents){
+ const blockers=[],scripts=[],warnings=[];
+ const rules=[
+  ['active_markup',/<(?:iframe|frame|object|embed|base|form|svg|math|portal|meta\s+http-equiv)\b|\s(?:on\w+|srcdoc|srcset|action|ping)\s*=/i,'移除嵌套文档、活动标记、事件属性和多源引用'],
+  ['navigation',/<a\b|\b(?:location|open|history|navigate)\s*[.(=]/i,'移除导航，改用应用内状态'],
+  ['network',/\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon|RTCPeerConnection|Worker|serviceWorker)\b/,'移除网络、跨窗和后台请求，数据仅用声明式 SDK'],
+  ['messaging',/\bpostMessage\b/,'核实仅使用应用内部 MessageChannel，不向其他窗口发送数据'],
+  ['dynamic',/\b(?:eval|Function|import)\s*\(|\bimport\.meta\b/,'构建单一离线 JS 入口，关闭动态导入和运行时编译'],
+  ['legacy_sdk',/\/_sdk\.js\b|\/_data\//,'改用专属端口 SDK，禁止直接访问站点路径'],
+  ['external',/(?:https?:|javascript:|data:|blob:|\/\/[a-z0-9-]+\.)/i,'移除外链与内嵌 URL，资源随包提供'],
+ ];
+ for(const [path,value] of contents){
+  if(path==='schema.json')continue;
+  if(path!=='index.html'&&!/\.(?:m?js|css|json|png|jpe?g|webp|gif|mp3|mp4)$/i.test(path)){
+   blockers.push({path,id:'format',action:'仅保留 index.html、本地 JS/CSS/JSON 和 PNG/JPEG/WebP/GIF/MP3/MP4'});continue;
+  }
+  if(!/\.(?:html|m?js|css)$/i.test(path))continue;
+  const source=value.toString();
+  if(/\.m?js$/i.test(path))scripts.push(path);
+  for(const [id,pattern,action] of rules)if(pattern.test(source)){
+   // Framework bundles contain inert namespace URLs and internal symbol names.
+   const advisory=/\.m?js$/i.test(path)&&['external','active_markup','navigation','messaging'].includes(id);
+   (advisory?warnings:blockers).push({path,id,action});
+  }
+  if(/\.m?js$/i.test(path)&&/\b(?:import\s*['"]|from\s*['"])/.test(source))
+   blockers.push({path,id:'module_graph',action:'将依赖与入口构建为单文件 IIFE'});
+  if(path==='index.html'&&value.length>2097152)
+   warnings.push({path,id:'entry_size',action:'将内联资源拆为本地独立资源，使入口 HTML 不超过 2 MiB'});
+ }
+ return {runtime:'requires_server_check',scripts,blockers,warnings,summary:'仅静态扫描，未运行应用，未实测耗时。运行权限由服务端复核。'+
+   (blockers.length?'需适配 '+blockers.length+' 项。':'仍须隔离验证。'+(warnings.length?'需人工核对 '+warnings.length+' 项。':''))};
+}
+
 async function packApp(directory,performance){
  const files=[];
  let total=0,entries=0;
@@ -349,27 +390,36 @@ async function packApp(directory,performance){
    if(entry.isDirectory())await scan(full,path+'/');
    else{
     if(!entry.isFile()||(await lstat(full)).nlink!==1||files.length>=512)fail(2,'仅接受最多 512 个普通文件。');
-    const value=await localText(full,8388608,true);
-    total+=value.length;
-    if(total>16777216)fail(2,'体验包超过 16 MiB。');
-    files.push({path,data:value.toString('base64')});
+    const size=(await lstat(full)).size;
+    if(!size||total+size>134217728)fail(2,'单件及总量最多 128 MiB。');
+    const sha=createHash('sha256');
+    for await(const b of createReadStream(full,{flags:constants.O_RDONLY|constants.O_NOFOLLOW}))sha.update(b);
+    const text=/\.(html|css|m?js|json|svg)$/i.test(path)?await localText(full,134217728,true):undefined;
+    files.push({path,size,sha256:sha.digest('hex'),text,full});
+    total+=size;
+
    }
   }
  }
  try{
   await scan(resolve(directory));
   files.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
-  const {sha256,bytes,contents,schema}=inspectBundle(files);
-  if(!performance)return {files,sha256};
+  const {sha256,bytes,contents,schema}=inspectBundle(files,true);
+  if(!performance){
+   if(total>4*1024*1024)return {staged:files,sha256,bytes};
+   const inline=[];
+   for(const {path,full} of files)inline.push({path,data:(await localText(full,4194304,true)).toString('base64')});
+   return {files:inline,sha256};
+  }
   const targets_ms={shell:500,main_or_cover:1000,ordinary_images:2000,api_p95:300,back:200};
-  const large=[...contents].filter(([,b])=>b.length>256*1024).map(([path,b])=>({path,bytes:b.length}));
+  const large=files.filter(f=>f.size>256*1024).map(({path,size})=>({path,bytes:size}));
   const html=contents.get('index.html').toString();
   const findings=[];
   if(large.length)findings.push({id:'weight',files:large.map(f=>f.path)});
   if(/<script\b(?![^>]*\b(?:async|defer|module)\b)[^>]*\bsrc=/i.test(html))findings.push({id:'blocking_script'});
   if((html.match(/<img\b/gi)||[]).length>6&&!/loading=["']lazy/i.test(html))findings.push({id:'eager_images'});
   if(/<img[^>]*\.gif/i.test(html))findings.push({id:'animated_original'});
-  return {kind:'static',findings,sha256,bytes,files:files.length,large,initial_image_tags:(html.match(/<img\b/gi)||[]).length,
+  return {kind:'static',sandbox:sandboxReport(contents),findings,sha256,bytes,files:files.length,large,initial_image_tags:(html.match(/<img\b/gi)||[]).length,
    measured:[],unmeasured:Object.keys(targets_ms),targets_ms,exceptions:files.filter(f=>/\.(gif|mp4|mp3)$/i.test(f.path)).map(f=>f.path),
    suggestions:[
     ['batch','首屏小批分页，详情按需获取，大模块延迟导入'],['thumbnail','仅加载可视缩略图，GIF 展示首帧，按需打开原件'],
@@ -379,6 +429,44 @@ async function packApp(directory,performance){
    safe_optimizations:['只在副本压缩静态资源并验证哈希','保留原件并生成缩略图'],modified:false,
    retest:'在获授权的隔离环境用同一合成数据、设备、网络分别冷启和热返，记录各目标、样本数和接口 p95，特殊媒体单列，再对比两次静态报告。'};
  }catch(e){if(e instanceof Failure)throw e;fail(2,e.code||e instanceof SyntaxError?'无法读取体验目录或 JSON。':e.message);}
+}
+
+async function uploadBundle(bundle,request){
+ const send=body=>request('/app-upload',{},false,body);
+ const {upload,legacy}=await send({op:'begin',size:bundle.bytes});
+ if(legacy){
+  if(bundle.bytes>16777216||bundle.staged.some(f=>f.size>8388608))fail(2,'旧托管仅支持单件 8 MiB、总量 16 MiB。');
+  const files=[];
+  for(const {path,full} of bundle.staged)files.push({path,data:(await localText(full,8388608,true)).toString('base64')});
+  return {files,sha256:bundle.sha256};
+ }
+ const buffer=Buffer.alloc(3*1024*1024);
+ let used=0,offset=0;
+ async function flush(){
+  const part=buffer.subarray(0,used);
+  const body={op:'part',upload,offset,sha256:createHash('sha256').update(part).digest('hex'),data:part.toString('base64')};
+  const result=await send(body).catch(e=>{if(e.code!==5)throw e;return send(body);});
+  if(result.offset!==offset+used)fail(5,'上传偏移不一致。');
+  offset+=used;used=0;
+ }
+ try{
+  for(const {full,size} of bundle.staged){
+   const f=await open(full,constants.O_RDONLY|constants.O_NOFOLLOW);
+   try{
+    const stat=await f.stat();
+    if(!stat.isFile()||stat.size!==size||stat.nlink!==1)fail(2,'上传文件已变化。');
+    let left=size;
+    while(left){
+     const {bytesRead}=await f.read(buffer,used,Math.min(buffer.length-used,left));
+     if(!bytesRead)fail(2,'文件读取失败。');
+     left-=bytesRead;used+=bytesRead;
+     if(used===buffer.length)await flush();
+    }
+   }finally{await f.close();}
+  }
+  if(used)await flush();
+  return {upload,sha256:bundle.sha256,files:bundle.staged.map(({path,size,sha256})=>({path,size,sha256}))};
+ }catch(e){await send({op:'cancel',upload}).catch(()=>{});throw e;}
 }
 
 async function main(){
@@ -403,7 +491,7 @@ async function main(){
  if(v.app!==undefined&&!v.app.trim()||v.app&&v['remove-app'])fail(2,'请选择应用目录或显式移除。');
  if(v.performance&&(!v.app||arg||v.file!==undefined||v.version!==undefined))fail(2,'请单独使用 asset check --app ./dist --performance。');
  const bundle=v.app?await packApp(v.app,v.performance):undefined;
- if(v.performance){console.log(JSON.stringify(bundle));return;}
+ if(v.performance){console.log(JSON.stringify(bundle,null,v.json?0:2));return;}
  const duplicate=v['confirm-duplicate'];
  if(duplicate!==undefined&&!duplicate.trim())fail(2,'请提供有效的重复确认值。');
  if(preview&&arg===undefined&&v.version!==undefined)fail(2,'编辑预检需要同时传入资产 ID 和 --version。');
@@ -567,9 +655,11 @@ async function main(){
   const fields=arg?payload.changes:payload;
   if(fields){
    if(['app','remove_app'].some(k=>Object.hasOwn(fields,k)))fail(2,'请使用 --app 或 --remove-app。');
-   if(bundle)fields.app=bundle;
+   if(bundle)fields.app=bundle.staged?await uploadBundle(bundle,request):bundle;
    if(v['remove-app'])fields.remove_app=true;
   }
+  let upload=fields?.app?.upload;
+  try{
   if(preview){
    if(arg)payload.asset_id=arg;
    print(await request('/assets/check',{},false,payload));return;
@@ -577,7 +667,8 @@ async function main(){
   if(duplicate)payload.confirm_duplicate=duplicate;
   if(command==='asset restore'){print(await request(revision+'/restore',{},false,payload));return;}
   const suffix=arg?'/'+command.slice('asset '.length):'';
-  print(await request(path+suffix,{},false,payload));return;
+  const result=await request(path+suffix,{},false,payload);upload=undefined;print(result);return;
+  }finally{if(upload)await request('/app-upload',{},false,{op:'cancel',upload}).catch(()=>{});}
  }
  if(command==='search'){
   const result=await request('',{q:arg,mode:v.mode,type:v.type,subtype:v.subtype,topic_id:v.topic,tag:v.tag,days:v.days,sort:v.sort,limit:v.limit,cursor:v.cursor});

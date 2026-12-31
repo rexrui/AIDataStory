@@ -68,3 +68,28 @@ test('community links only redirect to authenticated discovery presets',async t=
  assert.equal((await get('/community?saved=star')).headers.location,'/discover?view=list&saved=star');
  assert.equal((await get('/community?saved=other')).statusCode,400);
 });
+
+test('published workbench attribution fallback is exact and never overrides an entry',async()=>{
+ const {parseDocument,DomUtils}=await import('htmlparser2');
+ const {documentDetail}=await import('../dist/assets/document-view.js');
+ const {contentFrom}=await import('../dist/assets/model.js');
+ const asset='4ebb77aa-f745-4c54-81a3-692f70c7491e',workbench='https://iceblueai.com/skills/RexHua/video-remix/';
+ const actions=({id=asset,source=workbench,url='',experience,type='skill'}={})=>{
+  const content={...contentFrom(type,{title:'演示',body:workbench,source}),url};
+  const html=documentDetail(type,content,undefined,{id,published_revision_id:'abc12345'},'/discover','演示',undefined,undefined,{experience});
+  return DomUtils.findAll(e=>e.attribs.class==='doc-action',parseDocument(html).children)
+   .map(e=>[e.name,DomUtils.textContent(e),e.attribs.href]);
+ };
+ const copy=['button','复制正文',undefined];
+ assert.deepEqual(actions(),[['a','在线体验 ↗',workbench],copy]);
+ for(const source of ['',workbench+'?x',workbench+'#x',workbench+'index.html','https://iceblueai.com/APP/RexHua/SocioSync/','https://example.org/'])
+  assert.deepEqual(actions({source}),[copy]);
+ assert.deepEqual(actions({id:'other'}),[copy]);
+ assert.deepEqual(actions({type:'agent'}),[copy]);
+ assert.deepEqual(actions({url:'javascript:void(0)'}),[copy]);
+ const url='https://example.org/';
+ assert.deepEqual(actions({url}),[['a','外部入口 ↗',url],copy]);
+ assert.deepEqual(actions({url,experience:'/APP/test/'}),[['a','在线体验 ↗','/APP/test/'],copy]);
+ const socio='https://iceblueai.com/APP/RexHua/SocioSync/';
+ assert.deepEqual(actions({url:socio}),[['a','在线体验 ↗',socio],copy]);
+});

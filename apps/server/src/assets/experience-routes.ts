@@ -1,3 +1,4 @@
+import {sandboxRoutes} from './sandbox-routes.js';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { uuid } from './model.js';
@@ -8,8 +9,8 @@ import { configuration, hostFor, type Declaration, type Experience, readManifest
 import { data, sdk } from './experience-data.js';
 
 type Active = { id: string; owner_id: string; app: Experience };
-const selection = (preview: boolean) =>
-  "SELECT a.id,a.owner_id,r.content->'experience' AS app FROM assets a " +
+export const selection = (preview: boolean) =>
+  "SELECT a.id,a.owner_id,r.id AS revision,r.content->'experience' AS app FROM assets a " +
   'JOIN users u ON a.owner_id=u.id ' +
   'JOIN asset_revisions r ON r.asset_id=a.id AND r.id=a.' +
   (preview ? 'working' : 'published') +
@@ -19,6 +20,7 @@ const selection = (preview: boolean) =>
 export function experienceRoutes(app: FastifyInstance, db: Db, origins: ReadonlySet<string>) {
   const config = configuration(origins);
   if (!config) return;
+  if(config.sandbox)return sandboxRoutes(app,db,origins,config.root);
   // Single-process, bounded and ephemeral. A restart requires re-entry through
   // the main site. Never put a main-site session token on an application origin.
   const grants = new Map<string, { host: string; session: string; expires: number; ticket: boolean }>();

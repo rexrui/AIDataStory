@@ -97,3 +97,36 @@ test('fixed schema provisioner allows runtime CRUD without runtime DDL', async (
   );
   assert.deepEqual(result.rows, [{ ddl: false, writable: true }]);
 });
+
+test('storage reserves concurrent peak space and retains reads and cleanup under pressure',async t=>{
+ const {reserve,transfer,part,clean,MiB,hash}=await import('../dist/assets/sandbox-storage.js');
+ const {mkdtemp,rm,writeFile,readFile,readdir}=await import('node:fs/promises');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const root=await mkdtemp(join(tmpdir(),'ice-space-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ let available=3072+3*128+4;
+ const space=async()=>({bavail:available,bsize:MiB});
+ const claim=kind=>reserve(root,kind,128*MiB,undefined,space);
+ const [a,b]=await Promise.allSettled([claim('static'),claim('data')]);
+ assert.equal(a.status,'fulfilled');assert.equal(b.status,'rejected');
+ a.value();
+ available--;
+ await writeFile(join(root,'kept'),'history');
+ await assert.rejects(claim('data'));
+ assert.equal(await readFile(join(root,'kept'),'utf8'),'history');
+ await rm(join(root,'kept'));
+ available=8192;
+ (await claim('data'))();
+ await assert.rejects(reserve(root,'static',1,undefined,async()=>{throw Error('unavailable')}));
+ await assert.rejects(transfer(root,'one','static',{op:'begin',size:134217729}));
+ const {upload}=await transfer(root,'one','static',{op:'begin',size:1});
+ const req={op:'part',upload,offset:0,sha256:hash(Buffer.from('a')),data:'YQ=='};
+ await assert.rejects(transfer(root,'two','static',req));
+ await assert.rejects(transfer(root,'one','data',req));
+ await transfer(root,'one','static',req);
+ assert.equal((await part(join(root,'.incoming',upload),0,1)).toString(),'a');
+ const now=Date.now;
+ try{Date.now=()=>now()+1800001;await clean(root)}finally{Date.now=now}
+ assert.deepEqual(await readdir(join(root,'.incoming')),[]);
+});

@@ -35,7 +35,7 @@ const attachmentTypes = new Map([
   ['pdf', 'application/pdf'],
 ]);
 
-function attachmentType(name: unknown, declared: unknown, bytes: Buffer) {
+export function attachmentType(name: unknown, declared: unknown, bytes: Buffer) {
   if (typeof name !== 'string' || Buffer.byteLength(name) > 150 ||
       !/^[\p{L}\p{N}_-][\p{L}\p{N}_ .()-]*\.[a-z]+$/iu.test(name) ||
       /^(con|prn|aux|nul|com\d|lpt\d) *\./i.test(name)) return;
@@ -51,7 +51,7 @@ function attachmentType(name: unknown, declared: unknown, bytes: Buffer) {
 
 export async function data(
   db: Db,
-  req: FastifyRequest,
+  req: Pick<FastifyRequest, 'headers' | 'method' | 'body' | 'query'>,
   reply: FastifyReply,
   path: string,
   asset: string,

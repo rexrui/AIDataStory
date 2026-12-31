@@ -11,9 +11,9 @@ import {createApp} from '../dist/app.js';
 
 const entry=fileURLToPath(new URL('../../cli/aidatastory.mjs',import.meta.url));
 const origin='http://127.0.0.1:60999';
-async function setup(t,attachmentDir){
+async function setup(t,attachmentDir,additionalOrigins=[]){
  const db=await openDb({dataDir:'memory://'});
- const app=createApp(db,{origin,attachmentDir});
+ const app=createApp(db,{origin,attachmentDir,additionalOrigins});
  t.after(async()=>{await app.close();await db.close();});
  return {db,app};
 }
@@ -42,8 +42,8 @@ test('agent links serve the exact published guide and single-file CLI',async t=>
  assert.equal((await app.inject('/cli/package.json')).statusCode,404);
 });
 
-async function cliSetup(t,attachmentDir){
- const {db,app}=await setup(t,attachmentDir);
+async function cliSetup(t,attachmentDir,additionalOrigins){
+ const {db,app}=await setup(t,attachmentDir,additionalOrigins);
  const post=(url,form,cookie='')=>app.inject({method:'POST',url,
   headers:{origin,cookie,'content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams(form).toString()});
  const res=await post('/register',{user_code:'CliTest',nickname:'cli-test',email:'cli@example.test',password:'test-only'});
@@ -819,3 +819,212 @@ test('experience V3 real CLI: immutable packages, preview, publication, data and
  await check(['asset','withdraw',id,'--version','9','--confirm']);
  assert.equal((await restored()).statusCode,404);
 });
+
+test('single domain sandbox: CLI uploads, anonymous static, approved PG, private files and revision revocation',async t=>{
+ const {realpath,truncate,readdir}=await import('node:fs/promises');
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ice-sandbox-')));
+ const dist=await realpath(await mkdtemp(join(tmpdir(),'ice-fixture-')));
+ t.after(()=>rm(dist,{recursive:true,force:true}));
+ const site='https://iceblueai.com';
+ const env={ICE_APP_ROOT:root,ICE_APP_ISOLATION:'sandbox-v1',ICE_APP_DOMAIN:'',ICE_APP_APPROVED:'',ICE_APP_DATA:''};
+ for(const [k,v] of Object.entries(env)){
+  const previous=process.env[k];process.env[k]=v;
+  t.after(()=>{if(previous===undefined)delete process.env[k];else process.env[k]=previous});
+ }
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const {app,db,cookie,check,post,token}=await cliSetup(t,undefined,[site]);
+ const headers={host:'iceblueai.com',origin:site,'sec-fetch-mode':'same-origin','sec-fetch-site':'same-origin','x-ice-app':'1','content-type':'application/json'};
+ const send=(op,payload,session='',extra={})=>app.inject({method:'POST',url:'/_sandbox/'+op,headers:{...headers,cookie:session,...extra},payload});
+ const enter=(path,preview=false,session='')=>send('open',{path,preview},session);
+ const call=(binding,request,session=cookie)=>send('call',{binding,request},session);
+ const pack=['--app',dist],index=join(dist,'index.html');
+ const html='<main id="app">Synthetic</main><script src="./app.js"></script>';
+ await writeFile(index,html);
+ await writeFile(join(dist,'app.js'),'document.getElementById("app").textContent="Complete"');
+ const big=process.env.ICE_TEST_LARGE==='1';
+ const media=join(dist,'sample.mp4');
+ await writeFile(media,Buffer.from('000000186674797069736f6d0000000069736f6d6d703432','hex'));
+ const size=big?134217728:5*1024*1024;
+ const rest=Buffer.byteLength(html)+(await readFile(join(dist,'app.js'))).length;
+ if(big){
+  const {execFileSync}=await import('node:child_process');
+  execFileSync('ffmpeg',['-v','error','-y','-f','lavfi','-i','color=blue:size=64x64:duration=1','-c:v','mpeg4',media]);
+  const raw=await readFile(media),free=Buffer.alloc(8);
+  free.writeUInt32BE(size-rest-raw.length);free.write('free',4);
+  await writeFile(media,Buffer.concat([raw,free]));
+ }
+ await truncate(media,size-rest);
+ const perf=['asset','check',...pack,'--performance'];
+ const report=await check(perf);
+ assert.equal(report.bytes,size);
+ assert.deepEqual(report.sandbox.blockers,[]);
+ assert.match(report.sandbox.summary,/未实测/);
+ await truncate(media,134217729-rest);
+ await check(perf,2);
+ await truncate(media,size-rest);
+ const asset=JSON.stringify({type:'ai_app',title:'演示 | Example',topic:'office',summary:'样例',audience:'用户',body:'示例'});
+ const {asset_id:id,experience:e}=await check(['asset','create',...pack],0,asset);
+ assert.equal(e.sha256,report.sha256);
+ assert.equal((await enter(e.path)).statusCode,404);
+ assert.equal((await enter(e.path,true)).statusCode,401);
+ assert.equal((await enter(e.path,true,cookie)).statusCode,200);
+ const loginTarget=e.path+'?preview=1';
+ const login='/login?sandbox='+encodeURIComponent(loginTarget);
+ assert.ok((await app.inject(login)).body.includes('action="'+login+'"'));
+ assert.equal((await app.inject({url:login,headers:{cookie}})).headers.location,loginTarget);
+ assert.equal((await app.inject({url:'/login?sandbox=//invalid.example',headers:{cookie}})).headers.location,'/settings');
+ const publish=v=>check(['asset','publish',id,'--version',String(v),'--confirm']);
+ await publish(1);
+ const original=(await check(['asset','history',id])).published_revision_id;
+ const proxyCases=[{host:'wrong.invalid'},{'sec-fetch-mode':'cors'},{'sec-fetch-site':'cross-site'},{'x-ice-app':''}];
+ for(const extra of proxyCases)assert.equal((await send('open',{path:e.path,preview:false},'',extra)).statusCode,404);
+ const opened=await enter(e.path);
+ assert.equal(opened.statusCode,200,opened.body);
+ const live=opened.json().binding;
+ assert.equal((await send('open',{path:e.path,preview:false},'',{origin:'null'})).statusCode,403);
+ const resource=(path,offset=0)=>({op:'resource',path,offset});
+ assert.equal((await call(live,resource('index.html'),'')).statusCode,404);
+ assert.equal((await call(live,resource('app.js'),'')).headers['content-type'],'application/octet-stream');
+ assert.equal((await call(live,resource('app.js'))).statusCode,404);
+ const sum=createHash('sha256');
+ for(let offset=0;offset<size-rest;offset+=3145728){
+  const res=await call(live,resource('sample.mp4',offset),'');
+  assert.equal(res.statusCode,200);
+  sum.update(res.rawPayload);
+ }
+ const expected=createHash('sha256');
+ for await(const bytes of (await import('node:fs')).createReadStream(media))expected.update(bytes);
+ assert.equal(sum.digest('hex'),expected.digest('hex'));
+ const cliPart=payload=>app.inject({method:'POST',url:'/api/v1/manage/app-upload',headers:{authorization:'Bearer '+token},payload});
+ const {upload}= (await cliPart({op:'begin',size:1})).json();
+ const part={op:'part',upload,offset:0,sha256:createHash('sha256').update('a').digest('hex'),data:'YQ=='};
+ assert.equal((await cliPart(part)).statusCode,200);
+ assert.equal((await cliPart(part)).statusCode,200);
+ assert.equal((await cliPart({...part,data:'Yg=='})).statusCode,400);
+ await cliPart({op:'cancel',upload});
+ assert.deepEqual(await readdir(join(root,'.incoming')),[]);
+ await (await import('node:fs/promises')).unlink(media);
+ if(process.env.ICE_TEST_BROWSER==='1'){
+  const {build}=await import('esbuild');
+  await build({stdin:{contents:'import React from "react"; import {createRoot} from "react-dom/client";createRoot(document.getElementById("app")).render(React.createElement("b",null,"Complete"));',resolveDir:fileURLToPath(new URL('../',import.meta.url))},define:{'process.env.NODE_ENV':'"production"'},bundle:true,format:'iife',minify:true,outfile:join(dist,'app.js')});
+ }
+ await writeFile(join(dist,'schema.json'),JSON.stringify({collections:{notes:{text:'string'}}}));
+ const update=v=>['asset','update',id,'--version',String(v)];
+ await check([...update(2),...pack],2);
+ process.env.ICE_APP_DATA='postgres-v1';
+ const sql=await readFile(new URL('../experience-ops/install.sql',import.meta.url),'utf8');
+ for(const statement of sql.replace(/--[^\n]+/g,'').split(/;\s*(?=BEGIN;|DO |CREATE (?:TABLE IF NOT EXISTS ice_apps|INDEX|SCHEMA IF NOT EXISTS ice_apps|OR REPLACE FUNCTION)|REVOKE ALL ON (?:SCHEMA ice_apps|FUNCTION)|COMMIT;|$)/))if(statement.trim())await db.query(statement);
+ const replacement=await check([...update(2),...pack]);
+ await publish(3);
+ assert.equal((await call(live,resource('app.js'),'')).statusCode,404);
+ assert.equal((await enter(e.path,false,cookie)).statusCode,404);
+ process.env.ICE_APP_APPROVED=id+':'+replacement.experience.sha256;
+ assert.equal((await enter(e.path)).statusCode,401);
+ const pg=(await enter(e.path,false,cookie)).json().binding;
+ const draft=(await enter(e.path,true,cookie)).json().binding;
+ const note={op:'create',collection:'notes',value:{text:'fixture'}};
+ assert.equal((await call(pg,{...note,actor:id})).statusCode,404);
+ const saved=await call(pg,note);
+ assert.equal(saved.statusCode,200,saved.body);
+ const get={op:'get',collection:'notes',id:saved.json().id};
+ assert.equal((await call(pg,{op:'update',collection:'notes',id:get.id,value:{text:'changed'}})).statusCode,200);
+ assert.equal((await call(pg,get)).json().value.text,'changed');
+ assert.equal((await call(draft,get)).statusCode,404);
+ const other=(await post('/register',{user_code:'Other',nickname:'other',email:'other@example.test',password:'test-only'})).headers['set-cookie'].split(';')[0];
+ assert.equal((await call(pg,get,other)).statusCode,404);
+ assert.equal((await enter(e.path,true,other)).statusCode,404);
+ const file=await call(pg,{op:'upload',base64:'YQ==',name:'demo.txt',type:'text/plain'});
+ assert.equal(file.statusCode,200,file.body);
+ const download={op:'download',id:file.json().id,offset:0};
+ assert.equal((await call(pg,download)).body,'a');
+ assert.equal((await call(draft,download)).statusCode,404);
+ const sharp=(await import('sharp')).default;
+ const image=await sharp({create:{width:5,height:5,channels:3,background:'blue'}}).png().toBuffer();
+ const pic=await call(pg,{op:'upload',base64:image.toString('base64')});
+ assert.equal(pic.statusCode,200,pic.body);
+ assert.equal((await sharp((await call(pg,{op:'thumbnail',id:pic.json().id})).rawPayload).metadata()).format,'webp');
+ const {inventory}=await import('../experience-ops/audit.mjs');
+ const snapshot=await inventory(db,root,true);
+ assert.deepEqual(snapshot.orphans,[]);
+ assert.equal(snapshot.files.length,2);
+ assert.equal(new Set(snapshot.revisions.map(r=>r.app.sha256)).size,2);
+ if(process.env.ICE_TEST_BROWSER==='1')await browserCheck(app,e.path,cookie,big);
+ const table='ice_'+id.replaceAll('-','')+'.files';
+ await db.query('INSERT INTO '+table+' SELECT preview,actor,gen_random_uuid(),original,thumb,filename,mime FROM '+table+' CROSS JOIN generate_series(1,497) WHERE id=$1',[file.json().id]);
+ const last=await Promise.all([1,2].map(()=>call(pg,{op:'upload',base64:'YQ==',name:'demo.txt',type:'text/plain'})));
+ assert.deepEqual(last.map(v=>v.statusCode).sort(),[200,413]);
+ assert.equal((await call(pg,download)).body,'a');
+ assert.equal((await call(pg,{op:'removeFile',id:file.json().id})).statusCode,200);
+ assert.equal((await call(pg,download)).statusCode,404);
+ await check(update(4),0,JSON.stringify({summary:'仅更新说明'}));
+ assert.equal((await call(draft,get)).statusCode,404);
+ assert.equal((await call(pg,get)).statusCode,200);
+ await check(['asset','restore',id,'--revision',original,'--version','5','--confirm']);
+ await publish(6);
+ assert.equal((await call(pg,get)).statusCode,404);
+ assert.equal((await enter(e.path)).statusCode,200);
+ await check(['asset','withdraw',id,'--version','7','--confirm']);
+ assert.equal((await enter(e.path)).statusCode,404);
+});
+
+async function browserCheck(app,path,cookie,big){
+ const {chromium}=await import('playwright');
+ const browser=await chromium.launch({args:['--host-resolver-rules=MAP * ~NOTFOUND','--disable-background-networking']});
+ const site='https://iceblueai.com';
+ const external=[];
+ try{
+  const ctx=await browser.newContext({acceptDownloads:true});
+  await ctx.route('**/*',async route=>{
+   const request=route.request(),url=new URL(request.url());
+   if(url.origin!==site){external.push(url.protocol);return route.abort()}
+   const headers=await request.allHeaders();
+   // Routing interception precedes Chromium's network-layer Fetch Metadata.
+   if(request.resourceType()==='fetch'&&headers.origin===site){
+    headers['sec-fetch-site']??='same-origin';headers['sec-fetch-mode']??='same-origin';
+   }
+   if(request.isNavigationRequest()&&request.frame().parentFrame())headers['sec-fetch-dest']??='iframe';
+   const result=await app.inject({method:request.method(),url:url.pathname+url.search,
+    headers:{...headers,host:url.host},payload:request.postDataBuffer()??undefined});
+   const responseHeaders=Object.fromEntries(Object.entries(result.headers).filter(([k])=>!['content-length','connection','transfer-encoding','keep-alive'].includes(k)).map(([k,v])=>[k,String(v)]));
+   await route.fulfill({status:result.statusCode,headers:responseHeaders,body:result.rawPayload});
+  });
+  const page=await ctx.newPage();
+  page.setDefaultTimeout(10000);
+  page.on('pageerror',e=>console.log('Browser error',e.message));
+  page.on('response',r=>{if(r.status()>=400)console.log('Browser response',new URL(r.url()).pathname,r.status())});
+  await page.goto(site+path);
+  await page.getByText('登录后继续').waitFor();
+  assert.equal(await page.getByText('去登录').getAttribute('href'),'/login?sandbox='+encodeURIComponent(path));
+  await ctx.addCookies([{name:'ads_session',value:cookie.split('=')[1],url:site,httpOnly:true,secure:true}]);
+  for(const [width,colorScheme] of [[1280,'dark'],[390,'light']]){
+   await page.setViewportSize({width,height:760});
+   await page.emulateMedia({colorScheme});
+   await page.goto(site+path);
+   await page.frameLocator('iframe').getByText('Complete').waitFor();
+   assert.equal(await page.locator('iframe').getAttribute('sandbox'),'allow-scripts');
+   assert.equal(await page.locator('main').isVisible(),false);
+   assert.equal(await page.evaluate(()=>document.body.scrollWidth),width);
+  }
+  const frame=page.frames()[1];
+  assert.equal(await frame.evaluate(()=>self.origin),'null');
+  assert.equal(await frame.evaluate(async()=> (await IceBlue.collection('notes').list()).items.length),1);
+  const size=big?134217728:5*1024*1024;
+  assert.equal(await frame.evaluate(async()=>{try{await IceBlue.files.upload(new Blob([new Uint8Array(134217729)]),'too-large.txt');return false}catch{return true}}),true);
+ const file=await frame.evaluate(async n=>{
+   const piece=new Blob(['a'.repeat(1024*1024)]);
+   const blob=new Blob(Array(n/1024/1024).fill(piece),{type:'text/plain'});
+   return IceBlue.files.upload(blob,'fixture.txt');
+  },size);
+  assert.equal(file.size,size);
+  const download=page.waitForEvent('download',{timeout:120000});
+  await frame.evaluate(id=>IceBlue.files.download(id),file.id);
+  const saved=await download;
+  assert.equal(saved.suggestedFilename(),'fixture.txt');
+  const sha=createHash('sha256');
+  for await(const b of await saved.createReadStream())sha.update(b);
+  assert.equal(sha.digest('hex'),file.sha256);
+  await frame.evaluate(id=>IceBlue.files.remove(id),file.id);
+  assert.deepEqual(external,[]);
+  console.log('Chromium opaque frame, 1280 dark + 390 light, SDK file roundtrip',size,file.sha256);
+ }finally{await browser.close()}
+}
