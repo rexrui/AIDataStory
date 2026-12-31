@@ -132,6 +132,31 @@ export async function fileSmoke({ temp, run, open, q, origin, second, verify, ro
         gif.length,
       );
       console.log('PASS restored object scope mismatch denied and repaired');
+      if (ownerOnly) {
+        const outsider = randomUUID();
+        // The foreign row deliberately points at a different scope. Never open or collect it.
+        await q(
+          `INSERT INTO ${s}.files(preview,actor,id,policy,name,mime,bytes,reserved,operation_id,objects,state,expires_at)
+          SELECT preview,$1,gen_random_uuid(),policy,name,mime,bytes,reserved,gen_random_uuid(),objects,'deleted',now()-interval '1 day'
+          FROM ${s}.files LIMIT 1`,
+          [outsider],
+        );
+        try {
+          const report = await reconcile(true);
+          assert.equal(report.checked, 7);
+          assert.equal(report.unknownObjectsChecked, false);
+          assert.equal((await q(`SELECT FROM ${s}.files WHERE actor=$1`, [outsider])).length, 1);
+          process.env.ICE_DIRECT_OWNER_ID = outsider;
+          assert.equal((await reconcile(false)).checked, 0);
+          assert.equal((await reconcile(true)).removed, 0);
+          delete process.env.ICE_DIRECT_OWNER_ID;
+          await assert.rejects(reconcile(false), /OBJECT_DAMAGED/);
+        } finally {
+          process.env.ICE_DIRECT_OWNER_ID = configured;
+          await q(`DELETE FROM ${s}.files WHERE actor=$1`, [outsider]);
+        }
+        console.log('PASS maintenance skips foreign assets and actors, shared audit still sees both');
+      }
       const checks = await v.call(async () => {
         const f = IceBlue.files,
           ac = new AbortController();
