@@ -177,7 +177,8 @@ try {
       await run('init --template checklist --topic office');
       if (container) {
         await missingReader(databaseUrl);
-        guard = syntheticLease();
+        guard = syntheticLease(owner);
+        await rm(join(root, 'backup-until'));
         process.env.ICE_DIRECT_OWNER_ID = owner;
       }
       await run('check --online');
@@ -257,6 +258,13 @@ try {
       }, row);
       assert.deepEqual(checks, [2, 2, 'VERSION_CONFLICT', 'VERSION_CONFLICT', 1]);
       if (container) {
+        assert.equal(
+          (await q("SELECT backup_until='9999-12-31T00:00:00Z' AS ready FROM direct_apps"))[0].ready,
+          true,
+        );
+        guard.setOwner(other);
+        await run('check --online', 5);
+        guard.setOwner(owner);
         guard.expire();
         await run('check --online', 5);
         assert.deepEqual(await run('status --operation ' + pub.operation_id), pub);
@@ -372,7 +380,11 @@ try {
       }
       await q("UPDATE direct_apps SET backup_until=now()-interval '1 minute' WHERE asset_id=$1", [id]);
       assert.equal(await failWrite(), 'BACKUP_STALE');
-      await q("UPDATE direct_apps SET backup_until=now()+interval '1 hour' WHERE asset_id=$1", [id]);
+      if (container) {
+        await q("UPDATE direct_apps SET backup_until='-infinity' WHERE asset_id=$1", [id]);
+        assert.equal(await failWrite(), 'BACKUP_STALE');
+        await q("UPDATE direct_apps SET backup_until='9999-12-31T00:00:00Z' WHERE asset_id=$1", [id]);
+      } else await q("UPDATE direct_apps SET backup_until=now()+interval '1 hour' WHERE asset_id=$1", [id]);
       await q('UPDATE direct_revisions SET revoked=true WHERE id=$1', [preview.revision_id]);
       assert.equal(await failWrite(), 'NOT_FOUND');
       await q('UPDATE direct_revisions SET revoked=false WHERE id=$1', [preview.revision_id]);

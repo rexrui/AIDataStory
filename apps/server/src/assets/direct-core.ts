@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { writeLease } from './sandbox-storage.js';
 import { createHash } from 'node:crypto';
 import { readFile, realpath, stat } from 'node:fs/promises';
@@ -30,7 +31,11 @@ export function check(
   if (!ok) throw new Denied(code, status, extra);
 }
 // Only an absent setting retains the shared, per-user mode.
-export function directOwnerAllowed(owner: string, actor: string, configured = process.env.ICE_DIRECT_OWNER_ID) {
+export function directOwnerAllowed(
+  owner: string,
+  actor: string,
+  configured = process.env.ICE_DIRECT_OWNER_ID,
+) {
   return configured === undefined || (uuid.test(configured) && configured === owner && actor === owner);
 }
 export const enabled = () => process.env.ICE_DIRECT_ENABLED === '1';
@@ -48,6 +53,27 @@ export function ownerWriteLease(c: Tx) {
   check(uuid.test(owner) && process.env.ICE_APP_WRITE_LEASE !== undefined, 'BACKUP_STALE', 503);
   try {
     writeLease();
+    const dir = '/etc/aidatastory-direct',
+      path = dir + '/backup-ready';
+    const expected = 'direct-backup-v1 ' + owner + '\n';
+    const parent = lstatSync(dir),
+      file = lstatSync(path);
+    check(
+      realpathSync(path) === path &&
+        parent.isDirectory() &&
+        parent.uid === 0 &&
+        parent.gid === 0 &&
+        (parent.mode & 0o7777) === 0o755 &&
+        file.isFile() &&
+        file.uid === 0 &&
+        file.gid === 0 &&
+        (file.mode & 0o7777) === 0o444 &&
+        file.nlink === 1 &&
+        file.size === expected.length &&
+        readFileSync(path, 'utf8') === expected,
+      'BACKUP_STALE',
+      503,
+    );
   } catch {
     throw new Denied('BACKUP_STALE', 503);
   }
@@ -84,6 +110,16 @@ export async function lease(c: Tx, until?: Date, app?: string, files = false) {
     [app, tables],
   );
   check(reader.rowCount === 1, 'BACKUP_STALE', 503);
+  if (process.env.ICE_DIRECT_OWNER_ID !== undefined) {
+    // Only new owner-mode apps receive this sentinel. Never renew or unfreeze old rows.
+    const ready = new Date('9999-12-31T00:00:00Z');
+    check(
+      until === undefined || (until instanceof Date && until.getTime() === ready.getTime()),
+      'BACKUP_STALE',
+      503,
+    );
+    return ready;
+  }
   const time = new Date((await readFile(join(root(), 'backup-until'), 'utf8')).trim());
   check(
     time.getTime() <= Date.now() + 86400000 &&
