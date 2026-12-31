@@ -392,3 +392,4 @@ test('local source preview requires opt-in for network and skips unknown license
  }
  assert.equal(requests.length,before);
 });
+import './app-contract.fixture.mjs';

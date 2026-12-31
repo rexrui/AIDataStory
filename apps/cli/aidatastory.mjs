@@ -4,7 +4,7 @@ import { constants, createReadStream } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { posix, basename, dirname, resolve, join } from 'node:path';
 import { open, mkdtemp, mkdir, writeFile, rename, rm, rmdir } from 'node:fs/promises';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readdir, lstat, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 
@@ -41,6 +41,13 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
   线上指引 https://iceblueai.com/cli  ·  线上服务 --url https://iceblueai.com
   服务地址优先级  --url > AIDATASTORY_URL > http://127.0.0.1:60937
   附件连续 60 秒无数据时退出，可设 AIDATASTORY_DOWNLOAD_IDLE_MS (1000–600000)
+  app init --template checklist --topic TOPIC (空目录生成最简 HTML，保留已有 dist)
+  app check [--online] | app status --operation OP
+  app create (--preview | --publish --confirm) [--confirm-duplicate VALUE]
+  app deploy ID --version N (--preview | --publish --confirm)
+  app publish ID --revision REV --version N --confirm
+  app rollback ID --to REV --version N --confirm
+  app 在线操作需要支持直发的服务和授权，不降级为静态发布。
   login (stdin / AIDATASTORY_TOKEN) | whoami | logout
   sociosync prepare --owner UUID --scope read|write|import (set ADS_SOCIOSYNC_PROFILE to a new private directory)
   sociosync migrate --backup DIR --owner UUID --mode preflight|apply|verify [--digest SHA256 --confirm]
@@ -77,6 +84,9 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
 文档: https://iceblueai.com/cli/README.md`;
 const sourceOptions=['file','github','commit','directory','name','license','title','note'];
 const usage={
+ 'app init':['template','topic'],'app check':['online'],'app status':['operation'],
+ 'app create':['preview','publish','confirm','confirm-duplicate'],'app deploy':['version','preview','publish','confirm'],
+ 'app publish':['revision','version','confirm'],'app rollback':['to','version','confirm'],
  'sociosync prepare':['owner','scope'],
  'sociosync migrate':['backup','owner','mode','digest','confirm'],
  ...Object.fromEntries('list get history create update command resolve report weekly upload'.split(' ').map(op=>['sociosync '+op,['file']])),
@@ -380,7 +390,7 @@ export function sandboxReport(contents){
    (blockers.length?'需适配 '+blockers.length+' 项。':'仍须隔离验证。'+(warnings.length?'需人工核对 '+warnings.length+' 项。':''))};
 }
 
-async function packApp(directory,performance){
+async function packApp(directory,performance,direct=false){
  const files=[];
  let total=0,entries=0;
  async function scan(dir,prefix=''){
@@ -388,11 +398,19 @@ async function packApp(directory,performance){
   for(const entry of await readdir(dir,{withFileTypes:true})){
    if(++entries>1024)fail(2,'目录条目过多。');
    const path=prefix+entry.name,full=join(dir,entry.name);
+   if(direct&&(entry.name.startsWith('.')||/^(schema|iceblue\.app|tokens?|auth|config\.local)\.json$/i.test(entry.name)))fail(2,'包内含私有文件或重复声明。');
    if(entry.isDirectory())await scan(full,path+'/');
    else{
     if(!entry.isFile()||(await lstat(full)).nlink!==1||files.length>=512)fail(2,'仅接受最多 512 个普通文件。');
     const size=(await lstat(full)).size;
     if(!size||total+size>134217728)fail(2,'单件及总量最多 128 MiB。');
+    if(direct){
+     const text=await localText(full,size,true);
+     if(text.length!==size||sensitive.test(text.toString('latin1'))||sensitive.test(path))fail(2,'包发生变化或含疑似凭据。');
+     files.push({path,size,sha256:sha256(text),text});
+     total+=size;
+     continue;
+    }
     const sha=createHash('sha256');
     for await(const b of createReadStream(full,{flags:constants.O_RDONLY|constants.O_NOFOLLOW}))sha.update(b);
     const text=/\.(html|css|m?js|json|svg)$/i.test(path)?await localText(full,134217728,true):undefined;
@@ -406,6 +424,7 @@ async function packApp(directory,performance){
   await scan(resolve(directory));
   files.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
   const {sha256,bytes,contents,schema}=inspectBundle(files,true);
+  if(direct)return {staged:files,sha256,bytes,contents};
   if(!performance){
    if(total>4*1024*1024)return {staged:files,sha256,bytes,declaration:schema?.collections};
    const inline=[];
@@ -429,7 +448,7 @@ async function packApp(directory,performance){
    ].map(([id,action])=>({id,action})),
    safe_optimizations:['只在副本压缩静态资源并验证哈希','保留原件并生成缩略图'],modified:false,
    retest:'在获授权的隔离环境用同一合成数据、设备、网络分别冷启和热返，记录各目标、样本数和接口 p95，特殊媒体单列，再对比两次静态报告。'};
- }catch(e){if(e instanceof Failure)throw e;fail(2,e.code||e instanceof SyntaxError?'无法读取体验目录或 JSON。':e.message);}
+ }catch(e){if(e instanceof Failure)throw e;if(direct&&e.code)fail(6,"无法读取 dist。");fail(2,e.code||e instanceof SyntaxError?'无法读取体验目录或 JSON。':e.message);}
 }
 
 async function uploadBundle(bundle,request,asset_id){
@@ -470,17 +489,272 @@ async function uploadBundle(bundle,request,asset_id){
  }catch(e){await send({op:'cancel',upload}).catch(()=>{});throw e;}
 }
 
+const manifestPath='iceblue.app.json', bindingPath='.iceblue.app.local.json';
+const sha256=value=>createHash('sha256').update(value).digest('hex');
+const canonical=value=>JSON.stringify(value,(_,item)=>item&&typeof item==='object'&&!Array.isArray(item)
+ ?Object.fromEntries(Object.entries(item).sort(([a],[b])=>a<b?-1:a>b?1:0)):item);
+const identifier=name=>/^[a-z][a-z0-9_]{0,39}$/.test(name)&&!['constructor','prototype','actor','preview','row_version'].includes(name);
+const positive=n=>Number.isSafeInteger(n)&&n>0;
+let appCommand=false;
+const sensitive=/(?:ads_[a-f0-9]{64}|-----BEGIN [A-Z ]*PRIVATE KEY|(?:postgres(?:ql)?|mysql):\/\/|(?:gh[pousr]_|github_pat_|sk-)[\w-]{16,}|AKIA[A-Z0-9]{16}|Bearer\s+\S+|(?:password|api[_-]?key|access[_-]?token|secret|authorization|token)["']?\s*[:=]\s*["']?[^"',\s}]+)/i;
+
+function validateManifest(m){
+ const valid=(ok,field)=>{
+  if(!ok)throw Object.assign(new Failure(2,'请检查声明 '+field+'。'),{kind:'INVALID_MANIFEST'});
+ };
+ const object=o=>o&&typeof o==='object'&&!Array.isArray(o);
+ const shape=(o,keys)=>object(o)&&Object.keys(o).every(k=>keys.includes(k));
+ const table=o=>object(o)&&Object.keys(o).length>0&&Object.keys(o).length<=32&&Object.keys(o).every(identifier);
+ const list=(a,allowed)=>Array.isArray(a)&&a.length>0&&new Set(a).size===a.length&&a.every(x=>allowed.includes(x));
+ valid(shape(m,['manifestVersion','type','title','summary','topic','audience','dist','entry','sdkVersion','data'])&&
+  m.manifestVersion===1&&m.type==='ai_app'&&m.dist==='dist'&&m.entry==='index.html'&&m.sdkVersion===2&&!sensitive.test(JSON.stringify(m)),'manifestVersion/type/dist/entry/sdkVersion');
+ for(const [k,max] of Object.entries({title:120,summary:800,topic:50,audience:300}))
+  valid(typeof m[k]==='string'&&m[k].trim()&&m[k].length<=max&&!/[\x00-\x1f]/.test(m[k]),k);
+ const parts=m.title.split(/[|｜]/).map(x=>x.trim());
+ const chinese=x=>/\p{Script=Han}/u.test(x);
+ if(chinese(parts[1]))parts.reverse();
+ valid(parts.length===2&&chinese(parts[0])&&!chinese(parts[1])&&/[a-z]/i.test(parts[1]),'title');
+ m.title=parts.join(' | ');
+ valid(m.title.length<=120,'title');
+ const d=m.data;
+ valid(shape(d,['engine','schemaVersion','access','collections'])&&d.engine==='postgres'&&positive(d.schemaVersion)&&d.access==='per_user'&&table(d.collections),'data');
+ valid(Object.keys(d.collections).length===1,'data.collections');
+ for(const [name,c] of Object.entries(d.collections)){
+  valid(shape(c,['fields','indexes','uniqueIndexes'])&&table(c.fields),name);
+  for(const [key,f] of Object.entries(c.fields)){
+   const path=name+'.'+key;
+   valid(shape(f,['type','required','maxLength','default'])&&['string','boolean','number'].includes(f.type)&&
+    (f.required===undefined||typeof f.required==='boolean'),path);
+   valid(
+    (f.maxLength===undefined||f.type==='string'&&positive(f.maxLength)&&f.maxLength<=32768)&&
+    (f.default===undefined||typeof f.default===f.type&&(f.type!=='number'||Number.isFinite(f.default))&&
+      (f.type!=='string'||f.default.length<=(f.maxLength??32768))),path);
+  }
+  const indexes=new Set();
+  for(const k of ['indexes','uniqueIndexes']){
+   if(c[k]===undefined)continue;
+   valid(Array.isArray(c[k])&&c[k].length<=8,name+'.'+k);
+   for(const index of c[k]){
+    valid(list(index,Object.keys(c.fields))&&index.length<=3&&!indexes.has(index.join()),name+'.'+k);
+    indexes.add(index.join());
+   }
+  }
+ }
+
+ return m;
+}
+
+const minimalPage=`<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>记录</title>
+<body>
+<input aria-label="内容" maxlength="200">
+<button type="button">写入</button>
+<button type="button">回读</button>
+<pre aria-live="polite"></pre>
+<script>
+const input=document.querySelector('input');
+const output=document.querySelector('pre');
+const [save,read]=document.querySelectorAll('button');
+const records=()=>window.IceBlue.collection('tasks');
+async function refresh(){
+ const {items}=await records().list(20);
+ output.textContent=items.map(item=>item.value.title).join('\\n')||'暂无记录';
+}
+read.addEventListener('click',()=>refresh().catch(()=>output.textContent='读取失败'));
+save.addEventListener('click',async()=>{
+ if(!input.value.trim())return;
+ save.disabled=true;
+ try{
+  await records().create({title:input.value.trim()});
+  input.value='';
+  await refresh().catch(()=>output.textContent='已写入，回读失败');
+ }catch{output.textContent='写入结果未知，请先回读';}
+ finally{save.disabled=false;}
+});
+</script>
+</body></html>
+`;
+
+async function initApp(v){
+ if(v.template!=='checklist'||!v.topic)fail(2,'需要 --template checklist --topic TOPIC。');
+ const m=validateManifest({
+  manifestVersion:1,type:'ai_app',title:'简单记录 | Simple Notes',summary:'写入和回读个人记录。',topic:v.topic,audience:'个人用户',
+  dist:'dist',entry:'index.html',sdkVersion:2,
+  data:{engine:'postgres',schemaVersion:1,access:'per_user',collections:{tasks:{fields:{
+   title:{type:'string',required:true,maxLength:200}
+  }}}}
+ });
+ await writeFile(manifestPath,JSON.stringify(m,null,2)+'\n',{flag:'wx',mode:0o600}).catch(()=>fail(6,'无法新建声明，已有文件不会覆盖。'));
+ try{await mkdir('dist');}catch(e){
+  if(e.code==='EEXIST')return {state:'initialized',manifest:manifestPath,html_generated:false,message:'已保留 dist，请核对入口和声明。'};
+  fail(6,'已写入声明，无法新建 dist。');
+ }
+ await writeFile('dist/index.html',minimalPage,{flag:'wx'}).catch(()=>fail(6,'已写入声明，无法新建入口。'));
+ return {state:'initialized',manifest:manifestPath,html_generated:true};
+}
+
+async function readAppJson(path){
+ const source=await localText(path,262144);
+ try{return JSON.parse(source);}catch{fail(path===manifestPath?2:6,'无法解析 '+path+'。');}
+}
+
+async function appSnapshot(){
+ const manifest=validateManifest(await readAppJson(manifestPath));
+ const {staged,bytes,sha256:bundle_sha256,contents}=await packApp('dist',false,true);
+ const sandbox=sandboxReport(contents);
+ if(sandbox.blockers.length)fail(2,'不支持的静态包内容：'+sandbox.blockers[0].id);
+ const files=staged.map(({path,size,sha256})=>({path,size,sha256}));
+ return {metadata:{manifest,manifest_sha256:sha256(canonical(manifest)),bundle_sha256,files,bytes},
+  payload:Buffer.concat(staged.map(f=>f.text)),warnings:sandbox.warnings.map(w=>w.id)};
+}
+
+function appArguments(action,id,v){
+ const target=['deploy','publish','rollback'].includes(action);
+ if(target?(!uuid.test(id??'')||!/^[1-9]\d*$/.test(v.version)||!positive(Number(v.version))):id!==undefined)
+  fail(2,'请核对资产 UUID 和 --version。');
+ if(action==='status'&&(!/^[\w-]{1,96}$/.test(v.operation??'')||sensitive.test(v.operation)))fail(2,'请提供 --operation。');
+ if(['create','deploy'].includes(action)&&!!v.preview===!!v.publish)fail(2,'请指定 --preview 或 --publish 之一。');
+ if(action==='publish'&&!uuid.test(v.revision??'')||action==='rollback'&&!uuid.test(v.to??''))fail(2,'需要目标修订 UUID。');
+ if((v.publish||['publish','rollback'].includes(action))&&!v.confirm||v.preview&&v.confirm)fail(2,'仅公开发布和回退需要 --confirm。');
+ if(v['confirm-duplicate']!==undefined&&(!v['confirm-duplicate'].trim()||sensitive.test(v['confirm-duplicate'])))fail(2,'需要明确的重复确认值。');
+}
+
+async function binding(){
+ try{await lstat(bindingPath);}catch(e){if(e.code==='ENOENT')return;fail(6,'无法检查本地绑定。');}
+ const b=await readAppJson(bindingPath);
+ if(!b||!uuid.test(b.owner)||!uuid.test(b.operation_id)||typeof b.origin!=='string'||typeof b.pending!=='boolean'||
+   !/^[a-f0-9]{64}$/.test(b.fingerprint)||(!b.pending||b.asset_id!==undefined)&&!uuid.test(b.asset_id))fail(6,'本地绑定损坏，请先核对原操作。');
+ return b;
+}
+
+// Serialize local transitions only. Never hold the directory lock over HTTP.
+async function saveBinding(value,previous){
+ const lock=bindingPath+'.lock';
+ await mkdir(lock,{mode:0o700}).catch(()=>fail(7,'目录内已有操作，请核对状态。'));
+ try{
+  if(canonical(await binding())!==canonical(previous))fail(7,'本地操作已变化，请重新查询。');
+  if(!value)return await rm(bindingPath);
+  await writeBinding(value,!!previous);
+ }finally{await rmdir(lock);}
+}
+async function writeBinding(value,existing){
+ const path=existing?bindingPath+'.'+randomBytes(12).toString('hex'):bindingPath;
+ try{
+  await writeFile(path,JSON.stringify(value)+'\n',{flag:'wx',mode:0o600});
+  if(existing)await rename(path,bindingPath);
+ }catch{fail(6,'保存绑定失败，请核对原操作。');}
+}
+
+async function runApp(action,id,v,origin,request,snapshot){
+ const status=action==='status',check=action==='check';
+ const mode=v.preview?'preview':'publish';
+ let op=v.operation,phase='identity',current,resuming=false;
+ const reject=(code,kind,message)=>{throw Object.assign(new Failure(code,message),{kind});};
+ const expect=ok=>{if(!ok)reject(5,'SERVICE_NOT_READY','直发服务未返回有效回执。');};
+ const send=body=>request('/apps',{},false,body);
+ const query=()=>request('/apps/operations/'+op);
+ try{
+  const identity=await request('/whoami');
+  expect(uuid.test(identity?.user_id)&&Array.isArray(identity.scopes));
+  const required=['manage_assets',...(!status?['can_provision_apps']:[]),...(!status&&!check&&!v.preview?['can_publish']:[])];
+  if(!required.every(s=>identity.scopes.includes(s)))reject(3,'SCOPE_REQUIRED','需要权限 '+required.join(', ')+'。');
+  const owner=identity.user_id;
+  phase='preflight';
+  current=await binding();
+  if(current&&(current.owner!==owner||current.origin!==origin))reject(3,'SCOPE_REQUIRED','本地绑定与当前账号或站点不符。');
+  if(check){
+   const r=await send({op:'check',asset_id:current?.asset_id,...snapshot.metadata});
+   expect(r?.state==='checked'&&positive(r.policy_version)&&Array.isArray(r.changes)&&
+    r.changes.every(x=>typeof x==='string'&&/^[\w. -]{1,100}$/.test(x)&&!sensitive.test(x))&&Number.isSafeInteger(r.available_bytes)&&r.available_bytes>=0);
+   return {state:'checked',offline:false,policy_version:r.policy_version,changes:r.changes,available_bytes:r.available_bytes};
+  }
+  const matches=status&&current?.operation_id===op;
+  const target=status?(matches?current.asset_id:undefined):id;
+  let r;
+  if(status){
+   phase='status';
+   r=await query();
+  }else{
+   if(current?.pending){op=current.operation_id;resuming=true;}
+   if(action==='create'&&current?.asset_id)reject(7,'ALREADY_BOUND','此目录已绑定，请使用 app deploy。');
+   if(id&&current?.asset_id&&current.asset_id!==id)reject(7,'ASSET_CONFLICT','目标与本地绑定不符。');
+   if(action==='create'&&snapshot.metadata.manifest.data.schemaVersion!==1)reject(2,'INVALID_MANIFEST','首次声明版本必须为 1。');
+   const spec={action,mode,...(id?{asset_id:id,version:Number(v.version)}:{}),
+    ...(v.revision||v.to?{revision_id:v.revision??v.to}:{}),...snapshot?.metadata,
+    ...(v['confirm-duplicate']?{confirm_duplicate:v['confirm-duplicate']}:{})};
+   const fingerprint=sha256(canonical(spec));
+   if(current?.pending&&current.fingerprint!==fingerprint)reject(7,'OPERATION_CONFLICT','原操作未决，请先查询原操作号。');
+   op??=randomUUID();
+   const next={origin,owner,operation_id:op,fingerprint,pending:true,asset_id:id,url:current?.url,mode,
+    revision_id:spec.revision_id,version:spec.version,schema_version:spec.manifest?.data.schemaVersion};
+   if(!current?.pending)await saveBinding(next,current);
+   if(!current?.pending)current=next;
+   phase='begin';
+   const base={operation_id:op,fingerprint};
+   r=await send({op:'begin',...base,...spec});
+   if(r?.state==='uploading'){
+    phase='upload';
+    expect(snapshot&&r.operation_id===op&&Number.isSafeInteger(r.offset)&&r.offset>=0&&r.offset<=snapshot.payload.length);
+    let offset=r.offset;
+    while(offset<snapshot.payload.length){
+     const part=snapshot.payload.subarray(offset,offset+3*1024*1024);
+     const ack=await send({op:'part',...base,offset,sha256:sha256(part),data:part.toString('base64')});
+     offset+=part.length;
+     expect(ack?.operation_id===op&&ack.offset===offset);
+    }
+    phase='commit';
+    r=await send({op:'commit',...base});
+   }
+  }
+  for(let i=0;!status&&r?.state==='pending'&&i<3;i++){
+   expect(r.operation_id===op);
+   phase='status';
+   await new Promise(done=>setTimeout(done,300));
+   r=await query();
+  }
+  expect(r?.operation_id===op);
+  if(['pending','uploading'].includes(r.state))reject(5,'OPERATION_PENDING','结果未定，请按原操作号查询或用相同命令续办。');
+  const bound=!status||matches?current:undefined;
+  expect(['preview','published'].includes(r.state)&&(!bound||r.state===(bound.mode==='preview'?'preview':'published'))&&
+   uuid.test(r.asset_id)&&(!target||target===r.asset_id)&&uuid.test(r.revision_id)&&(!bound?.revision_id||bound.revision_id===r.revision_id)&&
+   positive(r.version)&&(!bound?.version||r.version>bound.version)&&positive(r.schema_version)&&(!bound?.schema_version||r.schema_version===bound.schema_version)&&
+   r.data==='ready'&&r.files==='disabled'&&
+   typeof r.url==='string'&&r.url.startsWith(origin+'/APP/')&&new RegExp('^/APP/[a-zA-Z0-9_-]+/app-'+r.asset_id+'/$').test(r.url.slice(origin.length))&&
+   !sensitive.test(r.url)&&(!bound?.url||bound.url===r.url));
+  const {state,asset_id,revision_id,version,schema_version,data,files,url}=r;
+  if(bound?.pending)await saveBinding({...bound,pending:false,asset_id,url},bound);
+  return {state,operation_id:op,asset_id,revision_id,version,schema_version,data,files,url};
+ }catch(e){
+  if(!(e instanceof Failure))throw e;
+  if(e.http===404&&['begin','preflight'].includes(phase)&&!e.kind){
+   e.code=2;e.kind='UNSUPPORTED_CAPABILITY';
+  }
+  if(['OPERATION_PENDING','SERVICE_NOT_READY','BACKUP_STALE'].includes(e.kind))e.code=5;
+  if(['AUTH_REQUIRED','SCOPE_REQUIRED'].includes(e.kind))e.code=3;
+  if(['VERSION_CONFLICT','OPERATION_CONFLICT'].includes(e.kind))e.code=7;
+  if(['REVIEW_REQUIRED','MIGRATION_BLOCKED','UNSUPPORTED_CAPABILITY','QUOTA_EXCEEDED','INVALID_MANIFEST'].includes(e.kind))e.code=2;
+  const rejected=e.terminal&&e.remoteOperation===op||!resuming&&phase==='begin'&&[400,401,403,404,409,413,422].includes(e.http)&&!['OPERATION_PENDING','OPERATION_CONFLICT'].includes(e.kind);
+  if(rejected&&e.code!==5&&current?.pending&&op===current.operation_id){
+   if(current.asset_id)await saveBinding({...current,pending:false},current);
+   else await saveBinding(null,current);
+  }
+  e.app={phase,operation_id:op??null,asset_id:id??current?.asset_id??null};
+  throw e;
+ }
+}
+
 async function main(){
  let args;
- const options=Object.fromEntries([...sourceOptions,'app','scope','backup','owner','digest','review','pages','start-page','url','mode','type','subtype','topic','tag','days','sort','limit','cursor','revision','against','out','query','status','version','confirm-duplicate'].map(k=>[k,{type:'string'}]));
- for(const k of ['performance','remove-app','mine','json','help','confirm','relations','online'])options[k]={type:'boolean'};
+ const options=Object.fromEntries([...sourceOptions,'template','operation','to','app','scope','backup','owner','digest','review','pages','start-page','url','mode','type','subtype','topic','tag','days','sort','limit','cursor','revision','against','out','query','status','version','confirm-duplicate'].map(k=>[k,{type:'string'}]));
+ for(const k of ['preview','publish','performance','remove-app','mine','json','help','confirm','relations','online'])options[k]={type:'boolean'};
  try{args=parseArgs({allowPositionals:true,options,tokens:true});}catch{fail(2,commands);}
  const v=args.values;
  const names=args.tokens.filter(t=>t.kind==='option').map(t=>t.name);
  if(names.length!==new Set(names).size)fail(2,'请勿重复传入参数。');
  if(v.help){console.log(v.json?JSON.stringify({usage:commands}):commands);return;}
  const [first,...parts]=args.positionals;
- const group=['asset','topic','tag','source','material','sociosync'].includes(first);
+ appCommand=first==='app';
+ const group=['app','asset','topic','tag','source','material','sociosync'].includes(first);
  const command=group?first+' '+parts.shift():first;
  const arg=parts[0];
  if(!Object.hasOwn(usage,command)||parts.length>1||Object.keys(v).some(k=>!['url','json',...usage[command]].includes(k)))fail(2,commands);
@@ -517,9 +791,20 @@ async function main(){
  }
  if(command==='asset history'&&(v.cursor!==undefined&&!uuid.test(v.cursor)||v.limit!==undefined&&!/^(?:[1-9]|[1-4]\d|50)$/.test(v.limit)))fail(2,'请检查历史游标及每页条数（1–50）。');
  if(needsId&&!uuid.test(arg??''))fail(2,'资产 ID 格式错误。');
- if(!needsId&&command!=='search'&&parts.length)fail(2,'不接受额外参数或命令行凭证。');
+ if(first!=='app'&&!needsId&&command!=='search'&&parts.length)fail(2,'不接受额外参数或命令行凭证。');
  const print=result=>console.log(JSON.stringify(result,null,v.json?0:2));
  if(command==='material segments'){print(await segments(v));return;}
+ let snapshot;
+ if(first==='app'){
+  const action=command.slice(4);
+  appArguments(action,arg,v);
+  if(action==='init')return print(await initApp(v));
+  if(['create','deploy','check'].includes(action))snapshot=await appSnapshot();
+  if(action==='check'&&!v.online){
+   const {bytes,files,manifest_sha256,bundle_sha256}=snapshot.metadata;
+   return print({state:'checked',offline:true,bytes,files:files.length,manifest_sha256,bundle_sha256,warnings:snapshot.warnings});
+  }
+ }
  let source;
  if(first==='source'){
   if(command==='source import'&&(!v.confirm||!/^\d{13}\.[a-f0-9]{64}\.[a-f0-9]{64}$/.test(v.review??'')))
@@ -582,6 +867,16 @@ async function main(){
    const err=new Failure(code,(social?'作品库':'资产')+'请求失败（HTTP '+r.status+'）。');
    const e=result?.error;
    if(typeof e?.code==='string'&&/^[A-Z_]{2,48}$/.test(e.code))err.kind=e.code;
+   if(first==='app'){
+    err.http=r.status;
+    err.terminal=e?.state==='rejected'&&e.retryable===false;
+    err.remoteOperation=e?.operation_id;
+    if(err.kind==='DUPLICATE_CONFIRMATION_REQUIRED'){
+     err.code=8;
+     if(typeof result.confirmation==='string'&&/^[\w.-]{1,256}$/.test(result.confirmation)&&!sensitive.test(result.confirmation))err.confirmation=result.confirmation;
+    }
+    throw err;
+   }
    if(typeof e?.message==='string'&&e.message.length<=256&&!/[\u0000-\u001f]|ads_[a-f0-9]{64}/i.test(e.message))err.message=e.message;
    if(typeof result?.request_id==='string'&&/^[a-zA-Z0-9-]{1,50}$/.test(result.request_id))err.requestId=result.request_id;
    if(r.status===422&&err.kind==='TAG_AMBIGUOUS'&&Array.isArray(e.candidates)){
@@ -606,6 +901,7 @@ async function main(){
   }catch(e){if(e instanceof Failure)throw e;if(binary)fail(5,controller.signal.aborted?'附件长时间无数据，请检查网络后重试。':'附件下载中断，请重试。');fail(5,writing?'写入响应无效，请查询后再决定是否重试。':'服务返回了无效响应。');}
   }finally{clearTimeout(timer);}
  };
+ if(first==='app')return print(await runApp(command.slice(4),arg,v,base.origin,request,snapshot));
  if(profile){
   const identity=await request('/whoami');
   if(identity?.user_id!==profile.owner||identity.scopes?.length!==1||identity.scopes[0]!=='sociosync:'+profile.scope)
@@ -729,6 +1025,14 @@ async function main(){
 main().catch(e=>{
  const code=e instanceof Failure?e.code:5;
  const error={...(e.candidates?{candidates:e.candidates}:{}),code:e.kind??errorNames[code],message:e instanceof Failure?e.message:'命令执行失败。'};
+ if(appCommand){
+  const retryable=code===5;
+  error.code=e.kind??({3:'AUTH_REQUIRED',5:'SERVICE_NOT_READY'})[code]??errorNames[code];
+  Object.assign(error,{state:retryable&&e.app?.operation_id?'pending':'rejected',phase:'local',operation_id:null,asset_id:null,...e.app,retryable,
+   next_action:retryable?(e.app?.operation_id?'check_status':'retry'):({2:'check_input',3:'check_permissions',4:'check_target',6:'check_files',7:'review_version',8:'review_duplicate'})[code],
+   confirmation:e.confirmation});
+  if(error.operation_id&&!process.argv.includes('--json'))error.message+=' operation_id='+error.operation_id;
+ }
  const json=process.argv.includes('--json');
  console.error(json||e.review?JSON.stringify({error,request_id:e.requestId,...e.review},null,json?0:2):error.message);
  process.exitCode=code;
