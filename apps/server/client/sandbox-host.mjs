@@ -45,7 +45,10 @@ async function post(endpoint, body) {
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(20000),
   });
-  if (!res.ok) throw Error(String(res.status));
+  if (!res.ok) {
+    const detail=await res.json().catch(()=>({}));
+    throw Object.assign(Error(String(res.status)),{code:detail.code,version:detail.version});
+  }
   return res;
 }
 const hex = async (b) =>
@@ -84,6 +87,7 @@ async function start() {
       return post('call', { binding, request });
     };
     close = bindFrame(port, current, async (r) => {
+      if (r.op==='direct'&&plan.sdkVersion===2)return (await (await rpc(r)).json()).result;
       if (r.op === 'ready') {
         clearTimeout(timer);
         main.hidden = true;

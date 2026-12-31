@@ -15,7 +15,7 @@ export AIDATASTORY_URL=https://iceblueai.com
 export ADS_NO_KEYCHAIN=1
 unset AIDATASTORY_TOKEN  # 在独立子 shell 中匿名检索公开资产
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
-echo '00554e374f856ae2dfcdea2063a30ada4688abf449843f2e9ea4431f6cfac8fa  aidatastory.mjs' | shasum -a 256 -c -
+echo '1b4066fca07eba1dce7747fcaed1b1b56f2f0d6759d912eb683a582910f6ecca  aidatastory.mjs' | shasum -a 256 -c -
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 )
@@ -561,9 +561,9 @@ private-pg-v1 下静态历史、附件、目录及孤儿合计最多 512 MiB。�
 
 分块 PG 包的 begin 额外携带 review 对象，含 asset_id、sha256、declaration。服务在 private-pg-v1 下先核资产归属、登记与审批再分配暂存。普通静态分块协议保持不变。最终提交始终按实际文件重新校验，不信任预检声明。
 
-## app 单表直发契约（第一阶段）
+## app 直发与 SDK v2
 
-此版本提供本地命令与客户端协议。线上服务尚未实现直发，以下在线示例仅供支持该协议的隔离环境使用。不会回落到静态托管。旧 asset 体验包、历史和工作版恢复保持原语义。
+服务端默认关闭，以下在线示例仅供支持该协议的隔离环境使用。不会回落到静态托管。旧 asset 体验包、历史和工作版恢复保持原语义。
 
 在新的项目目录内运行，CLI 指向已校验脚本的绝对路径。init 和默认 check 无需联网或登录。
 
@@ -572,7 +572,7 @@ node "$CLI" app init --template checklist --topic office --json
 node "$CLI" app check --json
 ~~~
 
-init 独占新建 iceblue.app.json。仅新建 dist 成功时写入 dist/index.html，已有目录原样保留。页面无样式，只有一个输入框和写入、回读按钮。宿主需提供 window.IceBlue.collection('tasks') 的 create({title}) 和 list(20)，列表读取 items[].value.title。直接打开本地文件没有 SDK。当前仅支持一个集合，不提供图片、附件、外部后端、任意 SQL 或命令行读写业务数据。
+init 独占新建 iceblue.app.json。仅新建 dist 成功时写入 dist/index.html，已有目录原样保留。页面无样式，只有一个输入框和写入、回读按钮。宿主需提供 window.IceBlue.collection('tasks') 的 create({title}) 和 list(20)，列表读取 items[].value.title。直接打开本地文件没有 SDK。支持 1–32 个集合，不提供图片、附件、外部后端、任意 SQL 或命令行读写业务数据。
 
 ~~~json
 {
@@ -626,3 +626,33 @@ node apps/cli/app-pg.smoke.mjs
 ~~~
 
 第一条使用回环 HTTP 和合成数据。第二条仅在独立断网容器预建一张 tasks 表，以测试宿主桥接 SDK，真实 Chromium 写入一条合成记录，换新浏览器上下文回读并核对行数。测试结束移除容器和临时目录。两者均不验证正式发布、平台 SDK 隔离、自动开库、迁移、备份或生产数据。
+
+### 受控 PG 读写与隔离复测
+
+使用发布结果中的固定 URL。预览在同一 URL 后加 `?preview=1`，限作者，预览和正式数据独立。程序仅在登录后的宿主内得到 SDK。以下示例假设 tasks 有 title 字段。将操作号保留到确认完成，未知结果用原号查回，七天后拒绝重放。
+
+~~~js
+const tasks = IceBlue.collection('tasks');
+const key = crypto.randomUUID();
+const row = await tasks.create({title:'合成示例'}, key);
+const receipt = await IceBlue.resolve(key);
+const {items, after} = await tasks.list(20, '', {});
+const current = await tasks.get(row.id);
+await IceBlue.commit([
+  {op:'update', collection:'tasks', id:row.id, value:{title:'修订'}, ifVersion:current.version},
+  {op:'create', collection:'tasks', value:{title:'第二条'}}
+], crypto.randomUUID());
+const latest = await tasks.get(row.id);
+const saved = await tasks.update(row.id, {title:'完成'}, latest.version);
+await tasks.remove(row.id, saved.version);
+~~~
+
+list 按 ID 升序，1–100 条，after 为空表示结束。第三参数为声明索引对应的等值字段，如 `{done:false}`。行上限 32 KiB，事务上限 10 条、128 KiB。版本不符返回 VERSION_CONFLICT 和 version，重新读取后由调用方决定。程序发布凭证不能读取业务记录。旧客户端不得替换直发包。备份租约过期封写，撤销应用或修订会使现有绑定失效。
+
+使用 Node 24、已安装的服务端依赖、Playwright + Chromium 及本地 Docker 的 postgres:16.15-alpine，在仓库根执行以下命令。测试使用临时断网容器和回环，不下载镜像，结束自动清理。不会启用生产服务。
+
+~~~sh
+npm --prefix apps/server run build
+node apps/server/scripts/direct-smoke.mjs
+node --test apps/cli/cli.test.mjs
+~~~

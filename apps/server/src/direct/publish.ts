@@ -1,0 +1,298 @@
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { rm } from 'node:fs/promises';
+import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import { contentFrom, uuid } from '../assets/model.js';
+import { canonical, check, connections, Denied, lease, sha, site, type Tx } from './core.js';
+import { append, capacity, freeze, metadata, stage, packages } from './packages.js';
+import { migrate } from './schema.js';
+
+async function authorize(c: Tx, token: string) {
+  const grant = (await c.query('SELECT * FROM direct_auth($1)', [token])).rows[0];
+  check(grant, 'SCOPE_REQUIRED', 403);
+  return grant;
+}
+async function target(c: Tx, id: string, owner: string, version?: number) {
+  check(uuid.test(id));
+  const a = (
+    await c.query(
+      `SELECT d.*,a.version,a.published_revision_id FROM direct_apps d JOIN assets a ON a.id=d.asset_id
+ WHERE d.asset_id=$1 AND d.owner_id=$2 AND a.owner_id=$2 AND a.deleted_at IS NULL AND a.hidden_at IS NULL`,
+      [id, owner],
+    )
+  ).rows[0];
+  check(a, 'NOT_FOUND', 404);
+  check(!a.revoked, 'SCOPE_REQUIRED', 403);
+  check(!a.stopped, 'SERVICE_NOT_READY', 503);
+  check(version === undefined || version === a.version, 'VERSION_CONFLICT', 409);
+  await lease(a.backup_until);
+  return a;
+}
+async function preflight(
+  c: Tx,
+  g: any,
+  spec: any,
+  id: string,
+  first: boolean,
+  preview: boolean,
+  dry = false,
+) {
+  metadata(spec);
+  const m = spec.manifest;
+  check((await c.query('SELECT 1 FROM topics WHERE id=$1', [m.topic])).rowCount, 'INVALID_MANIFEST');
+  if (first && !dry) {
+    const duplicates = (
+      await c.query(
+        `SELECT a.id FROM assets a JOIN asset_revisions r ON a.working_revision_id=r.id
+ WHERE a.owner_id=$1 AND a.deleted_at IS NULL AND lower(r.content->>'title')=lower($2) ORDER BY a.id`,
+        [g.owner_id, m.title],
+      )
+    ).rows;
+    const confirmation = sha(canonical([g.owner_id, duplicates, spec.manifest_sha256, spec.bundle_sha256]));
+    check(
+      !duplicates.length || spec.confirm_duplicate === confirmation,
+      'DUPLICATE_CONFIRMATION_REQUIRED',
+      409,
+      { confirmation },
+    );
+  }
+  return migrate(c, id, m, preview, first, true);
+}
+async function publish(c: Tx, token: string, g: any, op: any) {
+  const { asset_id: id, id: key, spec: req } = op,
+    first = req.action === 'create',
+    preview = req.mode === 'preview';
+  const a = first ? null : await target(c, id, g.owner_id, req.version);
+  const route = a?.route ?? '/APP/' + g.author + '/app-' + id + '/';
+  const rev = req.revision_id ?? randomUUID(),
+    rollback = req.action === 'rollback';
+  let spec = req;
+  if (req.revision_id) {
+    const prior = (
+      await c.query(
+        'SELECT * FROM direct_revisions WHERE asset_id=$1 AND id=$2 AND NOT revoked AND policy=1',
+        [id, rev],
+      )
+    ).rows[0];
+    check(prior && (rollback ? prior.published : a.preview === rev), 'REVIEW_REQUIRED');
+    spec = prior.spec;
+  } else await preflight(c, g, spec, id, first, preview);
+  const m = spec.manifest;
+  check(
+    !(
+      await c.query(
+        "SELECT FROM direct_revisions WHERE asset_id=$1 AND revoked AND spec->>'bundle_sha256'=$2 AND spec->>'manifest_sha256'=$3",
+        [id, spec.bundle_sha256, spec.manifest_sha256],
+      )
+    ).rowCount,
+    'REVIEW_REQUIRED',
+  );
+  await freeze(id, key, spec, !!req.revision_id);
+  await migrate(c, id, m, preview, first, false, rollback);
+  const until = await lease(a?.backup_until);
+  const current = await authorize(c, token);
+  check(current.owner_id === g.owner_id && (preview || current.can_publish), 'SCOPE_REQUIRED', 403);
+  if (first) {
+    await c.query(
+      "INSERT INTO assets(id,owner_id,type,working_revision_id,working_status) VALUES($1,$2,'ai_app',$3,'draft')",
+      [id, g.owner_id, rev],
+    );
+    await c.query('INSERT INTO direct_apps(asset_id,owner_id,route,backup_until) VALUES($1,$2,$3,$4)', [
+      id,
+      g.owner_id,
+      route,
+      until,
+    ]);
+  }
+  if (!req.revision_id) {
+    const content = contentFrom('ai_app', m);
+    content.experience = {
+      path: route,
+      sha256: spec.bundle_sha256,
+      bytes: spec.bytes,
+      files: spec.files.length,
+      data: 'postgres',
+    };
+    await c.query('INSERT INTO asset_revisions(id,asset_id,content) VALUES($1,$2,$3)', [rev, id, content]);
+    await c.query('INSERT INTO direct_revisions(id,asset_id,spec,approved_by,policy) VALUES($1,$2,$3,$4,1)', [
+      rev,
+      id,
+      spec,
+      g.token_id,
+    ]);
+  }
+  const updated = (
+    await c.query(
+      `UPDATE assets SET working_revision_id=$2,version=version+$3,updated_at=clock_timestamp()
+ ${preview ? '' : ',published_revision_id=$2,published_topic_id=$4'} WHERE id=$1 AND version=${first ? 1 : a.version} AND deleted_at IS NULL AND hidden_at IS NULL RETURNING version`,
+      [id, rev, first ? 0 : 1, ...(preview ? [] : [m.topic])],
+    )
+  ).rows[0];
+  check(updated, 'VERSION_CONFLICT', 409);
+  if (!preview) {
+    await c.query('UPDATE direct_revisions SET published=true WHERE id=$1', [rev]);
+    await c.query("INSERT INTO asset_events(id,asset_id,revision_id,kind) VALUES($1,$2,$3,'publish')", [
+      randomUUID(),
+      id,
+      rev,
+    ]);
+  }
+  check(
+    (
+      await c.query(
+        `UPDATE direct_apps SET ${preview ? 'preview' : 'active'}=$2,generation=generation+1 WHERE asset_id=$1 AND NOT stopped AND NOT revoked AND backup_until>clock_timestamp()`,
+        [id, rev],
+      )
+    ).rowCount,
+    'SERVICE_NOT_READY',
+    503,
+  );
+  return {
+    state: preview ? 'preview' : 'published',
+    operation_id: key,
+    asset_id: id,
+    revision_id: rev,
+    version: updated.version,
+    schema_version: m.data.schemaVersion,
+    data: 'ready',
+    files: 'disabled',
+    url: site() + route,
+  };
+}
+async function handle(c: Tx, token: string, r: any) {
+  const g = await authorize(c, token),
+    owner = g.owner_id;
+  check(r && typeof r === 'object');
+  if (r.op === 'begin') {
+    const expired =
+      await c.query(`UPDATE direct_operations SET result=jsonb_build_object('state','rejected','code','UPLOAD_EXPIRED','status',422,'operation_id',id)
+ WHERE result IS NULL AND created_at<now()-interval '24 hours' RETURNING id,asset_id,spec`);
+    for (const x of expired.rows) {
+      await rm(stage(x.id), { force: true });
+      await rm(stage(x.id) + '-package', { recursive: true, force: true });
+      const sum = x.spec.bundle_sha256;
+      if (
+        /^[a-f0-9]{64}$/.test(sum) &&
+        !(
+          await c.query("SELECT FROM direct_revisions WHERE asset_id=$1 AND spec->>'bundle_sha256'=$2", [
+            x.asset_id,
+            sum,
+          ])
+        ).rowCount
+      )
+        await rm(join(packages(), x.asset_id, sum), { recursive: true, force: true });
+    }
+  }
+  const { op: action, operation_id: key, fingerprint, ...spec } = r;
+  if (action === 'check') {
+    await lease();
+    if (spec.asset_id) await target(c, spec.asset_id, owner);
+    const changes = await preflight(c, g, spec, spec.asset_id ?? randomUUID(), !spec.asset_id, false, true);
+    return { state: 'checked', policy_version: 1, changes, available_bytes: await capacity(c) };
+  }
+  check(typeof key === 'string' && uuid.test(key));
+  let op = (await c.query('SELECT * FROM direct_operations WHERE id=$1 AND owner_id=$2', [key, owner]))
+    .rows[0];
+  const ack = () => ({ state: 'uploading', operation_id: key, offset: op.received });
+  if (action === 'status') {
+    check(op, 'NOT_FOUND', 404);
+    return op.result ?? ack();
+  }
+  if (action === 'begin') check(sha(canonical(spec)) === fingerprint, 'OPERATION_CONFLICT', 409);
+  if (op) {
+    check(fingerprint === op.fingerprint, 'OPERATION_CONFLICT', 409);
+    if (op.result) return op.result;
+  } else {
+    check(action === 'begin', 'NOT_FOUND', 404);
+    const first = spec.action === 'create',
+      reuse = ['publish', 'rollback'].includes(spec.action),
+      preview = spec.mode === 'preview';
+    check(
+      ['create', 'deploy', 'publish', 'rollback'].includes(spec.action) &&
+        ['preview', 'publish'].includes(spec.mode) &&
+        (!reuse || !preview) &&
+        (first
+          ? !spec.asset_id && !spec.version
+          : uuid.test(spec.asset_id) && Number.isSafeInteger(spec.version)) &&
+        (reuse
+          ? uuid.test(spec.revision_id) && !spec.manifest
+          : spec.revision_id === undefined && spec.manifest),
+    );
+    check(preview || g.can_publish, 'SCOPE_REQUIRED', 403);
+    await lease();
+    const id = first ? randomUUID() : spec.asset_id;
+    if (!first) await target(c, id, owner, spec.version);
+    if (reuse)
+      check(spec.bytes === undefined && spec.files === undefined && spec.bundle_sha256 === undefined);
+    if (!reuse) {
+      await preflight(c, g, spec, id, first, preview);
+      check(spec.bytes <= (await capacity(c)), 'QUOTA_EXCEEDED');
+    }
+    op = (
+      await c.query(
+        'INSERT INTO direct_operations(id,owner_id,asset_id,fingerprint,spec) VALUES($1,$2,$3,$4,$5) RETURNING *',
+        [key, owner, id, fingerprint, spec],
+      )
+    ).rows[0];
+  }
+  check(op.spec.mode === 'preview' || g.can_publish, 'SCOPE_REQUIRED', 403);
+  if (action === 'begin' && !op.spec.revision_id) return ack();
+  if (action === 'part') {
+    await lease();
+    check(!op.spec.revision_id);
+    op.received = await append(stage(key), r, op.spec.bytes, op.received);
+    await c.query('UPDATE direct_operations SET received=$2 WHERE id=$1', [key, op.received]);
+    return ack();
+  }
+  check(action === 'begin' || action === 'commit');
+  check(op.spec.revision_id || op.received === op.spec.bytes);
+  await c.query('SAVEPOINT install');
+  let result;
+  try {
+    result = await publish(c, token, g, op);
+  } catch (e) {
+    if (!(e instanceof Denied) || e.status >= 500) throw e;
+    await c.query('ROLLBACK TO install');
+    result = { state: 'rejected', status: e.status, code: e.code, operation_id: key, ...e.extra };
+  }
+  await c.query('UPDATE direct_operations SET result=$2 WHERE id=$1', [key, result]);
+  return result;
+}
+export function publisher(
+  app: FastifyInstance,
+  auth: (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>,
+) {
+  const pool = connections(true);
+  app.addHook('onClose', async () => pool.close());
+  async function route(req: FastifyRequest, reply: FastifyReply) {
+    if (!(await auth(req, reply))) return;
+    const r: any = req.method === 'GET' ? { op: 'status', operation_id: (req.params as any).id } : req.body;
+    try {
+      const result = await pool.run((c) => handle(c, sha(req.headers.authorization!.slice(7)), r));
+      if (['published', 'preview', 'rejected'].includes(result.state))
+        await rm(stage(result.operation_id), { force: true }).catch(() => {});
+      if (result.state === 'rejected')
+        throw new Denied(result.code, result.status, { confirmation: result.confirmation });
+      return result;
+    } catch (e) {
+      const { status, code, extra } = e instanceof Denied ? e : new Denied('SERVICE_NOT_READY', 503);
+      return reply
+        .code(status)
+        .send({
+          error: {
+            state: status >= 500 ? 'pending' : 'rejected',
+            phase: r?.op,
+            code,
+            operation_id: r?.operation_id,
+            retryable: status >= 500,
+            next_action: status >= 500 ? 'retry' : 'review',
+          },
+          ...extra,
+        });
+    }
+  }
+  app.post('/api/v1/manage/apps', { bodyLimit: 5 * 1024 * 1024 }, route);
+  app.get('/api/v1/manage/apps/operations/:id', route);
+  return async (token: string) =>
+    pool.run(async (c) => !!(await c.query('SELECT 1 FROM direct_auth($1)', [token])).rowCount);
+}

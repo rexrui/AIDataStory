@@ -1,0 +1,273 @@
+// Synthetic, loopback only. No production configuration, Docker mounts or published ports.
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { createServer } from 'node:net';
+import { promisify } from 'node:util';
+import { mkdtemp, realpath, readFile, writeFile, rm, mkdir } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createRequire } from 'node:module';
+import assert from 'node:assert/strict';
+import { openDb } from '../dist/db.js';
+import { createApp } from '../dist/app.js';
+import { randomToken, digest } from '../dist/identity/security.js';
+const { chromium } = createRequire(import.meta.url)('playwright');
+const docker = (...args) => execFileSync('docker', args, { stdio: 'pipe', timeout: 30000 }).toString().trim();
+const temp = await realpath(await mkdtemp(join(tmpdir(), 'direct-test-'))),
+  name = 'direct-' + randomUUID();
+const listen = async (server) => {
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return server.address().port;
+};
+const mode = process.env.DIRECT_TEST_MODE ?? 'test';
+const root = process.env.DIRECT_TEST_ROOT ?? join(temp, 'volume');
+let browser, app, db, container, proxy;
+try {
+  let databaseUrl = process.env.DIRECT_TEST_URL;
+  if (!databaseUrl) {
+    assert.equal(mode, 'test');
+    container = docker(
+      'run',
+      '--pull=never',
+      '--network=none',
+      '--rm',
+      '-d',
+      '--name',
+      name,
+      '--tmpfs',
+      '/var/lib/postgresql/data:rw',
+      '-e',
+      'POSTGRES_HOST_AUTH_METHOD=trust',
+      'postgres:16.15-alpine',
+    );
+    for (let i = 0; i < 90; i++) {
+      try {
+        docker('exec', container, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres');
+        break;
+      } catch {
+        await delay(200);
+      }
+    }
+    proxy = createServer((socket) => {
+      const child = spawn('docker', ['exec', '-i', container, 'nc', '127.0.0.1', '5432']);
+      socket.on('error', () => {});
+      child.stdin.on('error', () => {});
+      socket.pipe(child.stdin);
+      child.stdout.pipe(socket);
+      socket.on('close', () => child.kill());
+    });
+    databaseUrl = 'postgres://postgres@127.0.0.1:' + (await listen(proxy)) + '/postgres';
+  }
+  const u = new URL(databaseUrl);
+  assert.equal(u.hostname, '127.0.0.1');
+  assert(!u.search);
+  if (!container) assert(/^\/synthetic[a-z0-9_]*$/.test(u.pathname));
+  const role = (name) => {
+    const copy = new URL(u);
+    copy.username = name;
+    return copy.href;
+  };
+  const probe = createServer(),
+    port = await listen(probe);
+  await new Promise((r) => probe.close(r));
+  const origin = 'http://127.0.0.1:' + port;
+  const verify = mode === 'verify' || mode === 'stopped';
+  Object.assign(process.env, {
+    ICE_DIRECT_ENABLED: '1',
+    ICE_DIRECT_ROOT: root,
+    ICE_DIRECT_ORIGIN: origin,
+    ICE_DIRECT_DATABASE_URL: role('ice_runtime'),
+    ICE_DIRECT_EXECUTOR_URL: role('ice_executor'),
+  });
+  db = await openDb({ databaseUrl, migrate: !verify });
+  const q = async (sql, args) => (await db.query(sql, args)).rows;
+  console.log('PostgreSQL', (await q('show server_version'))[0].server_version);
+  const owner = '10101010-1111-4111-8111-111111111111',
+    other = randomUUID(),
+    token = 'ads_' + randomToken(),
+    session = randomToken(),
+    second = randomToken();
+  if (!verify) {
+    await mkdir(root, { mode: 0o700, recursive: true });
+    await writeFile(join(root, 'backup-until'), new Date(Date.now() + 3600000).toISOString());
+    await q(
+      "DO $$ BEGIN IF NOT EXISTS(SELECT FROM pg_roles WHERE rolname='ice_executor') THEN CREATE ROLE ice_executor LOGIN NOINHERIT; CREATE ROLE ice_runtime LOGIN NOINHERIT; END IF; END $$",
+    );
+    await q(await readFile(new URL('../experience-ops/direct.sql', import.meta.url), 'utf8'));
+    await q(
+      "INSERT INTO users(id,email,password_hash,nickname) VALUES($1,'one@example.invalid','disabled','one'),($2,'two@example.invalid','disabled','two')",
+      [owner, other],
+    );
+    await q(
+      "WITH t AS (INSERT INTO machine_tokens(id,user_id,token_hash,label,expires_at,manage_assets,can_publish) VALUES(gen_random_uuid(),$1,$2,'synthetic',now()+interval '1 hour',true,true) RETURNING id) INSERT INTO direct_grants(token_id,files) SELECT id,true FROM t",
+      [owner, digest(token)],
+    );
+    await q("INSERT INTO sessions VALUES($1,$2,now()+interval '1 hour')", [digest(second), other]);
+  }
+  await q("INSERT INTO sessions VALUES($1,$2,now()+interval '1 hour')", [digest(session), owner]);
+  async function start() {
+    app = createApp(db, { origin });
+    await app.listen({ host: '127.0.0.1', port });
+  }
+  await start();
+  const cli = fileURLToPath(new URL('../../cli/aidatastory.mjs', import.meta.url));
+  async function run(command, code = 0, cwd = temp) {
+    const result = await promisify(execFile)(
+      process.execPath,
+      [cli, 'app', ...command.split(' '), '--json'],
+      { cwd, env: { AIDATASTORY_TOKEN: token, AIDATASTORY_URL: origin, ADS_NO_KEYCHAIN: '1' } },
+    ).catch((e) => e);
+    assert.equal(result.code ?? 0, code, command + ' ' + result.stderr);
+    return JSON.parse(code ? result.stderr : result.stdout);
+  }
+  let pub;
+  if (!verify) {
+    await run('init --template checklist --topic office');
+    await run('check --online');
+    pub = await run('create --publish --confirm');
+    assert.equal(pub.state, 'published');
+    assert.deepEqual(await run('status --operation ' + pub.operation_id), pub);
+    await run('create --publish --confirm', 7);
+    console.log('CLI create/status/binding', pub.asset_id);
+  } else
+    pub = (
+      await q(
+        'SELECT asset_id,route FROM direct_apps WHERE active IS NOT NULL AND NOT revoked ORDER BY route LIMIT 1',
+      )
+    )[0];
+  browser = await chromium.launch({ headless: true, args: ['--disable-background-networking'] });
+  async function open(url, cookie = session) {
+    const context = await browser.newContext();
+    await context.route('**/*', (route) =>
+      route
+        .request()
+        .url()
+        .startsWith(origin + '/')
+        ? route.continue()
+        : route.abort(),
+    );
+    await context.addCookies([{ name: 'ads_session', value: cookie, url: origin }]);
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    page.on('pageerror', (e) => console.error(e.message));
+    page.on('response', async (res) => {
+      if (res.status() >= 400)
+        console.log(res.status(), new URL(res.url()).pathname, await res.text().catch(() => ''));
+    });
+    await page.goto(url);
+    const f = page.frameLocator('iframe');
+    await f.locator('input').waitFor();
+    return { page, f, call: (fn, arg) => page.frames()[1].evaluate(fn, arg) };
+  }
+  const url = pub.url ?? origin + pub.route;
+  let view = await open(url);
+  if (!verify) {
+    await view.f.locator('input').fill('synthetic');
+    await view.f.getByRole('button', { name: '写入' }).click();
+    await view.f.getByText('synthetic', { exact: true }).waitFor();
+    await app.close();
+    await start();
+    view = await open(url);
+  }
+  const rows = await view.call(() => IceBlue.collection('tasks').list());
+  assert.equal(rows.items[0].value.title, 'synthetic');
+  console.log('Chromium', browser.version(), 'SDK read OK');
+  if (mode === 'stopped')
+    assert.equal(
+      await view.call(() =>
+        IceBlue.collection('tasks')
+          .create({ title: 'blocked' })
+          .then(
+            () => false,
+            () => true,
+          ),
+      ),
+      true,
+    );
+  if (!verify) {
+    const row = rows.items[0];
+    const checks = await view.call(async (row) => {
+      const t = IceBlue.collection('tasks'),
+        key = crypto.randomUUID();
+      const updated = await t.update(row.id, { title: 'synthetic' }, 1, key);
+      const receipt = await IceBlue.resolve(key);
+      const conflict = await t.remove(row.id, 1).catch((e) => e.code);
+      const failed = await IceBlue.commit([
+        { op: 'create', collection: 'tasks', value: { title: 'rollback' } },
+        { op: 'remove', collection: 'tasks', id: row.id, ifVersion: 1 },
+      ]).catch((e) => e.code);
+      return [updated.version, receipt.version, conflict, failed, (await t.list()).items.length];
+    }, row);
+    assert.deepEqual(checks, [2, 2, 'VERSION_CONFLICT', 'VERSION_CONFLICT', 1]);
+    const peer = await open(url, second);
+    assert.equal((await peer.call(() => IceBlue.collection('tasks').list())).items.length, 0);
+    const path = join(temp, 'iceblue.app.json'),
+      m = JSON.parse(await readFile(path));
+    m.data.schemaVersion = 2;
+    m.data.collections.tasks.fields.priority = { type: 'number', default: 0 };
+    m.data.collections.tasks.indexes = [['priority']];
+    await writeFile(path, JSON.stringify(m));
+    const id = pub.asset_id;
+    const v2 = await run('deploy ' + id + ' --version 1 --publish --confirm');
+    assert.equal(v2.url, url);
+    assert.equal(
+      await view.call(() =>
+        IceBlue.collection('tasks')
+          .list()
+          .catch((e) => e.code),
+      ),
+      'NOT_FOUND',
+    );
+    view = await open(url);
+    await view.call((id) => IceBlue.collection('tasks').update(id, { priority: 4 }, 2), row.id);
+    await run('rollback ' + id + ' --version 2 --to ' + pub.revision_id + ' --confirm');
+    view = await open(url);
+    await view.call((id) => IceBlue.collection('tasks').update(id, { title: 'synthetic' }, 3), row.id);
+    await run('deploy ' + id + ' --version 3 --publish --confirm');
+    view = await open(url);
+    assert.equal(
+      (await view.call(() => IceBlue.collection('tasks').list(1, '', { priority: 4 }))).items.length,
+      1,
+    );
+    const preview = await run('deploy ' + id + ' --version 4 --preview');
+    const draft = await open(url + '?preview=1');
+    assert.equal((await draft.call(() => IceBlue.collection('tasks').list())).items.length, 0);
+    await draft.call(() => IceBlue.collection('tasks').create({ title: 'preview' }));
+    await run('publish ' + id + ' --revision ' + preview.revision_id + ' --version 5 --confirm');
+    view = await open(url);
+    const failWrite = () =>
+      view.call(() =>
+        IceBlue.collection('tasks')
+          .create({ title: 'denied' })
+          .then(
+            () => false,
+            (e) => e.code,
+          ),
+      );
+    await q("UPDATE direct_apps SET backup_until=now()-interval '1 minute' WHERE asset_id=$1", [id]);
+    assert.equal(await failWrite(), 'BACKUP_STALE');
+    await q("UPDATE direct_apps SET backup_until=now()+interval '1 hour' WHERE asset_id=$1", [id]);
+    await q('UPDATE direct_revisions SET revoked=true WHERE id=$1', [preview.revision_id]);
+    assert.equal(await failWrite(), 'NOT_FOUND');
+    await q('UPDATE direct_revisions SET revoked=false WHERE id=$1', [preview.revision_id]);
+    await q('UPDATE direct_grants SET revoked=true');
+    await run('check --online', 3);
+    await q('UPDATE direct_grants SET revoked=false');
+    console.log(
+      'PASS transaction rollback / actor / migration / stale binding / rollback / preview / promote',
+    );
+  }
+  await q('DELETE FROM sessions WHERE token_hash=ANY($1)', [[digest(session), digest(second)]]);
+} catch (error) {
+  console.error(error.message);
+  throw error;
+} finally {
+  await browser?.close();
+  await app?.close();
+  await db?.close();
+  proxy?.close();
+  if (container) docker('stop', '-t', '1', container);
+  await rm(temp, { force: true, recursive: true });
+}

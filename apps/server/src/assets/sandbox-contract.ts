@@ -7,6 +7,7 @@ type RecordRequest = { collection: string } & (
 );
 export type Request =
   | RecordRequest
+  | {op:"direct"; request:unknown}
   | { op: 'resource'; path: string; offset: number }
   | { op: 'ready' | 'failed' }
   | { op: 'file'; file: Blob; name?: string; type?: string }
@@ -26,6 +27,7 @@ export function valid(value: unknown): value is Request {
   if (!value || typeof value !== 'object' || !('op' in value)) return false;
   const v = value as Request;
   const key = (s: unknown) => typeof s === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(s);
+  if(v.op==='direct')return exact(v,['op','request'])&&!!v.request&&typeof v.request==='object';
   if (v.op === 'ready' || v.op === 'failed') return exact(v, ['op']);
   if (v.op === 'resource')
     return (
@@ -92,7 +94,7 @@ export function sandboxSdk(port: MessagePort) {
     if (!task) return;
     pending.delete(data.seq);
     if (data.ok === true) task.resolve(data.result);
-    else task.reject(Error('IceBlue request denied'));
+    else task.reject(Object.assign(Error(data.code||'IceBlue request denied'),{code:data.code,version:data.version}));
   };
   function send(request: Request) {
     return new Promise<unknown>((resolve, reject) => {
@@ -162,8 +164,8 @@ export function bindFrame(
       const result = await call(data.request);
       if (!active()) return close();
       port.postMessage({ seq, ok: true, result: data.request.op === 'download' ? true : result });
-    } catch {
-      if (active()) port.postMessage({ seq, ok: false });
+    } catch (e:any) {
+      if (active()) port.postMessage({ seq, ok: false,code:e?.code,version:e?.version });
     }
   };
   return close;

@@ -1,3 +1,5 @@
+import {publisher} from '../direct/publish.js';
+import {enabled} from '../direct/core.js';
 import { withIdentity } from '../identity/access.js';
 import { sessionToken } from '../identity/security.js';
 import {usage,trackDownload,observeDownloads} from '../community/usage.js';
@@ -76,12 +78,13 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
   if(token)readers.set(req,token.user_id);
   return scope==='mine'&&token?{owner:token.user_id}:{};
  }
+ const direct=enabled()?publisher(app,(req,reply)=>credential(req,reply,'manage')):undefined;
  app.get('/api/v1/manage/whoami',async(req,reply)=>{
   const token=await credential(req,reply,'whoami');
   if(!token)return;
   const {user_id,nickname,expires_at}=token;
   const grant=(await db.query<{scope:string}>('SELECT g.scope FROM sociosync.grants g JOIN public.machine_tokens t ON g.token_id=t.id WHERE t.token_hash=$1',[digest(req.headers.authorization!.slice(7))])).rows[0];
-  return {user_id,nickname,expires_at,scopes:[...granted(token),...(grant?['sociosync:'+grant.scope]:[])]};
+  return {user_id,nickname,expires_at,scopes:[...granted(token),...(direct&&await direct(digest(req.headers.authorization!.slice(7)))?['can_provision_apps']:[]),...(grant?['sociosync:'+grant.scope]:[])]};
  });
  management(app,db,origins,(req,reply)=>credential(req,reply,'manage'),machineError,afterPublish,files);
  app.get(listPath,async(req,reply)=>{

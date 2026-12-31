@@ -518,7 +518,6 @@ function validateManifest(m){
  valid(m.title.length<=120,'title');
  const d=m.data;
  valid(shape(d,['engine','schemaVersion','access','collections'])&&d.engine==='postgres'&&positive(d.schemaVersion)&&d.access==='per_user'&&table(d.collections),'data');
- valid(Object.keys(d.collections).length===1,'data.collections');
  for(const [name,c] of Object.entries(d.collections)){
   valid(shape(c,['fields','indexes','uniqueIndexes'])&&table(c.fields),name);
   for(const [key,f] of Object.entries(c.fields)){

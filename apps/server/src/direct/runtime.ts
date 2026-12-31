@@ -1,0 +1,104 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { digest, randomToken } from '../identity/security.js';
+import { readManifest } from '../assets/experience-package.js';
+import { checkedPart, chunk } from '../assets/sandbox-storage.js';
+import { plan, binary } from '../assets/sandbox-routes.js';
+import { valid } from '../assets/sandbox-contract.js';
+import { check, connections, Denied, sha } from './core.js';
+import { data } from './data.js';
+import { packages } from './packages.js';
+import type { FastifyReply } from 'fastify';
+
+export function runtime() {
+  const pool = connections(false);
+  return {
+    close: pool.close,
+    async request(
+      id: string,
+      preview: boolean,
+      session: string,
+      b: any,
+      body: any,
+      bindings: Map<string, any>,
+      reply: FastifyReply,
+    ) {
+      try {
+        return await pool.run(async (c) => {
+          const a = (
+            await c.query(
+              `SELECT d.*,direct_actor($2) AS actor,r.id,r.spec FROM direct_apps d
+ LEFT JOIN direct_revisions r ON r.asset_id=d.asset_id AND r.id=d.${preview ? 'preview' : 'active'} AND NOT r.revoked AND r.policy=1
+ LEFT JOIN assets t ON t.id=d.asset_id JOIN users u ON u.id=d.owner_id
+ WHERE d.asset_id=$1 AND NOT d.revoked AND NOT d.stopped AND u.disabled_at IS NULL
+ AND t.owner_id=d.owner_id AND t.deleted_at IS NULL AND t.hidden_at IS NULL
+ ${preview ? '' : 'AND t.published_revision_id=r.id AND r.published'}`,
+              [id, session],
+            )
+          ).rows[0];
+          if (!a) {
+            const direct = (await c.query('SELECT 1 FROM direct_apps WHERE asset_id=$1', [id])).rowCount;
+            if (!direct && !b?.generation) return undefined;
+            throw new Denied('NOT_FOUND', 404);
+          }
+          check(a.id, 'NOT_FOUND', 404);
+          check(a.actor, 'AUTH_REQUIRED', 401);
+          const hash = a.spec.bundle_sha256;
+          check(
+            (!preview || a.actor === a.owner_id) &&
+              (b
+                ? b.generation === a.generation &&
+                  b.revision === a.id &&
+                  b.actor === a.actor &&
+                  b.sha === hash
+                : body.path === a.route),
+            'NOT_FOUND',
+            404,
+          );
+          const dir = join(packages(), id, hash);
+          if (!b) {
+            const manifest = await readManifest(packages(), id, hash);
+            const text = await readFile(join(dir, 'index.html'));
+            check(sha(text) === manifest['index.html'] && bindings.size < 10000, 'SERVICE_NOT_READY', 503);
+            const binding = randomToken();
+            bindings.set(digest(binding), {
+              id,
+              session,
+              preview,
+              actor: a.actor,
+              sha: hash,
+              generation: a.generation,
+              revision: a.id,
+              expires: Date.now() + 3600000,
+            });
+            return { binding, plan: { ...plan(text.toString(), manifest), sdkVersion: 2 } };
+          }
+          const r = body.request;
+          if (valid(r) && r.op === 'resource') {
+            const file = a.spec.files.find((f: any) => f.path === r.path);
+            check(file && file.path !== 'index.html');
+            return binary(
+              reply,
+              await checkedPart(join(dir, file.path), file.sha256, file.size, r.offset),
+              file.size > r.offset + chunk,
+            );
+          }
+          check(r?.op === 'direct' && r.request && Buffer.byteLength(JSON.stringify(r.request)) <= 135168);
+          const result = await data(c, a, a.actor, preview, r.request);
+          check(
+            (await c.query('SELECT direct_actor($1) AS actor', [session])).rows[0].actor === a.actor,
+            'AUTH_REQUIRED',
+            401,
+          );
+          return { result };
+        });
+      } catch (e) {
+        const err =
+          e instanceof Denied
+            ? e
+            : new Denied((e as any)?.code === '23505' ? 'UNIQUE_CONFLICT' : 'SERVICE_NOT_READY', 503);
+        return reply.code(err.status).send({ code: err.code, ...err.extra });
+      }
+    },
+  };
+}
