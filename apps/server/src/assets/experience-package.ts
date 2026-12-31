@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join, isAbsolute } from 'node:path';
 import type { Db } from '../db.js';
-import type { Content } from '../assets/model.js';
-import { completed, copyRange, fileHash, part, reserve, durable, checkHeadroom } from './sandbox-storage.js';
+import { uuid, type Content } from '../assets/model.js';
+import { completed, copyRange, fileHash, part, reserve, durable, checkHeadroom, privateHost, checkStaged } from './sandbox-storage.js';
 import { inspectBundle, sandboxReport } from './experience-validate.js';
 
 export type Experience = {
@@ -18,6 +18,14 @@ export type Config = { root: string; domain: string; postgres: boolean; sandbox?
 export type Declaration = Record<string, Record<string, 'string' | 'boolean' | 'number'>>;
 export type Manifest = Record<string, string>;
 export class InvalidBundle extends Error {}
+export function approved(config: Config, id: string, sha: string) {
+  return config.postgres && uuid.test(id) && /^[a-f0-9]{64}$/.test(sha) &&
+    !!process.env.ICE_APP_APPROVED?.split(',').includes(id + ':' + sha);
+}
+function requireApproval(config: Config, id: string, sha: string) {
+  if (!approved(config, id, sha))
+    throw new InvalidBundle('应用数据未启用或包未审批。请先创建无数据的资产，用 asset check --app ./dist --performance 获取摘要，审批后再更新。');
+}
 export function configuration(origins: ReadonlySet<string>): Config | undefined {
   const { ICE_APP_ROOT: root, ICE_APP_DOMAIN: domain, ICE_APP_ISOLATION: attested } = process.env;
   if (
@@ -29,6 +37,7 @@ export function configuration(origins: ReadonlySet<string>): Config | undefined 
     origins.has('https://iceblueai.com')
   ) {
     try {
+      privateHost(root);
       const st = statSync(root);
       if (st.isDirectory() && realpathSync(root) === root && !(st.mode & 0o077) && st.uid === process.getuid?.())
         return { root, domain: '', sandbox: true, postgres: process.env.ICE_APP_DATA === 'postgres-v1' };
@@ -36,6 +45,7 @@ export function configuration(origins: ReadonlySet<string>): Config | undefined 
     return;
   }
   if (
+    process.env.ICE_APP_STORAGE !== undefined || process.env.ICE_APP_HOST_ROOT !== undefined ||
     !root ||
     !isAbsolute(root) ||
     !domain ||
@@ -104,7 +114,8 @@ export async function readManifest(root: string, id: string, hash: string): Prom
   return files;
 }
 export async function verifySaved(db: Db, config: Config | undefined, id: string, e: Experience) {
-  if (!config || (e.data === 'postgres' && !config.postgres)) throw new InvalidBundle('体验隔离或持久化未启用');
+  if (!config) throw new InvalidBundle('体验隔离未启用');
+  if (e.data === 'postgres') requireApproval(config, id, e.sha256);
   try {
     await verify(config.root, id, e.sha256, await readManifest(config.root, id, e.sha256));
     if (e.data === 'postgres') await db.query('SELECT ice_apps.provision($1)', [id]);
@@ -192,6 +203,7 @@ export async function prepareBundle(
   }
   const { contents, bytes, sha256, schema } = bundle;
   if (app.sha256 !== sha256) throw new InvalidBundle('包摘要不一致');
+  if (schema) requireApproval(config, id, sha256);
   const code = (
     await db.query<{ code: string }>('SELECT coalesce(user_code,id::text) AS code FROM users WHERE id=$1', [owner])
   ).rows[0].code;
@@ -209,17 +221,11 @@ export async function prepareBundle(
     )
   ).rows[0];
   const path = prior?.path ?? '/APP/' + code + '/' + slug + '-' + id + '/';
+  let fields: Declaration | undefined;
   if (schema) {
-    if (!config.postgres) throw new InvalidBundle('应用数据服务未启用');
-    await db.query('INSERT INTO ice_apps.registry(asset,path) VALUES($1,$2) ON CONFLICT(asset) DO NOTHING', [
-      id,
-      path,
-    ]);
-    const { fields } = (
-      await db.query<{ fields: Declaration }>('SELECT fields FROM ice_apps.registry WHERE asset=$1 FOR UPDATE', [
-        id,
-      ])
-    ).rows[0];
+    fields = (await db.query<{ fields: Declaration }>(
+      'SELECT fields FROM ice_apps.registry WHERE asset=$1 FOR UPDATE', [id],
+    )).rows[0]?.fields ?? {};
     for (const [name, columns] of Object.entries(schema.collections as Declaration)) {
       const target = (fields[name] ??= {});
       for (const [key, type] of Object.entries(columns)) {
@@ -229,17 +235,27 @@ export async function prepareBundle(
     }
     if (Object.keys(fields).length > 64 || Object.values(fields).some((v) => Object.keys(v).length > 64))
       throw new InvalidBundle('累计声明超过上限');
-    await db.query('UPDATE ice_apps.registry SET fields=$2 WHERE asset=$1', [id, JSON.stringify(fields)]);
   }
   content.experience = { path, sha256, bytes, files: contents.size, data: schema ? 'postgres' : 'static' };
   // Only materialize after validation, duplicate review and explicit consent.
   return async () => {
-    if (schema) await db.query('SELECT ice_apps.provision($1)', [id]);
+    if (fields) {
+      requireApproval(config, id, sha256);
+      await db.query('INSERT INTO ice_apps.registry(asset,path) VALUES($1,$2) ON CONFLICT(asset) DO NOTHING', [id, path]);
+      await db.query('UPDATE ice_apps.registry SET fields=$2 WHERE asset=$1', [id, JSON.stringify(fields)]);
+      await db.query('SELECT ice_apps.provision($1)', [id]);
+    }
     const incoming = pieces ? completed(config.root, owner, 'static', app.upload!) : undefined;
-    const release =
-      config.sandbox && !incoming ? await reserve(config.root, 'static', bytes + 6 * 1024 * 1024) : undefined;
+    let release: (() => void) | undefined;
     try {
-      if (config.sandbox) await checkHeadroom(config.root);
+      if (config.sandbox) {
+        try {
+          if (!incoming) release = await reserve(config.root, 'static', bytes + 6 * 1024 * 1024);
+          await checkHeadroom(config.root);
+        } catch {
+          throw new InvalidBundle('体验存储空间不足或忙，请核对当前版本');
+        }
+      }
       const manifest: Manifest = {};
       const parent = join(config.root, id);
       await mkdir(parent, { recursive: true, mode: config.sandbox ? 0o700 : 0o750 });
@@ -259,6 +275,11 @@ export async function prepareBundle(
             await durable(join(stage, name, '..'));
           }
           await durable(stage);
+          try {
+            await checkStaged(config.root, stage, bytes);
+          } catch {
+            throw new InvalidBundle('私卷实占、可用空间或文件数超限，未切换版本');
+          }
         }
         await chmod(stage, config.sandbox ? 0o700 : 0o750);
         try {

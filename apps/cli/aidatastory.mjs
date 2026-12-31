@@ -61,6 +61,7 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
   asset compare ID --revision UUID [--against UUID]
   asset restore ID --revision UUID --version N --confirm [--confirm-duplicate VALUE]
   asset check --app ./dist --performance  (offline static diagnostics, no execution)
+    PG: create without --app first, get offline --performance sha256, request asset UUID + digest approval, then update
     V3.1: 128 MiB total, 3 MiB chunks, sandbox.blockers / sandbox.warnings, window.IceBlue SDK
     Legacy PG app SDK /_sdk.js: files.upload(base64) for images, files.upload(base64,name,type) for TXT/MD/CSV/PDF downloads
   asset check [--app ./dist] [ID --version N] [--file JSON_FILE|-]
@@ -419,7 +420,7 @@ async function packApp(directory,performance){
   if(/<script\b(?![^>]*\b(?:async|defer|module)\b)[^>]*\bsrc=/i.test(html))findings.push({id:'blocking_script'});
   if((html.match(/<img\b/gi)||[]).length>6&&!/loading=["']lazy/i.test(html))findings.push({id:'eager_images'});
   if(/<img[^>]*\.gif/i.test(html))findings.push({id:'animated_original'});
-  return {kind:'static',sandbox:sandboxReport(contents),findings,sha256,bytes,files:files.length,large,initial_image_tags:(html.match(/<img\b/gi)||[]).length,
+  return {kind:'static',data:schema?'postgres':'static',requires_approval:!!schema,sandbox:sandboxReport(contents),findings,sha256,bytes,files:files.length,large,initial_image_tags:(html.match(/<img\b/gi)||[]).length,
    measured:[],unmeasured:Object.keys(targets_ms),targets_ms,exceptions:files.filter(f=>/\.(gif|mp4|mp3)$/i.test(f.path)).map(f=>f.path),
    suggestions:[
     ['batch','首屏小批分页，详情按需获取，大模块延迟导入'],['thumbnail','仅加载可视缩略图，GIF 展示首帧，按需打开原件'],

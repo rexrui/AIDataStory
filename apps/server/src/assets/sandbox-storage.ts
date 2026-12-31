@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
+import { createReadStream, createWriteStream, realpathSync, statSync, statfsSync } from 'node:fs';
 import { lstat, open, readdir, rm, statfs, mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type { Db } from '../db.js';
 import { uuid } from './model.js';
@@ -41,7 +41,7 @@ async function tree(path: string): Promise<number> {
   const st = await lstat(path);
   if (st.isFile()) return Math.max(st.size, st.blocks * 512);
   if (!st.isDirectory()) throw Error('Unexpected storage entry');
-  let bytes = 4096;
+  let bytes = Math.max(4096, st.size, st.blocks * 512);
   for (const name of await readdir(path)) bytes += await tree(join(path, name));
   return bytes;
 }
@@ -62,6 +62,61 @@ export async function pgBytes(db: Db) {
   }
   return used;
 }
+// Both variables absent selects the original shared-volume contract.
+// Re-evaluate the device boundary on every write, including resumed chunks.
+export function privateHost(root: string) {
+  const { ICE_APP_STORAGE: mode, ICE_APP_HOST_ROOT: host } = process.env;
+  if (mode === undefined && host === undefined) return;
+  const mount = dirname(root);
+  if (mode !== 'private-static-v1' || !host || !isAbsolute(host) || dirname(mount) !== host ||
+      process.env.ICE_APP_ISOLATION !== 'sandbox-v1' || process.env.ICE_APP_DATA ||
+      process.env.ICE_APP_ROOT !== root || realpathSync(root) !== root || realpathSync(host) !== host)
+    throw Error('Invalid private storage configuration');
+  const h = statSync(host), m = statSync(mount), r = statSync(root);
+  if (!h.isDirectory() || !m.isDirectory() || !r.isDirectory() || h.dev === m.dev || m.dev !== r.dev ||
+      (r.mode & 0o777) !== 0o700 || r.uid !== process.getuid?.())
+    throw Error('Private storage unavailable');
+  const disk = statfsSync(root);
+  if (disk.type !== 0xef53 || !(disk.blocks > 0 && disk.bsize > 0 && disk.blocks * disk.bsize <= 1024 * MiB))
+    throw Error('Unexpected private filesystem');
+  return host;
+}
+
+async function capacity(root: string, peak: number, space: typeof statfs, host?: string, beginning = 0) {
+  const d = await space(host ?? root);
+  const available = (disk: typeof d) => {
+    if (!Number.isSafeInteger(disk.bavail) || !Number.isSafeInteger(disk.bsize) || disk.bsize <= 0 ||
+        !Number.isSafeInteger(disk.bavail * disk.bsize)) throw Error('Storage unavailable');
+    return disk.bavail * disk.bsize - peak;
+  };
+  const free = available(d);
+  if (free < 4096 * MiB) console.warn('Experience storage below warning threshold');
+  if (free < 3072 * MiB) throw Error('Storage unavailable');
+  if (!host) return;
+  const volume = await space(root);
+  if (volume.type !== 0xef53 || !Number.isSafeInteger(volume.blocks) || volume.blocks < volume.bavail ||
+      volume.blocks * volume.bsize > 1024 * MiB || !Number.isSafeInteger(volume.ffree) ||
+      volume.ffree < 8192 + (beginning ? 5124 : 0) || volume.ffree > volume.files || !Number.isSafeInteger(volume.files) ||
+      available(volume) < 128 * MiB + (beginning ? 2 * beginning - 6 * MiB : 0)) throw Error('Private storage unavailable');
+}
+
+async function stored(root: string, kind: Kind) {
+  let used = 0;
+  for (const name of await readdir(root)) {
+    if (name === '.incoming') continue;
+    if ((name === '.files') === (kind === 'data')) used += await tree(join(root, name));
+  }
+  return used;
+}
+
+export async function checkStaged(root: string, stage: string, bytes: number) {
+  // Count the actual pending tree, including deep directories, before rename.
+  if (!privateHost(root)) return;
+  if (await tree(stage) > bytes + 6 * MiB || await stored(root, 'static') > 512 * MiB)
+    throw Error('Static pool full');
+  await checkHeadroom(root);
+}
+
 type Kind = 'static' | 'data';
 const holds = new Set<{ kind: Kind; bytes: number; peak: number }>();
 let gate = Promise.resolve();
@@ -71,11 +126,10 @@ export async function reserve(root: string, kind: Kind, bytes: number, db?: Db, 
   gate = new Promise<void>((r) => (unlock = r));
   await previous;
   try {
-    let used = kind === 'data' && db ? await pgBytes(db) : 0;
-    for (const name of await readdir(root)) {
-      if (name === '.incoming') continue;
-      if ((name === '.files') === (kind === 'data')) used += await tree(join(root, name));
-    }
+    const host = privateHost(root);
+    if (host && (kind !== 'static' || holds.size || bytes <= 6 * MiB || bytes > maxSize + 6 * MiB)) throw Error('Private storage busy or unsupported');
+    let used = await stored(root, kind);
+    if (kind === 'data' && db) used += await pgBytes(db);
     // One incoming copy, one immutable copy, one backup plus metadata/WAL headroom.
     const hold = { kind, bytes, peak: bytes * 3 + 4 * MiB };
     let peak = hold.peak;
@@ -83,11 +137,9 @@ export async function reserve(root: string, kind: Kind, bytes: number, db?: Db, 
       if (h.kind === kind) used += h.bytes;
       peak += h.peak;
     }
-    const disk = await space(root);
-    const free = Number(disk.bavail) * Number(disk.bsize) - peak;
-    if (free < 4096 * MiB) console.warn('Experience storage below warning threshold');
-    if (!Number.isSafeInteger(bytes) || bytes <= 0 || !(used + bytes <= 1024 * MiB) || !(free >= 3072 * MiB))
+    if (!Number.isSafeInteger(bytes) || bytes <= 0 || !(used + bytes <= (host ? 512 : 1024) * MiB))
       throw Error('Storage unavailable');
+    await capacity(root, peak, space, host, bytes);
     holds.add(hold);
     return () => holds.delete(hold);
   } finally {
@@ -112,6 +164,7 @@ async function discard(id: string, u: Upload) {
   u.release();
 }
 export async function clean(root: string) {
+  privateHost(root);
   const dir = join(root, '.incoming');
   await mkdir(dir, { recursive: true, mode: 0o700 });
   for (const id of await readdir(dir)) {
@@ -261,8 +314,7 @@ export async function checkedPart(file: string, sha: string, size: number, offse
   return b;
 }
 
-export async function checkHeadroom(root: string) {
-  const d = await statfs(root);
+export async function checkHeadroom(root: string, space = statfs) {
   const peak = [...holds].reduce((n, h) => n + h.peak, 0);
-  if (!(d.bavail * d.bsize - peak >= 3072 * MiB)) throw Error('Storage unavailable');
+  await capacity(root, peak, space, privateHost(root));
 }
