@@ -19,6 +19,8 @@ import {
   fileHash,
   checkedPart,
   checkHeadroom,
+  privateHost,
+  writeLease,
 } from './sandbox-storage.js';
 import { binary } from './sandbox-routes.js';
 
@@ -90,7 +92,12 @@ export async function fileOperation(
       if (!bytes.length || bytes.toString('base64') !== r.base64) throw Error();
       upload = (await transfer(root, owner, 'data', { op: 'begin', size: bytes.length }, db)).upload;
       const sha256 = hash(bytes);
-      await transfer(root, owner, 'data', { op: 'part', upload, offset: 0, data: r.base64, sha256 });
+      try {
+        await transfer(root, owner, 'data', { op: 'part', upload, offset: 0, data: r.base64, sha256 });
+      } catch (e) {
+        await transfer(root, owner, 'data', { op: 'cancel', upload }).catch(()=>{});
+        throw e;
+      }
       r = { op: 'finish', upload, parts: [sha256], name: r.name, type: r.type };
     }
     if (
@@ -125,6 +132,8 @@ export async function fileOperation(
         await checkHeadroom(root);
         await mkdir(dir, { recursive: true, mode: 0o700 });
         await durable(u.path);
+        privateHost(root);
+        writeLease();
         await link(u.path, join(dir, id));
         await durable(dir);
         await durable(root);

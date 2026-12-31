@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream, realpathSync, statSync, statfsSync } from 'node:fs';
+import { createReadStream, createWriteStream, lstatSync, readFileSync, realpathSync, statSync, statfsSync } from 'node:fs';
 import { lstat, open, readdir, rm, statfs, mkdir } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -62,14 +62,49 @@ export async function pgBytes(db: Db) {
   }
   return used;
 }
+export const privatePg = () => process.env.ICE_APP_STORAGE === 'private-pg-v1';
+// The issuer atomically replaces this file in a root-only writable directory.
+// Boot time (including suspend) makes stale leases invalid after restart or reboot.
+export function writeLease() {
+  const path = process.env.ICE_APP_WRITE_LEASE;
+  if (path === undefined && !privatePg()) return;
+  try {
+    if (path !== '/run/aidatastory-html-guard/lease' || realpathSync(path) !== path) throw Error();
+    const dir = lstatSync(dirname(path)), file = lstatSync(path);
+    if (!dir.isDirectory() || dir.uid !== 0 || (dir.mode & 0o7777) !== 0o755 ||
+        !file.isFile() || file.uid !== 0 || (file.mode & 0o7777) !== 0o644 ||
+        file.nlink !== 1 || file.size > 64) throw Error();
+    const boot = readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim();
+    const now = Number(readFileSync('/proc/uptime','utf8').split(' ')[0]) * 1000;
+    const raw = readFileSync(path,'utf8');
+    const expiry = Number(raw.slice(37,-1));
+    if (uuid.test(boot) && raw === boot+' '+expiry+'\n' && Number.isSafeInteger(expiry) &&
+        now >= 0 && expiry > now && expiry <= now + 12010) return;
+  } catch {}
+  throw Error('Experience writes suspended');
+}
+export function privateUrl() {
+  const url = new URL(process.env.ICE_APP_DATA_URL ?? '');
+  if (url.protocol !== 'postgresql:' || url.username !== 'ice_apps_runtime' || !url.hostname ||
+      !/^\/[\w-]+$/.test(url.pathname) || url.search || url.hash ||
+      process.env.ICE_APP_DATA !== 'postgres-v1' ||
+      !process.env.ICE_APP_APPROVED?.split(',').every(pair =>
+        pair.length === 101 && uuid.test(pair.slice(0,36)) && /^:[a-f0-9]{64}$/.test(pair.slice(36))))
+    throw Error('Invalid private data configuration');
+  return url.href;
+}
+const mounted = new Map<string,string>();
 // Both variables absent selects the original shared-volume contract.
 // Re-evaluate the device boundary on every write, including resumed chunks.
 export function privateHost(root: string) {
   const { ICE_APP_STORAGE: mode, ICE_APP_HOST_ROOT: host } = process.env;
+  if (!privatePg() && process.env.ICE_APP_DATA_URL !== undefined) throw Error('Unexpected data URL');
   if (mode === undefined && host === undefined) return;
+  if (privatePg()) privateUrl();
   const mount = dirname(root);
-  if (mode !== 'private-static-v1' || !host || !isAbsolute(host) || dirname(mount) !== host ||
-      process.env.ICE_APP_ISOLATION !== 'sandbox-v1' || process.env.ICE_APP_DATA ||
+  if ((!privatePg() && mode !== 'private-static-v1') || !host || !isAbsolute(host) || dirname(mount) !== host ||
+      process.env.ICE_APP_ISOLATION !== 'sandbox-v1' || (!privatePg() && process.env.ICE_APP_DATA) ||
+      (privatePg() && root !== join(host,'mnt','apps')) ||
       process.env.ICE_APP_ROOT !== root || realpathSync(root) !== root || realpathSync(host) !== host)
     throw Error('Invalid private storage configuration');
   const h = statSync(host), m = statSync(mount), r = statSync(root);
@@ -79,10 +114,16 @@ export function privateHost(root: string) {
   const disk = statfsSync(root);
   if (disk.type !== 0xef53 || !(disk.blocks > 0 && disk.bsize > 0 && disk.blocks * disk.bsize <= 1024 * MiB))
     throw Error('Unexpected private filesystem');
+  if (privatePg()) {
+    const identity = [root,h.dev,h.ino,m.dev,m.ino,r.ino].join(':');
+    if (mounted.has(root) && mounted.get(root) !== identity) throw Error('Private mount changed');
+    mounted.set(root,identity);
+  }
   return host;
 }
 
 async function capacity(root: string, peak: number, space: typeof statfs, host?: string, beginning = 0) {
+  writeLease();
   const d = await space(host ?? root);
   const available = (disk: typeof d) => {
     if (!Number.isSafeInteger(disk.bavail) || !Number.isSafeInteger(disk.bsize) || disk.bsize <= 0 ||
@@ -93,6 +134,9 @@ async function capacity(root: string, peak: number, space: typeof statfs, host?:
   if (free < 4096 * MiB) console.warn('Experience storage below warning threshold');
   if (free < 3072 * MiB) throw Error('Storage unavailable');
   if (!host) return;
+  // Both sealed slots already allocated. Restore runs only after draining uploads.
+  if (privatePg() && (free + peak < 4736 * MiB || !Number.isSafeInteger(d.ffree) || d.ffree < 65536))
+    throw Error('Recovery reserve unavailable');
   const volume = await space(root);
   if (volume.type !== 0xef53 || !Number.isSafeInteger(volume.blocks) || volume.blocks < volume.bavail ||
       volume.blocks * volume.bsize > 1024 * MiB || !Number.isSafeInteger(volume.ffree) ||
@@ -103,10 +147,26 @@ async function capacity(root: string, peak: number, space: typeof statfs, host?:
 async function stored(root: string, kind: Kind) {
   let used = 0;
   for (const name of await readdir(root)) {
-    if (name === '.incoming') continue;
-    if ((name === '.files') === (kind === 'data')) used += await tree(join(root, name));
+    if (name === '.incoming') {
+      if (privatePg()) {
+        const dir = join(root,name), st = await lstat(dir);
+        if (!st.isDirectory()) throw Error('Invalid staging area');
+        used += Math.max(4096,st.blocks*512,st.size);
+        for (const id of await readdir(dir))
+          if (pending.get(id)?.path !== join(dir,id)) used += await tree(join(dir,id));
+      }
+      continue;
+    }
+    if (privatePg() || (name === '.files') === (kind === 'data')) used += await tree(join(root, name));
   }
   return used;
+}
+
+export async function checkPool(root: string) {
+  if (!privatePg()) return;
+  privateHost(root);
+  if (await stored(root, 'static') > 512 * MiB) throw Error('Combined pool full');
+  await checkHeadroom(root);
 }
 
 export async function checkStaged(root: string, stage: string, bytes: number) {
@@ -127,9 +187,14 @@ export async function reserve(root: string, kind: Kind, bytes: number, db?: Db, 
   await previous;
   try {
     const host = privateHost(root);
-    if (host && (kind !== 'static' || holds.size || bytes <= 6 * MiB || bytes > maxSize + 6 * MiB)) throw Error('Private storage busy or unsupported');
-    let used = await stored(root, kind);
-    if (kind === 'data' && db) used += await pgBytes(db);
+    if (host && (holds.size || bytes > maxSize + 6 * MiB ||
+        (kind === 'static' ? bytes <= 6 * MiB : !privatePg() || !db))) throw Error('Private storage busy or unsupported');
+    const deleting = privatePg() && kind === 'data' && bytes === 0;
+    let used = deleting ? 0 : await stored(root, kind);
+    if (!deleting && kind === 'data' && db) {
+      if (!privatePg()) used += await pgBytes(db);
+      else if (await pgBytes(db) > 31 * MiB) throw Error('Relation budget exhausted');
+    }
     // One incoming copy, one immutable copy, one backup plus metadata/WAL headroom.
     const hold = { kind, bytes, peak: bytes * 3 + 4 * MiB };
     let peak = hold.peak;
@@ -137,9 +202,11 @@ export async function reserve(root: string, kind: Kind, bytes: number, db?: Db, 
       if (h.kind === kind) used += h.bytes;
       peak += h.peak;
     }
-    if (!Number.isSafeInteger(bytes) || bytes <= 0 || !(used + bytes <= (host ? 512 : 1024) * MiB))
+    if (!Number.isSafeInteger(bytes) || (!deleting && bytes <= 0) || !(used + bytes <= (host ? 512 : 1024) * MiB))
       throw Error('Storage unavailable');
-    await capacity(root, peak, space, host, bytes);
+    await capacity(root, peak, space, host, privatePg() && bytes <= 6 * MiB ? 0 : bytes);
+    privateHost(root);
+    writeLease();
     holds.add(hold);
     return () => holds.delete(hold);
   } finally {
@@ -159,6 +226,7 @@ type Upload = {
 };
 const pending = new Map<string, Upload>();
 async function discard(id: string, u: Upload) {
+  privateHost(u.root);
   await rm(u.path, { force: true });
   pending.delete(id);
   u.release();
@@ -166,11 +234,18 @@ async function discard(id: string, u: Upload) {
 export async function clean(root: string) {
   privateHost(root);
   const dir = join(root, '.incoming');
-  await mkdir(dir, { recursive: true, mode: 0o700 });
+  if (privatePg()) {
+    try {
+      if (!(await lstat(dir)).isDirectory()) throw Error('Invalid staging area');
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+      return; // begin creates it only under a validated reservation
+    }
+  } else await mkdir(dir, { recursive: true, mode: 0o700 });
   for (const id of await readdir(dir)) {
     if (!uuid.test(id)) continue;
     const u = pending.get(id);
-    if (!u) await rm(join(dir, id), { force: true });
+    if (!u) { privateHost(root); await rm(join(dir, id), { force: true }); }
     else if (!u.busy && u.expires <= Date.now()) {
       u.busy = true;
       try {
@@ -186,12 +261,14 @@ export async function transfer(root: string, owner: string, kind: Kind, body: an
     const size = body.size;
     if (!Number.isSafeInteger(size) || size <= 0 || size > maxSize || pending.size >= 128)
       throw Error('Invalid size');
-    const release = await reserve(root, kind, size + (kind === 'static' ? 6 : 1) * MiB, db);
+    const release = await reserve(root, kind, size + (kind === 'static' || privatePg() ? 6 : 1) * MiB, db);
     const id = randomUUID(),
       path = join(root, '.incoming', id);
     const u = { path, root, owner, kind, size, used: 0, expires: Date.now() + 1800000, busy: true, release };
     pending.set(id, u);
     try {
+      privateHost(root);
+      writeLease();
       await mkdir(join(root, '.incoming'), { recursive: true, mode: 0o700 });
       await (await open(path, 'wx', 0o600)).close();
       return { upload: id };
@@ -317,4 +394,6 @@ export async function checkedPart(file: string, sha: string, size: number, offse
 export async function checkHeadroom(root: string, space = statfs) {
   const peak = [...holds].reduce((n, h) => n + h.peak, 0);
   await capacity(root, peak, space, privateHost(root));
+  writeLease();
+  privateHost(root);
 }

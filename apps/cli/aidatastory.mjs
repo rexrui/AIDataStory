@@ -60,7 +60,7 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
   asset revision ID --revision UUID
   asset compare ID --revision UUID [--against UUID]
   asset restore ID --revision UUID --version N --confirm [--confirm-duplicate VALUE]
-  asset check --app ./dist --performance  (offline static diagnostics, no execution)
+  asset check [asset_uuid] --app ./dist --performance [--against ./previous]  (offline static diagnostics, no execution)
     PG: create without --app first, get offline --performance sha256, request asset UUID + digest approval, then update
     V3.1: 128 MiB total, 3 MiB chunks, sandbox.blockers / sandbox.warnings, window.IceBlue SDK
     Legacy PG app SDK /_sdk.js: files.upload(base64) for images, files.upload(base64,name,type) for TXT/MD/CSV/PDF downloads
@@ -87,7 +87,7 @@ const usage={
  'asset list':['status','type','topic','tag','days','sort','query','limit','cursor'],'asset get':['revision'],
  'asset history':['limit','cursor'],'asset revision':['revision'],'asset compare':['revision','against'],
  'asset restore':['revision','version','confirm','confirm-duplicate'],
- 'asset check':['app','performance','file','version'],'asset duplicates':['limit','cursor'],
+ 'asset check':['app','performance','against','file','version'],'asset duplicates':['limit','cursor'],
  'asset create':['app','file','confirm-duplicate'],'asset update':['app','remove-app','file','version','confirm-duplicate'],
  'asset publish':['version','confirm','confirm-duplicate'],'asset withdraw':['version','confirm'],'asset delete':['version','confirm']
 };
@@ -407,7 +407,7 @@ async function packApp(directory,performance){
   files.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
   const {sha256,bytes,contents,schema}=inspectBundle(files,true);
   if(!performance){
-   if(total>4*1024*1024)return {staged:files,sha256,bytes};
+   if(total>4*1024*1024)return {staged:files,sha256,bytes,declaration:schema?.collections};
    const inline=[];
    for(const {path,full} of files)inline.push({path,data:(await localText(full,4194304,true)).toString('base64')});
    return {files:inline,sha256};
@@ -420,7 +420,7 @@ async function packApp(directory,performance){
   if(/<script\b(?![^>]*\b(?:async|defer|module)\b)[^>]*\bsrc=/i.test(html))findings.push({id:'blocking_script'});
   if((html.match(/<img\b/gi)||[]).length>6&&!/loading=["']lazy/i.test(html))findings.push({id:'eager_images'});
   if(/<img[^>]*\.gif/i.test(html))findings.push({id:'animated_original'});
-  return {kind:'static',data:schema?'postgres':'static',requires_approval:!!schema,sandbox:sandboxReport(contents),findings,sha256,bytes,files:files.length,large,initial_image_tags:(html.match(/<img\b/gi)||[]).length,
+  return {...(schema?{declaration:schema.collections}:{}),kind:'static',data:schema?'postgres':'static',requires_approval:!!schema,sandbox:sandboxReport(contents),findings,sha256,bytes,files:files.length,large,initial_image_tags:(html.match(/<img\b/gi)||[]).length,
    measured:[],unmeasured:Object.keys(targets_ms),targets_ms,exceptions:files.filter(f=>/\.(gif|mp4|mp3)$/i.test(f.path)).map(f=>f.path),
    suggestions:[
     ['batch','首屏小批分页，详情按需获取，大模块延迟导入'],['thumbnail','仅加载可视缩略图，GIF 展示首帧，按需打开原件'],
@@ -432,9 +432,9 @@ async function packApp(directory,performance){
  }catch(e){if(e instanceof Failure)throw e;fail(2,e.code||e instanceof SyntaxError?'无法读取体验目录或 JSON。':e.message);}
 }
 
-async function uploadBundle(bundle,request){
+async function uploadBundle(bundle,request,asset_id){
  const send=body=>request('/app-upload',{},false,body);
- const {upload,legacy}=await send({op:'begin',size:bundle.bytes});
+ const {upload,legacy}=await send({op:'begin',size:bundle.bytes,...(bundle.declaration?{review:{asset_id,sha256:bundle.sha256,declaration:bundle.declaration}}:{})});
  if(legacy){
   if(bundle.bytes>16777216||bundle.staged.some(f=>f.size>8388608))fail(2,'旧托管仅支持单件 8 MiB、总量 16 MiB。');
   const files=[];
@@ -490,9 +490,24 @@ async function main(){
    fail(2,'关系分页需要 --relations，有效游标及 1–50 的条数。');
  const preview=command==='asset check';
  if(v.app!==undefined&&!v.app.trim()||v.app&&v['remove-app'])fail(2,'请选择应用目录或显式移除。');
- if(v.performance&&(!v.app||arg||v.file!==undefined||v.version!==undefined))fail(2,'请单独使用 asset check --app ./dist --performance。');
+ if(preview&&v.against!==undefined&&(!v.performance||!arg||!v.against.trim()))fail(2,'对照包需要资产 UUID 和 --performance。');
+ if(v.performance&&(!v.app||arg!==undefined&&!uuid.test(arg)||v.file!==undefined||v.version!==undefined))fail(2,'请单独使用 asset check --app ./dist --performance。');
  const bundle=v.app?await packApp(v.app,v.performance):undefined;
- if(v.performance){console.log(JSON.stringify(bundle,null,v.json?0:2));return;}
+ if(v.performance){
+  if(arg){
+   const previous=v.against?await packApp(v.against,true):undefined;
+   const before=previous?.declaration??{},after=bundle.declaration??{},changes=[];
+   for(const collection of new Set([...Object.keys(before),...Object.keys(after)])){
+    const a=before[collection]??{},b=after[collection]??{};
+    for(const field of new Set([...Object.keys(a),...Object.keys(b)])){
+     if(a[field]!==b[field])changes.push({collection,field,from:a[field]??null,to:b[field]??null,
+      action:!a[field]?'add':!b[field]?'retain':'incompatible'});
+    }
+   }
+   bundle.review={asset_id:arg,sha256:bundle.sha256,baseline_sha256:previous?.sha256??null,changes};
+  }
+  console.log(JSON.stringify(bundle,null,v.json?0:2));return;
+ }
  const duplicate=v['confirm-duplicate'];
  if(duplicate!==undefined&&!duplicate.trim())fail(2,'请提供有效的重复确认值。');
  if(preview&&arg===undefined&&v.version!==undefined)fail(2,'编辑预检需要同时传入资产 ID 和 --version。');
@@ -656,7 +671,7 @@ async function main(){
   const fields=arg?payload.changes:payload;
   if(fields){
    if(['app','remove_app'].some(k=>Object.hasOwn(fields,k)))fail(2,'请使用 --app 或 --remove-app。');
-   if(bundle)fields.app=bundle.staged?await uploadBundle(bundle,request):bundle;
+   if(bundle)fields.app=bundle.staged?await uploadBundle(bundle,request,arg):bundle;
    if(v['remove-app'])fields.remove_app=true;
   }
   let upload=fields?.app?.upload;

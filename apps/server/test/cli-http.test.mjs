@@ -1064,7 +1064,7 @@ async function browserCheck(app,path,cookie,big){
  }finally{await browser.close()}
 }
 
-test('private static volume: synthetic devices and real CLI preserve immutable versions',async t=>{
+async function privateVolume(t,pg=false){
  const fs=(await import('node:fs')).default;
  const {syncBuiltinESMExports}=await import('node:module');
  const {reserve,checkHeadroom,MiB,checkStaged}=await import('../dist/assets/sandbox-storage.js');
@@ -1075,7 +1075,16 @@ test('private static volume: synthetic devices and real CLI preserve immutable v
  Object.assign(process.env,{ICE_APP_STORAGE:'private-static-v1',ICE_APP_HOST_ROOT:host,
   ICE_APP_ISOLATION:'sandbox-v1',ICE_APP_DATA:'',ICE_APP_DOMAIN:'',ICE_APP_ROOT:root});
  const stat=fs.statSync,space=fs.promises.statfs,sync=fs.statfsSync;
+ const real=fs.realpathSync,lstat=fs.lstatSync,read=fs.readFileSync;
+ const lease='/run/aidatastory-html-guard/lease',boot='11111111-1111-1111-1111-111111111111';
+ let token=boot+' 22000\n',owner=0;
+ fs.realpathSync=Object.assign((path,...args)=>path===lease?lease:real(path,...args),real);
+ fs.lstatSync=(path,...args)=>path===lease?{isFile:()=>true,uid:owner,mode:0o644,nlink:1,size:token.length}:
+  path===lease.slice(0,-6)?{isDirectory:()=>true,uid:0,mode:0o755}:lstat(path,...args);
+ fs.readFileSync=(path,...args)=>path===lease?token:path==='/proc/uptime'?'10.00 20.00\n':
+  path==='/proc/sys/kernel/random/boot_id'?boot:read(path,...args);
  t.after(async()=>{
+  fs.realpathSync=real;fs.lstatSync=lstat;fs.readFileSync=read;
   fs.statSync=stat; fs.statfsSync=sync; fs.promises.statfs=space; syncBuiltinESMExports();
   for(const key of Object.keys(process.env).filter(k=>k.startsWith('ICE_APP_'))){
    if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];
@@ -1101,8 +1110,15 @@ test('private static volume: synthetic devices and real CLI preserve immutable v
   return st;
  };
  fs.statfsSync=(path,...args)=>path===root?volume():sync(path,...args);
- fs.promises.statfs=async(path,...args)=>path===root?volume():path===host?{bavail:hostMiB,bsize:MiB}:space(path,...args);
+ fs.promises.statfs=async(path,...args)=>path===root?volume():path===host?{bavail:hostMiB,bsize:MiB,ffree:65536}:space(path,...args);
  syncBuiltinESMExports();
+ if(pg){
+  hostMiB=4736;volumeMiB=952;inodes=65536;
+  process.env.ICE_APP_WRITE_LEASE=lease;
+  return {root,host,dist,claim,MiB,lease,boot,set token(v){token=v},set owner(v){owner=v},set available(v){hostMiB=v},set device(v){device=v}};
+ }
+ process.env.ICE_APP_WRITE_LEASE=lease;
+ token='';await assert.rejects(claim());delete process.env.ICE_APP_WRITE_LEASE;
  const [one,two]=await Promise.allSettled([claim(),claim()]);
  assert.equal(one.status,'fulfilled');
  assert.equal(two.status,'rejected');
@@ -1159,4 +1175,149 @@ test('private static volume: synthetic devices and real CLI preserve immutable v
   assert.equal(await readFile(join(root,id,x.experience.sha256,'index.html'),'utf8'),'<main>'+label+'</main>');
  }
  assert.deepEqual(fs.readdirSync(join(root,'.incoming')),[]);
+}
+test('private static volume: synthetic devices and real CLI preserve immutable versions',t=>privateVolume(t));
+
+test('private PG storage fails closed and reserves one combined pool',async t=>{
+ const volume=await privateVolume(t,true);
+ const {root,claim,MiB}=volume;
+ const {transfer,clean,checkPool}=await import('../dist/assets/sandbox-storage.js');
+ const {configuration}=await import('../dist/assets/experience-package.js');
+ const origins=new Set(['https://iceblueai.com']);
+ Object.assign(process.env,{ICE_APP_STORAGE:'private-pg-v1',ICE_APP_DATA:'postgres-v1'});
+ assert.equal(configuration(origins),undefined);
+ process.env.ICE_APP_DATA_URL='postgresql://ice_apps_runtime@localhost/fixture';
+ process.env.ICE_APP_APPROVED='00000000-0000-0000-0000-000000000000:'+ 'a'.repeat(64);
+ assert.equal(configuration(origins).postgres,true);
+ delete process.env.ICE_APP_WRITE_LEASE;
+ await assert.rejects(claim());
+ process.env.ICE_APP_WRITE_LEASE=volume.lease;
+ for(const invalid of ['',volume.boot+' 10000\n',volume.boot+' 22011\n',volume.boot+' 22000','x'+volume.boot.slice(1)+' 22000\n']){
+  volume.token=invalid;await assert.rejects(claim());
+ }
+ volume.token=volume.boot+' 22000\n';volume.owner=1;await assert.rejects(claim());volume.owner=0;
+ volume.available=4735;await assert.rejects(claim());volume.available=4736;
+ const {upload}=await transfer(root,'actor','static',{op:'begin',size:128*MiB});
+ await assert.rejects(claim());
+ volume.device=3;
+ await assert.rejects(transfer(root,'actor','static',{op:'cancel',upload}));
+ await assert.rejects(clean(root));
+ await readFile(join(root,'.incoming',upload));
+ volume.device=2;
+ volume.token='';
+ await transfer(root,'actor','static',{op:'cancel',upload});
+ volume.token=volume.boot+' 22000\n';
+ const {mkdir,truncate}=await import('node:fs/promises');
+ await mkdir(join(root,'.files'));
+ for(const name of ['orphan','.files/orphan']){
+  await writeFile(join(root,name),'x');await truncate(join(root,name),256*MiB);
+ }
+ await assert.rejects(checkPool(root));
+ await assert.rejects(claim());
+});
+
+test('independent PG16, real CLI, failed commit, revoked digest and attachment', {
+ skip:process.env.ICE_TEST_PRIVATE_PG!=='1',timeout:180000,
+},async t=>{
+ const volume=await privateVolume(t,true);
+ const {root,dist,MiB,host}=volume;
+ const {execFileSync}=await import('node:child_process');
+ const {randomBytes}=await import('node:crypto');
+ const {mkdir,truncate,readdir}=await import('node:fs/promises');
+ const docker=(args,input)=>execFileSync('docker',args,{input,encoding:'utf8',stdio:'pipe',timeout:30000}).trim();
+ const password=randomBytes(24).toString('hex');
+ const cid=docker(['run','--rm','-d','--pull=never','-p','127.0.0.1::5432','-e','POSTGRES_PASSWORD='+password,'postgres:16.15-alpine']);
+ t.after(()=>docker(['rm','-f',cid]));
+ const sql=input=>docker(['exec','-i',cid,'psql','-XqAt','-v','ON_ERROR_STOP=1','-U','postgres'],input);
+ for(let i=0;i<60;i++){
+  try{docker(['exec',cid,'pg_isready','-h','127.0.0.1','-U','postgres']);break}
+  catch{await new Promise(r=>setTimeout(r,250))}
+ }
+ const port=docker(['port',cid,'5432/tcp']).split(':').at(-1);
+ const url='postgresql://ice_apps_runtime:'+password+'@127.0.0.1:'+port+'/postgres';
+ const install=await readFile(new URL('../experience-ops/install.sql',import.meta.url),'utf8');
+ sql("REVOKE ALL ON DATABASE postgres FROM PUBLIC; CREATE ROLE ice_apps_owner NOLOGIN; CREATE ROLE ice_apps_runtime LOGIN PASSWORD '"+password+"'; GRANT CREATE ON DATABASE postgres TO ice_apps_owner; GRANT CONNECT ON DATABASE postgres TO ice_apps_runtime; SET SESSION AUTHORIZATION ice_apps_owner;\n"+install+"\nGRANT USAGE ON SCHEMA ice_apps TO ice_apps_runtime; GRANT SELECT ON ice_apps.registry TO ice_apps_runtime;");
+ const dummy='00000000-0000-0000-0000-000000000000:'+ 'a'.repeat(64);
+ Object.assign(process.env,{ICE_APP_STORAGE:'private-pg-v1',ICE_APP_DATA:'postgres-v1',ICE_APP_DATA_URL:url,ICE_APP_APPROVED:dummy});
+ const site='https://iceblueai.com';
+ const {app,db,cookie,check}=await cliSetup(t,undefined,[site]);
+ const seed=JSON.stringify({type:'ai_app',title:'Demo',body:'sample'});
+ const {asset_id:id}=await check(['asset','create'],0,seed);
+ const ns='ice_'+id.replaceAll('-','');
+ const prev=join(host,'before');
+ await mkdir(prev);
+ for(const dir of [dist,prev]){
+  await writeFile(join(dir,'index.html'),'<main>PG</main>');
+  await writeFile(join(dir,'schema.json'),JSON.stringify({collections:{notes:dir===dist?{text:'string'}:{old:'number'}}}));
+ }
+ const size=(process.env.ICE_TEST_LARGE==='1'?128:5)*MiB;
+ const media=join(dist,'demo.mp4');
+ await writeFile(media,Buffer.from('000000186674797069736f6d','hex'));
+ await truncate(media,size-(await readFile(join(dist,'index.html'))).length-(await readFile(join(dist,'schema.json'))).length);
+ const pack=['--app',dist],update=['asset','update',id,'--version','1',...pack];
+ const report=await check(['asset','check',id,...pack,'--performance','--against',prev]);
+ assert.equal(report.review.asset_id,id);assert.equal(report.review.sha256,report.sha256);
+ assert.deepEqual(report.review.changes.map(c=>c.action),['retain','add']);
+ await check(update,2);
+ const approved=id+':'+report.sha256;
+ process.env.ICE_APP_APPROVED=approved;
+ await check(update,2);
+ const path='/APP/CliTest/app-'+id+'/';
+ sql("SET SESSION AUTHORIZATION ice_apps_owner; INSERT INTO ice_apps.registry VALUES('"+id+"','"+path+"','{}'); SELECT ice_apps.provision('"+id+"'); GRANT USAGE ON SCHEMA "+ns+" TO ice_apps_runtime; GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA "+ns+" TO ice_apps_runtime;");
+ await check(update,2);
+ sql("UPDATE ice_apps.registry SET fields='"+JSON.stringify(report.declaration)+"'; GRANT EXECUTE ON FUNCTION ice_apps.provision(uuid) TO ice_apps_runtime;");
+ await check(update,2);
+ sql("REVOKE EXECUTE ON FUNCTION ice_apps.provision(uuid) FROM ice_apps_runtime;");
+ process.env.ICE_APP_DATA_URL='postgresql://ice_apps_runtime@127.0.0.1:1/postgres';
+ await check(update,2);process.env.ICE_APP_DATA_URL=url;
+ assert.deepEqual((await readdir(root)).filter(name=>name!=='.incoming'),[]);
+ const original=db.serialized;
+ db.serialized=(key,work)=>original.call(db,key,async tx=>{
+  const result=await work(tx);
+  if(key===id)throw Object.assign(Error('synthetic rollback'),{code:'23503'});
+  return result;
+ });
+ await check(update,7);
+ db.serialized=original;
+ assert.equal((await check(['asset','get',id])).version,1);
+ assert.deepEqual(await readdir(join(root,id)),[report.sha256]);
+ const saved=await check(update);
+ assert.equal(saved.experience.bytes,size);
+ assert.deepEqual(await readdir(join(root,id)),[report.sha256]);
+ const send=(op,payload)=>app.inject({method:'POST',url:'/_sandbox/'+op,headers:{
+  host:'iceblueai.com',origin:site,'sec-fetch-mode':'same-origin','sec-fetch-site':'same-origin',
+  'x-ice-app':'1','content-type':'application/json',cookie},payload});
+ const opened=await send('open',{path,preview:true});
+ assert.equal(opened.statusCode,200);
+ const call=request=>send('call',{binding:opened.json().binding,request});
+ const create={op:'create',collection:'notes',value:{text:'hello'}};
+ const record=await call(create);assert.equal(record.statusCode,200);
+ volume.token='';
+ assert.equal((await call(create)).statusCode,422);
+ assert.equal((await call({op:'list',collection:'notes',after:'',limit:5})).statusCode,200);
+ assert.equal((await call({op:'remove',collection:'notes',id:record.json().id})).statusCode,422);
+ volume.token=volume.boot+' 22000\n';
+ const begin=await call({op:'begin',size});
+ assert.equal(begin.statusCode,200);
+ const {upload}=begin.json(),parts=[];
+ assert.equal((await call(create)).statusCode,422);
+ await assert.rejects(volume.claim());
+ for(let offset=0;offset<size;offset+=3*MiB){
+  const bytes=Buffer.alloc(Math.min(3*MiB,size-offset),97);
+  const sha256=createHash('sha256').update(bytes).digest('hex');
+  parts.push(sha256);
+  const r=await call({op:'part',offset,upload,data:bytes.toString('base64'),sha256});
+  assert.equal(r.statusCode,200);
+ }
+ const file=await call({op:'finish',upload,parts,name:'demo.txt',type:'text/plain'});
+ assert.equal(file.statusCode,200);assert.equal(file.json().size,size);
+ process.env.ICE_APP_APPROVED=dummy;
+ assert.equal((await call(create)).statusCode,404);
+ process.env.ICE_APP_APPROVED=approved;
+ assert.equal(sql('SELECT count(*) FROM '+ns+'.records'), '1');
+ sql("INSERT INTO "+ns+".files SELECT false,gen_random_uuid(),gen_random_uuid(),decode(string_agg(md5(i::text),''),'hex'),NULL,NULL,NULL FROM generate_series(1,2100000) i GROUP BY i/64000;");
+ assert.equal((await call(create)).statusCode,422);
+ assert.equal((await call({op:'list',collection:'notes',after:'',limit:5})).statusCode,200);
+ assert.equal((await call({op:'remove',collection:'notes',id:record.json().id})).statusCode,200);
+ assert.equal((await call({op:'removeFile',id:file.json().id})).statusCode,200);
 });
