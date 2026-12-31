@@ -3,6 +3,7 @@ import pg from 'pg';
 import { verifyTagSchema, formatTagHealth, type TagHealth } from './tags/health.js';
 
 export interface Db {
+  connectPg?():Promise<pg.PoolClient>;
   query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
   serialized?<T>(key:string,work:(db:Db)=>Promise<T>):Promise<T>;
   close(): Promise<void>;
@@ -197,7 +198,7 @@ export async function openDb({databaseUrl, dataDir, migrate=true}: {databaseUrl?
         // Skip-migrate path is strictly read-only: probe the baseline and verify the tag schema.
         await pool.query(baselineProbe);
       }
-      const db:Db={query:async <T>(query:string,params:unknown[] = []) => ({rows:(await pool.query(query,params)).rows as T[]}), close:()=>pool.end(),
+      const db:Db={connectPg:()=>pool.connect(),query:async <T>(query:string,params:unknown[] = []) => ({rows:(await pool.query(query,params)).rows as T[]}), close:()=>pool.end(),
         async serialized(key,work){
           const client=await pool.connect();
           try{

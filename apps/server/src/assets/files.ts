@@ -10,6 +10,7 @@ import {validLargeJson} from './json-file.js';
 import {maxFileBytes,smallFileBytes} from './file-limits.js';
 type Upload={name:string;bytes:Buffer};
 export interface AttachmentStorage{
+ direct?:import('./direct-objects.js').OpenStore;
  stream?(file:Attachment):Promise<import('node:stream').Readable>;
  read(file:Attachment):Promise<Buffer>;
  write(file:Attachment,upload:Upload,progress?:(fraction:number)=>void):Promise<void>;

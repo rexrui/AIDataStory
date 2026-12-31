@@ -4,7 +4,7 @@ import { mkdir, link, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { part, chunk, durable, fileHash } from './sandbox-storage.js';
-import { check, root, sha } from './direct-core.js';
+import { check, mainPool, root, sha } from './direct-core.js';
 import { uuid } from './model.js';
 import type { TosClient, ACLType } from '@volcengine/tos-sdk';
 import { stage } from './direct-packages.js';
@@ -15,9 +15,9 @@ export type Store = {
   read: (item: Item, start: number, count: number) => Promise<Buffer>;
   remove: (item: Item) => Promise<void>;
 };
-export type Scope = { asset: string; preview: boolean; actor: string; id: string };
-type OpenStore = (scope: Scope) => Store;
-export function objectKey({ asset, preview, actor, id }: Scope, variant: string) {
+export type Scope = { owner?: string; asset: string; preview: boolean; actor: string; id: string };
+export type OpenStore = (scope: Scope) => Store;
+export function objectKey({ owner, asset, preview, actor, id }: Scope, variant: string) {
   check(
     [asset, actor, id].every((v) => typeof v === 'string' && uuid.test(v)) &&
       typeof preview === 'boolean' &&
@@ -25,7 +25,9 @@ export function objectKey({ asset, preview, actor, id }: Scope, variant: string)
     'OBJECT_DAMAGED',
     503,
   );
-  return ['direct', asset, preview ? 'preview' : 'live', sha(actor), id, variant].join('/');
+  if (owner !== undefined) check(owner === actor, 'OBJECT_DAMAGED', 503);
+  const prefix = owner === undefined ? ['direct'] : ['direct', 'personal', sha(owner)];
+  return [...prefix, asset, preview ? 'preview' : 'live', sha(actor), id, variant].join('/');
 }
 export function ownedKey(scope: Scope, item: Item) {
   const expected = objectKey(scope, item.variant);
@@ -124,7 +126,18 @@ export function tos(client: TosClient, bucket: string, scope: Scope): Store {
     },
   };
 }
-export async function storage(env: NodeJS.ProcessEnv = process.env): Promise<OpenStore> {
+// This capability shares the attachment client, never its raw keys or arbitrary paths.
+export function personalTos(client: TosClient, bucket: string, owner: string): OpenStore {
+  return (scope) => {
+    check(uuid.test(owner) && scope.owner === owner && scope.actor === owner, 'NOT_FOUND', 404);
+    return tos(client, bucket, { ...scope });
+  };
+}
+export async function storage(env: NodeJS.ProcessEnv = process.env, direct?: OpenStore): Promise<OpenStore> {
+  if (env.ICE_DIRECT_MAIN_POOL === '1') {
+    check(direct && uuid.test(env.ICE_DIRECT_OWNER_ID ?? ''), 'SERVICE_NOT_READY', 503);
+    return direct;
+  }
   const {
     ICE_DIRECT_STORE: mode,
     ICE_DIRECT_BUCKET: bucket,
@@ -180,10 +193,10 @@ export async function storage(env: NodeJS.ProcessEnv = process.env): Promise<Ope
   });
   return (scope) => tos(client, bucket, scope);
 }
-export async function probe(id: string, owner: string, preview: boolean) {
+export async function probe(id: string, owner: string, preview: boolean, direct?: OpenStore) {
   const file = randomUUID(),
-    scope = { asset: id, actor: owner, preview, id: file },
-    store = (await storage())(scope),
+    scope = { owner: mainPool() ? owner : undefined, asset: id, actor: owner, preview, id: file },
+    store = (await storage(process.env, direct))(scope),
     path = stage('probe-' + file);
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   await writeFile(path, file, { flag: 'wx', mode: 0o600 });

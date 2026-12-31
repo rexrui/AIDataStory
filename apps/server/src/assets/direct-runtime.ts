@@ -1,6 +1,6 @@
 import { meter } from './direct-traffic.js';
 import { files, clearStage } from './direct-files.js';
-import { budget, directOwnerAllowed } from './direct-core.js';
+import { budget, directOwnerAllowed, mainPool } from './direct-core.js';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { digest, randomToken } from '../identity/security.js';
@@ -13,8 +13,8 @@ import { data } from './direct-data.js';
 import { packages } from './direct-packages.js';
 import type { FastifyReply } from 'fastify';
 
-export function runtime() {
-  const pool = connections(false);
+export function runtime(db: import('../db.js').Db, store?: import('./direct-objects.js').OpenStore) {
+  const pool = connections(false, db);
   return {
     close: pool.close,
     async request(
@@ -35,6 +35,12 @@ export function runtime() {
  LEFT JOIN assets t ON t.id=d.asset_id JOIN users u ON u.id=d.owner_id
  WHERE d.asset_id=$1 AND NOT d.revoked AND NOT d.stopped AND u.disabled_at IS NULL
  AND t.owner_id=d.owner_id AND t.deleted_at IS NULL AND t.hidden_at IS NULL
+ ${
+   mainPool()
+     ? `AND EXISTS (SELECT FROM direct_grants g WHERE g.owner_id=d.owner_id AND NOT g.revoked
+    AND (g.files OR NOT (r.spec->'manifest' ? 'files')))`
+     : ''
+ }
  ${preview ? '' : 'AND t.published_revision_id=r.id AND r.published'}`,
               [id, session],
             )
@@ -49,7 +55,7 @@ export function runtime() {
           const hash = a.spec.bundle_sha256;
           check(
             directOwnerAllowed(a.owner_id, a.actor) &&
-            (!preview || a.actor === a.owner_id) &&
+              (!preview || a.actor === a.owner_id) &&
               (b
                 ? b.generation === a.generation &&
                   b.revision === a.id &&
@@ -107,7 +113,7 @@ export function runtime() {
           }
           check(r?.op === 'direct' && r.request && typeof r.request.op === 'string');
           if (r.request.op.startsWith('file')) {
-            const result = await files(c, a, preview, r.request);
+            const result = await files(c, a, preview, r.request, store);
             if (!['fileStat', 'fileRead', 'fileCancel', 'fileRemove'].includes(r.request.op))
               await budget(c, 'ice_' + id.replaceAll('-', ''));
             check(

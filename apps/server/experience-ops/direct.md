@@ -1,5 +1,7 @@
 # Direct app isolation and recovery
 
+For the mutually exclusive single-account installation on the platform pool, follow [direct-personal.md](direct-personal.md). The separate-role instructions below do not apply to that installation.
+
 This feature is off by default. Use only a dedicated synthetic PostgreSQL 16 database and private volume for validation. No production rollout or cloud bucket is implied. See the CLI README for the SDK and declaration.
 
 Run `npm --prefix apps/server run build` from the repository root. Package all eleven `dist/assets/direct-*.js` modules compiled from `src/assets/direct-*` for the runtime and reconciliation scripts.

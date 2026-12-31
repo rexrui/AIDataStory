@@ -1,3 +1,12 @@
+import {
+  installPersonal,
+  personalChecks,
+  syntheticStorage,
+  dynamicIdentity,
+  restorePair,
+} from './direct-personal-smoke.mjs';
+const personal = process.env.DIRECT_TEST_MAIN_POOL === '1';
+let site, attachmentStorage;
 import { syntheticLease } from './direct-backup-smoke.mjs';
 import { missingReader, existingReader, checkReaders } from './direct-backup-smoke.mjs';
 import { fileSmoke } from './direct-file-smoke.mjs';
@@ -65,6 +74,7 @@ try {
     });
     databaseUrl = 'postgres://postgres@127.0.0.1:' + (await listen(proxy)) + '/postgres';
   }
+  if (personal) assert(container, 'Personal smoke requires its own disposable container');
   const u = new URL(databaseUrl);
   assert.equal(u.hostname, '127.0.0.1');
   assert(!u.search);
@@ -112,7 +122,7 @@ try {
     session = randomToken(),
     second = randomToken();
   async function start() {
-    app = createApp(db, { origin });
+    app = createApp(site ?? db, { origin, attachmentStorage });
     await app.listen({ host: '127.0.0.1', port });
   }
   if (mode === 'exit') {
@@ -136,9 +146,10 @@ try {
     if (!verify) {
       await mkdir(root, { mode: 0o700, recursive: true });
       await writeFile(join(root, 'backup-until'), new Date(Date.now() + 3600000).toISOString());
-      await q(
-        "DO $$ BEGIN IF NOT EXISTS(SELECT FROM pg_roles WHERE rolname='ice_executor') THEN CREATE ROLE ice_executor LOGIN NOINHERIT; CREATE ROLE ice_runtime LOGIN NOINHERIT; END IF; END $$",
-      );
+      if (!personal)
+        await q(
+          "DO $$ BEGIN IF NOT EXISTS(SELECT FROM pg_roles WHERE rolname='ice_executor') THEN CREATE ROLE ice_executor LOGIN NOINHERIT; CREATE ROLE ice_runtime LOGIN NOINHERIT; END IF; END $$",
+        );
       // Fresh disposable fixture only. Never run this bootstrap on an installed database.
       await q(`CREATE ROLE ads_gate_dump LOGIN NOINHERIT;
         CREATE ROLE site_fixture LOGIN NOINHERIT;
@@ -146,7 +157,15 @@ try {
         GRANT USAGE ON SCHEMA public,sociosync TO ads_gate_dump;
         GRANT SELECT ON ALL TABLES IN SCHEMA public,sociosync TO ads_gate_dump;
         GRANT SELECT ON ALL SEQUENCES IN SCHEMA public,sociosync TO ads_gate_dump`);
-      await q(await readFile(new URL('../experience-ops/direct.sql', import.meta.url), 'utf8'));
+      if (personal) {
+        delete process.env.ICE_DIRECT_ENABLED;
+        delete process.env.ICE_DIRECT_DATABASE_URL;
+        delete process.env.ICE_DIRECT_EXECUTOR_URL;
+        process.env.ICE_DIRECT_MAIN_POOL = '1';
+        process.env.ICE_DIRECT_OWNER_ID = owner;
+        if (!noFiles) attachmentStorage = syntheticStorage(root, owner);
+        site = await installPersonal(q, role('aidatastory'));
+      } else await q(await readFile(new URL('../experience-ops/direct.sql', import.meta.url), 'utf8'));
       await q(`GRANT SELECT ON public.direct_grants,public.direct_apps,public.direct_traffic,
         public.direct_operations,public.direct_revisions TO ads_gate_dump`);
       await q(
@@ -154,7 +173,7 @@ try {
         [owner, other],
       );
       await q(
-        "WITH t AS (INSERT INTO machine_tokens(id,user_id,token_hash,label,expires_at,manage_assets,can_publish) VALUES(gen_random_uuid(),$1,$2,'synthetic',now()+interval '1 hour',true,true) RETURNING id) INSERT INTO direct_grants(token_id,files) SELECT id,$3 FROM t",
+        `WITH t AS (INSERT INTO machine_tokens(id,user_id,token_hash,label,expires_at,manage_assets,can_publish) VALUES(gen_random_uuid(),$1,$2,'synthetic',now()+interval '1 hour',true,true) RETURNING id) INSERT INTO direct_grants(${personal ? 'owner_id' : 'token_id'},files) SELECT ${personal ? '$1' : 'id'},$3 FROM t`,
         [owner, digest(token), !noFiles],
       );
       await q("INSERT INTO sessions VALUES($1,$2,now()+interval '1 hour')", [digest(second), other]);
@@ -166,7 +185,7 @@ try {
     async function run(command, code = 0, cwd = temp) {
       const result = await promisify(execFile)(
         process.execPath,
-        [cli, 'app', ...command.split(' '), '--json'],
+        [cli, ...(command === 'whoami' ? [] : ['app']), ...command.split(' '), '--json'],
         { cwd, env: { AIDATASTORY_TOKEN: token, AIDATASTORY_URL: origin, ADS_NO_KEYCHAIN: '1' } },
       ).catch((e) => e);
       assert.equal(result.code ?? 0, code, command + ' ' + result.stderr);
@@ -176,10 +195,27 @@ try {
     if (!verify) {
       await run('init --template checklist --topic office');
       if (container) {
-        await missingReader(databaseUrl);
+        if (!personal) await missingReader(databaseUrl);
         guard = syntheticLease(owner);
         await rm(join(root, 'backup-until'));
         process.env.ICE_DIRECT_OWNER_ID = owner;
+      }
+      if (personal) {
+        await dynamicIdentity(q, run, owner, !noFiles);
+        const path = join(temp, 'iceblue.app.json'),
+          raw = await readFile(path),
+          m = JSON.parse(raw);
+        m.data.collections.tasks.uniqueIndexes = [['title']];
+        await writeFile(path, JSON.stringify(m));
+        assert.equal((await run('check --online', 2)).error.code, 'UNSUPPORTED_CAPABILITY');
+        await writeFile(path, raw);
+        const invalid = await app.inject({
+          method: 'POST',
+          url: '/api/v1/manage/apps',
+          headers: { authorization: 'Bearer ' + token },
+          payload: { op: 'check', schema: 'client', table: 'records' },
+        });
+        assert.equal(invalid.json().error.code, 'INVALID_ARGUMENT');
       }
       await run('check --online');
       pub = await run('create --publish --confirm');
@@ -314,20 +350,22 @@ try {
           assert.equal(denied.json().code, 'NOT_FOUND');
         }
         console.log('PASS owner-only CLI / live session / binding / malformed setting');
-        delete process.env.ICE_DIRECT_OWNER_ID;
+        if (!personal) delete process.env.ICE_DIRECT_OWNER_ID;
       }
-      const peer = await open(url, second);
-      assert.equal((await peer.call(() => IceBlue.collection('tasks').list())).items.length, 0);
-      if (container) {
-        process.env.ICE_DIRECT_OWNER_ID = owner;
-        assert.equal(
-          await peer.call(() =>
-            IceBlue.collection('tasks')
-              .list()
-              .catch((e) => e.code),
-          ),
-          'NOT_FOUND',
-        );
+      if (!personal) {
+        const peer = await open(url, second);
+        assert.equal((await peer.call(() => IceBlue.collection('tasks').list())).items.length, 0);
+        if (container) {
+          process.env.ICE_DIRECT_OWNER_ID = owner;
+          assert.equal(
+            await peer.call(() =>
+              IceBlue.collection('tasks')
+                .list()
+                .catch((e) => e.code),
+            ),
+            'NOT_FOUND',
+          );
+        }
       }
       const path = join(temp, 'iceblue.app.json'),
         m = JSON.parse(await readFile(path));
@@ -372,7 +410,8 @@ try {
               (e) => e.code,
             ),
         );
-      if (container) {
+      if (personal) await personalChecks(q, site, id, run, other, preview.operation_id);
+      else if (container) {
         await existingReader(q, id, run, async () => {
           assert.equal((await view.call(() => IceBlue.collection('tasks').list())).items.length, 1);
           return failWrite();
@@ -389,6 +428,7 @@ try {
       assert.equal(await failWrite(), 'NOT_FOUND');
       await q('UPDATE direct_revisions SET revoked=false WHERE id=$1', [preview.revision_id]);
       await q('UPDATE direct_grants SET revoked=true');
+      if (personal) assert.equal(await failWrite(), 'NOT_FOUND');
       await run('check --online', 3);
       await q('UPDATE direct_grants SET revoked=false');
       console.log(
@@ -435,8 +475,23 @@ try {
       );
     }
     if (!noFiles && mode !== 'pg-only')
-      await fileSmoke({ temp, run, open, q, origin, second, verify, root, mode, ownerOnly: !!container });
+      await fileSmoke({
+        temp,
+        run,
+        open,
+        q,
+        origin,
+        second,
+        verify,
+        root,
+        mode: personal && process.env.DIRECT_TEST_PAIR === '1' ? 'seed' : mode,
+        ownerOnly: !!container,
+        site,
+        direct: attachmentStorage?.direct,
+      });
     if (container) await checkReaders(q, noFiles ? 1 : 2);
+    if (personal && (noFiles || process.env.DIRECT_TEST_PAIR === '1'))
+      await restorePair({ docker, container, url: role('ads_gate_dump'), temp, root, id: pub.asset_id });
     await q('DELETE FROM sessions WHERE token_hash=ANY($1)', [[digest(session), digest(second)]]);
   }
 } catch (error) {
@@ -446,6 +501,7 @@ try {
   guard?.restore();
   await browser?.close();
   await app?.close();
+  await site?.close();
   await db?.close();
   proxy?.close();
   if (container) docker('stop', '-t', '1', container);
