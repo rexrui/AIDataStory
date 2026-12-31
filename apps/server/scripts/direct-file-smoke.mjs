@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import sharp from 'sharp';
 
-export async function fileSmoke({ temp, run, open, q, origin, second, verify, root, mode }) {
+export async function fileSmoke({ temp, run, open, q, origin, second, verify, root, mode, ownerOnly }) {
   const dir = join(temp, 'with-files');
   let url, id;
   if (!verify) {
@@ -73,11 +73,28 @@ export async function fileSmoke({ temp, run, open, q, origin, second, verify, ro
     assert.equal(saved.invalid, 'INVALID_REFERENCE');
     assert.equal(saved.first.sha256, createHash('sha256').update(gif).digest('hex'));
     assert.equal((await q('SELECT count(*) n FROM ' + s + '.refs'))[0].n, '3');
+    const configured = process.env.ICE_DIRECT_OWNER_ID;
+    if (ownerOnly) delete process.env.ICE_DIRECT_OWNER_ID;
     const peer = await open(url, second);
     assert.equal(
       await peer.call((id) => IceBlue.files.stat(id).catch((e) => e.code), saved.first.id),
       'NOT_FOUND',
     );
+    if (ownerOnly) {
+      process.env.ICE_DIRECT_OWNER_ID = configured;
+      assert.equal(
+        await peer.call(() =>
+          IceBlue.collection('tasks')
+            .list()
+            .catch((e) => e.code),
+        ),
+        'NOT_FOUND',
+      );
+      assert.equal(
+        await peer.call((id) => IceBlue.files.read(id).catch((e) => e.code), saved.first.id),
+        'NOT_FOUND',
+      );
+    }
     const download = v.page.waitForEvent('download');
     await v.call((id) => IceBlue.files.download(id), saved.first.id);
     const downloaded = await download;

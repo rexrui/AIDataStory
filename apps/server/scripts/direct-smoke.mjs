@@ -174,7 +174,10 @@ try {
     let pub;
     if (!verify) {
       await run('init --template checklist --topic office');
-      if (container) await missingReader(databaseUrl);
+      if (container) {
+        await missingReader(databaseUrl);
+        process.env.ICE_DIRECT_OWNER_ID = owner;
+      }
       await run('check --online');
       pub = await run('create --publish --confirm');
       assert.equal(pub.state, 'published');
@@ -251,8 +254,54 @@ try {
         return [updated.version, receipt.version, conflict, failed, (await t.list()).items.length];
       }, row);
       assert.deepEqual(checks, [2, 2, 'VERSION_CONFLICT', 'VERSION_CONFLICT', 1]);
+      if (container) {
+        for (const setting of [other, '', 'invalid']) {
+          process.env.ICE_DIRECT_OWNER_ID = setting;
+          await run('check --online', 3);
+          await run('status --operation ' + pub.operation_id, 3);
+          assert.equal(
+            await view.call(() =>
+              IceBlue.collection('tasks')
+                .list()
+                .catch((e) => e.code),
+            ),
+            'NOT_FOUND',
+          );
+        }
+        process.env.ICE_DIRECT_OWNER_ID = owner;
+        for (const preview of [false, true]) {
+          const denied = await app.inject({
+            method: 'POST',
+            url: '/_sandbox/open',
+            headers: {
+              origin,
+              host: new URL(origin).host,
+              'sec-fetch-mode': 'same-origin',
+              'sec-fetch-site': 'same-origin',
+              'x-ice-app': '1',
+              cookie: 'ads_session=' + second,
+            },
+            payload: { path: new URL(url).pathname, preview },
+          });
+          assert.equal(denied.statusCode, 404);
+          assert.equal(denied.json().code, 'NOT_FOUND');
+        }
+        console.log('PASS owner-only CLI / live session / binding / malformed setting');
+        delete process.env.ICE_DIRECT_OWNER_ID;
+      }
       const peer = await open(url, second);
       assert.equal((await peer.call(() => IceBlue.collection('tasks').list())).items.length, 0);
+      if (container) {
+        process.env.ICE_DIRECT_OWNER_ID = owner;
+        assert.equal(
+          await peer.call(() =>
+            IceBlue.collection('tasks')
+              .list()
+              .catch((e) => e.code),
+          ),
+          'NOT_FOUND',
+        );
+      }
       const path = join(temp, 'iceblue.app.json'),
         m = JSON.parse(await readFile(path));
       m.data.schemaVersion = 2;
@@ -354,7 +403,8 @@ try {
         'preview',
       );
     }
-    if (!noFiles && mode !== 'pg-only') await fileSmoke({ temp, run, open, q, origin, second, verify, root, mode });
+    if (!noFiles && mode !== 'pg-only')
+      await fileSmoke({ temp, run, open, q, origin, second, verify, root, mode, ownerOnly: !!container });
     if (container) await checkReaders(q, noFiles ? 1 : 2);
     await q('DELETE FROM sessions WHERE token_hash=ANY($1)', [[digest(session), digest(second)]]);
   }

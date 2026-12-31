@@ -28,6 +28,10 @@ export function check(
 ): asserts ok {
   if (!ok) throw new Denied(code, status, extra);
 }
+// Only an absent setting retains the shared, per-user mode.
+export function directOwnerAllowed(owner: string, actor: string, configured = process.env.ICE_DIRECT_OWNER_ID) {
+  return configured === undefined || (uuid.test(configured) && configured === owner && actor === owner);
+}
 export const enabled = () => process.env.ICE_DIRECT_ENABLED === '1';
 export const root = () => process.env.ICE_DIRECT_ROOT!;
 export const site = () => process.env.ICE_DIRECT_ORIGIN!;

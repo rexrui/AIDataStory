@@ -5,6 +5,24 @@ This feature is off by default. Use only a dedicated synthetic PostgreSQL 16 dat
 Run `npm --prefix apps/server run build` from the repository root. Package all eleven `dist/assets/direct-*.js` modules compiled from `src/assets/direct-*` for the runtime and reconciliation scripts.
 
 
+## Optional single-owner access
+
+Set `ICE_DIRECT_OWNER_ID` on every direct service instance to the approved account's canonical lowercase UUID. An absent variable preserves shared live access with per-user data. Empty, malformed or mismatched settings deny direct authorization. Keep the service disabled when rolling back to code without this restriction. Removing the variable restores shared access. The generic shell and public asset metadata remain public. The application entry, resources, SDK data and files require an authenticated owner session on every request, including calls through existing bindings. This restriction applies to direct apps only.
+
+A DBA must check the account and the exact machine token ID together. Under the existing provisioning lock, verify no other active direct grant for the account and bind just the approved token. For example, with bound UUIDs ($1 account, $2 token), require exactly one returned row or roll back. Review existing grants separately. Do not grant the service roles any new rights.
+
+~~~sql
+INSERT INTO public.direct_grants(token_id, files)
+SELECT t.id, false FROM public.machine_tokens t JOIN public.users u ON u.id=t.user_id
+WHERE t.user_id=$1 AND t.id=$2 AND t.manage_assets AND t.revoked_at IS NULL
+  AND t.expires_at>now() AND u.disabled_at IS NULL
+  AND NOT EXISTS (SELECT FROM public.direct_grants g JOIN public.machine_tokens m ON m.id=g.token_id
+                  WHERE m.user_id=$1 AND NOT g.revoked)
+RETURNING token_id;
+~~~
+
+File publication requires separate approval of storage and the files flag for this grant. The environment setting does not grant access or enforce a token count. Test with `node apps/server/scripts/direct-smoke.mjs` after the build, using the disposable local Docker and Chromium setup below.
+
 ## Backup reader and write gate
 
 Use the existing peer-only **ads_gate_dump** identity from the [schema gate](../../../ops/aidatastory/deploy/SCHEMA.md). Never supply its credentials to the application. There is no role selector. No installation, backfill, lease renewal or enablement runs on startup. The synthetic smoke fixture creates local roles and simulates the pre-existing platform read inventory in an empty disposable cluster only. Never run seed on a shared cluster. Set DIRECT_TEST_NO_FILES=1 for a core-only seed and verification with files disabled on the synthetic token.

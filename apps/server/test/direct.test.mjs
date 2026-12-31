@@ -254,3 +254,14 @@ test('installed TOS SDK serializes private conditional writes and inclusive rang
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+import { directOwnerAllowed } from '../dist/assets/direct-core.js';
+
+test('single owner requires both authenticated actor and asset ownership', () => {
+  const owner = randomUUID(), other = randomUUID();
+  assert.equal(directOwnerAllowed(owner, owner, owner), true);
+  assert.equal(directOwnerAllowed(other, owner, owner), false);
+  assert.equal(directOwnerAllowed(owner, other, owner), false);
+  for (const invalid of ['', 'invalid', owner + ' ', 'ABCDEF00-0000-0000-0000-000000000000'])
+    assert.equal(directOwnerAllowed(invalid, invalid, invalid), false);
+});
