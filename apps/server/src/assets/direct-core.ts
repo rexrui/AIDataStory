@@ -35,7 +35,36 @@ export function schema(id: string) {
   check(uuid.test(id));
   return 'ice_' + id.replaceAll('-', '');
 }
-export async function lease(until?: Date) {
+// Run under the same advisory lock as the write. Never repair old ACLs here.
+export async function lease(c: Tx, until?: Date, app?: string, files = false) {
+  const tables = app ? ['records', 'receipts', 'migrations'] : [];
+  if (files) tables.push('files', 'refs');
+  const reader = await c.query(
+    `WITH required(ns, tbl) AS (
+       SELECT 'public', unnest(ARRAY['direct_grants','direct_apps','direct_traffic','direct_operations','direct_revisions'])
+       UNION ALL SELECT $1::text, unnest($2::text[])
+     )
+     SELECT FROM pg_roles b WHERE b.rolname='ads_gate_dump' AND b.rolcanlogin
+       AND NOT (b.rolsuper OR b.rolcreatedb OR b.rolcreaterole OR b.rolreplication OR b.rolbypassrls)
+       AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=b.oid OR roleid=b.oid)
+       AND has_database_privilege(b.oid,current_database(),'CONNECT')
+       AND NOT has_database_privilege(b.oid,current_database(),'CREATE,TEMPORARY')
+       AND NOT EXISTS (SELECT FROM pg_default_acl WHERE defaclrole='ice_executor'::regrole)
+       AND NOT EXISTS (
+         SELECT FROM required x
+         LEFT JOIN pg_namespace n ON n.nspname=x.ns
+         LEFT JOIN pg_class t ON t.relnamespace=n.oid AND t.relname=x.tbl AND t.relkind='r'
+         WHERE t.oid IS NULL OR (x.ns<>'public' AND
+           (n.nspowner<>'ice_executor'::regrole OR t.relowner<>'ice_executor'::regrole))
+           OR NOT has_schema_privilege(b.oid,n.oid,'USAGE')
+           OR has_schema_privilege(b.oid,n.oid,'CREATE,USAGE WITH GRANT OPTION')
+           OR NOT has_table_privilege(b.oid,t.oid,'SELECT')
+           OR has_table_privilege(b.oid,t.oid,'DELETE,TRUNCATE,TRIGGER')
+           OR has_any_column_privilege(b.oid,t.oid,'INSERT,UPDATE,REFERENCES,SELECT WITH GRANT OPTION')
+       )`,
+    [app, tables],
+  );
+  check(reader.rowCount === 1, 'BACKUP_STALE', 503);
   const time = new Date((await readFile(join(root(), 'backup-until'), 'utf8')).trim());
   check(
     time.getTime() <= Date.now() + 86400000 &&

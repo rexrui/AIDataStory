@@ -139,7 +139,7 @@ export async function files(c: Tx, a: any, preview: boolean, r: any) {
   check(allowed && Object.keys(r).every((k) => k === 'op' || allowed.includes(k)));
   const args = [preview, actor, r.id];
   if (r.op === 'fileBegin') {
-    await lease(a.backup_until);
+    await lease(c, a.backup_until, s, true);
     check(typeof r.policy === 'string' && Object.hasOwn(policies, r.policy) && uuid.test(r.operationId));
     const policy = policies[r.policy];
     check(
@@ -196,7 +196,7 @@ export async function files(c: Tx, a: any, preview: boolean, r: any) {
       name: x.name,
     };
   }
-  await lease(a.backup_until);
+  await lease(c, a.backup_until, s, true);
   if (r.op === 'fileCancel' || r.op === 'fileRemove') {
     if (r.op === 'fileCancel') check(['uploading', 'prepared'].includes(x.state), 'OPERATION_CONFLICT', 409);
     else {

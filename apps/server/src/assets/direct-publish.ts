@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { rm } from 'node:fs/promises';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { contentFrom, uuid } from './model.js';
-import { canonical, check, connections, Denied, lease, sha, site, type Tx } from './direct-core.js';
+import { canonical, check, connections, Denied, lease, schema, sha, site, type Tx } from './direct-core.js';
 import { append, capacity, freeze, metadata, stage, packages } from './direct-packages.js';
 import { migrate } from './direct-schema.js';
 
@@ -17,7 +17,8 @@ async function target(c: Tx, id: string, owner: string, version?: number) {
   check(uuid.test(id));
   const a = (
     await c.query(
-      `SELECT d.*,a.version,a.published_revision_id FROM direct_apps d JOIN assets a ON a.id=d.asset_id
+      `SELECT d.*,EXISTS(SELECT FROM direct_revisions r WHERE r.asset_id=d.asset_id
+ AND r.spec->'manifest' ? 'files') AS has_files,a.version,a.published_revision_id FROM direct_apps d JOIN assets a ON a.id=d.asset_id
  WHERE d.asset_id=$1 AND d.owner_id=$2 AND a.owner_id=$2 AND a.deleted_at IS NULL AND a.hidden_at IS NULL`,
       [id, owner],
     )
@@ -26,7 +27,7 @@ async function target(c: Tx, id: string, owner: string, version?: number) {
   check(!a.revoked, 'SCOPE_REQUIRED', 403);
   check(!a.stopped, 'SERVICE_NOT_READY', 503);
   check(version === undefined || version === a.version, 'VERSION_CONFLICT', 409);
-  await lease(a.backup_until);
+  await lease(c, a.backup_until, schema(id), a.has_files);
   return a;
 }
 async function preflight(
@@ -83,6 +84,7 @@ async function publish(c: Tx, token: string, g: any, op: any) {
     spec = prior.spec;
   } else await preflight(c, g, spec, id, first, preview);
   const m = spec.manifest;
+  if (first) await lease(c);
   check(
     !(
       await c.query(
@@ -98,7 +100,7 @@ async function publish(c: Tx, token: string, g: any, op: any) {
   }
   await freeze(id, key, spec, !!req.revision_id);
   await migrate(c, id, m, preview, first, false, rollback);
-  const until = await lease(a?.backup_until);
+  const until = await lease(c, a?.backup_until, schema(id), !!m.files);
   const current = await authorize(c, token);
   check(current.owner_id === g.owner_id && (preview || current.can_publish), 'SCOPE_REQUIRED', 403);
   if (first) {
@@ -194,8 +196,8 @@ async function handle(c: Tx, token: string, r: any) {
   }
   const { op: action, operation_id: key, fingerprint, ...spec } = r;
   if (action === 'check') {
-    await lease();
     if (spec.asset_id) await target(c, spec.asset_id, owner);
+    else await lease(c);
     const changes = await preflight(c, g, spec, spec.asset_id ?? randomUUID(), !spec.asset_id, false, true);
     return { state: 'checked', policy_version: 1, changes, available_bytes: await capacity(c) };
   }
@@ -228,9 +230,9 @@ async function handle(c: Tx, token: string, r: any) {
           : spec.revision_id === undefined && spec.manifest),
     );
     check(preview || g.can_publish, 'SCOPE_REQUIRED', 403);
-    await lease();
     const id = first ? randomUUID() : spec.asset_id;
-    if (!first) await target(c, id, owner, spec.version);
+    if (first) await lease(c);
+    else await target(c, id, owner, spec.version);
     if (reuse)
       check(spec.bytes === undefined && spec.files === undefined && spec.bundle_sha256 === undefined);
     if (!reuse) {
@@ -247,7 +249,8 @@ async function handle(c: Tx, token: string, r: any) {
   check(op.spec.mode === 'preview' || g.can_publish, 'SCOPE_REQUIRED', 403);
   if (action === 'begin' && !op.spec.revision_id) return ack();
   if (action === 'part') {
-    await lease();
+    if (op.spec.action === 'create') await lease(c);
+    else await target(c, op.asset_id, owner);
     check(!op.spec.revision_id);
     op.received = await append(stage(key), r, op.spec.bytes, op.received);
     await c.query('UPDATE direct_operations SET received=$2 WHERE id=$1', [key, op.received]);
