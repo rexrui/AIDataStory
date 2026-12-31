@@ -1,3 +1,5 @@
+import {enabled,site} from './direct-core.js';
+import {runtime} from './direct-runtime.js';
 import { join } from 'node:path';
 import { readFile, stat } from 'node:fs/promises';
 import type { FastifyInstance, FastifyReply } from 'fastify';
@@ -15,7 +17,7 @@ import { data } from './experience-data.js';
 import { valid, exact } from './sandbox-contract.js';
 import { fileOperation } from './sandbox-files.js';
 
-const origin = 'https://iceblueai.com';
+
 const shell = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>应用</title>
 <style>
@@ -35,7 +37,7 @@ a:last-child{margin-left:12px;background:#283e61;color:white}
 </style><script defer src="/_sandbox/host.js"></script></head>
 <body><main role="status"><h1><span>正在打开应用…</span></h1><p></p><nav hidden><a href="/discover">返回</a><a></a></nav></main></body></html>`;
 
-function plan(source: string, manifest: Manifest) {
+export function plan(source: string, manifest: Manifest) {
   const doc = parseDocument(source);
   function path(raw: string, pattern: RegExp) {
     const name = raw.replace(/^\.\//, '').split(/[?#]/)[0];
@@ -120,16 +122,18 @@ type Binding = {
   actor?: string;
 };
 export function sandboxRoutes(app: FastifyInstance, db: Db, origins: ReadonlySet<string>, root: string) {
+  const direct=enabled()?runtime():undefined;
+  const origin=direct?site():'https://iceblueai.com';
   const bindings = new Map<string, Binding>();
   const sweep = async () => {
     for (const [key, b] of bindings) if (b.expires <= Date.now()) bindings.delete(key);
-    await clean(root);
+    if(root)await clean(root);
   };
   app.addHook('onReady', sweep);
   const timer = setInterval(() => sweep().catch(() => console.warn('Experience cleanup unavailable')), 60000);
   timer.unref();
   app.addHook('onClose', async () => {
-    clearInterval(timer);
+    clearInterval(timer);await direct?.close();
   });
   app.get('/APP/:author/:slug/', async (req, reply) => {
     if (!uuid.test(req.url.split('?')[0].slice(-37, -1))) return reply.code(404).send();
@@ -143,7 +147,7 @@ export function sandboxRoutes(app: FastifyInstance, db: Db, origins: ReadonlySet
       .send(shell);
   });
   app.get('/_sandbox/host.js', async (_, reply) =>
-    reply.type('text/javascript').send(await readFile(new URL('./sandbox-host.js', import.meta.url))),
+    reply.type('text/javascript').send(await readFile(new URL('./sandbox-host.js', import.meta.url),'utf8').then(js=>js.replaceAll('https://iceblueai.com',origin))),
   );
   app.get('/_sandbox/frame', async (req, reply) => {
     if (req.headers['sec-fetch-dest'] !== 'iframe') return reply.code(404).send();
@@ -164,7 +168,7 @@ export function sandboxRoutes(app: FastifyInstance, db: Db, origins: ReadonlySet
         '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body><script nonce="' +
           nonce +
           '">' +
-          js +
+          js.replaceAll('https://iceblueai.com',origin) +
           '</script>',
       );
   });
@@ -174,8 +178,7 @@ export function sandboxRoutes(app: FastifyInstance, db: Db, origins: ReadonlySet
         config = configuration(origins);
       const missing = () => reply.code(404).send();
       if (
-        !config?.sandbox ||
-        config.root !== root ||
+        (!direct&&(!config?.sandbox||config.root!==root)) ||
         h.origin !== origin ||
         !visitOrigin(req, origins) ||
         h['sec-fetch-site'] !== 'same-origin' ||
@@ -203,6 +206,11 @@ export function sandboxRoutes(app: FastifyInstance, db: Db, origins: ReadonlySet
       const id: string = b?.id ?? body.path.slice(-37, -1),
         preview: boolean = b?.preview ?? body.preview;
       if (!uuid.test(id)) return missing();
+      if(direct){
+        const result=await direct.request(id,preview,session,b,body,bindings,reply);
+        if(result!==undefined||reply.sent)return result;
+      }
+      if(!config?.sandbox||config.root!==root)return missing();
       const actor = (
         await db.query<{ id: string }>(
           'SELECT u.id FROM sessions s JOIN users u ON u.id=s.user_id WHERE token_hash=$1 AND expires_at>now() AND u.disabled_at IS NULL',

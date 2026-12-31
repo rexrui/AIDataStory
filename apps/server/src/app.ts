@@ -98,7 +98,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     // Its auth hook never falls back to a cookie when Authorization is present.
     if(req.method==='POST'&&req.routeOptions.url?.startsWith('/APP/RexHua/SocioSync/api/')&&
        req.headers.authorization!==undefined&&req.headers.origin===undefined)return;
-    if(req.method==='POST'&&managementWrites.has(req.routeOptions.url??'')){
+    if(req.method==='POST'&&(managementWrites.has(req.routeOptions.url??'')||req.routeOptions.url==='/api/v1/manage/apps')){
       if(req.headers.origin!==undefined&&!postOrigins.has(req.headers.origin))return machineError(req,reply,'INVALID_ORIGIN');
       return;
     }

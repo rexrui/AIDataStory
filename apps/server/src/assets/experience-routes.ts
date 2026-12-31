@@ -1,3 +1,4 @@
+import {enabled,site} from './direct-core.js';
 import {sandboxRoutes} from './sandbox-routes.js';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -21,6 +22,10 @@ export function experienceRoutes(app: FastifyInstance, db: Db, origins: Readonly
   const config = configuration(origins);
   if (!config && (process.env.ICE_APP_STORAGE === 'private-pg-v1' || process.env.ICE_APP_DATA_URL !== undefined))
     console.error('Private application configuration unavailable; hosting disabled');
+  if(enabled()){
+    if(!origins.has(site())||config&&!config.sandbox)throw Error('Direct hosting requires same-origin sandbox');
+    return sandboxRoutes(app,db,origins,config?.root??'');
+  }
   if (!config) return;
   if(config.sandbox)return sandboxRoutes(app,db,origins,config.root);
   // Single-process, bounded and ephemeral. A restart requires re-entry through
