@@ -1,4 +1,5 @@
 import {assetDestination,returnPath} from './assets/destination.js';
+import {workspacePath,namedPath,isHome} from './assets/direct-address.js';
 import {hostedPath,builtinOrigins,builtinPaths,isRegisteredHtml,configuration,verifySaved} from './assets/experience-package.js';
 import {experienceRoutes} from './assets/experience-routes.js';
 import { sociosync } from './sociosync.js';
@@ -113,7 +114,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   const reviewPages=new WeakSet<FastifyRequest>();
   const stamps=new WeakMap<FastifyRequest,string>();
   app.addHook('onSend',async(req,reply,payload)=>{
-    if(req.routeOptions.url==='/_sandbox/frame'||req.routeOptions.url==='/APP/:author/:slug/')return payload;
+    if(reply.getHeader('x-accel-buffering')==='no'||req.routeOptions.url==='/_sandbox/frame'||req.routeOptions.url==='/APP/:author/:slug/')return payload;
     if(req.method==='GET'&&reply.statusCode===200&&typeof payload==='string'&&reply.getHeader('content-type')?.toString().includes('text/html')){
       try {
         const markup=reviewPages.has(req)?'':visitMarkup(req,reply);
@@ -352,7 +353,11 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     const title=kind==='register'?'注册':'登录';
     const socialTarget=(req:FastifyRequest)=>{
       const {app,work,sandbox}=req.query as Form
-      if(kind==='login'&&typeof sandbox==='string'&&/^\/APP\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+-[a-f0-9-]{36}\/(?:\?preview=1)?$/.test(sandbox))return sandbox
+      if(kind==='login'&&typeof sandbox==='string'){
+        const path=sandbox.split('?')[0];
+        if((namedPath(path)||isHome(path)||/^\/APP\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+-[a-f0-9-]{36}\/$/.test(path))
+          && /^(?:\?(?:preview=1(?:&work=[a-f0-9-]{36})?|work=[a-f0-9-]{36}(?:&preview=1)?))?$/.test(sandbox.slice(path.length)))return sandbox
+      }
       return kind==='login'&&app==='sociosync'?'/APP/RexHua/SocioSync/'+(typeof work==='string'&&uuid.test(work)?'?work='+work:''):''
     }
     const target=(req:FastifyRequest)=>{
@@ -828,7 +833,8 @@ ${esc(String(form[k]))}</textarea></label>`).join('');
       const content=await hydrate(db,review?null:actor.id,review?{...working.content,materials:undefined}:working.content);
       const knowledge=review?undefined:await connections(db,id,actor.id,csrf,{index,relationPage});
       const path=hostedPath(postOrigins,working.content.experience);
-      const experience=!review&&!working.hidden_at&&path?path+'?preview=1':undefined;
+      const directPath=!review&&!working.hidden_at&&working.content.experience?await workspacePath(db,id,working.working_revision_id):undefined;
+      const experience=directPath??(!review&&!working.hidden_at&&path?path+'?preview=1':undefined);
       return send(reply,page('资产详情',assetDetail(working.type,content,file,undefined,review&&from===undefined?'/discover?deleted=1':back,working.topic_name??undefined,undefined,knowledge,
         {edit:id,state,experience})+(review?'':picker),actor,csrf,copyScript,'detail'));
     }

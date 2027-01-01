@@ -15,7 +15,7 @@ export AIDATASTORY_URL=https://iceblueai.com
 export ADS_NO_KEYCHAIN=1
 unset AIDATASTORY_TOKEN  # 在独立子 shell 中匿名检索公开资产
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
-echo '9b9fb32dbf871f9ab8a9df01c13867edd3abbfbe6f14fda3cafb29ef379ef88e  aidatastory.mjs' | shasum -a 256 -c -
+echo '000defe524b6bcec1a93ed0197f7d40c3bc9a934aef92d4dc26b60b5860d429b  aidatastory.mjs' | shasum -a 256 -c -
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 )
@@ -590,13 +590,14 @@ init 独占新建 iceblue.app.json。仅新建 dist 成功时写入 dist/index.h
 
 站点可通过 ICE_DIRECT_OWNER_ID 限制为本人使用。先用下方 whoami 对照本人账号和 can_provision_apps。未获准的令牌不能检查、发布、更新或查询直发操作（SCOPE_REQUIRED，退出码 3）。文件能力默认关闭。正式网址与预览都要求本人登录，其他账号打开应用内容会收到 NOT_FOUND。公开资产摘要和通用入口壳仍可见。写保护失效时，在线预检和新写入返回 BACKUP_STALE（退出码 5），可用 app status 核查原操作。此设置不改变离线 init 和 check。
 
-个人单池模式按本人账号开通。每次请求都核对当前登录、账号状态、资产归属、manage_assets 和 can_publish。原有符合条件的登录可直接使用，开通、撤销和恢复会动态改变 whoami 的 can_provision_apps，无需另签发直发凭证。权限不足或账号不匹配时停止操作。文件还需账号的文件权限和平台存储，缺存储返回 SERVICE_NOT_READY（退出码 5）。优先用上面的单集合无文件示例，先做在线预检。indexes 支持声明的等值筛选，不创建自定义数据库索引。非空 uniqueIndexes 在此模式下返回 UNSUPPORTED_CAPABILITY（退出码 2），离线 check 只校验通用格式。CLI 命令、操作号、回执和 SDK 版本不变。
+个人单池模式按本人账号开通。每次请求都核对当前登录、账号状态、资产归属、manage_assets 和 can_publish。原有符合条件的登录可直接使用，开通、撤销和恢复会动态改变 whoami 的 can_provision_apps，无需另签发直发凭证。权限不足或账号不匹配时停止操作。文件还需账号的文件权限和平台存储，缺存储返回 SERVICE_NOT_READY（退出码 5）。优先用上面的单集合无文件示例，先做在线预检。indexes 支持声明的等值筛选，不创建自定义数据库索引。个人池在写事务锁内按本人、正式或预览分区、集合核验 uniqueIndexes 的组合等值唯一性。缺少无默认值的可选字段时按空值互异处理。重复返回 UNIQUE_CONFLICT，批量写整体回滚。SDK 仍为 v2。
 
 ~~~sh
 node "$CLI" whoami --json
 node "$CLI" topic list --json
 node "$CLI" app check --online --json
-# 首次创建二选一
+# 首次创建三选一，私有正式仅限个人池
+node "$CLI" app create --private --path MyTasks --json
 node "$CLI" app create --preview --json
 node "$CLI" app create --publish --confirm --json
 # ID、V、REV、OLD、OP 取自相应最新回执，每次修改后更新 V
@@ -609,12 +610,34 @@ node "$CLI" asset get "$ID" --json
 node "$CLI" asset history "$ID" --json
 ~~~
 
+#### 私有正式应用与英文入口
+
+新版 app 请求携带 X-ADS-App-Protocol: 2。旧脚本写入有名或私有正式应用时，在上传前返回 UNSUPPORTED_CAPABILITY。创建时可选 `--path MyTasks`，限英文字母开头、共 1–32 个 ASCII 字母、数字、下划线或短横线。作者内忽略大小写判重，访问使用回执中的原拼写。保留名及内置名返回 INVALID_PATH，冲突返回 PATH_CONFLICT。省略时沿用 UUID 地址。部署不接受改名，两种入口都可用。附加 `?work=UUID` 时 SDK 的 `IceBlue.work` 提供该工作编号，应用自行检查业务归属。
+
+`app deploy "$ID" --version "$V" --private` 在原地址更新正式代码并保留正式数据。private 回执表示仅本人正式可用，公开指针保持为空。已公开应用不能直接转私有，私有正式应用不能用发布、晋级或回退命令转公开。预览须单独部署并加 `?preview=1`，数据和文件独立。旧脚本仍可按原参数操作原 UUID 应用，新功能请更新脚本。
+
+仅首次绑定本人现有私有内置应用时使用下列命令。先核对 UUID、版本、目录和受支持的内置原址。服务端严格匹配作者和登记 URL，保留原资产与旧库。首绑不切换原址，不拷贝数据。每一步使用最新回执的版本并独立确认，禁止将以下示例连跑。
+
+~~~sh
+node "$CLI" app deploy "$ID" --version "$V" --private --bind-builtin --json
+# 在 UUID 入口验收，准备迁移后冻结原写入
+node "$CLI" app route "$ID" --version "$V" --to freeze-builtin --confirm --json
+# 仅本人可在 UUID 正式区补写，独立核对数据、备份和恢复后切换
+node "$CLI" app route "$ID" --version "$V" --to direct --confirm --json
+# 如需反切，先冻结两端
+node "$CLI" app route "$ID" --version "$V" --to freeze-direct --confirm --json
+# 切换后有新写则拒绝反切，必须另行核对增量
+node "$CLI" app route "$ID" --version "$V" --to builtin --confirm --json
+~~~
+
+切换会使旧沙箱绑定失效。冻结期间可用原目标取消冻结。RECONCILIATION_REQUIRED 表示存在新写，未自动反灌。INVALID_TRANSITION、ROUTE_FROZEN、PRIVATE_REQUIRED 或 VERSION_CONFLICT 时先核对最新状态。切换请求使用 begin、action=route、mode=private、asset_id、version、to、confirm=true，回执含 state=routed、operation_id、asset_id、version、to、dirty。创建或部署的 mode 可为 private，path 仅用于 create，bind_builtin=true 仅用于首次私有 deploy。
+
 协议位于 /api/v1/manage。GET /whoami 核验 user_id 与 scopes。POST /apps 使用 op 区分下列操作。
 
 - check 返回 state=checked、policy_version、changes 字符串列表和 available_bytes，最终决策由发布事务复核。
 - begin 携带 operation_id、fingerprint、action、mode 和目标参数。create、deploy 附 manifest、manifest_sha256、bundle_sha256、files 清单和 bytes。指纹与声明摘要使用递归按键排序的紧凑 JSON 和 SHA-256。服务按账号、操作号、指纹去重。同号异内容须拒绝。
 - uploading 返回同号和 offset。按清单路径顺序串联文件，以最多 3 MiB 原始字节发送 part（offset、sha256、Base64 data），确认下一偏移后再发。commit 提交同号和指纹。晋级与回退直接由 begin 指定修订。
-- GET /apps/operations/{operation_id} 查询状态。pending 最多追加三次查询，各 HTTP 请求超时 15 秒。preview 仅作者预览，只有 published 表示公开成功。终态需匹配 operation_id、asset_id、revision_id、version、schema_version、data=ready、files=disabled（声明文件时为 ready） 和同站固定 /APP/<代号>/app-<UUID>/ URL。
+- GET /apps/operations/{operation_id} 查询状态。pending 最多追加三次查询，各 HTTP 请求超时 15 秒。preview 仅作者预览，只有 published 表示公开成功。终态需匹配 operation_id、asset_id、revision_id、version、schema_version、data=ready、files=disabled（声明文件时为 ready） 和同站固定 /APP/<代号>/app-<UUID>/ 或创建时选定的 /APP/<代号>/<英文名>/ URL。
 
 首次写请求前在项目根目录保存 .iceblue.app.local.json（不含凭据，请忽略提交）。同一目录绑定站点、账号与资产。未决时按原号查询或原样重跑，上传从服务确认的偏移续办。不要删除未决绑定或另起目录重建。若本地文件遗失，先向服务核对原操作和资产历史，status 在无绑定时仅查询。切勿并发修改本地文件。短时 .lock 目录保护绑定更新，异常退出残留时先确认无运行进程并核实原号。服务明确终止须返回 error.state=rejected、原 operation_id 和 retryable=false。未知结果保留原号。
 

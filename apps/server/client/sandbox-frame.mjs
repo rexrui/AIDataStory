@@ -38,7 +38,7 @@ async function receive(e) {
           URL.createObjectURL(new Blob([(await files.thumbnail(id)).bytes], { type: 'image/webp' })),
       },
       resource,
-      ...(e.data.sdkVersion === 2 ? v2 : {}),
+      ...(e.data.sdkVersion === 2 ? {...v2,work:e.data.work} : {}),
     });
     document.body.innerHTML = html;
     for (const item of styles) {

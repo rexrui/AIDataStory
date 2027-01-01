@@ -1,3 +1,4 @@
+import { byId, directWrite, isHome, servesDirect, transition } from './direct-address.js';
 import { meter } from './direct-traffic.js';
 import { files, clearStage } from './direct-files.js';
 import { budget, directOwnerAllowed, mainPool } from './direct-core.js';
@@ -28,6 +29,12 @@ export function runtime(db: import('../db.js').Db, store?: import('./direct-obje
     ) {
       try {
         const response = await pool.run(async (c) => {
+          if (!id) {
+            const address = (await c.query('SELECT asset_id FROM direct_apps WHERE route=$1', [body.path]))
+              .rows[0];
+            check(address, 'NOT_FOUND', 404);
+            id = address.asset_id;
+          }
           const a = (
             await c.query(
               `SELECT d.*,direct_actor($2) AS actor,r.id,r.spec FROM direct_apps d
@@ -41,7 +48,7 @@ export function runtime(db: import('../db.js').Db, store?: import('./direct-obje
     AND (g.files OR NOT (r.spec->'manifest' ? 'files')))`
      : ''
  }
- ${preview ? '' : 'AND t.published_revision_id=r.id AND r.published'}`,
+ ${preview ? '' : "AND ((t.published_revision_id=r.id AND r.published) OR (t.published_revision_id IS NULL AND t.working_status='private' AND r.spec->>'privateLive'='true'))"}`,
               [id, session],
             )
           ).rows[0];
@@ -55,13 +62,15 @@ export function runtime(db: import('../db.js').Db, store?: import('./direct-obje
           const hash = a.spec.bundle_sha256;
           check(
             directOwnerAllowed(a.owner_id, a.actor) &&
-              (!preview || a.actor === a.owner_id) &&
+              (!(preview || a.spec.privateLive) || a.actor === a.owner_id) &&
               (b
                 ? b.generation === a.generation &&
                   b.revision === a.id &&
                   b.actor === a.actor &&
                   b.sha === hash
-                : body.path === a.route),
+                : body.path === byId(a.route, id) ||
+                  (body.path === a.route &&
+                    (!isHome(a.route) || (!preview && servesDirect((await transition(c, id))?.to))))),
             'NOT_FOUND',
             404,
           );
@@ -112,6 +121,12 @@ export function runtime(db: import('../db.js').Db, store?: import('./direct-obje
             return { bytes, more: file.size > r.offset + chunk };
           }
           check(r?.op === 'direct' && r.request && typeof r.request.op === 'string');
+          if (
+            !preview &&
+            isHome(a.route) &&
+            !['list', 'get', 'resolve', 'fileStat', 'fileRead'].includes(r.request.op)
+          )
+            await directWrite(c, id);
           if (r.request.op.startsWith('file')) {
             const result = await files(c, a, preview, r.request, store);
             if (!['fileStat', 'fileRead', 'fileCancel', 'fileRemove'].includes(r.request.op))
