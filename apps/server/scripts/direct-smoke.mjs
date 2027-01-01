@@ -524,7 +524,7 @@ try {
       const before=await get(home);
       assert.equal(before.statusCode,404);
       assert.ok(!before.body.includes('/_sandbox/host.js'));
-      const cwd=join(temp,'reserved-preview');
+      const cwd=join(temp,'standard-preview');
       await mkdir(cwd);
       await run('init --template checklist --topic office',0,cwd);
       const file=join(cwd,'iceblue.app.json');
@@ -534,15 +534,19 @@ try {
       await run('check --online',0,cwd);
       const created=await run('create --preview',0,cwd);
       const oldTitle='/APP/RexHua/'+encodeURIComponent(m.title)+'/?preview=1';
-      // This generated asset is a namesake, never a replacement for the retired home.
-      assert.equal(created.url,origin+oldTitle);
+      assert.equal(created.url,origin+preview);
       assert.equal((await app.inject(home)).statusCode,404);
-      assert.notEqual((await get('/login?sandbox='+encodeURIComponent(home))).headers.location,home);
-      for(const path of [home,preview,home+'?preview=0',home+'?work=synthetic']){
+      const login='/login?sandbox='+encodeURIComponent(preview);
+      assert.equal((await app.inject(preview)).headers.location,login);
+      assert.equal((await get(login)).headers.location,preview);
+      assert.equal((await get(preview)).statusCode,200);
+      assert.equal((await get(preview,second)).statusCode,404);
+      for(const path of [home,home+'?preview=0',home+'?work=synthetic']){
         assert.equal((await get(path)).statusCode,404);
         assert.equal((await get(path,second)).statusCode,404);
       }
       for(const flag of [true,false])for(const cookie of [session,second,'']){
+        if(flag && cookie===session) continue;
         const denied=await app.inject({method:'POST',url:'/_sandbox/open',
           headers:{origin,host:new URL(origin).host,'sec-fetch-mode':'same-origin',
             'sec-fetch-site':'same-origin','x-ice-app':'1',cookie:'ads_session='+cookie},
@@ -550,7 +554,6 @@ try {
         assert.equal(denied.statusCode,404);
         assert.equal(denied.json().code,'NOT_FOUND');
       }
-      assert.equal((await app.inject(preview)).statusCode,404);
       assert.equal((await get(preview+'&preview=0')).statusCode,404);
       const draft=await open(created.url);
       await draft.call(()=>IceBlue.collection('tasks').create({title:'owner-marker'}));
@@ -564,14 +567,17 @@ try {
         assert.equal(item.title,m.title);
         assert.equal(item.open_url,updated.url);
       }
-      assert.ok((await get('/workspace')).body.includes(oldTitle));
+      assert.ok((await get('/workspace')).body.includes(preview));
       assert.deepEqual(await run('status --operation '+updated.operation_id,0,cwd),updated);
       for (const alias of [oldTitle,'/APP/RexHua/app-'+created.asset_id+'/?preview=1']) {
         const page=await open(origin+alias);
         assert.equal((await page.call(()=>IceBlue.collection('tasks').list())).items[0].value.title,'owner-marker');
       }
       const live=await run('publish '+created.asset_id+' --revision '+updated.revision_id+' --version 2 --confirm',0,cwd);
-      assert.equal(live.url,origin+oldTitle.split('?')[0]);
+      assert.equal(live.url,origin+home);
+      assert.equal((await app.inject(home)).statusCode,200);
+      const published=await open(live.url);
+      assert.equal((await published.call(()=>IceBlue.collection('tasks').list())).items.length,0);
       const remove='asset delete '+created.asset_id+' --version 3 --confirm';
       await run(remove,3,cwd);
       await q('UPDATE machine_tokens SET can_delete=true WHERE user_id=$1',[owner]);
@@ -584,7 +590,9 @@ try {
       await run('check --online',0,fresh);
       assert.equal((await get(home)).body,before.body);
       assert.equal((await get(home+'?work=synthetic')).body,before.body);
-      console.log('PASS retired home rejects namesake, full-title and UUID aliases, scoped delete');
+      assert.equal((await get(preview)).statusCode,404);
+      assert.equal((await run('create --preview',0,fresh)).url,origin+preview);
+      console.log('PASS standard English route, scoped preview, publication, aliases, delete and reuse');
     }
     await q('DELETE FROM sessions WHERE token_hash=ANY($1)', [[digest(session), digest(second)]]);
   }

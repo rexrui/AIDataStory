@@ -64,7 +64,7 @@ Node 24 构建后可在授权本机运行 `ICE_TEST_PRIVATE_PG=1 ICE_TEST_LARGE=
 ## 旧版独立域
 
 
-1. 使用独立注册域的单层通配 DNS 和证书。主站和应用站不能共享注册域或会话。不得把应用站加入主站额外来源白名单。主站对 /_ice/ 和 /_ice_static/ 返回 404，清除外来的 X-Ice-Proxy。主站保留 /APP/RexHua/SocioSync/、/skills/RexHua/video-remix/ 等专属规则和原始 API。其余 /APP/作者/应用名-UUID/ 仅反代给本地服务。对 CLI create、update、check 独立允许 24 MiB JSON，配置请求速率、并发、超时和磁盘额度。
+1. 使用独立注册域的单层通配 DNS 和证书。主站和应用站不能共享注册域或会话。不得把应用站加入主站额外来源白名单。主站对 /_ice/ 和 /_ice_static/ 返回 404，清除外来的 X-Ice-Proxy。主站保留 /APP/RexHua/SocioSync/api/、/skills/RexHua/video-remix/ 等专属规则和原始 API。其余 /APP/作者/应用名-UUID/ 仅反代给本地服务。对 CLI create、update、check 独立允许 24 MiB JSON，配置请求速率、并发、超时和磁盘额度。
 2. 在发布树外提供本地私有目录。ICE_APP_ROOT 使用无符号链接的绝对真实路径，运行账户所有、专用代理组只读，目录 0750 文件 0640，进程 umask 0027。关闭目录列表和其它读取入口。核对可用空间、配额、备份、跨进程一致性。上传先暂存再同卷 rename，校验清单及文件后随修订事务切换，失败后可能留下无引用目录。清理前停写，检查所有历史引用与备份，不按当前版本直接删除。
 3. nginx.conf.example 为本地验证样例，生产须独立审核实际域名、TLS、端口、上游和 alias。仅合入限速区和隔离虚拟主机。保持 internal、禁链接、禁 Service Worker、no-store、逐次代理、保留 Host 及服务端 X-Accel-Redirect，不缓存授权结果或重定向，不记录临时票据和查询串。不要用 try_files 绕开鉴权。仅本机上游可达。现实现要求单个服务进程，重启后重新从主站进入。服务以随机一次性票据换取短期 HttpOnly、Secure、Host 专属 Cookie，票据有效 30 秒，隔离会话最长一小时，逐请求复核原会话。每应用、摘要、预览模式使用独立主机名。
 4. 在隔离环境验完以上条件后，设置 ICE_APP_DOMAIN 为独立域后缀（不含通配符），设置 ICE_APP_ISOLATION=nginx-v1 作为运维确认，再重启。该值是人工验收开关，服务不会自行探测公网 DNS、证书或代理。静态托管仅依赖既有资产修订和私有目录。不要同时启用应用数据开关。

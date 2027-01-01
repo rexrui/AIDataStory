@@ -91,5 +91,5 @@ test('published workbench attribution fallback is exact and never overrides an e
  assert.deepEqual(actions({url}),[['a','外部入口 ↗',url],copy]);
  assert.deepEqual(actions({url,experience:'/APP/test/'}),[['a','在线体验 ↗','/APP/test/'],copy]);
  const socio='https://iceblueai.com/APP/RexHua/SocioSync/';
- for(const suffix of ['','?preview=1','index.html'])assert.deepEqual(actions({url:socio+suffix}),[copy]);
+ for(const suffix of ['','?preview=1','index.html'])assert.deepEqual(actions({url:socio+suffix}),[['a','外部入口 ↗',socio+suffix],copy]);
 });
