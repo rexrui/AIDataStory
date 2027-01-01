@@ -902,7 +902,7 @@ test('single domain sandbox: CLI uploads, anonymous static, approved PG, private
  const publish=v=>check(['asset','publish',id,'--version',String(v),'--confirm']);
  const published=await publish(1);
  const alias='/APP/CliTest/'+encodeURIComponent(JSON.parse(asset).title)+'/';
- assert.equal(published.open_url,origin+alias);
+ assert.equal(published.open_url,site+alias);
  assert.equal((await enter(alias)).statusCode,200);
  assert.equal((await check(['show',id])).open_url,published.open_url);
  const original=(await check(['asset','history',id])).published_revision_id;
@@ -1387,4 +1387,22 @@ test('default addresses: existing accounts without user code retain normal reads
  assert.equal((await app.inject('/assets/'+id)).statusCode,200);
  assert.equal((await app.inject('/SKILL/'+owner+'/'+encodeURIComponent(c.title)+'/')).statusCode,404);
  await assert.rejects(reserveName(db,owner,id,'skill','video-remix','RexHua'),{code:'PATH_CONFLICT'});
+});
+
+test('default addresses: real CLI prefers trusted canonical domain after IP origin',async t=>{
+ const canonical='https://iceblueai.com';
+ const {check}=await cliSetup(t,undefined,['https://192.0.2.1',canonical]);
+ for(const [type,extra] of [['skill',{}],['agent',{goal:'生成摘要',bounds:'只读'}]]){
+  const title='地址测试 | '+type;
+  const expected=canonical+'/'+type.toUpperCase()+'/CliTest/'+encodeURIComponent(title)+'/';
+  const created=await check(['asset','create'],0,JSON.stringify({
+   type,title,status:'private',topic:'office',summary:'示例 '+type,body:'合成内容 '+type,...extra
+  }));
+  assert.equal(created.open_url,expected);
+  const id=created.asset_id;
+  assert.equal((await check(['asset','get',id])).open_url,expected);
+  assert.equal((await check(['asset','update',id,'--version','1'],0,'{"summary":"修订示例"}')).open_url,expected);
+  assert.equal((await check(['asset','publish',id,'--version','2','--confirm'])).open_url,expected);
+  assert.equal((await check(['show',id])).open_url,expected);
+ }
 });
