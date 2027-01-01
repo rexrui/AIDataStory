@@ -1,4 +1,4 @@
-import {reserveName} from './default-address.js';
+import {guardName,reserveName} from './default-address.js';
 import {protectedAsset,unshared} from './team-access.js';
 import {indexRevision} from './duplicates.js';
 import {publishedTagsSql,recent,sortKey,tagSql,stateSql} from './catalog.js';
@@ -80,6 +80,7 @@ export function assetStore(db:Db,origins?:ReadonlySet<string>){
     async create(owner:string,type:AssetType,content:Content,status:string,publish:boolean,id:string=randomUUID(),bindings:PlannedTag[]=[],plain=false){
       const rev=randomUUID();
       if(publish||status==='private'||content.experience)await reserveName(db,owner,id,type,content.title,undefined,!publish&&!!content.experience);
+      else await guardName(db,owner,id,type,content.title);
       content=plain?{...content,refs:[],materials:[],bodyHtml:undefined}:await normalizeRefs(db,owner,content,origins);
       await db.query(`WITH a AS (INSERT INTO assets(id,owner_id,type,working_revision_id,published_revision_id,working_status,published_topic_id)
         VALUES($1,$2,$3,$4,CASE WHEN $5::boolean THEN $4::uuid ELSE NULL END,$6,CASE WHEN $5 THEN $7::jsonb->>'topic' ELSE NULL END) RETURNING id),
@@ -96,9 +97,13 @@ export function assetStore(db:Db,origins?:ReadonlySet<string>){
         const previous=(await db.query<{experience:Content['experience']}>("SELECT r.content->'experience' AS experience FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id WHERE a.id=$1 AND a.version=$2",[id,expected])).rows[0];
         if(previous?.experience)content={...content,experience:previous.experience};
       }
-      if(publish||status==='private'||content.experience){
-        const type=(await db.query<{type:string}>('SELECT type FROM assets WHERE owner_id=$1 AND id=$2',[actor,id])).rows[0]?.type;
-        if(type)await reserveName(db,actor,id,type,content.title,undefined,!publish&&!!content.experience);
+      const target=(await db.query<{type:string;owner_id:string}>(
+        `SELECT type,owner_id FROM assets WHERE id=$1 AND (owner_id=$2 OR ($3::boolean AND deleted_at IS NOT NULL AND EXISTS (SELECT FROM users WHERE id=$2 AND role='admin' AND disabled_at IS NULL)))`,
+        [id,actor,restore])).rows[0];
+      if(target){
+        if(publish||status==='private'||content.experience)
+          await reserveName(db,target.owner_id,id,target.type,content.title,undefined,!publish&&!!content.experience);
+        else await guardName(db,target.owner_id,id,target.type,content.title);
       }
       if(!preserveReferences)content=await normalizeRefs(db,actor,content,origins);
       const result=await db.query(`WITH a AS (UPDATE assets SET working_revision_id=$4,

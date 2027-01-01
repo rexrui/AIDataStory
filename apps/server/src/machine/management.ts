@@ -1,4 +1,4 @@
-import {entry,previewPath,receipt,reserveName,AddressError} from '../assets/default-address.js';
+import {entry,previewPath,receipt,guardName,reserveName,AddressError} from '../assets/default-address.js';
 import {MiB,reserve,transfer} from '../assets/sandbox-storage.js';
 import {approved,preflightData,prepareBundle,configuration,InvalidBundle,verifySaved} from '../assets/experience-package.js';
 import {unshared} from '../assets/team-access.js';
@@ -132,6 +132,7 @@ async function write(db:Db,origins:ReadonlySet<string>,owner:string,id:string,ac
  const validation=validate(type,content,publish||status==='private',choices(await readTopics(db)))
   ||await checkSubmission(db,content,publish,current?.content);
  if(validation)return {validation};
+ if(!publish&&status!=='private'&&!content.experience)await guardName(db,owner,id,type,content.title);
  const path=(publish||status==='private'||content.experience)?await reserveName(db,owner,id,type,content.title,undefined,!publish&&!!content.experience):undefined;
  const normalized=await normalizeRefs(db,owner,content,origins);
  const review=await inspect(db,owner,current?.id??'',type,normalized,action+':'+status,current?.version??0,confirmation,!preview);
@@ -142,7 +143,7 @@ async function write(db:Db,origins:ReadonlySet<string>,owner:string,id:string,ac
  if(current){
   if(!await store.update(owner,id,current.version,content,status,publish,false,false,bindings))return 'CONFLICT';
  }else await store.create(owner,type,content,status,false,id,bindings);
- return {...receipt(origins,path&&!publish&&(content.experience||current?.published_revision_id)?previewPath(path,id,content.title):path),
+ return {...receipt(origins,path&&!publish&&(content.experience||current?.published_revision_id)?previewPath(path):path),
  ...(content.experience?{experience:content.experience}:{}),asset_id:id,version:(current?.version??0)+1,status:publish?'public':status,
   ...(review.matches.length?{warnings:review.matches}:{})};
 }

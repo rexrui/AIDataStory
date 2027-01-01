@@ -51,7 +51,7 @@ test('public direct actions target the available content and safe entry',async()
   assert.match(html,/文档目录/);
   assert.match(html,/复制正文/);
  }
- for(const url of ['https://iceblueai.com/APP/RexHua/SocioSync/','https://iceblueai.com/skills/RexHua/video-remix/'])assert.match(page('agent',{url}),/在线体验 ↗/);
+ for(const url of ['https://iceblueai.com/skills/RexHua/video-remix/'])assert.match(page('agent',{url}),/在线体验 ↗/);
  for(const url of ['https://github.com/example','https://iceblueai.com/other/','https://example.test/APP/RexHua/SocioSync/'])assert.match(page('ai_app',{url}),/外部入口 ↗/);
  for(const url of ['javascript:alert(1)','https://a:b@example.test/',''])assert.doesNotMatch(page('ai_app',{url}),/外部入口 ↗|在线体验 ↗/);
 });
@@ -91,5 +91,5 @@ test('published workbench attribution fallback is exact and never overrides an e
  assert.deepEqual(actions({url}),[['a','外部入口 ↗',url],copy]);
  assert.deepEqual(actions({url,experience:'/APP/test/'}),[['a','在线体验 ↗','/APP/test/'],copy]);
  const socio='https://iceblueai.com/APP/RexHua/SocioSync/';
- assert.deepEqual(actions({url:socio}),[['a','在线体验 ↗',socio],copy]);
+ for(const suffix of ['','?preview=1','index.html'])assert.deepEqual(actions({url:socio+suffix}),[copy]);
 });

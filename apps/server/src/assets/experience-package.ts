@@ -80,8 +80,9 @@ export function hostedPath(origins: ReadonlySet<string>, e: Content['experience'
 }
 
 export const builtinOrigins = new Set(['https://iceblueai.com']);
+export const retiredHome = '/APP/RexHua/SocioSync/';
 export const builtinPaths = new Set(
-  ['/APP/RexHua/SocioSync/', '/skills/RexHua/video-remix/'].flatMap((path) => [path, path + 'index.html']),
+  [retiredHome, '/skills/RexHua/video-remix/'].flatMap((path) => [path, path + 'index.html']),
 );
 export function isRegisteredHtml(value: string, origins: ReadonlySet<string>, paths: ReadonlySet<string>) {
   try {

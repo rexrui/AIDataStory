@@ -40,6 +40,7 @@ test('private batch is idempotent and every field round-trips through storage an
  await assert.rejects(importAgents(db,rows.map((r,i)=>i===2?{...r,workflow:''}:r),'RexHua'));
  assert.equal((await assetStore(db).owned(owner)).length,0);
  await assert.rejects(importAgents(db,rows.map(r=>({...r,body:'相同的长文本'.repeat(9)})),'RexHua'),/Duplicate/);
+ await assert.rejects(importAgents(db,rows.map((r,i)=>i===2?{...r,title:'冲突 | '+rows[0].title.split(' | ')[1].toUpperCase()}:r),'RexHua'),{code:'PATH_CONFLICT'});
  assert.equal((await importAgents(db,rows,'RexHua')).inserted,3);
  assert.equal((await importAgents(db,rows,'RexHua')).inserted,0);
  assert.equal((await verifyTagSchema(db)).ok,true);

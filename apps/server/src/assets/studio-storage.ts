@@ -1,3 +1,4 @@
+import {AddressError} from './default-address.js';
 import {randomUUID} from 'node:crypto';
 import type {Db} from '../db.js';
 import {readTopics} from '../discovery/store.js';
@@ -101,6 +102,7 @@ export async function saveDraft(tx:Db,owner:string,draft:Draft,target?:Target,co
     if(!saved)throw conflict();
     return snapshot(saved);
   }catch(e){
+    if(e instanceof AddressError)throw new StudioError(409,e.message);
     if(e instanceof TagPolicyError)throw new StudioError(422,e.message);
     if(e instanceof ReviewUnavailable)throw new StudioError(503,'查重暂不可用，请稍后重试。');
     throw e;

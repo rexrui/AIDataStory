@@ -647,9 +647,8 @@ function appReceipt(url,origin,asset,state,manifest){
  if(new RegExp('^/APP/[a-zA-Z0-9_-]+/app-'+asset+'/$').test(path))return true;
  const m=/^\/APP\/[A-Za-z][A-Za-z0-9_-]{2,31}\/([^/]+)\/(\?preview=1)?$/.exec(path);
  if(!m)return false;
- if(path==='/APP/RexHua/SocioSync/'||path==='/APP/RexHua/SocioSync/?preview=1'){
-  if(state!=='preview'||sha256(asset.toLowerCase())!=='b78db15a76b755b923130be409d21966a9f5f2a903c269f797b849057a918921')return false;
- }else if(!!m[2]!== (state==='preview'))return false;
+ if(path.split('?')[0]==='/APP/RexHua/SocioSync/')return false;
+ if(!!m[2]!== (state==='preview'))return false;
  try{
   const title=decodeURIComponent(m[1]);
   return title!=='.'&&title!=='..'&&title.length<=120&&!/[\x00-\x1f\x7f]/.test(title)&&
@@ -876,7 +875,7 @@ async function main(){
  const token=profile?.token??(command==='login'?(process.env.AIDATASTORY_TOKEN??await fromStdin()):(process.env.AIDATASTORY_TOKEN??(credential('read',base.origin)||undefined)));
  if(token!==undefined&&!key.test(token))fail(3,'凭证格式错误。');
  if(!token&&(command==='login'||manage||v.mine))fail(3,'缺少凭证，请先登录或设置 AIDATASTORY_TOKEN。');
- const opts={redirect:'error',headers:{'x-ads-files':'all',...(first==='app'?{'x-ads-address':'english-v2','x-ads-private-home':'1'}:{}),...(token?{authorization:'Bearer '+token}:{})}};
+ const opts={redirect:'error',headers:{'x-ads-files':'all',...(first==='app'?{'x-ads-address':'english-v2'}:{}),...(token?{authorization:'Bearer '+token}:{})}};
  const request=async(path,params={},binary=false,body)=>{
   const social=first==='sociosync'&&path!=='/whoami';
   const url=new URL((social?'/APP/RexHua/SocioSync/api':'/api/v1/'+(manage?'manage':'assets'))+path,base);
@@ -908,6 +907,7 @@ async function main(){
    const err=new Failure(code,(social?'作品库':'资产')+'请求失败（HTTP '+r.status+'）。');
    const e=result?.error;
    if(typeof e?.code==='string'&&/^[A-Z_]{2,48}$/.test(e.code))err.kind=e.code;
+   if(err.kind==='PATH_CONFLICT')err.message='此账号的 APP、SKILL 或 AGENT 已使用此英文名，或地址已保留。请更换英文名。';
    if(first==='app'){
     err.http=r.status;
     err.terminal=e?.state==='rejected'&&e.retryable===false;
@@ -971,7 +971,6 @@ async function main(){
    body.op='save';op='command';
   }
   const result=await request('/'+op,{},false,body);
-  if(result?.id&&uuid.test(result.id))result.current_url=new URL('/APP/RexHua/SocioSync/?work='+result.id,base).href;
   print(result);return;
  }
  if(manage){
@@ -1066,6 +1065,7 @@ async function main(){
 main().catch(e=>{
  const code=e instanceof Failure?e.code:5;
  const error={...(e.candidates?{candidates:e.candidates}:{}),code:e.kind??errorNames[code],message:e instanceof Failure?e.message:'命令执行失败。'};
+ if(e.kind==='PATH_CONFLICT')error.next_action='change_title';
  if(appCommand){
   const retryable=code===5;
   error.code=e.kind??({3:'AUTH_REQUIRED',5:'SERVICE_NOT_READY'})[code]??errorNames[code];

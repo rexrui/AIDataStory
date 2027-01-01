@@ -96,7 +96,7 @@ test('owner scope, original GIF, session concurrency, history, snapshots and man
   const html = await app.inject({url:home,headers:{cookie:a.cookie}})
   const owner = ok(await app.inject({ url: '/assistant/bootstrap', headers: { cookie: other.cookie } })).account
   assert.equal(html.statusCode,404)
-  assert.equal((await app.inject(home)).headers.location,'/login?sandbox='+encodeURIComponent(home))
+  assert.equal((await app.inject(home)).statusCode,404)
   assert.equal((await app.inject({url:home+'?work='+uuid(),headers:{cookie:a.cookie}})).statusCode,404)
   assert.notEqual(owner, ok(await app.inject({ url: '/assistant/bootstrap', headers: { cookie: b.cookie } })).account)
   assert.equal((await other.post('session', {}, { 'x-csrf-token': a.csrf })).statusCode, 403)
@@ -366,7 +366,7 @@ test('real CLI, explicit grants, legacy denial and revocation', async (t) => {
   assert.match(hash, /^[a-f0-9]{64}$/)
   const first = await cli(write.profile, 'create', create)
   assert.equal(first.seq, 1)
-  assert.equal(first.current_url, url + '/APP/RexHua/SocioSync/?work=' + id)
+  assert.equal(Object.hasOwn(first,'current_url'),false)
   assert.equal((await app.inject({ url: root + 'item/' + id })).statusCode, 401)
   assert.equal(ok(await app.inject({ url: root + 'item/' + id, headers: { cookie: a.cookie } })).id, id)
   assert.deepEqual(await cli(read.profile, 'get', { id }), first)

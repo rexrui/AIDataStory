@@ -129,7 +129,7 @@ test('five asset types, field validation, publication checks and opt-in post-pub
   {type:'agent',goal:'生成摘要',bounds:'无网络',workflow:'读取并归纳'},
   {type:'ai_app',audience:'作者',body:'介绍'},
  ]){
-  const payload={...prompt,...specific,status:'private'};
+  const payload={...prompt,...specific,title:prompt.title+specific.type,status:'private'};
   const created=await post('/assets',payload);
   assert.equal(created.statusCode,200);
   const {asset_id,version,status}=created.json(),path='/assets/'+asset_id;

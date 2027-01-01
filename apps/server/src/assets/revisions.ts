@@ -1,3 +1,4 @@
+import {AddressError} from './default-address.js';
 import {createHash} from 'node:crypto';
 import type {Db} from '../db.js';
 import {hydrateMany} from '../knowledge/store.js';
@@ -121,6 +122,7 @@ export async function restore(db:Db,owner:string,id:string,rev:string,version:nu
    if(!db.serialized)throw new HistoryError(503,'事务服务不可用。');
    return await db.serialized(id,write);
  }catch(e){
+   if(e instanceof AddressError)blocked(e.message);
    if(e instanceof TagPolicyError)blocked(e.message);
    if(e instanceof ReviewUnavailable)throw new HistoryError(503,'查重暂不可用，未恢复。');
    throw e;

@@ -252,9 +252,12 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
     const preview=await post(editor,{...base,...extra,type,action:'preview',version:version(working)},owner);
     assert.equal(preview.statusCode,200);assert.match(preview.body,/原始发布版/);
     assert.equal((await get('/assets/'+id)).statusCode,404);
-    assert.equal((await post(editor,{...base,...extra,type,version:version(working)},owner)).statusCode,303);
+    assert.equal((await post(editor,{...base,...extra,type,title:base.title+type,version:version(working)},owner)).statusCode,303);
     assert.match((await get('/assets/'+id)).body,/原始发布版/);
   }
+  const collision=await post(create,{csrf,type:'agent',action:'save-draft',title:'另一项｜originalSKILL'},owner);
+  assert.equal(collision.statusCode,409);
+  assert.match(collision.body,/请更换英文名/);
   assert.match((await get('/discover')).body,/原始发布版/);
   const prompt=await post(create,{...base,type:'prompt',title:'隔离公开版本 | Isolated'},owner);
   assert.equal(prompt.statusCode,303);
