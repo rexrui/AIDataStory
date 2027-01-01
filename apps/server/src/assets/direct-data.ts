@@ -1,7 +1,7 @@
 import { references } from './direct-files.js';
 import { randomUUID } from 'node:crypto';
 import { uuid } from './model.js';
-import { budget, canonical, check, lease, schema, sha, type Tx } from './direct-core.js';
+import { mainPool, budget, canonical, check, lease, schema, sha, type Tx } from './direct-core.js';
 const object = (v: any) => v && typeof v === 'object' && !Array.isArray(v);
 function project(row: any, fields: any) {
   if (!row) return null;
@@ -138,6 +138,28 @@ export async function data(c: Tx, a: any, actor: string, preview: boolean, r: an
       continue;
     }
     const value = validate(col.fields, op.value, old?.value);
+    // All personal writers hold transaction lock 932711. Include earlier writes of this batch.
+    // As with PostgreSQL UNIQUE, an omitted optional component without a default is distinct.
+    if (mainPool())
+      for (const keys of col.uniqueIndexes ?? []) {
+        if (keys.some((k: string) => value[k] === undefined)) continue;
+        const params: unknown[] = [...args];
+        const match = keys.map((k: string) => {
+          params.push(k, JSON.stringify(value[k]));
+          const key = '$' + (params.length - 1) + '::text';
+          return `(value->${key}=$${params.length}::jsonb${col.fields[k].default === value[k] ? ' OR NOT (value ? ' + key + ')' : ''})`;
+        });
+        check(
+          !(
+            await c.query(
+              `SELECT FROM ${s}.records WHERE ${cond} AND id<>$4 AND ${match.join(' AND ')} LIMIT 1`,
+              params,
+            )
+          ).rowCount,
+          'UNIQUE_CONFLICT',
+          409,
+        );
+      }
     const stmt = create
       ? `INSERT INTO ${s}.records(preview,actor,collection,id,value) VALUES($1,$2,$3,$4,$5)`
       : `UPDATE ${s}.records SET value=$5,row_version=row_version+1,updated_at=now() WHERE ${cond} AND id=$4`;

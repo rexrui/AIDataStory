@@ -172,6 +172,8 @@ async function start() {
       }
       return (await rpc(r)).json();
     });
+    const work=new URLSearchParams(location.search).get('work');
+    if(plan.sdkVersion===2 && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(work))plan.work=work;
     port.postMessage(plan);
   };
   addEventListener('message', accept);

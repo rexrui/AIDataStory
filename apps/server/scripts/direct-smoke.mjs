@@ -182,10 +182,10 @@ try {
 
     await start();
     const cli = fileURLToPath(new URL('../../cli/aidatastory.mjs', import.meta.url));
-    async function run(command, code = 0, cwd = temp) {
+    async function run(command, code = 0, cwd = temp, executable=cli) {
       const result = await promisify(execFile)(
         process.execPath,
-        [cli, ...(command === 'whoami' ? [] : ['app']), ...command.split(' '), '--json'],
+        [executable, ...(command === 'whoami' ? [] : ['app']), ...command.split(' '), '--json'],
         { cwd, env: { AIDATASTORY_TOKEN: token, AIDATASTORY_URL: origin, ADS_NO_KEYCHAIN: '1' } },
       ).catch((e) => e);
       assert.equal(result.code ?? 0, code, command + ' ' + result.stderr);
@@ -207,7 +207,7 @@ try {
           m = JSON.parse(raw);
         m.data.collections.tasks.uniqueIndexes = [['title']];
         await writeFile(path, JSON.stringify(m));
-        assert.equal((await run('check --online', 2)).error.code, 'UNSUPPORTED_CAPABILITY');
+        await run('check --online');
         await writeFile(path, raw);
         const invalid = await app.inject({
           method: 'POST',
@@ -490,6 +490,7 @@ try {
         direct: attachmentStorage?.direct,
       });
     if (container) await checkReaders(q, noFiles ? 1 : 2);
+    if(personal)await (await import('./direct-address-smoke.mjs')).checkAddresses({temp,run,open,q,owner,origin,app,session,second,token});
     if (personal && (noFiles || process.env.DIRECT_TEST_PAIR === '1'))
       await restorePair({ docker, container, url: role('ads_gate_dump'), temp, root, id: pub.asset_id });
     await q('DELETE FROM sessions WHERE token_hash=ANY($1)', [[digest(session), digest(second)]]);

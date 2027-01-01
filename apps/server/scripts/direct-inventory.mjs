@@ -95,7 +95,7 @@ export async function planRecovery(client) {
   requireMatch(
     !(
       await rows(
-        "SELECT 1 FROM public.direct_operations WHERE coalesce(result->>'state','') NOT IN ('published','preview','rejected') LIMIT 1",
+        "SELECT 1 FROM public.direct_operations WHERE coalesce(result->>'state','') NOT IN ('published','preview','private','routed','rejected') LIMIT 1",
       )
     ).length,
     'operation',
@@ -133,7 +133,7 @@ export async function planRecovery(client) {
               (r) =>
                 r.id === id &&
                 (app.stopped || app.revoked || !r.revoked) &&
-                (id !== app.active || r.published),
+                (id !== app.active || r.published || r.spec.privateLive === true),
             ),
         ),
       'app',

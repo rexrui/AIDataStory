@@ -16,11 +16,6 @@ export async function migrate(
     digest = sha(canonical(model));
   const ok = (x: unknown) => check(x, 'MIGRATION_BLOCKED');
   const changes: string[] = [];
-  if (mainPool()) {
-    // Equality filters still work via the primary key prefix. Never ignore uniqueness.
-    for (const col of Object.values<any>(m.data.collections))
-      check(!col.uniqueIndexes?.length, 'UNSUPPORTED_CAPABILITY');
-  }
   const exists = (
     await c.query('SELECT nspowner::regrole::text AS owner FROM pg_namespace WHERE nspname=$1', [s])
   ).rows[0];

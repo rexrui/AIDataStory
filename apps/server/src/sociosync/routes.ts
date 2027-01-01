@@ -1,3 +1,5 @@
+import {homeState,servesDirect,socialHome} from '../assets/direct-address.js'
+import {sendShell} from '../assets/sandbox-routes.js'
 import { Displays } from './display.js'
 declare const SOCIO_FILES: { entry: string; css: string; files: string[]; preload: string[] }
 import { migrate } from './import.js'
@@ -18,7 +20,11 @@ type Context = (
 ) => Promise<{ actor?: { id: string } | null; token: string; csrf: string }>
 export function sociosync(app: FastifyInstance, db: Db, context: Context, files?: AttachmentStorage) {
   const displays = new Displays()
-  const home = '/APP/RexHua/SocioSync/'
+  const home = socialHome
+  async function writable(tx:Db,owner:string){
+    const to=await homeState(tx,owner,home)
+    ensure(!to||to==='builtin','原应用已冻结写入')
+  }
   app.get(home, async (req, reply) => {
     const { actor, csrf } = await context(req)
     if (!actor) {
@@ -28,6 +34,7 @@ export function sociosync(app: FastifyInstance, db: Db, context: Context, files?
         303,
       )
     }
+    if(servesDirect(await homeState(db,actor.id,home)))return sendShell(reply)
     const preload = SOCIO_FILES.preload.map((file) => `<link rel="modulepreload" href="${file}">`).join('')
     reply.headers({
       'cache-control': 'private, no-store',
@@ -164,9 +171,10 @@ export function sociosync(app: FastifyInstance, db: Db, context: Context, files?
           buffer = req.body
         ensure(Buffer.isBuffer(buffer) && req.headers['x-sociosync-owner'] === owner, '目标账号不匹配')
         if (!db.serialized) throw new Unavailable()
-        return db.serialized('sociosync:' + owner, (tx) =>
-          migrate(tx, owner, files, buffer, mode, req.headers['x-sociosync-digest']),
-        )
+        return db.serialized('sociosync:' + owner, async (tx) => {
+          if(mode==='apply')await writable(tx,owner)
+          return migrate(tx, owner, files, buffer, mode, req.headers['x-sociosync-digest'])
+        })
       })
     }
     api.post(root + 'session', async () => ({ ok: true }))
@@ -195,6 +203,7 @@ export function sociosync(app: FastifyInstance, db: Db, context: Context, files?
         bytes = req.body
       if (!db.serialized) throw new Unavailable()
       const result = await db.serialized('sociosync:' + owner, async (tx) => {
+        await writable(tx,owner)
         if (migrations.has(req))
           ensure(
             !(await tx.query('SELECT 1 FROM sociosync.history WHERE owner_id=$1 LIMIT 1', [owner])).rows
@@ -233,9 +242,10 @@ export function sociosync(app: FastifyInstance, db: Db, context: Context, files?
         const owner = actors.get(req)!
         if (['command', 'check', 'package', 'publication-preview', 'wechat-preview'].includes(path)) {
           if (!db.serialized) throw new Unavailable()
-          const result = await db.serialized('sociosync:' + owner, (tx) =>
-            new Repository(tx, owner, files).run(path, data),
-          )
+          const result = await db.serialized('sociosync:' + owner, async (tx) => {
+            if(path==='command')await writable(tx,owner)
+            return new Repository(tx, owner, files).run(path, data)
+          })
           if (path === 'package') reply.type('application/zip')
           return result
         }
