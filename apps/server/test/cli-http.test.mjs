@@ -600,6 +600,9 @@ test('experience V3 real CLI: immutable packages, preview, publication, data and
   const detail=await app.inject({url:'/assets/'+created.asset_id,headers:{cookie}});
   const alias='/'+type.toUpperCase()+'/CliTest/'+type+'%20demo/?preview=1';
   assert.equal(created.open_url,origin+alias);
+  const login='/login?sandbox='+encodeURIComponent(alias);
+  assert.equal((await app.inject(alias)).headers.location,login);
+  assert.equal((await app.inject({url:login,headers:{cookie}})).headers.location,alias);
   assert.ok(detail.body.includes(alias));
   assert.equal((await app.inject({url:alias,headers:{cookie}})).statusCode,302);
   assert.equal((await app.inject({url:created.experience.path+'?preview=1',headers:{cookie}})).statusCode,302);

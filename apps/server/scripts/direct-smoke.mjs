@@ -407,13 +407,21 @@ try {
         (await view.call(() => IceBlue.collection('tasks').list(1, '', { priority: 4 }))).items.length,
         1,
       );
+      m.title='预览演示 | Case A/B';
+      await writeFile(path,JSON.stringify(m));
+      const renamed=origin+'/APP/LocalUser/'+encodeURIComponent(m.title)+'/';
       const preview = await run('deploy ' + id + ' --version 4 --preview');
-      assert.equal(preview.url,url+'?preview=1');
-      const draft = await open(url + '?preview=1');
+      assert.equal(preview.url,renamed+'?preview=1');
+      assert.equal((await app.inject(new URL(renamed).pathname)).statusCode,404);
+      const live=await open(url);
+      assert.equal((await live.call(() => IceBlue.collection('tasks').list())).items.length,1);
+      const draft = await open(preview.url);
       assert.equal((await draft.call(() => IceBlue.collection('tasks').list())).items.length, 0);
       await draft.call(() => IceBlue.collection('tasks').create({ title: 'preview' }));
-      await run('publish ' + id + ' --revision ' + preview.revision_id + ' --version 5 --confirm');
-      view = await open(url);
+      const promoted=await run('publish ' + id + ' --revision ' + preview.revision_id + ' --version 5 --confirm');
+      assert.equal(promoted.url,renamed);
+      assert.equal((await app.inject(new URL(url).pathname)).statusCode,404);
+      view = await open(promoted.url);
       const failWrite = () =>
         view.call(() =>
           IceBlue.collection('tasks')
