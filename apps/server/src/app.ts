@@ -166,7 +166,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
       .catch(()=>process.stderr.write('Relationship enqueue failed.\n'));
   }
   sociosync(app,db,context,files);
-  experienceRoutes(app,db,postOrigins,files?.direct,files);
+  experienceRoutes(app,db,postOrigins,files?.direct);
   machine(db,app,context,files,postOrigins,afterPublish);
   for (const [route,name] of [['/cli','README.md'],['/cli/README.md','README.md'],['/cli/aidatastory.mjs','aidatastory.mjs']] as const) {
     app.get(route,async(_req,reply)=>{

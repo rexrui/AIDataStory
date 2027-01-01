@@ -1,4 +1,3 @@
-import { exportPage, mayExport } from './direct-migration.js';
 import { byId, directWrite, isHome, servesDirect, transition } from './direct-address.js';
 import { meter } from './direct-traffic.js';
 import { files, clearStage } from './direct-files.js';
@@ -15,11 +14,7 @@ import { data } from './direct-data.js';
 import { packages } from './direct-packages.js';
 import type { FastifyReply } from 'fastify';
 
-export function runtime(
-  db: import('../db.js').Db,
-  store?: import('./direct-objects.js').OpenStore,
-  attachments?: import('./files.js').AttachmentStorage,
-) {
+export function runtime(db: import('../db.js').Db, store?: import('./direct-objects.js').OpenStore) {
   const pool = connections(false, db);
   return {
     close: pool.close,
@@ -103,12 +98,7 @@ export function runtime(
               503,
             );
             const binding = randomToken();
-            const migration = (await mayExport(c, a, preview)) ? randomToken() : undefined;
-            const opening = {
-              binding,
-              migration,
-              plan: { ...plan(text.toString(), manifest), sdkVersion: 2 },
-            };
+            const opening = { binding, plan: { ...plan(text.toString(), manifest), sdkVersion: 2 } };
             await account(opening);
             bindings.set(digest(binding), {
               id,
@@ -116,7 +106,6 @@ export function runtime(
               preview,
               actor: a.actor,
               sha: hash,
-              migration,
               generation: a.generation,
               revision: a.id,
               expires: Date.now() + 3600000,
@@ -132,15 +121,6 @@ export function runtime(
             return { bytes, more: file.size > r.offset + chunk };
           }
           check(r?.op === 'direct' && r.request && typeof r.request.op === 'string');
-          if (r.request.op === 'migration') {
-            const result = await exportPage(c, a, b, r.request, attachments);
-            check(
-              (await c.query('SELECT direct_actor($1) AS actor', [session])).rows[0].actor === a.actor,
-              'AUTH_REQUIRED',
-              401,
-            );
-            return account({ result });
-          }
           if (
             !preview &&
             isHome(a.route) &&

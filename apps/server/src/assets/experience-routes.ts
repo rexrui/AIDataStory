@@ -18,13 +18,13 @@ export const selection = (preview: boolean) =>
   '_revision_id ' +
   'WHERE a.hidden_at IS NULL AND a.deleted_at IS NULL AND u.disabled_at IS NULL AND a.id=$1';
 
-export function experienceRoutes(app: FastifyInstance, db: Db, origins: ReadonlySet<string>, direct?: import('./direct-objects.js').OpenStore,attachments?:import('./files.js').AttachmentStorage) {
+export function experienceRoutes(app: FastifyInstance, db: Db, origins: ReadonlySet<string>, direct?: import('./direct-objects.js').OpenStore) {
   const config = configuration(origins);
   if (!config && (process.env.ICE_APP_STORAGE === 'private-pg-v1' || process.env.ICE_APP_DATA_URL !== undefined))
     console.error('Private application configuration unavailable; hosting disabled');
   if(enabled()){
     if(!origins.has(site())||config&&!config.sandbox)throw Error('Direct hosting requires same-origin sandbox');
-    return sandboxRoutes(app,db,origins,config?.root??'',direct,attachments);
+    return sandboxRoutes(app,db,origins,config?.root??'',direct);
   }
   if (!config) return;
   if(config.sandbox)return sandboxRoutes(app,db,origins,config.root);

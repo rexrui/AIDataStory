@@ -20,7 +20,7 @@ export class Unavailable extends Error {}
 export class Repository {
   constructor(
     private db: Db,
-    protected owner: string,
+    private owner: string,
     private files?: AttachmentStorage,
   ) {}
   private async metadata(hash: string) {
@@ -100,27 +100,6 @@ export class Repository {
       )
     ).rows
   }
-  protected async prior(key: string): Promise<{ signature: string; state: Item; seq: number } | undefined> {
-    return (
-      await this.db.query<{ signature: string; state: Item; seq: number }>(
-        'SELECT h.signature,h.state,v.seq FROM sociosync.history h JOIN sociosync.current_items v USING(owner_id,id) WHERE h.owner_id=$1 AND h.command=$2',
-        [this.owner, key],
-      )
-    ).rows[0]
-  }
-  protected async requireImages(hashes: string[]) {
-    const owned = await this.db.query(
-      'SELECT hash FROM sociosync.images WHERE owner_id=$1 AND hash=ANY($2::text[])',
-      [this.owner, hashes],
-    )
-    ensure(owned.rows.length === hashes.length, '素材不可用')
-  }
-  protected async append(item: Item, key: string, signature: string, label: string, at: string) {
-    await this.db.query(
-      'INSERT INTO sociosync.history(owner_id,id,seq,command,signature,state,label,at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
-      [this.owner, item.id, item.seq, key, signature, JSON.stringify(item), label, at],
-    )
-  }
   async run(
     path: string,
     c: Action & {
@@ -151,7 +130,12 @@ export class Repository {
     ensure(validId(c.id))
     if (path === 'command' || path === 'resolve') {
       ensure(validId(c.key))
-      const prior = await this.prior(c.key)
+      const prior = (
+        await this.db.query<{ signature: string; state: Item; seq: number }>(
+          'SELECT h.signature,h.state,v.seq FROM sociosync.history h JOIN sociosync.current_items v USING(owner_id,id) WHERE h.owner_id=$1 AND h.command=$2',
+          [this.owner, c.key],
+        )
+      ).rows[0]
       if (path === 'resolve') {
         if (!prior || prior.state.id !== c.id) return null
         ensure(prior.seq === prior.state.seq, '先前修改已保存，其后已有新版本')
@@ -205,10 +189,17 @@ export class Repository {
         ensure(!d.cover || d.photos.some((p) => p.id === d.cover), '封面素材无效')
         const hashes = [...new Set(d.photos.map((p) => p.hash))]
         if (hashes.length) {
-          await this.requireImages(hashes)
+          const owned = await this.db.query(
+            'SELECT hash FROM sociosync.images WHERE owner_id=$1 AND hash=ANY($2::text[])',
+            [this.owner, hashes],
+          )
+          ensure(owned.rows.length === hashes.length, '素材不可用')
         }
       }
-      await this.append(item, c.key, signature, label, at)
+      await this.db.query(
+        'INSERT INTO sociosync.history(owner_id,id,seq,command,signature,state,label,at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
+        [this.owner, c.id, item.seq, c.key, signature, JSON.stringify(item), label, at],
+      )
       return item
     }
     if (path === 'get') return this.get(c.id, c.version)

@@ -1,12 +1,4 @@
-import {
-  legacyMark,
-  available,
-  builtinTarget,
-  isHome,
-  byId,
-  switchRoute,
-  transition,
-} from './direct-address.js';
+import { available, builtinTarget, isHome, byId, switchRoute, transition } from './direct-address.js';
 import { probe, storage, type OpenStore } from './direct-objects.js';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -103,21 +95,12 @@ async function publish(c: Tx, token: string, g: any, op: any) {
     a?.route ?? (req.path ? await available(c, g.author, req.path) : '/APP/' + g.author + '/app-' + id + '/');
   if (privateLive) check(!a?.published_revision_id, 'PRIVATE_REQUIRED', 409);
   if (a?.private_app) check(preview || privateLive, 'PRIVATE_REQUIRED', 409);
-  let source: string | undefined;
-  if (a && isHome(route)) {
-    const state = (await transition(c, id))?.to;
-    if (a.active && privateLive && !state) check(false, 'FREEZE_REQUIRED', 409);
-    check(state !== 'freeze-direct', 'ROUTE_FROZEN', 409);
-    if (state === 'freeze-builtin') {
-      check(privateLive && req.action === 'deploy', 'ROUTE_FROZEN', 409);
-      const same = await c.query(
-        `SELECT FROM direct_revisions WHERE id=$1 AND asset_id=$2 AND spec->'manifest'=$3::jsonb`,
-        [a.active, id, req.manifest],
-      );
-      check(same.rowCount, 'MIGRATION_BLOCKED', 409);
-      source = await legacyMark(c, g.owner_id);
-    }
-  }
+  if (a && isHome(route))
+    check(
+      !['freeze-builtin', 'freeze-direct'].includes((await transition(c, id))?.to ?? ''),
+      'ROUTE_FROZEN',
+      409,
+    );
   const rev = req.revision_id ?? randomUUID(),
     rollback = req.action === 'rollback';
   let spec = req;
@@ -225,7 +208,6 @@ async function publish(c: Tx, token: string, g: any, op: any) {
     503,
   );
   return {
-    ...(source ? { source } : {}),
     state: privateLive ? 'private' : preview ? 'preview' : 'published',
     operation_id: key,
     asset_id: id,

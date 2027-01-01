@@ -250,7 +250,7 @@ try {
       });
       await page.goto(url);
       const f = page.frameLocator('iframe');
-      await f.locator('input').first().waitFor();
+      await f.locator('input').waitFor();
       return { page, f, call: (fn, arg) => page.frames()[1].evaluate(fn, arg) };
     }
     const url = pub.url ?? origin + pub.route;
@@ -490,12 +490,7 @@ try {
         direct: attachmentStorage?.direct,
       });
     if (container) await checkReaders(q, noFiles ? 1 : 2);
-    if(personal){
-      // Separate the two suites' per-minute API budgets, and exercise a cold platform restart.
-      await app.close();
-      await start();
-      await (await import('./direct-address-smoke.mjs')).checkAddresses({temp,run,open,q,owner,origin,app,session,second,token});
-    }
+    if(personal)await (await import('./direct-address-smoke.mjs')).checkAddresses({temp,run,open,q,owner,origin,app,session,second,token});
     if (personal && (noFiles || process.env.DIRECT_TEST_PAIR === '1'))
       await restorePair({ docker, container, url: role('ads_gate_dump'), temp, root, id: pub.asset_id });
     await q('DELETE FROM sessions WHERE token_hash=ANY($1)', [[digest(session), digest(second)]]);

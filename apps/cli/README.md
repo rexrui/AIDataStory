@@ -530,8 +530,6 @@ node aidatastory.mjs sociosync weekly --json
 - `sociosync command --file action.json` 提交 OW4 操作，例如 `{"op":"restore","id":"作品 UUID","key":"新操作 UUID","base":5,"v":2}`，按母稿版本追加恢复。写入超时用 `sociosync resolve` 传原 id 和 key 核对。null 表示未查到，原样重试须保持相同 key 和完整 JSON 字段顺序。退出码 7 时保留本地文字，重新取最新稿并比较，禁止自动改 base 重提。退出码 3 表示身份或范围不符。
 - 云端仅保存草稿、人工登记和复盘。微信同步关闭，不会发表、群发、抓取指标或读取本机库。
 
-已明确切入私有正式应用的本人账号沿用原有 sociosync:read 或 sociosync:write，不增加管理授权。上方命令及返回格式不变。list、get、history、resolve、report、weekly 和图片读取访问正式数据，写入须 write。更新按当前行版本归档并写入同一正式区，正文文件最多 4 MiB。冻结正式写入时只读。管理及 import 凭证不能用作业务凭证。切换失败不会回退到旧库写入。反切后旧库新增作品版本或图片会阻止再次切换，请先独立核对增量。
-
 ### 一次性导入 OW4 冷备（Node.js 24）
 
 只在本人授权的受信设备上执行。先停止本机 OW4，制作独立的 schema 3 完整副本并保留原库。副本根目录、标记文件、SQLite、assets 目录及原件必须仅本人可读，使用真实绝对路径，不接受链接、活动锁、数据库旁文件或未知图片文件名。不会搜索本机库、读取钥匙串、复制微信密钥、启动自动同步或向微信发送请求。
@@ -624,17 +622,13 @@ node "$CLI" asset history "$ID" --json
 node "$CLI" app deploy "$ID" --version "$V" --private --bind-builtin --json
 # 在 UUID 入口验收，准备迁移后冻结原写入
 node "$CLI" app route "$ID" --version "$V" --to freeze-builtin --confirm --json
-# 仅本人可在 UUID 正式区补写。终扫完成后，在同目录换入不含迁移入口的正式包，不改变声明
-node "$CLI" app deploy "$ID" --version "$V" --private --json
-# 用升级回执的新版本，独立核对 UUID 入口、数据、备份和恢复后切换
+# 仅本人可在 UUID 正式区补写，独立核对数据、备份和恢复后切换
 node "$CLI" app route "$ID" --version "$V" --to direct --confirm --json
 # 如需反切，先冻结两端
 node "$CLI" app route "$ID" --version "$V" --to freeze-direct --confirm --json
 # 切换后有新写则拒绝反切，必须另行核对增量
 node "$CLI" app route "$ID" --version "$V" --to builtin --confirm --json
 ~~~
-
-只有首绑修订的正式沙箱能申请读取原作品库。宿主在每个新绑定首次调用时征求本人确认。通过后，IceBlue.migration.snapshot() 返回 assetId、ownerId、preview=false、digest、historyCount 和 imageCount。history(digest, after) 与 images(digest, after) 返回 items 和 after，起止游标均为空串。历史 state 是原序 JSON 字符串，图片包含未引用原件的 hash、bytes 和 mime，image(digest, hash) 返回原件 Blob。遇到 SNAPSHOT_CHANGED 须重扫。升级后权限终止，反切不会恢复。FREEZE_REQUIRED 提示先冻结旧端，UPGRADE_REQUIRED 提示先用同一声明升级正式包。
 
 切换会使旧沙箱绑定失效。冻结期间可用原目标取消冻结。RECONCILIATION_REQUIRED 表示存在新写，未自动反灌。INVALID_TRANSITION、ROUTE_FROZEN、PRIVATE_REQUIRED 或 VERSION_CONFLICT 时先核对最新状态。切换请求使用 begin、action=route、mode=private、asset_id、version、to、confirm=true，回执含 state=routed、operation_id、asset_id、version、to、dirty。创建或部署的 mode 可为 private，path 仅用于 create，bind_builtin=true 仅用于首次私有 deploy。
 

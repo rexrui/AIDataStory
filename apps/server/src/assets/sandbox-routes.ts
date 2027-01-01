@@ -128,8 +128,8 @@ type Binding = {
   expires: number;
   actor?: string;
 };
-export function sandboxRoutes(app: FastifyInstance, db: Db, origins: ReadonlySet<string>, root: string, store?: import('./direct-objects.js').OpenStore, attachments?:import('./files.js').AttachmentStorage) {
-  const direct=enabled()?runtime(db,store,attachments):undefined;
+export function sandboxRoutes(app: FastifyInstance, db: Db, origins: ReadonlySet<string>, root: string, store?: import('./direct-objects.js').OpenStore) {
+  const direct=enabled()?runtime(db,store):undefined;
   const origin=direct?site():'https://iceblueai.com';
   const bindings = new Map<string, Binding>();
   const sweep = async () => {
