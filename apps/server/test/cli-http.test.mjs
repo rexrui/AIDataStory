@@ -1441,3 +1441,24 @@ test('default addresses: only explicit bilingual names shorten, ambiguous aliase
  for (const [title,id] of [['甲 | MiX',a],['乙 | MiX',b]])
   assert.equal((await resolveAddress(db,'/SKILL/CliTest/'+encodeURIComponent(title)+'/',false,'')).id,id);
 });
+
+test('name guard: history restore reports name conflict before duplicate review, then deletion releases it',async t=>{
+ const {db,check,post,cookie,csrf}=await cliSetup(t);
+ const make=(type,title)=>check(['asset','create'],0,JSON.stringify({type,title}));
+ const {asset_id:id}=await make('skill','旧名 | Earlier');
+ const revision=(await check(['asset','history',id])).working_revision_id;
+ await check(['asset','update',id,'--version','1'],0,JSON.stringify({title:'新名 | Later'}));
+ const other=await make('agent','earlier');
+ const restore=['asset','restore',id,'--revision',revision,'--version','2','--confirm'];
+ const {error}=await check(restore,7);
+ assert.equal(error.code,'PATH_CONFLICT');
+ assert.equal(error.next_action,'change_title');
+ assert.match(error.message,/请更换英文名/);
+ const web=await post('/workspace/'+id+'/history/restore',{csrf,version:'2',revision,confirm:'1'},cookie);
+ assert.equal(web.statusCode,409);
+ assert.match(web.body,/请更换英文名/);
+ assert.doesNotMatch(web.body,/仍然确认恢复/);
+ assert.equal((await db.query('SELECT version FROM assets WHERE id=$1',[id])).rows[0].version,2);
+ await check(['asset','delete',other.asset_id,'--version','1','--confirm']);
+ assert.equal((await check(restore)).restored_from,revision);
+});

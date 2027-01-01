@@ -1,3 +1,4 @@
+import {guardName} from './default-address.js';
 import {active,choose,dispatch,preference} from './chat-consent.js';
 import {guestChat} from './chat-guest.js';
 import {allowDialogue,allowDialogueReply,routingVersion,decide,working,type Target,type Decision} from './chat-intent.js';
@@ -413,6 +414,7 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
           const content={...a.content,...fields};
           const topics=(await readTopics(conn)).map(t=>[t.id,t.name] as const);
           ensure(!validate(a.type,content,a.working_status==='private',topics)&&!await checkSubmission(conn,content,false,a.content),422,'INVALID_CARD');
+          await guardName(conn,owner,target,a.type,content.title);
           const review=await inspect(conn,owner,target,a.type,content,'assistant',version,String(b.confirmation||''),true,owner,proposal.proposalId);
           if(review.confirmation)throw new Reject(409,'DUPLICATE_REVIEW',review);
           const plan=await planTags(conn,owner,parseTagSelections(content.tags),revision);
@@ -425,11 +427,12 @@ export function captureChat(app:FastifyInstance,db:Db,ctx:(r:FastifyRequest)=>Pr
           const content=contentFrom(type,fields);
           const topics=(await readTopics(conn)).map(t=>[t.id,t.name] as const);
           ensure(!validate(type,content,false,topics)&&!await checkSubmission(conn,content,false),422,'INVALID_CARD');
+          asset_id=randomUUID();
+          await guardName(conn,owner,asset_id,type,content.title);
           const review=await inspect(conn,owner,'',type,content,'assistant',0,String(b.confirmation||''),true,owner,proposal.proposalId);
           if(review.confirmation)throw new Reject(409,'DUPLICATE_REVIEW',review);
           const plan=await planTags(conn,owner,parseTagSelections(content.tags));
           content.tags=plan.labels.join(', ');
-          asset_id=randomUUID();
           await assetStore(conn).create(owner,type,content,'draft',false,asset_id,plan.bindings,!!origin||proposal.card.action==='create');
           proposal.saved=asset_id;
         }

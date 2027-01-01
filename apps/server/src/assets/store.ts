@@ -79,7 +79,7 @@ export function assetStore(db:Db,origins?:ReadonlySet<string>){
     },
     async create(owner:string,type:AssetType,content:Content,status:string,publish:boolean,id:string=randomUUID(),bindings:PlannedTag[]=[],plain=false){
       const rev=randomUUID();
-      if(publish||status==='private'||content.experience)await reserveName(db,owner,id,type,content.title,undefined,!publish&&!!content.experience);
+      if(publish||status==='private'||content.experience)await reserveName(db,owner,id,type,content.title);
       else await guardName(db,owner,id,type,content.title);
       content=plain?{...content,refs:[],materials:[],bodyHtml:undefined}:await normalizeRefs(db,owner,content,origins);
       await db.query(`WITH a AS (INSERT INTO assets(id,owner_id,type,working_revision_id,published_revision_id,working_status,published_topic_id)
@@ -102,7 +102,7 @@ export function assetStore(db:Db,origins?:ReadonlySet<string>){
         [id,actor,restore])).rows[0];
       if(target){
         if(publish||status==='private'||content.experience)
-          await reserveName(db,target.owner_id,id,target.type,content.title,undefined,!publish&&!!content.experience);
+          await reserveName(db,target.owner_id,id,target.type,content.title);
         else await guardName(db,target.owner_id,id,target.type,content.title);
       }
       if(!preserveReferences)content=await normalizeRefs(db,actor,content,origins);

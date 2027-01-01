@@ -330,3 +330,26 @@ test('a web working copy never leaks through another owner’s tags or hides a l
  const afterWithdraw=(await other.get('/tags')).json().items;
  assert.deepEqual(afterWithdraw.map(t=>t.name).sort(),['写作','工作稿专用'].sort());
 });
+
+test('name guard keeps both live and working names and isolates accounts',async t=>{
+ const {owner,account}=await setup(t);
+ const {post}=await owner.issue();
+ const other=await (await account('second')).issue();
+ const item={type:'skill',title:'初稿 | First Live',topic:'office',summary:'摘要',body:'正文'};
+ const {asset_id:id}=(await post('/assets',item)).json();
+ const path='/assets/'+id;
+ assert.equal((await post(path+'/publish',{version:1,confirm:true})).statusCode,200);
+ const edit=await owner.web('/workspace/'+id,{...item,version:2,action:'save-draft',title:'Next Draft｜改名'});
+ assert.equal(edit.statusCode,303);
+ const taken={type:'agent',title:'  FIRST Live  '};
+ for(const input of [taken,{type:'ai_app',title:'同名 | next draft'}]){
+  error(await post('/assets/check',input),409,'PATH_CONFLICT');
+  error(await post('/assets',input),409,'PATH_CONFLICT');
+ }
+ assert.equal((await other.post('/assets',taken)).statusCode,200);
+ assert.equal((await post(path+'/withdraw',{version:3,confirm:true})).statusCode,200);
+ assert.equal((await post('/assets',taken)).statusCode,200);
+ const results=await Promise.all(['skill','ai_app','agent'].map(type=>post('/assets',{type,title:'Race Name'})));
+ assert.deepEqual(results.map(r=>r.statusCode).sort(),[200,409,409]);
+ for(const r of results.filter(r=>r.statusCode===409))error(r,409,'PATH_CONFLICT');
+});

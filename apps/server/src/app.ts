@@ -352,7 +352,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   const invalidCode='用户名 Code 格式不正确或为系统保留名，请换一个。';
   for(const kind of ['register','login'] as const) {
     const title=kind==='register'?'注册':'登录';
-    const socialTarget=(req:FastifyRequest)=>{
+    const sandboxTarget=(req:FastifyRequest)=>{
       const {sandbox}=req.query as Form
       if(kind==='login'&&typeof sandbox==='string'&&returnable(sandbox))return sandbox
       return ''
@@ -363,10 +363,10 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     };
     const loginForm=(req:FastifyRequest,error='')=>{
       const form=authForm(kind,error,target(req))
-      if(!socialTarget(req))return form
-      return form.replace(/action="[^"]*"/,'action="/login?sandbox='+encodeURIComponent(socialTarget(req))+'"')
+      if(!sandboxTarget(req))return form
+      return form.replace(/action="[^"]*"/,'action="/login?sandbox='+encodeURIComponent(sandboxTarget(req))+'"')
     }
-    app.get(`/${kind}`,async(req,reply)=> (await context(req)).actor?reply.redirect(socialTarget(req)||(target(req)?'/assets/'+target(req):'/settings')):send(reply,page(title,loginForm(req))));
+    app.get(`/${kind}`,async(req,reply)=> (await context(req)).actor?reply.redirect(sandboxTarget(req)||(target(req)?'/assets/'+target(req):'/settings')):send(reply,page(title,loginForm(req))));
     app.post<{Body:Form}>(`/${kind}`,async(req,reply)=>{
       const fail=(message:string,code:number)=>send(reply,page(title,loginForm(req,message)),code);
       if(!req.headers['content-type']?.startsWith('application/x-www-form-urlencoded')) return fail('请从网页表单提交。',415);
@@ -387,7 +387,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
         const account=await store.credential(email);
         if(!await checkPassword(password,account?.password_hash)||!account) return fail('邮箱或密码不正确。',401);
         const token=await store.issue(account.id,sessionToken(req.headers.cookie));
-        return reply.header('set-cookie',setSessionCookie(token,secure)).redirect(socialTarget(req)||(target(req)?'/assets/'+target(req):'/discover'),303);
+        return reply.header('set-cookie',setSessionCookie(token,secure)).redirect(sandboxTarget(req)||(target(req)?'/assets/'+target(req):'/discover'),303);
       } finally { hashes--; }
     });
   }

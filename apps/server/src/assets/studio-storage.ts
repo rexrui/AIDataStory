@@ -1,4 +1,4 @@
-import {AddressError} from './default-address.js';
+import {AddressError,guardName} from './default-address.js';
 import {randomUUID} from 'node:crypto';
 import type {Db} from '../db.js';
 import {readTopics} from '../discovery/store.js';
@@ -87,12 +87,13 @@ export async function saveDraft(tx:Db,owner:string,draft:Draft,target?:Target,co
   const error=validate(type,content,a?.working_status==='private',topics)||await checkSubmission(tx,content,false,a?.content);
   if(error)throw new StudioError(422,error);
   try{
+    const id=a?.id??randomUUID();
+    await guardName(tx,owner,id,type,content.title);
     const review=await inspect(tx,owner,a?.id??'',type,content,'studio',a?.version??0,confirmation,true);
     if(review.confirmation)throw new StudioError(409,'存在相似资产，请确认是否继续保存。',review.confirmation);
     const plan=await planTags(tx,owner,parseTagSelections(content.tags),a?.working_revision_id);
     if(!a||content.tags!==a.content.tags)content.tags=plan.labels.join(', ');
     const store=assetStore(tx);
-    const id=a?.id??randomUUID();
     if(a){
       if(!await store.update(owner,id,a.version,content,a.working_status,false,false,false,plan.bindings,true))throw conflict();
     }else{

@@ -39,7 +39,7 @@ function routeName(title: string) {
 }
 export function englishKey(title: string) {
   const name = routeName(title).trim();
-  if (!bilingualTitle(title) && (!/[a-z]/i.test(name) || /[|｜\p{Script=Han}]/u.test(name))) return '';
+  if (!/[a-z]/i.test(name) || /[|｜\p{Script=Han}]/u.test(name)) return '';
   return name.replace(/[A-Z]/g, c => c.toLowerCase());
 }
 export function previewPath(path: string) {
@@ -48,8 +48,7 @@ export function previewPath(path: string) {
 function builtinApp(path: string) {
   return path.startsWith('/APP/') && path.endsWith('/') && builtinPaths.has(path);
 }
-function reserved(path: string, preview = false) {
-  if (path === retiredHome) return true;
+function reserved(path: string) {
   return (
     builtinPaths.has(path) || builtinPaths.has(path.replace(/^\/SKILL\//, '/skills/')) || legacy.test(path)
   );
@@ -71,7 +70,7 @@ export function entry(a: {
   const hostedPreview =
     !!a.content.experience && (a.modified || ['draft', 'private'].includes(a.visibility ?? ''));
   const suffix = a.modified || hostedPreview ? '?preview=1' : '';
-  if (path && !reserved(path, hostedPreview)) return path + suffix;
+  if (path && !reserved(path)) return path + suffix;
   // Existing catalog entries for built-ins must keep their full-title details link.
   if (path && builtinApp(path)) {
     const original = address(a.type, a.user_code, a.content.title);
@@ -98,11 +97,11 @@ export function englishReceipt(url: string) {
   const p = parsed(u.pathname);
   if (!p || legacy.test(u.pathname)) return url;
   const path = address(p.type, p.author, routeName(p.title));
-  return path && !reserved(path, u.search === '?preview=1') ? u.origin + path + u.search : url;
+  return path && !reserved(path) ? u.origin + path + u.search : url;
 }
 export function returnable(value: string) {
   const path = value.replace(/\?preview=1$/, '');
-  return !reserved(path) && !!parsed(path) || legacy.test(path);
+  return legacy.test(path) || (!reserved(path) && !!parsed(path));
 }
 async function userCode(db: Pick<Db, 'query'>, owner: string) {
   return (await db.query<{ user_code: string }>('SELECT user_code FROM users WHERE id=$1', [owner])).rows[0]
@@ -128,7 +127,6 @@ export async function guardName(conn: Db | Tx, owner: string, id: string, type: 
 
 export async function reserveName(
   conn: Db | Tx, owner: string, id: string, type: string, title: string, code?: string,
-  hostedPreview = false,
 ) {
   if (!Object.hasOwn(kinds, type)) return;
   await guardName(conn, owner, id, type, title);
@@ -165,7 +163,7 @@ export async function resolveAddress(
 ): Promise<Target | undefined> {
   if (legacy.test(path)) return { id: path.slice(-37, -1), path };
   const p = parsed(path);
-  if (!p || reserved(path, preview)) return;
+  if (!p || reserved(path)) return;
   // Unpublished drafts never compete with a public URL. Filter before counting
   // matches so an unauthorized revision cannot affect the caller's result.
   const rows = await db.query<Target & { title: string }>(
@@ -205,7 +203,7 @@ export function registerAddresses(
     if (path === retiredHome) return reply.code(404).send();
     const preview = flag === '1';
     if (preview && !legacy.test(path) && !sessionToken(req.headers.cookie) && parsed(path))
-      return reply.redirect('/login?sandbox=' + encodeURIComponent(flag === '1' ? path + '?preview=1' : path));
+      return reply.redirect('/login?sandbox=' + encodeURIComponent(previewPath(path)));
     const target = await resolveAddress(db, path, preview, digest(sessionToken(req.headers.cookie)));
     if (!target) return reply.code(404).send();
     if (target.path) return open ? open(req, reply, target) : reply.code(404).send();

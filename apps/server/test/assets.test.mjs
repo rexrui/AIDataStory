@@ -295,7 +295,10 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   assert.equal((await get(fileAsset)).statusCode,404);
   assert.doesNotMatch((await get('/discover')).body,/附件权限测试/);
   assert.match((await get(fileEditor,owner)).body,/附件权限测试/);
-  const internalPayload=payload.replace('skill.md','internal.pdf').replace('Private file payload','%PDF-1.7\ninternal fixture\n%%EOF');
+  const repeated=await uploadRequest(payload);
+  assert.equal(repeated.statusCode,409);
+  assert.match(repeated.body,/请更换英文名/);
+  const internalPayload=payload.replace('Attachments','Private Attachments').replace('skill.md','internal.pdf').replace('Private file payload','%PDF-1.7\ninternal fixture\n%%EOF');
   const internal=await uploadRequest(internalPayload);assert.equal(internal.statusCode,303);
   const internalEditor=internal.headers.location,internalId=internalEditor.split('/').at(-1);
   const internalMeta=(await db.query('SELECT r.content FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id WHERE a.id=$1',[internalId])).rows[0].content.attachment;

@@ -133,7 +133,7 @@ async function write(db:Db,origins:ReadonlySet<string>,owner:string,id:string,ac
   ||await checkSubmission(db,content,publish,current?.content);
  if(validation)return {validation};
  if(!publish&&status!=='private'&&!content.experience)await guardName(db,owner,id,type,content.title);
- const path=(publish||status==='private'||content.experience)?await reserveName(db,owner,id,type,content.title,undefined,!publish&&!!content.experience):undefined;
+ const path=(publish||status==='private'||content.experience)?await reserveName(db,owner,id,type,content.title):undefined;
  const normalized=await normalizeRefs(db,owner,content,origins);
  const review=await inspect(db,owner,current?.id??'',type,normalized,action+':'+status,current?.version??0,confirmation,!preview);
  if(preview)return {matches:review.matches};
@@ -192,7 +192,7 @@ export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>
        return {...state(a),from,to,changes:differences(from,to)};
      }catch(e){
        if(!(e instanceof HistoryError))throw e;
-       const code=e.review?'DUPLICATE_CONFIRMATION_REQUIRED':e.status===409?'CONFLICT':e.status===404?'ASSET_NOT_FOUND':e.status===503?'SERVICE_UNAVAILABLE':'INVALID_ARGUMENT';
+       const code=e.code??(e.review?'DUPLICATE_CONFIRMATION_REQUIRED':e.status===409?'CONFLICT':e.status===404?'ASSET_NOT_FOUND':e.status===503?'SERVICE_UNAVAILABLE':'INVALID_ARGUMENT');
        return reply.code(e.status).send({error:{code,message:e.message},request_id:req.id,...e.review});
      }
    }});

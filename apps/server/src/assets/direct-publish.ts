@@ -44,7 +44,7 @@ async function target(c: Tx, id: string, owner: string, version?: number) {
   await lease(c, a.backup_until, schema(id), a.has_files);
   return a;
 }
-async function appAddress(c:Tx,g:any,id:string,title:string,preview:boolean){
+async function appAddress(c:Tx,g:any,id:string,title:string){
   try{
     if(g.author===g.owner_id){
       await guardName(c,g.owner_id,id,'ai_app',title);
@@ -52,7 +52,7 @@ async function appAddress(c:Tx,g:any,id:string,title:string,preview:boolean){
       check(prior,'INVALID_PATH');
       return prior.route as string;
     }
-    const path=await reserveName(c,g.owner_id,id,'ai_app',title,g.author,preview);
+    const path=await reserveName(c,g.owner_id,id,'ai_app',title,g.author);
     check(path,'INVALID_PATH');
     check(!(await c.query('SELECT 1 FROM direct_apps WHERE route=$1 AND asset_id<>$2',[path,id])).rowCount,'PATH_CONFLICT',409);
     return path;
@@ -76,8 +76,7 @@ async function preflight(
     await storage(process.env, g.store);
   }
   const m = spec.manifest;
-  // A mode-neutral check may validate a preview-only name. Commit always rechecks the actual mode.
-  await appAddress(c,g,id,m.title,preview || dry);
+  await appAddress(c,g,id,m.title);
   check((await c.query('SELECT 1 FROM topics WHERE id=$1', [m.topic])).rowCount, 'INVALID_MANIFEST');
   if (first && !dry) {
     const duplicates = (
@@ -116,7 +115,7 @@ async function publish(c: Tx, token: string, g: any, op: any) {
     spec = prior.spec;
   } else await preflight(c, g, spec, id, first, preview);
   const m = spec.manifest;
-  const path=await appAddress(c,g,id,m.title,preview);
+  const path=await appAddress(c,g,id,m.title);
   const route=a?.route??'/APP/'+g.author+'/app-'+id+'/';
   const initialDeadline = first ? await lease(c) : undefined;
   check(
@@ -418,7 +417,7 @@ export function publisher(
           code,
           operation_id: r?.operation_id,
           retryable: status >= 500,
-          next_action: status >= 500 ? 'retry' : 'review',
+          next_action: code === 'PATH_CONFLICT' ? 'change_title' : status >= 500 ? 'retry' : 'review',
         },
         ...extra,
       });
