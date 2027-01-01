@@ -1,3 +1,4 @@
+import {AddressError,reserveName} from './default-address.js';
 import { probe, storage, type OpenStore } from './direct-objects.js';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -43,6 +44,22 @@ async function target(c: Tx, id: string, owner: string, version?: number) {
   await lease(c, a.backup_until, schema(id), a.has_files);
   return a;
 }
+async function appAddress(c:Tx,g:any,id:string,title:string){
+  try{
+    if(g.author===g.owner_id){
+      const prior=(await c.query('SELECT route FROM direct_apps WHERE asset_id=$1 AND owner_id=$2',[id,g.owner_id])).rows[0];
+      check(prior,'INVALID_PATH');
+      return prior.route as string;
+    }
+    const path=await reserveName(c,g.owner_id,id,'ai_app',title,g.author);
+    check(path,'INVALID_PATH');
+    check(!(await c.query('SELECT 1 FROM direct_apps WHERE route=$1 AND asset_id<>$2',[path,id])).rowCount,'PATH_CONFLICT',409);
+    return path;
+  }catch(e){
+    if(e instanceof AddressError)throw new Denied(e.code,e.code==='PATH_CONFLICT'?409:400);
+    throw e;
+  }
+}
 async function preflight(
   c: Tx,
   g: any,
@@ -58,6 +75,7 @@ async function preflight(
     await storage(process.env, g.store);
   }
   const m = spec.manifest;
+  await appAddress(c,g,id,m.title);
   check((await c.query('SELECT 1 FROM topics WHERE id=$1', [m.topic])).rowCount, 'INVALID_MANIFEST');
   if (first && !dry) {
     const duplicates = (
@@ -82,7 +100,6 @@ async function publish(c: Tx, token: string, g: any, op: any) {
     first = req.action === 'create',
     preview = req.mode === 'preview';
   const a = first ? null : await target(c, id, g.owner_id, req.version);
-  const route = a?.route ?? '/APP/' + g.author + '/app-' + id + '/';
   const rev = req.revision_id ?? randomUUID(),
     rollback = req.action === 'rollback';
   let spec = req;
@@ -97,6 +114,8 @@ async function publish(c: Tx, token: string, g: any, op: any) {
     spec = prior.spec;
   } else await preflight(c, g, spec, id, first, preview);
   const m = spec.manifest;
+  const path=await appAddress(c,g,id,m.title);
+  const route=a?.route??'/APP/'+g.author+'/app-'+id+'/';
   const initialDeadline = first ? await lease(c) : undefined;
   check(
     !(
@@ -195,6 +214,7 @@ async function publish(c: Tx, token: string, g: any, op: any) {
     data: 'ready',
     files: m.files ? 'ready' : 'disabled',
     url: site() + route,
+    open_url: site() + path + (preview&&path!==route?'?preview=1':''),
   };
 }
 async function handle(c: Tx, token: string, r: any, store?: OpenStore) {
@@ -379,6 +399,11 @@ export function publisher(
         await rm(stage(result.operation_id), { force: true }).catch(() => {});
       if (result.state === 'rejected')
         throw new Denied(result.code, result.status, { confirmation: result.confirmation });
+      // Keep the operation replayable for clients that validate the original UUID route.
+      if(result.open_url){
+        const {open_url,...legacy}=result;
+        return req.headers['x-ads-address']==='title-v1'?{...legacy,url:open_url}:legacy;
+      }
       return result;
     } catch (e) {
       const { status, code, extra } = e instanceof Denied ? e : new Denied('SERVICE_NOT_READY', 503);

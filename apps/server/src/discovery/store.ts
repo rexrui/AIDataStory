@@ -20,7 +20,7 @@ export async function changeTopic(db:Db,action:string,id:string,name:string){
   WHERE a.published_topic_id=t.id OR r.content->>'topic'=t.id) RETURNING t.id`,[id])).rows.length>0;
  return false;
 }
-export type Item={matched_fields?:('title'|'body')[];snippet?:string;id:string;revision:string;owner:string;type:AssetType;content:Content;author:string;updated:string;topic_name:string|null;key:string;total:number;team_grant?:string;team_revision?:string;visibility?:'team'|'public'|'private'|'draft'|'hidden'|'deleted';mine?:boolean;modified?:boolean;version?:number};
+export type Item={user_code?:string;matched_fields?:('title'|'body')[];snippet?:string;id:string;revision:string;owner:string;type:AssetType;content:Content;author:string;updated:string;topic_name:string|null;key:string;total:number;team_grant?:string;team_revision?:string;visibility?:'team'|'public'|'private'|'draft'|'hidden'|'deleted';mine?:boolean;modified?:boolean;version?:number};
 type Filters={blend?:boolean;mode?:string;days:string;status:string;q:string;type:string;subtype:string;topic:string;tag:string;sort:string;limit:number;cursor:string};
 export class BadQuery extends Error{}
 export function filters(raw:unknown,max=100,defaultLimit=20):Filters{
@@ -49,7 +49,7 @@ const parts=(access:Access)=>access.owner&&access.managementStatus!==undefined?{
  CASE WHEN a.owner_id=$1 THEN ${teamRevision} END AS team_revision,
  CASE WHEN a.owner_id<>$1 AND a.published_revision_id IS NULL THEN ${teamGrant} END AS team_grant`,
 }:access.owner?{rev:'a.working_revision_id',scope:"a.owner_id=$1::uuid AND a.working_status='private'",projection:''}:{rev:'a.published_revision_id',scope:access.following?'EXISTS (SELECT 1 FROM follows f WHERE f.user_id=$1::uuid AND f.author_id=a.owner_id)' :access.saved?'$1::uuid IS NOT NULL':'$1::uuid IS NULL',projection:''};
-const fields=`a.id,a.owner_id AS owner,a.type,r.id AS revision,r.content,u.nickname AS author,
+const fields=`a.id,a.owner_id AS owner,a.type,r.id AS revision,r.content,u.user_code,u.nickname AS author,
  to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated,t.name AS topic_name`;
 export async function readItem(db:Db,id:string,access:Access={}){
  const {rev,scope}=parts(access);

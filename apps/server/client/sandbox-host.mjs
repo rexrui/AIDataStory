@@ -28,7 +28,7 @@ function show(key) {
   link.textContent = action || '';
   link.href =
     key === 'login'
-      ? '/login?sandbox=' + encodeURIComponent(location.pathname + location.search)
+      ? '/login?sandbox=' + encodeURIComponent(location.pathname + (new URLSearchParams(location.search).get('preview') === '1' ? '?preview=1' : ''))
       : location.href;
   try {
     const source = new URL(document.referrer);

@@ -25,6 +25,7 @@ export function runtime(db: import('../db.js').Db, store?: import('./direct-obje
       body: any,
       bindings: Map<string, any>,
       reply: FastifyReply,
+      expectedRevision?: string,
     ) {
       try {
         const response = await pool.run(async (c) => {
@@ -61,7 +62,7 @@ export function runtime(db: import('../db.js').Db, store?: import('./direct-obje
                   b.revision === a.id &&
                   b.actor === a.actor &&
                   b.sha === hash
-                : body.path === a.route),
+                : body.path === a.route && (!expectedRevision || expectedRevision === a.id)),
             'NOT_FOUND',
             404,
           );

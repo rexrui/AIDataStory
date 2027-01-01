@@ -1,3 +1,4 @@
+import {registerAddresses,resolveAddress,type Detail} from './default-address.js';
 import {enabled,site} from './direct-core.js';
 import {runtime} from './direct-runtime.js';
 import { join } from 'node:path';
@@ -121,7 +122,7 @@ type Binding = {
   expires: number;
   actor?: string;
 };
-export function sandboxRoutes(app: FastifyInstance, db: Db, origins: ReadonlySet<string>, root: string, store?: import('./direct-objects.js').OpenStore) {
+export function sandboxRoutes(app: FastifyInstance, db: Db, origins: ReadonlySet<string>, detail: Detail, root: string, store?: import('./direct-objects.js').OpenStore) {
   const direct=enabled()?runtime(db,store):undefined;
   const origin=direct?site():'https://iceblueai.com';
   const bindings = new Map<string, Binding>();
@@ -135,8 +136,8 @@ export function sandboxRoutes(app: FastifyInstance, db: Db, origins: ReadonlySet
   app.addHook('onClose', async () => {
     clearInterval(timer);await direct?.close();
   });
-  app.get('/APP/:author/:slug/', async (req, reply) => {
-    if (!uuid.test(req.url.split('?')[0].slice(-37, -1))) return reply.code(404).send();
+  registerAddresses(app,db,detail,async (req,reply,target)=>{
+    if (!uuid.test(target.id)) return reply.code(404).send();
     return reply
       .header('referrer-policy', 'no-referrer')
       .header(
@@ -203,11 +204,14 @@ export function sandboxRoutes(app: FastifyInstance, db: Db, origins: ReadonlySet
         return missing();
       const b = opening ? undefined : bindings.get(digest(body.binding));
       if (!opening && (!b || b.session !== session || b.expires <= Date.now())) return missing();
-      const id: string = b?.id ?? body.path.slice(-37, -1),
-        preview: boolean = b?.preview ?? body.preview;
+      const preview: boolean = b?.preview ?? body.preview;
+      const resolved=opening?await resolveAddress(db,body.path,preview,session):undefined;
+      if(opening&&!resolved?.path)return reply.code(404).send({code:'NOT_FOUND'});
+      const id: string=b?.id??resolved!.id;
+      if(resolved)body.path=resolved.path;
       if (!uuid.test(id)) return missing();
       if(direct){
-        const result=await direct.request(id,preview,session,b,body,bindings,reply);
+        const result=await direct.request(id,preview,session,b,body,bindings,reply,resolved?.revision);
         if(result!==undefined||reply.sent)return result;
       }
       if(!config?.sandbox||config.root!==root)return missing();
@@ -222,7 +226,7 @@ export function sandboxRoutes(app: FastifyInstance, db: Db, origins: ReadonlySet
       if (
         !row?.app ||
         (preview && actor !== row.owner_id) ||
-        (opening && row.app.path !== body.path) ||
+        (opening && (row.app.path !== body.path || resolved?.revision && row.revision!==resolved.revision)) ||
         (b && (b.actor !== actor || b.revision !== row.revision || b.sha !== row.app.sha256))
       )
         return missing();
