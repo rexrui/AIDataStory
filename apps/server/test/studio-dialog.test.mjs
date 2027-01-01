@@ -287,7 +287,7 @@ test('historical groups bind numbers to the original visible revision, not to a 
  assert.equal((await step('',{regenerate:true})).message,ambiguous.message);
  await step('打开营销第一项');
  await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[original.href.split('/').at(-1)]);
- await add(original.title,'同名替补');
+ await add(original.title,'同名替补',account);
  const state=(await post('state',{chatId})).json();
  assert.deepEqual(state.groups[0].matches[1],{n:2,unavailable:true});
  assert.deepEqual(state.groups[0].matches[2],slides.matches[2]);

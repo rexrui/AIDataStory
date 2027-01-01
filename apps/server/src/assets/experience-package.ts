@@ -132,10 +132,10 @@ export async function preflightData(db:Db,config:Config,owner:string,review:unkn
   const row = (await db.query<{path:string}>(`SELECT coalesce(
     (SELECT content->'experience'->>'path' FROM asset_revisions
       WHERE asset_id=a.id AND content->'experience'->>'path' IS NOT NULL ORDER BY created_at LIMIT 1),
-    '/APP/' || coalesce(u.user_code,u.id::text) || '/app-' || a.id::text || '/') AS path
+    '/APP/' || u.user_code || '/app-' || a.id::text || '/') AS path
     FROM assets a JOIN users u ON u.id=a.owner_id WHERE a.id=$1 AND a.owner_id=$2 AND a.deleted_at IS NULL`,
     [id,owner])).rows[0];
-  if (!row) throw new InvalidBundle('无法核验应用归属。');
+  if (!row?.path) throw new InvalidBundle('无法核验应用归属或用户名。');
   await registered(config.root,id,sha256,row.path,declaration as Declaration);
 }
 
@@ -237,7 +237,7 @@ export async function prepareBundle(
   if (app.sha256 !== sha256) throw new InvalidBundle('包摘要不一致');
   if (schema) requireApproval(config, id, sha256);
   const code = (
-    await db.query<{ code: string }>('SELECT coalesce(user_code,id::text) AS code FROM users WHERE id=$1', [owner])
+    await db.query<{ code: string }>('SELECT user_code AS code FROM users WHERE id=$1', [owner])
   ).rows[0].code;
   const slug =
     content.title
@@ -252,6 +252,7 @@ export async function prepareBundle(
       [id],
     )
   ).rows[0];
+  if(!prior?.path&&!code)throw new InvalidBundle('请先设置用户名再添加体验包。');
   const path = prior?.path ?? '/APP/' + code + '/' + (schema && privatePg() ? 'app' : slug) + '-' + id + '/';
   let fields: Declaration | undefined;
   if (schema && privatePg()) {
