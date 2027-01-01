@@ -1,4 +1,4 @@
-import {entry,previewPath,privateHome,AddressError,returnable} from './assets/default-address.js';
+import {entry,previewPath,guardName,AddressError,returnable} from './assets/default-address.js';
 import {assetDestination,returnPath} from './assets/destination.js';
 import {hostedPath,builtinOrigins,builtinPaths,isRegisteredHtml,configuration,verifySaved} from './assets/experience-package.js';
 import {experienceRoutes} from './assets/experience-routes.js';
@@ -138,6 +138,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   });
   app.setNotFoundHandler((req,reply)=>req.url.startsWith('/api/v1/')?machineError(req,reply,'ASSET_NOT_FOUND'):reply.code(404).send());
   app.setErrorHandler((error,req,reply)=>{
+    if(error instanceof AddressError)return reply.code(409).send({error:{code:error.code,message:error.message},request_id:req.id});
     const status=(error as {statusCode?:number}).statusCode;
     if(req.routeOptions.url==='/_ice/*')return reply.code(status&&status<500?status:503).send({error:'UNAVAILABLE'});
     if(req.url.startsWith('/api/v1/'))return machineError(req,reply,status&&status<500?'INVALID_ARGUMENT':'INTERNAL_ERROR');
@@ -351,10 +352,10 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
   const invalidCode='用户名 Code 格式不正确或为系统保留名，请换一个。';
   for(const kind of ['register','login'] as const) {
     const title=kind==='register'?'注册':'登录';
-    const socialTarget=(req:FastifyRequest)=>{
-      const {app,sandbox}=req.query as Form
+    const sandboxTarget=(req:FastifyRequest)=>{
+      const {sandbox}=req.query as Form
       if(kind==='login'&&typeof sandbox==='string'&&returnable(sandbox))return sandbox
-      return kind==='login'&&app==='sociosync'?privateHome:''
+      return ''
     }
     const target=(req:FastifyRequest)=>{
       const id=(req.query as Form).asset;
@@ -362,11 +363,10 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
     };
     const loginForm=(req:FastifyRequest,error='')=>{
       const form=authForm(kind,error,target(req))
-      if(!socialTarget(req))return form
-      if((req.query as Form).sandbox===socialTarget(req))return form.replace(/action="[^"]*"/,'action="/login?sandbox='+encodeURIComponent(socialTarget(req))+'"')
-      return form.replace(/action="[^"]*"/,'action="/login?app=sociosync"')
+      if(!sandboxTarget(req))return form
+      return form.replace(/action="[^"]*"/,'action="/login?sandbox='+encodeURIComponent(sandboxTarget(req))+'"')
     }
-    app.get(`/${kind}`,async(req,reply)=> (await context(req)).actor?reply.redirect(socialTarget(req)||(target(req)?'/assets/'+target(req):'/settings')):send(reply,page(title,loginForm(req))));
+    app.get(`/${kind}`,async(req,reply)=> (await context(req)).actor?reply.redirect(sandboxTarget(req)||(target(req)?'/assets/'+target(req):'/settings')):send(reply,page(title,loginForm(req))));
     app.post<{Body:Form}>(`/${kind}`,async(req,reply)=>{
       const fail=(message:string,code:number)=>send(reply,page(title,loginForm(req,message)),code);
       if(!req.headers['content-type']?.startsWith('application/x-www-form-urlencoded')) return fail('请从网页表单提交。',415);
@@ -387,7 +387,7 @@ export function createApp(db:Db,{origin,additionalOrigins=[],marketingDir,trustP
         const account=await store.credential(email);
         if(!await checkPassword(password,account?.password_hash)||!account) return fail('邮箱或密码不正确。',401);
         const token=await store.issue(account.id,sessionToken(req.headers.cookie));
-        return reply.header('set-cookie',setSessionCookie(token,secure)).redirect(socialTarget(req)||(target(req)?'/assets/'+target(req):'/discover'),303);
+        return reply.header('set-cookie',setSessionCookie(token,secure)).redirect(sandboxTarget(req)||(target(req)?'/assets/'+target(req):'/discover'),303);
       } finally { hashes--; }
     });
   }
@@ -567,6 +567,7 @@ ${esc(String(form[k]))}</textarea></label>`).join('');
       const save=async(conn:Db)=>{
         const latest=await draftFor(conn,actor.id,assetId);
         if(!recovery&&!matches(latest))return false;
+        await guardName(conn,current?.owner??actor.id,assetId,type,content.title);
         review=await inspect(conn,current?.owner??actor.id,current?.id??'',type,normalized,
           [action,visibility,publish,unpublish].join(':'),current?.version??0,assetField(form,'confirm_duplicate'),true,actor.id,docId||current?.id||'');
         if(review.confirmation)return false;
@@ -829,7 +830,7 @@ ${esc(String(form[k]))}</textarea></label>`).join('');
       const content=await hydrate(db,review?null:actor.id,review?{...working.content,materials:undefined}:working.content);
       const knowledge=review?undefined:await connections(db,id,actor.id,csrf,{index,relationPage});
       const path=working.content.experience&&(entry(working)??hostedPath(postOrigins,working.content.experience));
-      const experience=!review&&!working.hidden_at&&path?previewPath(path,id,working.content.title):undefined;
+      const experience=!review&&!working.hidden_at&&path?previewPath(path):undefined;
       return send(reply,page('资产详情',assetDetail(working.type,content,file,undefined,review&&from===undefined?'/discover?deleted=1':back,working.topic_name??undefined,undefined,knowledge,
         {edit:id,state,experience})+(review?'':picker),actor,csrf,copyScript,'detail'));
     }

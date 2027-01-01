@@ -1,3 +1,4 @@
+import {guardName,englishKey,AddressError} from '../dist/assets/default-address.js';
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
 import {insertTagBindings} from '../dist/assets/store.js';
@@ -42,6 +43,13 @@ export async function importAgents(db,rows,nickname){
  const before=await check();
  if(before===3)return {inserted:0,ids};
  assert.equal(before,0,'Partial batch, refusing to write');
+ const names=new Set();
+ for(const {id,content} of prepared){
+  const key=englishKey(content.title);
+  if(names.has(key))throw new AddressError('PATH_CONFLICT');
+  names.add(key);
+  await guardName(db,owner,id,'agent',content.title);
+ }
  const matches=(await db.query(`SELECT count(*)::int AS n FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id AND r.asset_id=a.id
   WHERE a.owner_id=$1 AND a.type='agent' AND a.deleted_at IS NULL AND r.content->>'title'=ANY($2::text[])`,[owner,prepared.map(r=>r.content.title)])).rows[0].n;
  assert.equal(matches,0,'A same-name Agent already exists; no overwrite');

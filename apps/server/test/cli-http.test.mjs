@@ -1336,7 +1336,7 @@ test('independent PG16, real CLI, failed commit, revoked digest and attachment',
 
 test('default addresses: real CLI, title segments, visibility, discovery, workspace and conflicts',async t=>{
  const {check,cli,db,app,cookie}=await cliSetup(t);
- const title='中文 演示 | Mix/Case 50%';
+
  const create=async input=>{
   const args=['asset','create'], body=JSON.stringify(input);
   const result=await cli(args,body);
@@ -1347,8 +1347,9 @@ test('default addresses: real CLI, title segments, visibility, discovery, worksp
  const request=(url,session=cookie)=>app.inject({url,headers:{cookie:session}});
  const publish=(id,code=0)=>check(['asset','publish',id,'--version','1','--confirm'],code);
  for(const [type,prefix,extra] of [['skill','SKILL',{}],['agent','AGENT',{goal:'生成摘要',bounds:'只读'}],['ai_app','APP',{audience:'编辑'}]]){
+  const title='中文 演示 | Mix/Case 50%'+prefix;
   const input={type,title,topic:'office',summary:'测试 '+type,body:'内容 '+type,...extra};
-  const path='/'+prefix+'/CliTest/Mix%2FCase%2050%25/';
+  const path='/'+prefix+'/CliTest/Mix%2FCase%2050%25'+prefix+'/';
   const full='/'+prefix+'/CliTest/'+encodeURIComponent(title)+'/';
   const {asset_id:id}=await create(input);
   assert.equal((await app.inject(path)).statusCode,404);
@@ -1362,9 +1363,13 @@ test('default addresses: real CLI, title segments, visibility, discovery, worksp
   assert.ok((await request('/workspace')).body.includes(path));
   assert.ok((await app.inject('/discover')).body.includes(path));
   assert.equal((await app.inject('/discovery-data')).json().items.find(a=>a.id===id).open_path,path);
-  const other=await create({...input,title:'不同展示标题 | Mix/Case 50%'});
+  for(const name of ['不同展示标题 | mix/Case 50%'+prefix,'  MIX/CASE 50%'+prefix+'  ']){
+   const error=await check(['asset','create'],7,JSON.stringify({type:type==='agent'?'skill':'agent',title:name}));
+   assert.equal(error.error.code,'PATH_CONFLICT');
+   assert.match(error.error.message,/请更换英文名/);
+   assert.equal(error.error.next_action,'change_title');
+  }
   assert.equal((await app.inject(path)).statusCode,200);
-  assert.equal((await publish(other.asset_id,7)).error.code,'PATH_CONFLICT');
   assert.equal((await request(path)).statusCode,200);
  }
  const secret=await create({type:'skill',title:'内部 | Owner Only',topic:'office',summary:'不公开',body:'仅自己',status:'private'});
@@ -1435,4 +1440,25 @@ test('default addresses: only explicit bilingual names shorten, ambiguous aliase
  assert.equal((await app.inject({url:path,headers:{cookie}})).statusCode,404);
  for (const [title,id] of [['甲 | MiX',a],['乙 | MiX',b]])
   assert.equal((await resolveAddress(db,'/SKILL/CliTest/'+encodeURIComponent(title)+'/',false,'')).id,id);
+});
+
+test('name guard: history restore reports name conflict before duplicate review, then deletion releases it',async t=>{
+ const {db,check,post,cookie,csrf}=await cliSetup(t);
+ const make=(type,title)=>check(['asset','create'],0,JSON.stringify({type,title}));
+ const {asset_id:id}=await make('skill','旧名 | Earlier');
+ const revision=(await check(['asset','history',id])).working_revision_id;
+ await check(['asset','update',id,'--version','1'],0,JSON.stringify({title:'新名 | Later'}));
+ const other=await make('agent','earlier');
+ const restore=['asset','restore',id,'--revision',revision,'--version','2','--confirm'];
+ const {error}=await check(restore,7);
+ assert.equal(error.code,'PATH_CONFLICT');
+ assert.equal(error.next_action,'change_title');
+ assert.match(error.message,/请更换英文名/);
+ const web=await post('/workspace/'+id+'/history/restore',{csrf,version:'2',revision,confirm:'1'},cookie);
+ assert.equal(web.statusCode,409);
+ assert.match(web.body,/请更换英文名/);
+ assert.doesNotMatch(web.body,/仍然确认恢复/);
+ assert.equal((await db.query('SELECT version FROM assets WHERE id=$1',[id])).rows[0].version,2);
+ await check(['asset','delete',other.asset_id,'--version','1','--confirm']);
+ assert.equal((await check(restore)).restored_from,revision);
 });

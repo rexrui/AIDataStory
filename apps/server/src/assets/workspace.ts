@@ -1,4 +1,4 @@
-import {entry,privateHome} from './default-address.js';
+import {entry} from './default-address.js';
 import {splitTags} from './assist.js';
 import type {Asset} from './store.js';
 import {esc} from '../identity/views.js';
@@ -45,5 +45,5 @@ function workspaceLink(a:Asset,from:string){
  if(a.deleted_at)return '/workspace/'+a.id+'?read=1&from='+from;
  const path=entry({...a,visibility:a.hidden_at?'hidden':a.published_revision_id?'public':a.working_status,
    modified:!!a.published_revision_id&&a.published_revision_id!==a.working_revision_id})??'/assets/'+a.id;
- return path===privateHome?path:path+(path.includes('?')?'&':'?')+'from='+from;
+ return path+(path.includes('?')?'&':'?')+'from='+from;
 }

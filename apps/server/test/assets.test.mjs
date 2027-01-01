@@ -252,9 +252,12 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
     const preview=await post(editor,{...base,...extra,type,action:'preview',version:version(working)},owner);
     assert.equal(preview.statusCode,200);assert.match(preview.body,/原始发布版/);
     assert.equal((await get('/assets/'+id)).statusCode,404);
-    assert.equal((await post(editor,{...base,...extra,type,version:version(working)},owner)).statusCode,303);
+    assert.equal((await post(editor,{...base,...extra,type,title:base.title+type,version:version(working)},owner)).statusCode,303);
     assert.match((await get('/assets/'+id)).body,/原始发布版/);
   }
+  const collision=await post(create,{csrf,type:'agent',action:'save-draft',title:'另一项｜originalSKILL'},owner);
+  assert.equal(collision.statusCode,409);
+  assert.match(collision.body,/请更换英文名/);
   assert.match((await get('/discover')).body,/原始发布版/);
   const prompt=await post(create,{...base,type:'prompt',title:'隔离公开版本 | Isolated'},owner);
   assert.equal(prompt.statusCode,303);
@@ -292,7 +295,10 @@ test('asset ownership, five types, draft isolation, stale writes and attachment 
   assert.equal((await get(fileAsset)).statusCode,404);
   assert.doesNotMatch((await get('/discover')).body,/附件权限测试/);
   assert.match((await get(fileEditor,owner)).body,/附件权限测试/);
-  const internalPayload=payload.replace('skill.md','internal.pdf').replace('Private file payload','%PDF-1.7\ninternal fixture\n%%EOF');
+  const repeated=await uploadRequest(payload);
+  assert.equal(repeated.statusCode,409);
+  assert.match(repeated.body,/请更换英文名/);
+  const internalPayload=payload.replace('Attachments','Private Attachments').replace('skill.md','internal.pdf').replace('Private file payload','%PDF-1.7\ninternal fixture\n%%EOF');
   const internal=await uploadRequest(internalPayload);assert.equal(internal.statusCode,303);
   const internalEditor=internal.headers.location,internalId=internalEditor.split('/').at(-1);
   const internalMeta=(await db.query('SELECT r.content FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id WHERE a.id=$1',[internalId])).rows[0].content.attachment;

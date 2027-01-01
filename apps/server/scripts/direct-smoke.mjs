@@ -534,10 +534,10 @@ try {
       await run('check --online',0,cwd);
       const created=await run('create --preview',0,cwd);
       const oldTitle='/APP/RexHua/'+encodeURIComponent(m.title)+'/?preview=1';
-      // This generated asset is a namesake, never the pinned working copy.
+      // This generated asset is a namesake, never a replacement for the retired home.
       assert.equal(created.url,origin+oldTitle);
-      assert.equal((await app.inject(home)).headers.location,'/login?sandbox='+encodeURIComponent(home));
-      assert.equal((await get('/login?sandbox='+encodeURIComponent(home))).headers.location,home);
+      assert.equal((await app.inject(home)).statusCode,404);
+      assert.notEqual((await get('/login?sandbox='+encodeURIComponent(home))).headers.location,home);
       for(const path of [home,preview,home+'?preview=0',home+'?work=synthetic']){
         assert.equal((await get(path)).statusCode,404);
         assert.equal((await get(path,second)).statusCode,404);
@@ -550,8 +550,8 @@ try {
         assert.equal(denied.statusCode,404);
         assert.equal(denied.json().code,'NOT_FOUND');
       }
-      assert.equal((await app.inject(preview)).headers.location,'/login?sandbox='+encodeURIComponent(preview));
-      assert.equal((await get(preview+'&preview=0')).statusCode,400);
+      assert.equal((await app.inject(preview)).statusCode,404);
+      assert.equal((await get(preview+'&preview=0')).statusCode,404);
       const draft=await open(created.url);
       await draft.call(()=>IceBlue.collection('tasks').create({title:'owner-marker'}));
       const updated=await run('deploy '+created.asset_id+' --version 1 --preview',0,cwd);
@@ -570,11 +570,21 @@ try {
         const page=await open(origin+alias);
         assert.equal((await page.call(()=>IceBlue.collection('tasks').list())).items[0].value.title,'owner-marker');
       }
-      const blocked=await run('publish '+created.asset_id+' --revision '+updated.revision_id+' --version 2 --confirm',7,cwd);
-      assert.equal(blocked.error.code,'PATH_CONFLICT');
+      const live=await run('publish '+created.asset_id+' --revision '+updated.revision_id+' --version 2 --confirm',0,cwd);
+      assert.equal(live.url,origin+oldTitle.split('?')[0]);
+      const remove='asset delete '+created.asset_id+' --version 3 --confirm';
+      await run(remove,3,cwd);
+      await q('UPDATE machine_tokens SET can_delete=true WHERE user_id=$1',[owner]);
+      assert.equal((await run(remove,0,cwd)).status,'deleted');
+      await run('check --online',4,cwd);
+      const fresh=join(temp,'fresh-preview');
+      await mkdir(fresh);
+      await run('init --template checklist --topic office',0,fresh);
+      await writeFile(join(fresh,'iceblue.app.json'),JSON.stringify(m));
+      await run('check --online',0,fresh);
       assert.equal((await get(home)).body,before.body);
       assert.equal((await get(home+'?work=synthetic')).body,before.body);
-      console.log('PASS private home rejects namesake, title and UUID aliases, update, publish conflict');
+      console.log('PASS retired home rejects namesake, full-title and UUID aliases, scoped delete');
     }
     await q('DELETE FROM sessions WHERE token_hash=ANY($1)', [[digest(session), digest(second)]]);
   }

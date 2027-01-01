@@ -347,7 +347,7 @@ test('all five bodies link by stable ID, track revisions and remove references o
  const ids=[];
  for(const type of ['prompt','skill','agent','tool','ai_app']){
   const docId=randomUUID();
-  const response=await a.send('/workspace/new',{docId,type,action:'publish',title:'来源'+type+' | Source',summary:'用途',topic:'office',bodyHtml:'<p>请阅读 <a href="/assets/'+id+'">目标名称</a></p>',subtype:'api',url:'https://example.test',permissions:'无',dependencies:'无',risks:'无',goal:'示例',bounds:'边界',audience:'所有人'});
+  const response=await a.send('/workspace/new',{docId,type,action:'publish',title:'来源'+type+' | Source'+type,summary:'用途',topic:'office',bodyHtml:'<p>请阅读 <a href="/assets/'+id+'">目标名称</a></p>',subtype:'api',url:'https://example.test',permissions:'无',dependencies:'无',risks:'无',goal:'示例',bounds:'边界',audience:'所有人'});
   assert.equal(response.statusCode,303);
   ids.push(docId);
   assert.ok((await guest.get('/assets/'+id)).body.includes('来源'+type));

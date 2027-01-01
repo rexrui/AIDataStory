@@ -1,3 +1,4 @@
+import {AddressError,guardName} from './default-address.js';
 import {createHash} from 'node:crypto';
 import type {Db} from '../db.js';
 import {hydrateMany} from '../knowledge/store.js';
@@ -14,7 +15,7 @@ import {renderedText} from './rich-content.js';
 import type {AttachmentStorage} from './files.js';
 
 export class HistoryError extends Error{
- constructor(public status:number,message:string,public review?:Review){super(message);}
+ constructor(public status:number,message:string,public review?:Review,public code?:'PATH_CONFLICT'){super(message);}
 }
 function missing():never{throw new HistoryError(404,'资产或修订不可用。');}
 function blocked(message:string):never{throw new HistoryError(409,message);}
@@ -97,6 +98,7 @@ export async function restore(db:Db,owner:string,id:string,rev:string,version:nu
    if(a.version!==version||a.working_revision_id===rev)blocked('工作版已更新，请重新比较。');
    if(await draftFor(conn,owner,id))blocked('请先处理未保存的内容。');
    const content=await historical(conn,id,rev)??missing();
+   await guardName(conn,owner,id,a.type,content.title);
    const [source,current]=await snapshots(conn,owner,a,[await revision(conn,id,rev),await revision(conn,id,a.working_revision_id)],origins);
    const refs=new Set(content.refs??[]);
    if(source.unavailable||(await matches(conn,owner,[...refs])).length!==refs.size)blocked('引用或资料已失效，无法完整恢复。');
@@ -121,6 +123,10 @@ export async function restore(db:Db,owner:string,id:string,rev:string,version:nu
    if(!db.serialized)throw new HistoryError(503,'事务服务不可用。');
    return await db.serialized(id,write);
  }catch(e){
+   if(e instanceof AddressError){
+     if(e.code==='PATH_CONFLICT')throw new HistoryError(409,e.message,undefined,e.code);
+     blocked(e.message);
+   }
    if(e instanceof TagPolicyError)blocked(e.message);
    if(e instanceof ReviewUnavailable)throw new HistoryError(503,'查重暂不可用，未恢复。');
    throw e;

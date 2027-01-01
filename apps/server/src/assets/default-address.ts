@@ -3,7 +3,7 @@ import { digest, sessionToken } from '../identity/security.js';
 import type { Db } from '../db.js';
 import type { Tx } from './direct-core.js';
 import { bilingualTitle } from './model.js';
-import { builtinPaths } from './experience-package.js';
+import { builtinPaths, retiredHome } from './experience-package.js';
 
 const kinds: Record<string, string> = { ai_app: 'APP', skill: 'SKILL', agent: 'AGENT' };
 const paths = Object.values(kinds).map((k) => '/' + k + '/:author/:slug/');
@@ -14,7 +14,7 @@ export class AddressError extends Error {
   constructor(readonly code: 'PATH_CONFLICT' | 'INVALID_PATH') {
     super(
       code === 'PATH_CONFLICT'
-        ? '该用户的同类资产或内置入口已占用此地址。'
+        ? '该账号的 APP、SKILL 或 AGENT 已使用此英文名，或地址已保留。请更换英文名。'
         : '请使用已设置用户名的账号和有效的完整资产名。',
     );
   }
@@ -37,22 +37,18 @@ export function address(type: string, author: string | undefined, title: string)
 function routeName(title: string) {
   return (title && bilingualTitle(title).split(' | ')[1]) || title;
 }
-export const privateHome = '/APP/RexHua/SocioSync/';
-function pinned(id?: string) {
-  return !!id && digest(id.toLowerCase()) === 'b78db15a76b755b923130be409d21966a9f5f2a903c269f797b849057a918921';
+export function englishKey(title: string) {
+  const name = routeName(title).trim();
+  if (!/[a-z]/i.test(name) || /[|｜\p{Script=Han}]/u.test(name)) return '';
+  return name.replace(/[A-Z]/g, c => c.toLowerCase());
 }
-// A different hosted draft keeps its full-title alias, never the private home.
-export function previewPath(path: string, id?: string, title?: string) {
-  if (path !== privateHome) return path.endsWith('?preview=1') ? path : path + '?preview=1';
-  if (pinned(id)) return path;
-  const alias = title && address('ai_app', 'RexHua', title);
-  return alias && !reserved(alias) ? alias + '?preview=1' : undefined;
+export function previewPath(path: string) {
+  return path.endsWith('?preview=1') ? path : path + '?preview=1';
 }
 function builtinApp(path: string) {
   return path.startsWith('/APP/') && path.endsWith('/') && builtinPaths.has(path);
 }
-function reserved(path: string, preview = false) {
-  if (preview && builtinApp(path)) return false;
+function reserved(path: string) {
   return (
     builtinPaths.has(path) || builtinPaths.has(path.replace(/^\/SKILL\//, '/skills/')) || legacy.test(path)
   );
@@ -73,11 +69,10 @@ export function entry(a: {
   const path = address(a.type, a.user_code, routeName(a.content.title));
   const hostedPreview =
     !!a.content.experience && (a.modified || ['draft', 'private'].includes(a.visibility ?? ''));
-  if (path === privateHome && hostedPreview) return previewPath(path, a.id, a.content.title);
   const suffix = a.modified || hostedPreview ? '?preview=1' : '';
-  if (path && !reserved(path, hostedPreview)) return path + suffix;
+  if (path && !reserved(path)) return path + suffix;
   // Existing catalog entries for built-ins must keep their full-title details link.
-  if (path && builtinApp(path) && !a.content.experience) {
+  if (path && builtinApp(path)) {
     const original = address(a.type, a.user_code, a.content.title);
     if (original && !reserved(original)) return original + suffix;
   }
@@ -97,57 +92,66 @@ function parsed(path: string) {
   } catch {}
 }
 // Stored operation receipts retain the old full-title path for older CLIs.
-export function englishReceipt(url: string, id?: string, cleanHome = false) {
+export function englishReceipt(url: string) {
   const u = new URL(url);
   const p = parsed(u.pathname);
   if (!p || legacy.test(u.pathname)) return url;
   const path = address(p.type, p.author, routeName(p.title));
-  if (path === privateHome && u.search === '?preview=1') {
-    if (!pinned(id)) return url;
-    return u.origin + path + (cleanHome ? '' : u.search);
-  }
-  return path && !reserved(path, u.search === '?preview=1') ? u.origin + path + u.search : url;
+  return path && !reserved(path) ? u.origin + path + u.search : url;
 }
 export function returnable(value: string) {
   const path = value.replace(/\?preview=1$/, '');
-  return !!parsed(path) || legacy.test(path);
+  return legacy.test(path) || (!reserved(path) && !!parsed(path));
 }
 async function userCode(db: Pick<Db, 'query'>, owner: string) {
   return (await db.query<{ user_code: string }>('SELECT user_code FROM users WHERE id=$1', [owner])).rows[0]
     ?.user_code;
 }
-// Both writers serialize against the same owner and kind before checking revision pointers.
+// All writers use the same transaction lock, including direct deployments whose
+// database role cannot lock rows in users. Read pointers AFTER acquiring it.
+export async function guardName(conn: Db | Tx, owner: string, id: string, type: string, title: string) {
+  if (!Object.hasOwn(kinds, type)) return;
+  const key = englishKey(title);
+  if (!key) return;
+  const db = conn as Pick<Db, 'query'>;
+  await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['asset-name:' + owner]);
+  const found = await db.query<{ title: string }>(
+    `SELECT r.content->>'title' AS title FROM assets a JOIN asset_revisions r
+       ON r.asset_id=a.id AND r.id IN (a.published_revision_id,a.working_revision_id)
+     WHERE a.owner_id=$1 AND a.id<>$2 AND a.deleted_at IS NULL
+       AND a.type IN ('ai_app','skill','agent')`,
+    [owner,id],
+  );
+  if (found.rows.some(r => englishKey(r.title || '') === key)) throw new AddressError('PATH_CONFLICT');
+}
+
 export async function reserveName(
-  conn: Db | Tx,
-  owner: string,
-  id: string,
-  type: string,
-  title: string,
-  code?: string,
-  hostedPreview = false,
+  conn: Db | Tx, owner: string, id: string, type: string, title: string, code?: string,
 ) {
   if (!Object.hasOwn(kinds, type)) return;
+  await guardName(conn, owner, id, type, title);
   const db = conn as Pick<Db, 'query'>;
   const author = code ?? (await userCode(db, owner));
   if (!author) return;
   const name = routeName(title);
   const path = address(type, author, name);
   if (!path) throw new AddressError('INVALID_PATH');
-  if (reserved(path, hostedPreview)) throw new AddressError('PATH_CONFLICT');
-  await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['asset-url:' + owner + ':' + type]);
-  const found = await db.query<{ title: string; hosted: boolean }>(
-    "SELECT r.content->>'title' AS title,r.content->'experience'->>'path' IS NOT NULL AS hosted FROM assets a JOIN asset_revisions r ON r.asset_id=a.id AND r.id IN(a.published_revision_id,a.working_revision_id) " +
-      'WHERE a.owner_id=$1 AND a.type=$2 AND a.id<>$3 AND a.deleted_at IS NULL AND ' +
-      "(r.id=a.published_revision_id OR a.working_status='private' OR r.content->'experience'->>'path' IS NOT NULL) AND " +
-      "strpos(r.content->>'title',$4)>0",
-    [owner, type, id, name],
-  );
-  if (
-    found.rows.some(
-      (r) => r.title === title || (routeName(r.title) === name && (!builtinApp(path) || r.hosted)),
-    )
-  )
+  if (reserved(path)) {
+    // Retired short URLs never resolve. A distinct full-title alias is safe.
+    const alias = address(type, author, title);
+    if (path === retiredHome && alias && !reserved(alias)) return alias;
     throw new AddressError('PATH_CONFLICT');
+  }
+  if (!englishKey(title)) {
+    await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['asset-url:' + owner + ':' + type]);
+    const conflict = await db.query(
+      `SELECT FROM assets a JOIN asset_revisions r ON r.asset_id=a.id
+       AND r.id IN (a.published_revision_id,a.working_revision_id)
+       WHERE a.owner_id=$1 AND a.type=$2 AND a.id<>$3 AND a.deleted_at IS NULL
+       AND (r.id=a.published_revision_id OR a.working_status='private' OR r.content->'experience'->>'path' IS NOT NULL)
+       AND r.content->>'title'=$4 LIMIT 1`, [owner,type,id,title]);
+    if (conflict.rows.length) throw new AddressError('PATH_CONFLICT');
+  }
   return path;
 }
 type Target = { id: string; path?: string; revision?: string };
@@ -158,9 +162,8 @@ export async function resolveAddress(
   session: string,
 ): Promise<Target | undefined> {
   if (legacy.test(path)) return { id: path.slice(-37, -1), path };
-  if (path === privateHome) preview = true;
   const p = parsed(path);
-  if (!p || reserved(path, preview)) return;
+  if (!p || reserved(path)) return;
   // Unpublished drafts never compete with a public URL. Filter before counting
   // matches so an unauthorized revision cannot affect the caller's result.
   const rows = await db.query<Target & { title: string }>(
@@ -179,7 +182,6 @@ export async function resolveAddress(
   );
   if (matches.length !== 1) return;
   const { id, revision, path: original } = matches[0];
-  if (path === privateHome && !pinned(id)) return;
   return { id, revision, path: original };
 }
 export type Detail = (
@@ -198,10 +200,10 @@ export function registerAddresses(
     reply.header('cache-control', 'private, no-store');
     const path = req.url.split('?')[0];
     const { preview: flag } = req.query as { preview?: string | string[] };
-    if (path === privateHome && Array.isArray(flag)) return reply.code(400).send();
-    const preview = path === privateHome || flag === '1';
+    if (path === retiredHome) return reply.code(404).send();
+    const preview = flag === '1';
     if (preview && !legacy.test(path) && !sessionToken(req.headers.cookie) && parsed(path))
-      return reply.redirect('/login?sandbox=' + encodeURIComponent(flag === '1' ? path + '?preview=1' : path));
+      return reply.redirect('/login?sandbox=' + encodeURIComponent(previewPath(path)));
     const target = await resolveAddress(db, path, preview, digest(sessionToken(req.headers.cookie)));
     if (!target) return reply.code(404).send();
     if (target.path) return open ? open(req, reply, target) : reply.code(404).send();

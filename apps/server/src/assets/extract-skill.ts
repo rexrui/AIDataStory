@@ -1,3 +1,4 @@
+import {AddressError} from './default-address.js';
 import {refusesRemote} from '../../../web/material-policy.mjs';
 import {randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
@@ -298,6 +299,7 @@ export function register(app:FastifyInstance,db:Db,context:Context){
     if(!path)return res.redirect('/workspace?assistant=1',303);
     return await handle(req);
    }catch(e){
+    if(e instanceof AddressError)return res.code(409).send({error:e.message});
     if(e instanceof Failure)return res.code(e.status).send({error:e.message});
     if(e instanceof Invalid||e instanceof SyntaxError)return res.code(400).send({error:e.message&&e instanceof Invalid?e.message:'选段格式不正确。'});
     return res.code(500).send({error:'暂时无法完成，请核对现有校对稿后重试。'});
