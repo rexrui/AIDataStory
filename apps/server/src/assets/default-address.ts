@@ -37,8 +37,17 @@ export function address(type: string, author: string | undefined, title: string)
 function routeName(title: string) {
   return (title && bilingualTitle(title).split(' | ')[1]) || title;
 }
-// A built-in keeps its ordinary URL. Only an owner opening a hosted draft can
-// use the disjoint preview URL. Never exempt UUID paths or reserved skills.
+export const privateHome = '/APP/RexHua/SocioSync/';
+function pinned(id?: string) {
+  return !!id && digest(id.toLowerCase()) === 'b78db15a76b755b923130be409d21966a9f5f2a903c269f797b849057a918921';
+}
+// A different hosted draft keeps its full-title alias, never the private home.
+export function previewPath(path: string, id?: string, title?: string) {
+  if (path !== privateHome) return path.endsWith('?preview=1') ? path : path + '?preview=1';
+  if (pinned(id)) return path;
+  const alias = title && address('ai_app', 'RexHua', title);
+  return alias && !reserved(alias) ? alias + '?preview=1' : undefined;
+}
 function builtinApp(path: string) {
   return path.startsWith('/APP/') && path.endsWith('/') && builtinPaths.has(path);
 }
@@ -49,6 +58,7 @@ function reserved(path: string, preview = false) {
   );
 }
 export function entry(a: {
+  id?: string;
   type: string;
   user_code?: string;
   content: { title: string; experience?: unknown };
@@ -63,6 +73,7 @@ export function entry(a: {
   const path = address(a.type, a.user_code, routeName(a.content.title));
   const hostedPreview =
     !!a.content.experience && (a.modified || ['draft', 'private'].includes(a.visibility ?? ''));
+  if (path === privateHome && hostedPreview) return previewPath(path, a.id, a.content.title);
   const suffix = a.modified || hostedPreview ? '?preview=1' : '';
   if (path && !reserved(path, hostedPreview)) return path + suffix;
   // Existing catalog entries for built-ins must keep their full-title details link.
@@ -86,11 +97,15 @@ function parsed(path: string) {
   } catch {}
 }
 // Stored operation receipts retain the old full-title path for older CLIs.
-export function englishReceipt(url: string) {
+export function englishReceipt(url: string, id?: string, cleanHome = false) {
   const u = new URL(url);
   const p = parsed(u.pathname);
   if (!p || legacy.test(u.pathname)) return url;
   const path = address(p.type, p.author, routeName(p.title));
+  if (path === privateHome && u.search === '?preview=1') {
+    if (!pinned(id)) return url;
+    return u.origin + path + (cleanHome ? '' : u.search);
+  }
   return path && !reserved(path, u.search === '?preview=1') ? u.origin + path + u.search : url;
 }
 export function returnable(value: string) {
@@ -143,6 +158,7 @@ export async function resolveAddress(
   session: string,
 ): Promise<Target | undefined> {
   if (legacy.test(path)) return { id: path.slice(-37, -1), path };
+  if (path === privateHome) preview = true;
   const p = parsed(path);
   if (!p || reserved(path, preview)) return;
   // Unpublished drafts never compete with a public URL. Filter before counting
@@ -163,6 +179,7 @@ export async function resolveAddress(
   );
   if (matches.length !== 1) return;
   const { id, revision, path: original } = matches[0];
+  if (path === privateHome && !pinned(id)) return;
   return { id, revision, path: original };
 }
 export type Detail = (
@@ -180,23 +197,15 @@ export function registerAddresses(
   const handle = async (req: FastifyRequest, reply: FastifyReply) => {
     reply.header('cache-control', 'private, no-store');
     const path = req.url.split('?')[0];
-    const preview = (req.query as { preview?: string }).preview === '1';
+    const { preview: flag } = req.query as { preview?: string | string[] };
+    if (path === privateHome && Array.isArray(flag)) return reply.code(400).send();
+    const preview = path === privateHome || flag === '1';
     if (preview && !legacy.test(path) && !sessionToken(req.headers.cookie) && parsed(path))
-      return reply.redirect('/login?sandbox=' + encodeURIComponent(path + '?preview=1'));
+      return reply.redirect('/login?sandbox=' + encodeURIComponent(flag === '1' ? path + '?preview=1' : path));
     const target = await resolveAddress(db, path, preview, digest(sessionToken(req.headers.cookie)));
     if (!target) return reply.code(404).send();
     if (target.path) return open ? open(req, reply, target) : reply.code(404).send();
     return detail(req, reply, target.id, target.revision);
   };
   for (const path of paths) app.get(path, handle);
-  // Static routes win over :slug. Dispatch only the explicit preview variant.
-  app.addHook('preHandler', async (req, reply) => {
-    if (!['GET', 'HEAD'].includes(req.method) || !builtinApp(req.routeOptions.url ?? '')) return;
-    const { preview } = req.query as { preview?: string | string[] };
-    if (Array.isArray(preview)) return reply.code(400).send();
-    if (preview !== '1') return;
-    if (!open) return reply.code(404).send();
-    const response = await handle(req, reply);
-    if (!reply.sent) return reply.send(response);
-  });
 }

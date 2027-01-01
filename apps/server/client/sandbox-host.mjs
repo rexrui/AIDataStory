@@ -61,7 +61,7 @@ async function start() {
   const { binding, plan } = await (
     await post('open', {
       path: location.pathname,
-      preview: new URLSearchParams(location.search).get('preview') === '1',
+      preview: location.pathname === '/APP/RexHua/SocioSync/' || new URLSearchParams(location.search).get('preview') === '1',
     })
   ).json();
   frame = document.createElement('iframe');

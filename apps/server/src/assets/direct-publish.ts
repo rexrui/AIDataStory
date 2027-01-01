@@ -403,7 +403,7 @@ export function publisher(
       // Keep the operation replayable for clients that validate the original UUID route.
       if(result.open_url){
         const {open_url,...legacy}=result;
-        if(req.headers['x-ads-address']==='english-v2')return {...legacy,url:englishReceipt(open_url)};
+        if(req.headers['x-ads-address']==='english-v2')return {...legacy,url:englishReceipt(open_url,result.asset_id,req.headers['x-ads-private-home']==='1')};
         return req.headers['x-ads-address']==='title-v1'?{...legacy,url:open_url}:legacy;
       }
       return result;

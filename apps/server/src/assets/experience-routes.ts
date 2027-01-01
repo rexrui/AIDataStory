@@ -1,4 +1,4 @@
-import {registerAddresses,type Detail} from './default-address.js';
+import {privateHome,registerAddresses,type Detail} from './default-address.js';
 import {enabled,site} from './direct-core.js';
 import {sandboxRoutes} from './sandbox-routes.js';
 import { readFile } from 'node:fs/promises';
@@ -44,7 +44,7 @@ export function experienceRoutes(app: FastifyInstance, db: Db, origins: Readonly
     return row;
   }
   registerAddresses(app,db,detail,async (req,reply,target)=>{
-    const preview = (req.query as { preview?: string }).preview === '1';
+    const preview = req.url.split('?')[0] === privateHome || (req.query as { preview?: string }).preview === '1';
     const {id,path}=target;
     if (!uuid.test(id)) return reply.code(404).send();
     const active = await lookup(id, preview);

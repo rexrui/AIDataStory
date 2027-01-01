@@ -1,4 +1,4 @@
-import {entry,receipt,reserveName,AddressError} from '../assets/default-address.js';
+import {entry,previewPath,receipt,reserveName,AddressError} from '../assets/default-address.js';
 import {MiB,reserve,transfer} from '../assets/sandbox-storage.js';
 import {approved,preflightData,prepareBundle,configuration,InvalidBundle,verifySaved} from '../assets/experience-package.js';
 import {unshared} from '../assets/team-access.js';
@@ -142,7 +142,7 @@ async function write(db:Db,origins:ReadonlySet<string>,owner:string,id:string,ac
  if(current){
   if(!await store.update(owner,id,current.version,content,status,publish,false,false,bindings))return 'CONFLICT';
  }else await store.create(owner,type,content,status,false,id,bindings);
- return {...receipt(origins,path&&path+(!publish&&(content.experience||current?.published_revision_id)?'?preview=1':'')),
+ return {...receipt(origins,path&&!publish&&(content.experience||current?.published_revision_id)?previewPath(path,id,content.title):path),
  ...(content.experience?{experience:content.experience}:{}),asset_id:id,version:(current?.version??0)+1,status:publish?'public':status,
   ...(review.matches.length?{warnings:review.matches}:{})};
 }

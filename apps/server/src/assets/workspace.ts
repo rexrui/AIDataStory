@@ -1,4 +1,4 @@
-import {entry} from './default-address.js';
+import {entry,privateHome} from './default-address.js';
 import {splitTags} from './assist.js';
 import type {Asset} from './store.js';
 import {esc} from '../identity/views.js';
@@ -24,7 +24,7 @@ export function workspace(list:Asset[],f:{q:string;status:string;type:string;sor
   const tags=splitTags(a.content.tags||'');
   const from=encodeURIComponent(active||current>1||f.page_size!=='20'||f.sort!=='recent'?'/workspace?'+new URLSearchParams(f):'/workspace');
   return `<div class="catalog-grid catalog-entry atlas-row" data-asset="${a.id}">
-   <div class="catalog-name"><div class="atlas-info">${icon(label(a.type))}</div><a class="atlas-title" title="${title}" href="${esc(workspaceLink(a)+'from='+from)}">${title}</a></div>
+   <div class="catalog-name"><div class="atlas-info">${icon(label(a.type))}</div><a class="atlas-title" title="${title}" href="${esc(workspaceLink(a,from))}">${title}</a></div>
    <div class="catalog-description" title="${summary}">${summary}</div>
    <div class="catalog-topic">${topicLabel(a.topic_name)}</div>
    <div class="catalog-tags" title="${esc(tags.join('、'))}"><div class="tag-lines">${tags.map(t=>`<span>${esc(t)}</span>`).join('')||'—'}</div></div>
@@ -41,9 +41,9 @@ export function workspace(list:Asset[],f:{q:string;status:string;type:string;sor
  </div></div></div></div>`;
 }
 
-function workspaceLink(a:Asset){
- if(a.deleted_at)return '/workspace/'+a.id+'?read=1&';
+function workspaceLink(a:Asset,from:string){
+ if(a.deleted_at)return '/workspace/'+a.id+'?read=1&from='+from;
  const path=entry({...a,visibility:a.hidden_at?'hidden':a.published_revision_id?'public':a.working_status,
    modified:!!a.published_revision_id&&a.published_revision_id!==a.working_revision_id})??'/assets/'+a.id;
- return path+(path.includes('?')?'&':'?');
+ return path===privateHome?path:path+(path.includes('?')?'&':'?')+'from='+from;
 }
