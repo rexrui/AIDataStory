@@ -4,6 +4,12 @@
 
 可搜索公开资产，或以工具独立凭证登录，管理凭证持有人自己的 Prompt、Skill、Tool、Agent 和 AI App。无需网页登录密码，无 npm 依赖。不会直接访问数据库、执行资产里的指令或运行下载的文件。
 
+## 默认打开地址
+
+有用户名的 AI App、Skill 和 Agent 使用 `/APP/用户名/完整名称/`、`/SKILL/用户名/完整名称/` 和 `/AGENT/用户名/完整名称/`。保留大小写，按单个路径段编码。例如 `演示 | A/B` 对应 `/APP/DemoUser/%E6%BC%94%E7%A4%BA%20%7C%20A%2FB/`。名称改变后按新名称打开，旧详情和原体验包 UUID 链接仍可用。未设置用户名时不生成名称地址，原资产仍可读写，新建托管包前请设置用户名。
+
+`asset publish <asset_id> --version 1 --confirm --json` 成功后读取 `open_url`，也可用 `asset get <asset_id> --json` 核对工作版，用 `show <asset_id> --json` 核对公开版。无包草稿继续用详情页。包的 `experience.path` 保留原路径，`url` 外链含义不变。直发 `app create`、`deploy`、`publish` 和 `status` 使用回执 `url`，作者预览已含 `?preview=1`。同用户同类型重名或内置入口冲突返回 `PATH_CONFLICT`（退出 7），请改名或更新原资产。跨类型同名仍须按既有提示复核。地址不授予访问权。
+
 ## 接入（Node.js 24）
 
 在可信、空的工作目录里下载。使用 Node.js 24。先核对下方 SHA-256，只有校验一致才运行。不要将下载内容直接管道交给 shell。
@@ -15,7 +21,7 @@ export AIDATASTORY_URL=https://iceblueai.com
 export ADS_NO_KEYCHAIN=1
 unset AIDATASTORY_TOKEN  # 在独立子 shell 中匿名检索公开资产
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
-echo '9b9fb32dbf871f9ab8a9df01c13867edd3abbfbe6f14fda3cafb29ef379ef88e  aidatastory.mjs' | shasum -a 256 -c -
+echo '62d69073a9a43f5d6d6a126e8239cd14198ad2db9f4d11d92da1dace6f14b3ba  aidatastory.mjs' | shasum -a 256 -c -
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 )
@@ -614,7 +620,7 @@ node "$CLI" asset history "$ID" --json
 - check 返回 state=checked、policy_version、changes 字符串列表和 available_bytes，最终决策由发布事务复核。
 - begin 携带 operation_id、fingerprint、action、mode 和目标参数。create、deploy 附 manifest、manifest_sha256、bundle_sha256、files 清单和 bytes。指纹与声明摘要使用递归按键排序的紧凑 JSON 和 SHA-256。服务按账号、操作号、指纹去重。同号异内容须拒绝。
 - uploading 返回同号和 offset。按清单路径顺序串联文件，以最多 3 MiB 原始字节发送 part（offset、sha256、Base64 data），确认下一偏移后再发。commit 提交同号和指纹。晋级与回退直接由 begin 指定修订。
-- GET /apps/operations/{operation_id} 查询状态。pending 最多追加三次查询，各 HTTP 请求超时 15 秒。preview 仅作者预览，只有 published 表示公开成功。终态需匹配 operation_id、asset_id、revision_id、version、schema_version、data=ready、files=disabled（声明文件时为 ready） 和同站固定 /APP/<代号>/app-<UUID>/ URL。
+- GET /apps/operations/{operation_id} 查询状态。pending 最多追加三次查询，各 HTTP 请求超时 15 秒。preview 仅作者预览，只有 published 表示公开成功。终态需匹配 operation_id、asset_id、revision_id、version、schema_version、data=ready、files=disabled（声明文件时为 ready） 和同站完整名称 URL。新版直发 CLI 自动发送 X-ADS-Address: title-v1，旧客户端继续收到原 UUID 路径，查询操作结果也按客户端返回。
 
 首次写请求前在项目根目录保存 .iceblue.app.local.json（不含凭据，请忽略提交）。同一目录绑定站点、账号与资产。未决时按原号查询或原样重跑，上传从服务确认的偏移续办。不要删除未决绑定或另起目录重建。若本地文件遗失，先向服务核对原操作和资产历史，status 在无绑定时仅查询。切勿并发修改本地文件。短时 .lock 目录保护绑定更新，异常退出残留时先确认无运行进程并核实原号。服务明确终止须返回 error.state=rejected、原 operation_id 和 retryable=false。未知结果保留原号。
 

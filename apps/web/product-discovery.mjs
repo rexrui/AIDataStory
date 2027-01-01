@@ -56,7 +56,7 @@ function points(raw){
  const theme=themes.find(t=>t.id===a.topic)??themes.find(t=>t.id==='__unassigned'), i=count.get(theme.id)??0;
  count.set(theme.id,i+1);
  const angle=i*2.399963,r=Math.sqrt((i+1)/(i+38)),x=theme.x+Math.cos(angle)*r*(theme.rx??150),y=theme.y+Math.sin(angle)*r*(theme.ry??67);
- return {x,y,color:theme.color,revision:a.revision_id,teamRevision:a.team_revision,visibility:a.visibility??'public',mine:a.mine,modified:a.modified,id:a.id,type:types[a.type],subtype:subtypes[a.subtype]??'',title:a.title||'未命名资产',description:a.summary,matched_fields:a.matched_fields,snippet:a.snippet,author:a.author??'',displayTime:Number.isFinite(Date.parse(a.updated))?catalogClock.format(new Date(a.updated)):'—',updated:a.updated?.slice(0,10)??'',tags:[theme.name,...a.tags.split(/[,，、]/).map(t=>t.trim()).filter(Boolean)],topic:theme.name,featured:i===0};
+ return {x,y,openPath:a.open_path,color:theme.color,revision:a.revision_id,teamRevision:a.team_revision,visibility:a.visibility??'public',mine:a.mine,modified:a.modified,id:a.id,type:types[a.type],subtype:subtypes[a.subtype]??'',title:a.title||'未命名资产',description:a.summary,matched_fields:a.matched_fields,snippet:a.snippet,author:a.author??'',displayTime:Number.isFinite(Date.parse(a.updated))?catalogClock.format(new Date(a.updated)):'—',updated:a.updated?.slice(0,10)??'',tags:[theme.name,...a.tags.split(/[,，、]/).map(t=>t.trim()).filter(Boolean)],topic:theme.name,featured:i===0};
  });
 }
 let assets=points(raw), total=initial.total,next=initial.next, request;
@@ -140,6 +140,8 @@ function detail(id){
  const record=focus.center?.id===id?focus.center:lookup(id);
  const from=encodeURIComponent(location.pathname+location.search);
  if(record?.visibility==='deleted')return '/workspace/'+encodeURIComponent(id)+'?read=1&from='+from;
+ const path=lookup(id)?.openPath??record?.openPath;
+ if(path)return path+(path.includes('?')?'&':'?')+'from='+from;
  return '/assets/'+encodeURIComponent(id)+'?from='+from;
 }
 function showStatus(){

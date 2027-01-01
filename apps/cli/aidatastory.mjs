@@ -641,6 +641,20 @@ function appArguments(action,id,v){
  if(v['confirm-duplicate']!==undefined&&(!v['confirm-duplicate'].trim()||sensitive.test(v['confirm-duplicate'])))fail(2,'需要明确的重复确认值。');
 }
 
+function appReceipt(url,origin,asset,state,manifest){
+ if(typeof url!=='string'||!url.startsWith(origin+'/APP/')||sensitive.test(url))return false;
+ const path=url.slice(origin.length);
+ if(new RegExp('^/APP/[a-zA-Z0-9_-]+/app-'+asset+'/$').test(path))return true;
+ const m=/^\/APP\/[A-Za-z][A-Za-z0-9_-]{2,31}\/([^/]+)\/(\?preview=1)?$/.exec(path);
+ if(!m||!!m[2]!== (state==='preview'))return false;
+ try{
+  const title=decodeURIComponent(m[1]);
+  return title!=='.'&&title!=='..'&&title.length<=120&&!/[\x00-\x1f\x7f]/.test(title)&&
+   encodeURIComponent(title).replace(/[!'()*]/g,x=>'%'+x.charCodeAt(0).toString(16).toUpperCase())===m[1]&&
+   (!manifest||title===manifest.title);
+ }catch{return false;}
+}
+
 async function binding(){
  try{await lstat(bindingPath);}catch(e){if(e.code==='ENOENT')return;fail(6,'无法检查本地绑定。');}
  const b=await readAppJson(bindingPath);
@@ -742,8 +756,8 @@ async function runApp(action,id,v,origin,request,snapshot){
    uuid.test(r.asset_id)&&(!target||target===r.asset_id)&&uuid.test(r.revision_id)&&(!bound?.revision_id||bound.revision_id===r.revision_id)&&
    positive(r.version)&&(!bound?.version||r.version>bound.version)&&positive(r.schema_version)&&(!bound?.schema_version||r.schema_version===bound.schema_version)&&
    r.data==='ready'&&['disabled','ready'].includes(r.files)&&(!snapshot||r.files===(snapshot.metadata.manifest.files?'ready':'disabled'))&&
-   typeof r.url==='string'&&r.url.startsWith(origin+'/APP/')&&new RegExp('^/APP/[a-zA-Z0-9_-]+/app-'+r.asset_id+'/$').test(r.url.slice(origin.length))&&
-   !sensitive.test(r.url)&&(!bound?.url||bound.url===r.url));
+   appReceipt(r.url,origin,r.asset_id,r.state,snapshot?.metadata.manifest)&&
+   (!bound?.url||bound.url.split('/')[4]===r.url.split('/')[4]));
   const {state,asset_id,revision_id,version,schema_version,data,files,url}=r;
   if(bound?.pending)await saveBinding({...bound,pending:false,asset_id,url},bound);
   return {state,operation_id:op,asset_id,revision_id,version,schema_version,data,files,url};
@@ -755,8 +769,8 @@ async function runApp(action,id,v,origin,request,snapshot){
   if(e.kind==='UNSUPPORTED_CAPABILITY')e.message='站点不支持该直发能力，请检查服务模式和声明中的唯一索引。';
   if(['OPERATION_PENDING','SERVICE_NOT_READY','BACKUP_STALE'].includes(e.kind))e.code=5;
   if(['AUTH_REQUIRED','SCOPE_REQUIRED'].includes(e.kind))e.code=3;
-  if(['VERSION_CONFLICT','OPERATION_CONFLICT'].includes(e.kind))e.code=7;
-  if(['REVIEW_REQUIRED','MIGRATION_BLOCKED','UNSUPPORTED_CAPABILITY','QUOTA_EXCEEDED','INVALID_MANIFEST'].includes(e.kind))e.code=2;
+  if(['VERSION_CONFLICT','PATH_CONFLICT','OPERATION_CONFLICT'].includes(e.kind))e.code=7;
+  if(['INVALID_PATH','REVIEW_REQUIRED','MIGRATION_BLOCKED','UNSUPPORTED_CAPABILITY','QUOTA_EXCEEDED','INVALID_MANIFEST'].includes(e.kind))e.code=2;
   const rejected=e.terminal&&e.remoteOperation===op||!resuming&&phase==='begin'&&[400,401,403,404,409,413,422].includes(e.http)&&!['OPERATION_PENDING','OPERATION_CONFLICT'].includes(e.kind);
   if(rejected&&e.code!==5&&current?.pending&&op===current.operation_id){
    if(current.asset_id)await saveBinding({...current,pending:false},current);
@@ -859,7 +873,7 @@ async function main(){
  const token=profile?.token??(command==='login'?(process.env.AIDATASTORY_TOKEN??await fromStdin()):(process.env.AIDATASTORY_TOKEN??(credential('read',base.origin)||undefined)));
  if(token!==undefined&&!key.test(token))fail(3,'凭证格式错误。');
  if(!token&&(command==='login'||manage||v.mine))fail(3,'缺少凭证，请先登录或设置 AIDATASTORY_TOKEN。');
- const opts={redirect:'error',headers:{'x-ads-files':'all',...(token?{authorization:'Bearer '+token}:{})}};
+ const opts={redirect:'error',headers:{'x-ads-files':'all',...(first==='app'?{'x-ads-address':'title-v1'}:{}),...(token?{authorization:'Bearer '+token}:{})}};
  const request=async(path,params={},binary=false,body)=>{
   const social=first==='sociosync'&&path!=='/whoami';
   const url=new URL((social?'/APP/RexHua/SocioSync/api':'/api/v1/'+(manage?'manage':'assets'))+path,base);
@@ -1053,7 +1067,7 @@ main().catch(e=>{
   const retryable=code===5;
   error.code=e.kind??({3:'AUTH_REQUIRED',5:'SERVICE_NOT_READY'})[code]??errorNames[code];
   Object.assign(error,{state:retryable&&e.app?.operation_id?'pending':'rejected',phase:'local',operation_id:null,asset_id:null,...e.app,retryable,
-   next_action:retryable?(e.app?.operation_id?'check_status':'retry'):({2:'check_input',3:'check_permissions',4:'check_target',6:'check_files',7:'review_version',8:'review_duplicate'})[code],
+   next_action:e.kind==='PATH_CONFLICT'?'change_title':retryable?(e.app?.operation_id?'check_status':'retry'):({2:'check_input',3:'check_permissions',4:'check_target',6:'check_files',7:'review_version',8:'review_duplicate'})[code],
    confirmation:e.confirmation});
   if(error.operation_id&&!process.argv.includes('--json'))error.message+=' operation_id='+error.operation_id;
  }

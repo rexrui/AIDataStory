@@ -1,3 +1,4 @@
+import {entry} from './default-address.js';
 import {picker,relationPanel,type Knowledge} from '../knowledge/views.js';
 import {tabs,materialPane} from './material-view.js';
 import {randomUUID} from 'node:crypto';
@@ -29,7 +30,7 @@ const typeMark=(type:AssetType)=>`<span class="studio-mark" data-kind="${type}" 
 export function assetList(list:Asset[],mine:boolean,filtered=false){
   if(mine)return `<section class="studio-list" aria-label="资产列表"><div class="studio-list-head"><h2>${filtered?'筛选结果':'资产列表'}</h2><div class="studio-list-meta"><p role="status">${filtered?'筛选结果：':''}${list.length} 条${list.length===100?' · 当前最多显示 100 条':''}</p>${filtered&&list.length?'<a href="/workspace">清除筛选</a>':''}</div></div>
   ${list.length?`<ul class="studio-records">${list.map(a=>`<li><a class="studio-record" href="/${a.deleted_at?'workspace':'assets'}/${a.id}?${a.deleted_at?'read=1&amp;':''}from=%2Fworkspace">${typeMark(a.type)}<div class="studio-record-text"><span class="studio-type">${types[a.type]}</span><h3>${esc(a.content.title||'未命名资产')}</h3>${a.content.summary?`<p>${esc(a.content.summary)}</p>`:''}</div><span class="studio-status" data-status="${a.deleted_at?'deleted':a.hidden_at?'hidden':a.published_revision_id?'public':a.working_status}">${state(a)}</span><span class="studio-arrow" aria-hidden="true">↗</span></a></li>`).join('')}</ul>`:`<div class="studio-empty"><span class="studio-empty-mark" aria-hidden="true">${filtered?'⌕':'＋'}</span><h3>${filtered?'没有符合条件的资产':'还没有资产'}</h3><p>${filtered?'试试其他关键词，或清除筛选。':'先保存一条草稿，准备好以后再公开。'}</p><a class="secondary studio-button" href="${filtered?'/workspace':'/workspace/new'}">${filtered?'清除筛选':'创建第一条资产'}</a></div>`}</section>`;
-  return list.length?`<ul class="asset-list">${list.map(a=>`<li><p class="eyebrow">${types[a.type]}</p><a href="/assets/${a.id}">${esc(a.content.title||'未命名资产')}</a>${a.content.summary?`<p>${esc(a.content.summary)}</p>`:''}</li>`).join('')}</ul>`:'<p class="help">还没有公开资产。</p>';
+  return list.length?`<ul class="asset-list">${list.map(a=>`<li><p class="eyebrow">${types[a.type]}</p><a href="${entry(a)??'/assets/'+a.id}">${esc(a.content.title||'未命名资产')}</a>${a.content.summary?`<p>${esc(a.content.summary)}</p>`:''}</li>`).join('')}</ul>`:'<p class="help">还没有公开资产。</p>';
 }
 const state=(a:Asset)=>a.deleted_at?'已删除':a.hidden_at?'已隐藏':a.published_revision_id?(a.published_revision_id===a.working_revision_id?'公开':'公开版仍在线 · 有未发布修改'):a.working_status==='private'?'私有':'草稿';
 export function assetDetail(type:AssetType,c:Content,fileUrl?:string,published?:Asset,back='/discover',previewTopic?:string,previewId?:string,knowledge?:Knowledge,reader?:import('./document-view.js').Reader){

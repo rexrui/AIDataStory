@@ -169,7 +169,7 @@ try {
       await q(`GRANT SELECT ON public.direct_grants,public.direct_apps,public.direct_traffic,
         public.direct_operations,public.direct_revisions TO ads_gate_dump`);
       await q(
-        "INSERT INTO users(id,email,password_hash,nickname) VALUES($1,'one@example.invalid','disabled','one'),($2,'two@example.invalid','disabled','two')",
+        "INSERT INTO users(id,email,password_hash,nickname,user_code) VALUES($1,'one@example.invalid','disabled','one','LocalUser'),($2,'two@example.invalid','disabled','two','OtherUser')",
         [owner, other],
       );
       await q(
@@ -219,6 +219,18 @@ try {
       }
       await run('check --online');
       pub = await run('create --publish --confirm');
+      const manifest=JSON.parse(await readFile(join(temp,'iceblue.app.json'),'utf8'));
+      assert.equal(pub.url,origin+'/APP/LocalUser/'+encodeURIComponent(manifest.title)+'/');
+      const legacy=await app.inject({url:'/api/v1/manage/apps/operations/'+pub.operation_id,
+        headers:{authorization:'Bearer '+token}});
+      assert.equal(legacy.json().url,origin+'/APP/LocalUser/app-'+pub.asset_id+'/');
+      const duplicate=join(temp,'duplicate');
+      await mkdir(duplicate);
+      await run('init --template checklist --topic office',0,duplicate);
+      const conflict=(await run('create --publish --confirm',7,duplicate)).error;
+      assert.equal(conflict.code,'PATH_CONFLICT');
+      assert.equal(conflict.state,'rejected');
+      console.log('PASS title URL, legacy receipt and same-kind conflict');
       assert.equal(pub.state, 'published');
       assert.deepEqual(await run('status --operation ' + pub.operation_id), pub);
       await run('create --publish --confirm', 7);
@@ -395,12 +407,21 @@ try {
         (await view.call(() => IceBlue.collection('tasks').list(1, '', { priority: 4 }))).items.length,
         1,
       );
+      m.title='预览演示 | Case A/B';
+      await writeFile(path,JSON.stringify(m));
+      const renamed=origin+'/APP/LocalUser/'+encodeURIComponent(m.title)+'/';
       const preview = await run('deploy ' + id + ' --version 4 --preview');
-      const draft = await open(url + '?preview=1');
+      assert.equal(preview.url,renamed+'?preview=1');
+      assert.equal((await app.inject(new URL(renamed).pathname)).statusCode,404);
+      const live=await open(url);
+      assert.equal((await live.call(() => IceBlue.collection('tasks').list())).items.length,1);
+      const draft = await open(preview.url);
       assert.equal((await draft.call(() => IceBlue.collection('tasks').list())).items.length, 0);
       await draft.call(() => IceBlue.collection('tasks').create({ title: 'preview' }));
-      await run('publish ' + id + ' --revision ' + preview.revision_id + ' --version 5 --confirm');
-      view = await open(url);
+      const promoted=await run('publish ' + id + ' --revision ' + preview.revision_id + ' --version 5 --confirm');
+      assert.equal(promoted.url,renamed);
+      assert.equal((await app.inject(new URL(url).pathname)).statusCode,404);
+      view = await open(promoted.url);
       const failWrite = () =>
         view.call(() =>
           IceBlue.collection('tasks')

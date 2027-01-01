@@ -1,3 +1,4 @@
+import {entry,receipt,reserveName,AddressError} from '../assets/default-address.js';
 import {MiB,reserve,transfer} from '../assets/sandbox-storage.js';
 import {approved,preflightData,prepareBundle,configuration,InvalidBundle,verifySaved} from '../assets/experience-package.js';
 import {unshared} from '../assets/team-access.js';
@@ -131,6 +132,7 @@ async function write(db:Db,origins:ReadonlySet<string>,owner:string,id:string,ac
  const validation=validate(type,content,publish||status==='private',choices(await readTopics(db)))
   ||await checkSubmission(db,content,publish,current?.content);
  if(validation)return {validation};
+ const path=(publish||status==='private'||content.experience)?await reserveName(db,owner,id,type,content.title):undefined;
  const normalized=await normalizeRefs(db,owner,content,origins);
  const review=await inspect(db,owner,current?.id??'',type,normalized,action+':'+status,current?.version??0,confirmation,!preview);
  if(preview)return {matches:review.matches};
@@ -140,7 +142,8 @@ async function write(db:Db,origins:ReadonlySet<string>,owner:string,id:string,ac
  if(current){
   if(!await store.update(owner,id,current.version,content,status,publish,false,false,bindings))return 'CONFLICT';
  }else await store.create(owner,type,content,status,false,id,bindings);
- return {...(content.experience?{experience:content.experience}:{}),asset_id:id,version:(current?.version??0)+1,status:publish?'public':status,
+ return {...receipt(origins,path&&path+(!publish&&(content.experience||current?.published_revision_id)?'?preview=1':'')),
+ ...(content.experience?{experience:content.experience}:{}),asset_id:id,version:(current?.version??0)+1,status:publish?'public':status,
   ...(review.matches.length?{warnings:review.matches}:{})};
 }
 
@@ -211,7 +214,7 @@ export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>
    return reject(req,reply,'INVALID_ARGUMENT');
   try{
    const {items,total,next_cursor}=await discover(db,filters(query),{owner:token.user_id,managementStatus:status},origins);
-   return {items:items.map(a=>({...summary(a,a.visibility),modified:!!a.modified,updated:a.updated})),total,next_cursor};
+   return {items:items.map(a=>({...summary(a,a.visibility),...receipt(origins,entry(a)),modified:!!a.modified,updated:a.updated})),total,next_cursor};
   }catch(error){
    if(error instanceof BadQuery)return reject(req,reply,'INVALID_ARGUMENT');
    throw error;
@@ -226,7 +229,8 @@ export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>
   if(!asset||asset.hidden_at)return reject(req,reply,'ASSET_NOT_FOUND');
   const {content}=prepareBody(asset.content,origins);
   const fields=Object.fromEntries(contentKeys(asset.type).map(k=>[k,content[k]??'']));
-  return {...fields,...summary(asset,statusOf(asset))};
+  const path=entry({...asset,visibility:statusOf(asset),modified:!!asset.published_revision_id&&asset.published_revision_id!==asset.working_revision_id});
+  return {...fields,...summary(asset,statusOf(asset)),...receipt(origins,path)};
  });
 
  app.get(prefix+'/duplicates',async(req,reply)=>{
@@ -295,6 +299,7 @@ export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>
    if(action==='publish')await afterPublish(token.user_id,id);
    return result;
   }catch(error){
+   if(error instanceof AddressError)return reply.code(error.code==='PATH_CONFLICT'?409:400).send({error:{code:error.code,message:error.message},request_id:req.id});
    if(error instanceof InvalidBundle)return reject(req,reply,'INVALID_ARGUMENT',error.message);
    if(error instanceof ReviewUnavailable)return reply.code(503).send({
     error:{code:'DUPLICATE_CHECK_UNAVAILABLE',message:'查重暂时不可用，未写入。请稍后重试。'},request_id:req.id});

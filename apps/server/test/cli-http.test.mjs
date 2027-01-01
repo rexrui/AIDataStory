@@ -598,7 +598,14 @@ test('experience V3 real CLI: immutable packages, preview, publication, data and
   const created=await check(['asset','create',...pack],0,staticInput(type));
   assert.equal(created.experience.data,'static');
   const detail=await app.inject({url:'/assets/'+created.asset_id,headers:{cookie}});
-  assert.ok(detail.body.includes(created.experience.path+'?preview=1'));
+  const alias='/'+type.toUpperCase()+'/CliTest/'+type+'%20demo/?preview=1';
+  assert.equal(created.open_url,origin+alias);
+  const login='/login?sandbox='+encodeURIComponent(alias);
+  assert.equal((await app.inject(alias)).headers.location,login);
+  assert.equal((await app.inject({url:login,headers:{cookie}})).headers.location,alias);
+  assert.ok(detail.body.includes(alias));
+  assert.equal((await app.inject({url:alias,headers:{cookie}})).statusCode,302);
+  assert.equal((await app.inject({url:created.experience.path+'?preview=1',headers:{cookie}})).statusCode,302);
   assert.equal((await app.inject('/assets/'+created.asset_id)).statusCode,404);
  }
  await check(['asset','create',...pack],2,staticInput('tool'));
@@ -893,7 +900,11 @@ test('single domain sandbox: CLI uploads, anonymous static, approved PG, private
  assert.equal((await app.inject({url:login,headers:{cookie}})).headers.location,loginTarget);
  assert.equal((await app.inject({url:'/login?sandbox=//invalid.example',headers:{cookie}})).headers.location,'/settings');
  const publish=v=>check(['asset','publish',id,'--version',String(v),'--confirm']);
- await publish(1);
+ const published=await publish(1);
+ const alias='/APP/CliTest/'+encodeURIComponent(JSON.parse(asset).title)+'/';
+ assert.equal(published.open_url,site+alias);
+ assert.equal((await enter(alias)).statusCode,200);
+ assert.equal((await check(['show',id])).open_url,published.open_url);
  const original=(await check(['asset','history',id])).published_revision_id;
  const proxyCases=[{host:'wrong.invalid'},{'sec-fetch-mode':'cors'},{'sec-fetch-site':'cross-site'},{'x-ice-app':''}];
  for(const extra of proxyCases)assert.equal((await send('open',{path:e.path,preview:false},'',extra)).statusCode,404);
@@ -1320,4 +1331,78 @@ test('independent PG16, real CLI, failed commit, revoked digest and attachment',
  assert.equal((await call({op:'list',collection:'notes',after:'',limit:5})).statusCode,200);
  assert.equal((await call({op:'remove',collection:'notes',id:record.json().id})).statusCode,200);
  assert.equal((await call({op:'removeFile',id:file.json().id})).statusCode,200);
+});
+
+test('default addresses: real CLI, title segments, visibility, discovery, workspace and conflicts',async t=>{
+ const {check,cli,db,app,cookie}=await cliSetup(t);
+ const title='中文 演示 | Mix/Case 50%';
+ const create=async input=>{
+  const args=['asset','create'], body=JSON.stringify(input);
+  const result=await cli(args,body);
+  if(result.code===8)return check([...args,'--confirm-duplicate',JSON.parse(result.err).confirmation],0,body);
+  assert.equal(result.code,0,result.err);
+  return JSON.parse(result.out);
+ };
+ const request=(url,session=cookie)=>app.inject({url,headers:{cookie:session}});
+ const publish=(id,code=0)=>check(['asset','publish',id,'--version','1','--confirm'],code);
+ for(const [type,prefix,extra] of [['skill','SKILL',{}],['agent','AGENT',{goal:'生成摘要',bounds:'只读'}],['ai_app','APP',{audience:'编辑'}]]){
+  const input={type,title,topic:'office',summary:'测试 '+type,body:'内容 '+type,...extra};
+  const path='/'+prefix+'/CliTest/'+encodeURIComponent(title)+'/';
+  const {asset_id:id}=await create(input);
+  assert.equal((await app.inject(path)).statusCode,404);
+  const published=await publish(id);
+  assert.equal(published.open_url,origin+path);
+  for(const args of [['show',id],['asset','get',id]])assert.equal((await check(args)).open_url,published.open_url);
+  assert.equal((await app.inject(path)).statusCode,200);
+  assert.equal((await app.inject(path.replace('Mix','mix'))).statusCode,404);
+  assert.equal((await app.inject('/assets/'+id)).statusCode,200);
+  assert.ok((await request('/workspace')).body.includes(path));
+  assert.ok((await app.inject('/discover')).body.includes(path));
+  assert.equal((await app.inject('/discovery-data')).json().items.find(a=>a.id===id).open_path,path);
+  const other=await create(input);
+  assert.equal((await app.inject(path)).statusCode,200);
+  assert.equal((await publish(other.asset_id,7)).error.code,'PATH_CONFLICT');
+  assert.equal((await request(path)).statusCode,200);
+ }
+ const secret=await create({type:'skill',title:'内部 | Owner Only',topic:'office',summary:'不公开',body:'仅自己',status:'private'});
+ const path=new URL(secret.open_url).pathname;
+ assert.equal((await request(path)).statusCode,200);
+ assert.equal((await app.inject(path)).statusCode,404);
+ await db.query('UPDATE assets SET hidden_at=now() WHERE id=$1',[secret.asset_id]);
+ assert.equal((await request(path)).statusCode,404);
+});
+
+test('default addresses: existing accounts without user code retain normal reads and writes',async t=>{
+ const {db,app}=await setup(t);
+ const {assetStore}=await import('../dist/assets/store.js');
+ const {contentFrom}=await import('../dist/assets/model.js');
+ const {reserveName,entry}=await import('../dist/assets/default-address.js');
+ const owner=crypto.randomUUID();
+ await db.query("INSERT INTO users(id,email,password_hash,nickname) VALUES($1,'legacy@example.invalid','unused','legacy')",[owner]);
+ const store=assetStore(db);
+ const c=contentFrom('skill',{title:'旧版 | Legacy',topic:'office',summary:'旧资产',body:'旧内容'});
+ const id=await store.create(owner,'skill',c,'private',false);
+ assert.equal(await store.update(owner,id,1,c,'private',true),true);
+ assert.equal(entry((await store.visible(id))[0]),undefined);
+ assert.equal((await app.inject('/assets/'+id)).statusCode,200);
+ assert.equal((await app.inject('/SKILL/'+owner+'/'+encodeURIComponent(c.title)+'/')).statusCode,404);
+ await assert.rejects(reserveName(db,owner,id,'skill','video-remix','RexHua'),{code:'PATH_CONFLICT'});
+});
+
+test('default addresses: real CLI prefers trusted canonical domain after IP origin',async t=>{
+ const canonical='https://iceblueai.com';
+ const {check}=await cliSetup(t,undefined,['https://192.0.2.1',canonical]);
+ for(const [type,extra] of [['skill',{}],['agent',{goal:'生成摘要',bounds:'只读'}]]){
+  const title='地址测试 | '+type;
+  const expected=canonical+'/'+type.toUpperCase()+'/CliTest/'+encodeURIComponent(title)+'/';
+  const created=await check(['asset','create'],0,JSON.stringify({
+   type,title,status:'private',topic:'office',summary:'示例 '+type,body:'合成内容 '+type,...extra
+  }));
+  assert.equal(created.open_url,expected);
+  const id=created.asset_id;
+  assert.equal((await check(['asset','get',id])).open_url,expected);
+  assert.equal((await check(['asset','update',id,'--version','1'],0,'{"summary":"修订示例"}')).open_url,expected);
+  assert.equal((await check(['asset','publish',id,'--version','2','--confirm'])).open_url,expected);
+  assert.equal((await check(['show',id])).open_url,expected);
+ }
 });
