@@ -8,7 +8,7 @@
 
 有用户名的 AI App、Skill 和 Agent 使用 /APP/用户名/英文名/、/SKILL/用户名/英文名/ 和 /AGENT/用户名/英文名/。完整展示标题不变。按已有双语命名规则取英文部分，保留大小写，按单个路径段编码。例如「演示 | A/B」对应 /APP/DemoUser/A%2FB/。无明确英文部分时沿用原名，不自动翻译。当前标题的完整名称链接、旧详情和原体验包 UUID 链接继续可用。未设置用户名时不生成名称地址，原资产仍可读写，新建托管包前请设置用户名。
 
-`asset publish <asset_id> --version 1 --confirm --json` 成功后读取 `open_url`，也可用 `asset get <asset_id> --json` 核对工作版，用 `show <asset_id> --json` 核对公开版。无包草稿继续用详情页。包的 `experience.path` 保留原路径，`url` 外链含义不变。直发 `app create`、`deploy`、`publish` 和 `status` 使用回执 `url`，作者预览已含 `?preview=1`。同用户同类型重名或内置入口冲突返回 `PATH_CONFLICT`（退出 7），不会覆盖或自动换址。内置 APP 保留无参数入口，只有唯一匹配的托管包可用 ?preview=1 供本人预览。app check --online 检查包是否可用，公开发布时会重新按正式入口检查冲突。多个托管包同名时无法通过短地址打开，请使用原完整名称链接或 UUID 链接。跨类型同名仍须按既有提示复核。地址不授予访问权。
+`asset publish <asset_id> --version 1 --confirm --json` 成功后读取 `open_url`，也可用 `asset get <asset_id> --json` 核对工作版，用 `show <asset_id> --json` 核对公开版。无包草稿继续用详情页。包的 `experience.path` 保留原路径，`url` 外链含义不变。直发 `app create`、`deploy`、`publish` 和 `status` 使用回执 `url`，普通作者预览已含 `?preview=1`。同用户同类型重名或内置入口冲突返回 `PATH_CONFLICT`（退出 7），不会覆盖或自动换址。指定的 SocioSync 工作版使用下述无参数入口。app check --online 检查包是否可用，公开发布时会重新按正式入口检查冲突。多个托管包同名时无法通过短地址打开，请使用原完整名称链接或 UUID 链接。跨类型同名仍须按既有提示复核。地址不授予访问权。
 
 ## 接入（Node.js 24）
 
@@ -21,7 +21,7 @@ export AIDATASTORY_URL=https://iceblueai.com
 export ADS_NO_KEYCHAIN=1
 unset AIDATASTORY_TOKEN  # 在独立子 shell 中匿名检索公开资产
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
-echo 'ff1a59381f7b236198e335a71a9717f8b9f6967682fbf5e4eada2590bc298aad  aidatastory.mjs' | shasum -a 256 -c -
+echo 'f73e8151cb49c15f05fbefc8ce6f847122716b21c7efab3c5506823950824f35  aidatastory.mjs' | shasum -a 256 -c -
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 )
@@ -467,6 +467,10 @@ node ./aidatastory.mjs asset restore "$ID" --revision "$REV" --version "$VERSION
 
 ## SocioSync 私有作品库（云端 API）
 
+`/APP/RexHua/SocioSync/` 只打开指定资产的本人工作版，登录和刷新沿用原址。旧 `?preview=1`、完整双语标题和 UUID 预览链接仍兼容。未匹配时不会打开公开版或旧首页。新版 `app deploy … --version 1 --preview --json` 和 `app status --operation … --json` 的 `url`、管理查询的 `open_url` 对该工作版省略参数。仅声明 english-v2 的旧客户端仍收到带参数的预览回执。
+
+`sociosync` 内容命令和下方 API 仍操作旧作品库，不读写该工作版。旧 `current_url` 的 `?work=` 不再定位旧作品。没有自动迁移或权限变化。
+
 ### 本人授权（Node.js 24，macOS / Linux）
 
 使用包含此功能的站点和上方核验过的 CLI。旧资产凭证无作品库权限，作品库授权也不能管理资产。read 只读，write 含读取和写入，均有效 30 天。import 只用于本人空库迁移，有效一小时。每种权限独立生成。原先仅提交 scope 的调用已停用。
@@ -530,7 +534,7 @@ node aidatastory.mjs sociosync report --json
 node aidatastory.mjs sociosync weekly --json
 ```
 
-- `edit.json` 含 id、新 key、上次 get 的 seq 作为 base，以及基于返回 master 修改的 draft。创建和更新映射到 save。单作品响应含当前版本的登录后作品链接 current_url。query.json 含 id，get 可另传整数 version（作品 seq）。history 按最新在前返回完整快照。
+- `edit.json` 含 id、新 key、上次 get 的 seq 作为 base，以及基于返回 master 修改的 draft。创建和更新映射到 save。单作品响应保留旧字段 current_url，旧首页停用后请用 get 读取作品。query.json 含 id，get 可另传整数 version（作品 seq）。history 按最新在前返回完整快照。
 - `list` 可通过 `--file` 指定 title、tag、archived，weekly 可指定上海日期 day 和 account。list、report、weekly 省略文件时使用默认条件。JSON 文件上限 4 MiB，`--file -` 从标准输入读取。
 - `upload` 只读指定的普通文件，PNG、JPEG、WebP 或 GIF 原件每张至多 16 MiB。将返回的 hash 和独立图片 UUID 组成 `photos` 条目 `{id,hash,name,source,caption}`，正文用 `{"type":"picture","attrs":{"slot":"图片 UUID"}}`，cover 填素材 UUID。授权原图经 `GET /APP/RexHua/SocioSync/api/asset/摘要` 读取。
 - `sociosync command --file action.json` 提交 OW4 操作，例如 `{"op":"restore","id":"作品 UUID","key":"新操作 UUID","base":5,"v":2}`，按母稿版本追加恢复。写入超时用 `sociosync resolve` 传原 id 和 key 核对。null 表示未查到，原样重试须保持相同 key 和完整 JSON 字段顺序。退出码 7 时保留本地文字，重新取最新稿并比较，禁止自动改 base 重提。退出码 3 表示身份或范围不符。
@@ -639,7 +643,7 @@ node apps/cli/app-pg.smoke.mjs
 
 ### 受控 PG 读写与隔离复测
 
-使用发布结果中的固定 URL。预览在同一 URL 后加 `?preview=1`，限作者，预览和正式数据独立。程序仅在登录后的宿主内得到 SDK。以下示例假设 tasks 有 title 字段。将操作号保留到确认完成，未知结果用原号查回，七天后拒绝重放。
+使用发布结果中的固定 URL。普通预览在同一 URL 后加 `?preview=1`（指定 SocioSync 工作版直接使用回执），限作者，预览和正式数据独立。程序仅在登录后的宿主内得到 SDK。以下示例假设 tasks 有 title 字段。将操作号保留到确认完成，未知结果用原号查回，七天后拒绝重放。
 
 ~~~js
 const tasks = IceBlue.collection('tasks');

@@ -646,7 +646,10 @@ function appReceipt(url,origin,asset,state,manifest){
  const path=url.slice(origin.length);
  if(new RegExp('^/APP/[a-zA-Z0-9_-]+/app-'+asset+'/$').test(path))return true;
  const m=/^\/APP\/[A-Za-z][A-Za-z0-9_-]{2,31}\/([^/]+)\/(\?preview=1)?$/.exec(path);
- if(!m||!!m[2]!== (state==='preview'))return false;
+ if(!m)return false;
+ if(path==='/APP/RexHua/SocioSync/'||path==='/APP/RexHua/SocioSync/?preview=1'){
+  if(state!=='preview'||sha256(asset.toLowerCase())!=='b78db15a76b755b923130be409d21966a9f5f2a903c269f797b849057a918921')return false;
+ }else if(!!m[2]!== (state==='preview'))return false;
  try{
   const title=decodeURIComponent(m[1]);
   return title!=='.'&&title!=='..'&&title.length<=120&&!/[\x00-\x1f\x7f]/.test(title)&&
@@ -873,7 +876,7 @@ async function main(){
  const token=profile?.token??(command==='login'?(process.env.AIDATASTORY_TOKEN??await fromStdin()):(process.env.AIDATASTORY_TOKEN??(credential('read',base.origin)||undefined)));
  if(token!==undefined&&!key.test(token))fail(3,'凭证格式错误。');
  if(!token&&(command==='login'||manage||v.mine))fail(3,'缺少凭证，请先登录或设置 AIDATASTORY_TOKEN。');
- const opts={redirect:'error',headers:{'x-ads-files':'all',...(first==='app'?{'x-ads-address':'english-v2'}:{}),...(token?{authorization:'Bearer '+token}:{})}};
+ const opts={redirect:'error',headers:{'x-ads-files':'all',...(first==='app'?{'x-ads-address':'english-v2','x-ads-private-home':'1'}:{}),...(token?{authorization:'Bearer '+token}:{})}};
  const request=async(path,params={},binary=false,body)=>{
   const social=first==='sociosync'&&path!=='/whoami';
   const url=new URL((social?'/APP/RexHua/SocioSync/api':'/api/v1/'+(manage?'manage':'assets'))+path,base);

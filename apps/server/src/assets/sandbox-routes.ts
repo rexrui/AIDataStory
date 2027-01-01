@@ -1,4 +1,4 @@
-import {registerAddresses,resolveAddress,type Detail} from './default-address.js';
+import {privateHome,registerAddresses,resolveAddress,type Detail} from './default-address.js';
 import {enabled,site} from './direct-core.js';
 import {runtime} from './direct-runtime.js';
 import { join } from 'node:path';
@@ -204,7 +204,7 @@ export function sandboxRoutes(app: FastifyInstance, db: Db, origins: ReadonlySet
         return missing();
       const b = opening ? undefined : bindings.get(digest(body.binding));
       if (!opening && (!b || b.session !== session || b.expires <= Date.now())) return missing();
-      const preview: boolean = b?.preview ?? body.preview;
+      const preview: boolean = b?.preview ?? (body.path === privateHome || body.preview);
       const resolved=opening?await resolveAddress(db,body.path,preview,session):undefined;
       if(opening&&!resolved?.path)return reply.code(404).send({code:'NOT_FOUND'});
       const id: string=b?.id??resolved!.id;

@@ -141,6 +141,7 @@ function detail(id){
  const from=encodeURIComponent(location.pathname+location.search);
  if(record?.visibility==='deleted')return '/workspace/'+encodeURIComponent(id)+'?read=1&from='+from;
  const path=lookup(id)?.openPath??record?.openPath;
+ if(path==='/APP/RexHua/SocioSync/')return path;
  if(path)return path+(path.includes('?')?'&':'?')+'from='+from;
  return '/assets/'+encodeURIComponent(id)+'?from='+from;
 }

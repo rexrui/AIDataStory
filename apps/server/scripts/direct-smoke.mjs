@@ -522,7 +522,7 @@ try {
       const home='/APP/RexHua/SocioSync/', preview=home+'?preview=1';
       const get=(url,cookie=session)=>app.inject({url,headers:{cookie:'ads_session='+cookie}});
       const before=await get(home);
-      assert.equal(before.statusCode,200);
+      assert.equal(before.statusCode,404);
       assert.ok(!before.body.includes('/_sandbox/host.js'));
       const cwd=join(temp,'reserved-preview');
       await mkdir(cwd);
@@ -533,8 +533,23 @@ try {
       await writeFile(file,JSON.stringify(m));
       await run('check --online',0,cwd);
       const created=await run('create --preview',0,cwd);
-      assert.equal(created.url,origin+preview);
-      assert.equal((await get(preview,second)).statusCode,404);
+      const oldTitle='/APP/RexHua/'+encodeURIComponent(m.title)+'/?preview=1';
+      // This generated asset is a namesake, never the pinned working copy.
+      assert.equal(created.url,origin+oldTitle);
+      assert.equal((await app.inject(home)).headers.location,'/login?sandbox='+encodeURIComponent(home));
+      assert.equal((await get('/login?sandbox='+encodeURIComponent(home))).headers.location,home);
+      for(const path of [home,preview,home+'?preview=0',home+'?work=synthetic']){
+        assert.equal((await get(path)).statusCode,404);
+        assert.equal((await get(path,second)).statusCode,404);
+      }
+      for(const flag of [true,false])for(const cookie of [session,second,'']){
+        const denied=await app.inject({method:'POST',url:'/_sandbox/open',
+          headers:{origin,host:new URL(origin).host,'sec-fetch-mode':'same-origin',
+            'sec-fetch-site':'same-origin','x-ice-app':'1',cookie:'ads_session='+cookie},
+          payload:{path:home,preview:flag}});
+        assert.equal(denied.statusCode,404);
+        assert.equal(denied.json().code,'NOT_FOUND');
+      }
       assert.equal((await app.inject(preview)).headers.location,'/login?sandbox='+encodeURIComponent(preview));
       assert.equal((await get(preview+'&preview=0')).statusCode,400);
       const draft=await open(created.url);
@@ -549,10 +564,9 @@ try {
         assert.equal(item.title,m.title);
         assert.equal(item.open_url,updated.url);
       }
-      assert.ok((await get('/workspace')).body.includes(preview));
+      assert.ok((await get('/workspace')).body.includes(oldTitle));
       assert.deepEqual(await run('status --operation '+updated.operation_id,0,cwd),updated);
-      const oldTitle='/APP/RexHua/'+encodeURIComponent(m.title)+'/?preview=1';
-      for (const alias of [preview,oldTitle,'/APP/RexHua/app-'+created.asset_id+'/?preview=1']) {
+      for (const alias of [oldTitle,'/APP/RexHua/app-'+created.asset_id+'/?preview=1']) {
         const page=await open(origin+alias);
         assert.equal((await page.call(()=>IceBlue.collection('tasks').list())).items[0].value.title,'owner-marker');
       }
@@ -560,7 +574,7 @@ try {
       assert.equal(blocked.error.code,'PATH_CONFLICT');
       assert.equal((await get(home)).body,before.body);
       assert.equal((await get(home+'?work=synthetic')).body,before.body);
-      console.log('PASS built-in unchanged, private English preview, title and UUID aliases, update, publish conflict');
+      console.log('PASS private home rejects namesake, title and UUID aliases, update, publish conflict');
     }
     await q('DELETE FROM sessions WHERE token_hash=ANY($1)', [[digest(session), digest(second)]]);
   }

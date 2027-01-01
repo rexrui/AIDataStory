@@ -1,7 +1,5 @@
 import { Displays } from './display.js'
-declare const SOCIO_FILES: { entry: string; css: string; files: string[]; preload: string[] }
 import { migrate } from './import.js'
-import { readFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { Db } from '../db.js'
@@ -18,38 +16,6 @@ type Context = (
 ) => Promise<{ actor?: { id: string } | null; token: string; csrf: string }>
 export function sociosync(app: FastifyInstance, db: Db, context: Context, files?: AttachmentStorage) {
   const displays = new Displays()
-  const home = '/APP/RexHua/SocioSync/'
-  app.get(home, async (req, reply) => {
-    const { actor, csrf } = await context(req)
-    if (!actor) {
-      const work = (req.query as { work?: string }).work
-      return reply.redirect(
-        '/login?app=sociosync' + (work && /^[a-f0-9-]{36}$/.test(work) ? '&work=' + work : ''),
-        303,
-      )
-    }
-    const preload = SOCIO_FILES.preload.map((file) => `<link rel="modulepreload" href="${file}">`).join('')
-    reply.headers({
-      'cache-control': 'private, no-store',
-      'referrer-policy': 'no-referrer',
-      'content-security-policy':
-        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
-    })
-    return reply
-      .type('text/html; charset=utf-8')
-      .send(
-        `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="sociosync-owner" content="${actor.id}"><meta name="csrf" content="${csrf}"><meta name="color-scheme" content="only light"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SocioSync · 作品库</title><link rel="stylesheet" href="${SOCIO_FILES.css}">${preload}<body><div id="root"><div class="rail" inert><nav><div class="brand"><svg width="28" height="26" viewBox="0 0 28 26"><path fill="#096553" d="M0 5L13 0V21L0 26Z M16 5L28 0V21L16 26Z"/><path stroke="white" stroke-width="2" d="M4 11L9 9M20 16 24 14"/></svg><span>SocioSync</span></div></nav></div><main aria-busy="true"><div class="ow-page ow-gallery"><div class="ow-inner"><header class="ow-head"><h1>作品库</h1></header></div></div></main></div><script type="module" src="${SOCIO_FILES.entry}"></script></body></html>`,
-      )
-  })
-  for (const file of SOCIO_FILES.files) {
-    app.get(home + file, async (req, reply) => {
-      if (!(await context(req)).actor) return reply.code(401).send()
-      return reply
-        .header('cache-control', 'private, max-age=31536000, immutable')
-        .type(file.endsWith('.css') ? 'text/css' : 'text/javascript')
-        .send(await readFile(new URL('../../web/' + file, import.meta.url)))
-    })
-  }
   app.register(async (api) => {
     api.addContentTypeParser(
       'application/octet-stream',
