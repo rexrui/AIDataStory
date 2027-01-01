@@ -97,7 +97,7 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
     const names=await publicLabelsBatch(db,result.items.map(a=>a.revision));
     for(const a of result.items)applyPublicNames(a.content,a.revision,names);
    }
-   return {...result,items:result.items.map(a=>{const {payload,files,links,...summary}=manifest(a);Object.assign(summary,receipt([...origins][0],entry({...a,visibility:scope.owner?'private':'public'})));return a.matched_fields?{...summary,matched_fields:a.matched_fields,snippet:a.snippet}:summary;})};
+   return {...result,items:result.items.map(a=>{const {payload,files,links,...summary}=manifest(a);Object.assign(summary,receipt(origins,entry({...a,visibility:scope.owner?'private':'public'})));return a.matched_fields?{...summary,matched_fields:a.matched_fields,snippet:a.snippet}:summary;})};
   }
   catch(error){if(error instanceof BadQuery)return machineError(req,reply,'INVALID_ARGUMENT');throw error;}
  });
@@ -125,7 +125,7 @@ export function machine(db:Db,app:FastifyInstance,context:(req:FastifyRequest)=>
    const raw=content.tags.split(/[,，、]/u).map(t=>t.trim()).filter(Boolean);
    content={...content,tags:(await publicLabels(db,a.revision,raw)).join(', ')};
   }
-  const result={...receipt([...origins][0],entry({...a,visibility:scope.owner?'private':'public'})),...manifest({...a,content},req.headers['x-ads-files']==='all',Boolean(scope.owner)),
+  const result={...receipt(origins,entry({...a,visibility:scope.owner?'private':'public'})),...manifest({...a,content},req.headers['x-ads-files']==='all',Boolean(scope.owner)),
     ...(!scope.owner&&!revision?{stats:(await usage(db,id)).stats}:{})};
   if(!include)return result;
   try{

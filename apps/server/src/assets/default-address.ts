@@ -58,7 +58,9 @@ export function entry(a: {
         : '')
     );
 }
-export function receipt(origin: string, path?: string) {
+export function receipt(origins: ReadonlySet<string>, path?: string) {
+  const canonical = 'https://iceblueai.com';
+  const origin = origins.has(canonical) ? canonical : origins.values().next().value;
   return path ? { open_url: origin + path } : {};
 }
 function parsed(path: string) {

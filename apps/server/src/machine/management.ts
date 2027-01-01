@@ -142,7 +142,7 @@ async function write(db:Db,origins:ReadonlySet<string>,owner:string,id:string,ac
  if(current){
   if(!await store.update(owner,id,current.version,content,status,publish,false,false,bindings))return 'CONFLICT';
  }else await store.create(owner,type,content,status,false,id,bindings);
- return {...receipt([...origins][0],path&&path+(!publish&&(content.experience||current?.published_revision_id)?'?preview=1':'')),
+ return {...receipt(origins,path&&path+(!publish&&(content.experience||current?.published_revision_id)?'?preview=1':'')),
  ...(content.experience?{experience:content.experience}:{}),asset_id:id,version:(current?.version??0)+1,status:publish?'public':status,
   ...(review.matches.length?{warnings:review.matches}:{})};
 }
@@ -214,7 +214,7 @@ export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>
    return reject(req,reply,'INVALID_ARGUMENT');
   try{
    const {items,total,next_cursor}=await discover(db,filters(query),{owner:token.user_id,managementStatus:status},origins);
-   return {items:items.map(a=>({...summary(a,a.visibility),...receipt([...origins][0],entry(a)),modified:!!a.modified,updated:a.updated})),total,next_cursor};
+   return {items:items.map(a=>({...summary(a,a.visibility),...receipt(origins,entry(a)),modified:!!a.modified,updated:a.updated})),total,next_cursor};
   }catch(error){
    if(error instanceof BadQuery)return reject(req,reply,'INVALID_ARGUMENT');
    throw error;
@@ -230,7 +230,7 @@ export function management(app:FastifyInstance,db:Db,origins:ReadonlySet<string>
   const {content}=prepareBody(asset.content,origins);
   const fields=Object.fromEntries(contentKeys(asset.type).map(k=>[k,content[k]??'']));
   const path=entry({...asset,visibility:statusOf(asset),modified:!!asset.published_revision_id&&asset.published_revision_id!==asset.working_revision_id});
-  return {...fields,...summary(asset,statusOf(asset)),...receipt([...origins][0],path)};
+  return {...fields,...summary(asset,statusOf(asset)),...receipt(origins,path)};
  });
 
  app.get(prefix+'/duplicates',async(req,reply)=>{
