@@ -3,7 +3,7 @@ import { digest, sessionToken } from '../identity/security.js';
 import type { Db } from '../db.js';
 import type { Tx } from './direct-core.js';
 import { bilingualTitle } from './model.js';
-import { builtinPaths, retiredHome } from './experience-package.js';
+import { builtinPaths } from './experience-package.js';
 
 const kinds: Record<string, string> = { ai_app: 'APP', skill: 'SKILL', agent: 'AGENT' };
 const paths = Object.values(kinds).map((k) => '/' + k + '/:author/:slug/');
@@ -45,9 +45,6 @@ export function englishKey(title: string) {
 export function previewPath(path: string) {
   return path.endsWith('?preview=1') ? path : path + '?preview=1';
 }
-function builtinApp(path: string) {
-  return path.startsWith('/APP/') && path.endsWith('/') && builtinPaths.has(path);
-}
 function reserved(path: string) {
   return (
     builtinPaths.has(path) || builtinPaths.has(path.replace(/^\/SKILL\//, '/skills/')) || legacy.test(path)
@@ -71,11 +68,6 @@ export function entry(a: {
     !!a.content.experience && (a.modified || ['draft', 'private'].includes(a.visibility ?? ''));
   const suffix = a.modified || hostedPreview ? '?preview=1' : '';
   if (path && !reserved(path)) return path + suffix;
-  // Existing catalog entries for built-ins must keep their full-title details link.
-  if (path && builtinApp(path)) {
-    const original = address(a.type, a.user_code, a.content.title);
-    if (original && !reserved(original)) return original + suffix;
-  }
 }
 export function receipt(origins: ReadonlySet<string>, path?: string) {
   const canonical = 'https://iceblueai.com';
@@ -136,12 +128,7 @@ export async function reserveName(
   const name = routeName(title);
   const path = address(type, author, name);
   if (!path) throw new AddressError('INVALID_PATH');
-  if (reserved(path)) {
-    // Retired short URLs never resolve. A distinct full-title alias is safe.
-    const alias = address(type, author, title);
-    if (path === retiredHome && alias && !reserved(alias)) return alias;
-    throw new AddressError('PATH_CONFLICT');
-  }
+  if (reserved(path)) throw new AddressError('PATH_CONFLICT');
   if (!englishKey(title)) {
     await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['asset-url:' + owner + ':' + type]);
     const conflict = await db.query(
@@ -177,9 +164,7 @@ export async function resolveAddress(
       '(SELECT FROM sessions s WHERE s.user_id=u.id AND s.token_hash=$4 AND s.expires_at>now()))',
     [p.author, p.type, p.title, session, preview],
   );
-  const matches = rows.rows.filter(
-    (r) => (r.title === p.title || routeName(r.title) === p.title) && (!builtinApp(path) || r.path),
-  );
+  const matches = rows.rows.filter((r) => r.title === p.title || routeName(r.title) === p.title);
   if (matches.length !== 1) return;
   const { id, revision, path: original } = matches[0];
   return { id, revision, path: original };
@@ -200,7 +185,6 @@ export function registerAddresses(
     reply.header('cache-control', 'private, no-store');
     const path = req.url.split('?')[0];
     const { preview: flag } = req.query as { preview?: string | string[] };
-    if (path === retiredHome) return reply.code(404).send();
     const preview = flag === '1';
     if (preview && !legacy.test(path) && !sessionToken(req.headers.cookie) && parsed(path))
       return reply.redirect('/login?sandbox=' + encodeURIComponent(previewPath(path)));

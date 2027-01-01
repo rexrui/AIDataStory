@@ -647,7 +647,6 @@ function appReceipt(url,origin,asset,state,manifest){
  if(new RegExp('^/APP/[a-zA-Z0-9_-]+/app-'+asset+'/$').test(path))return true;
  const m=/^\/APP\/[A-Za-z][A-Za-z0-9_-]{2,31}\/([^/]+)\/(\?preview=1)?$/.exec(path);
  if(!m)return false;
- if(path.split('?')[0]==='/APP/RexHua/SocioSync/')return false;
  if(!!m[2]!== (state==='preview'))return false;
  try{
   const title=decodeURIComponent(m[1]);

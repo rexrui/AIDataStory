@@ -21,7 +21,7 @@ export AIDATASTORY_URL=https://iceblueai.com
 export ADS_NO_KEYCHAIN=1
 unset AIDATASTORY_TOKEN  # 在独立子 shell 中匿名检索公开资产
 curl -fsS https://iceblueai.com/cli/aidatastory.mjs -o aidatastory.mjs
-echo 'b3c1cea2f699b442c807cfd17f29ea0cfc620bba8f5b37538bf645dd96eb3745  aidatastory.mjs' | shasum -a 256 -c -
+echo 'ceb991c7ed38ca61b8f82bdc082abf525876a4eff8d3b52fc798b422716a3f69  aidatastory.mjs' | shasum -a 256 -c -
 node ./aidatastory.mjs --help --json
 node ./aidatastory.mjs search "写作" --type prompt --limit 5 --json
 )
@@ -467,7 +467,7 @@ node ./aidatastory.mjs asset restore "$ID" --revision "$REV" --version "$VERSION
 
 ## SocioSync 私有作品库（云端 API）
 
-旧网页及专用预览入口已停用，不会转到同名资产。`sociosync` 内容命令和下方 API 仍操作原作品库，权限不变，不迁移数据。CLI 不再附加失效的 `current_url`，请按作品 ID 使用 get。
+旧网页仍停用。应用网址遵循普通英文名规则。例如 `隔离清单 | SocioSync` 在 RexHua 名下的 `app create --preview` 回执为 `/APP/RexHua/SocioSync/?preview=1`，发布后为 `/APP/RexHua/SocioSync/`。使用本页摘要对应的 CLI，旧版可能拒绝此回执。`sociosync` 内容命令和下方 API 仍操作原作品库，权限不变，不迁移数据。CLI 不再附加失效的 `current_url`，请按作品 ID 使用 get。
 
 ### 本人授权（Node.js 24，macOS / Linux）
 

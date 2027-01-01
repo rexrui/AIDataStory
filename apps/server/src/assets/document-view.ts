@@ -5,7 +5,7 @@ import {relationPanel,type Knowledge} from '../knowledge/views.js';
 import {esc} from '../identity/views.js';
 import {readingBody} from './rich-content.js';
 
-import {builtinOrigins,builtinPaths,isRegisteredHtml,retiredHome} from './experience-package.js';
+import {builtinOrigins,builtinPaths,isRegisteredHtml} from './experience-package.js';
 
 export type Reader={edit?:string;modified?:boolean;state?:string;teamCopy?:string;experience?:string;internal?:boolean};
 export function documentDetail(type:AssetType,c:Content,fileUrl:string|undefined,a:Asset|undefined,back:string,topic:string,previewId?:string,knowledge?:Knowledge,reader?:Reader){
@@ -33,8 +33,7 @@ export function documentDetail(type:AssetType,c:Content,fileUrl:string|undefined
  // A source is normally attribution only. This published Skill has a registered workbench.
  const registeredSource=type==='skill'&&a?.id==='4ebb77aa-f745-4c54-81a3-692f70c7491e'&&
    a.published_revision_id&&!c.url&&!c.experience&&c.source==='https://iceblueai.com/skills/RexHua/video-remix/';
- const retired=link&&builtinOrigins.has(new URL(c.url).origin)&&[retiredHome,retiredHome+'index.html'].includes(new URL(c.url).pathname);
- const entry=reader?.experience||(link&&!retired?c.url:registeredSource?c.source:'');
+ const entry=reader?.experience||(link?c.url:registeredSource?c.source:'');
  const internal=reader?.experience||reader?.internal||isRegisteredHtml(entry,builtinOrigins,builtinPaths);
  const backLabel=back.startsWith('/workspace')?'我的资产':back.startsWith('/authors/')?'作者页':back.startsWith('/favorites')?'我的收藏':back.startsWith('/discover')?'发现':'列表';
 

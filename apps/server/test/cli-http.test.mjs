@@ -42,11 +42,11 @@ test('agent links serve the exact published guide and single-file CLI',async t=>
  assert.equal((await app.inject('/cli/package.json')).statusCode,404);
 });
 
-async function cliSetup(t,attachmentDir,additionalOrigins){
+async function cliSetup(t,attachmentDir,additionalOrigins,user_code='CliTest'){
  const {db,app}=await setup(t,attachmentDir,additionalOrigins);
  const post=(url,form,cookie='')=>app.inject({method:'POST',url,
   headers:{origin,cookie,'content-type':'application/x-www-form-urlencoded'},payload:new URLSearchParams(form).toString()});
- const res=await post('/register',{user_code:'CliTest',nickname:'cli-test',email:'cli@example.test',password:'test-only'});
+ const res=await post('/register',{user_code,nickname:'cli-test',email:'cli@example.test',password:'test-only'});
  const cookie=res.headers['set-cookie'].split(';')[0];
  const csrf=(await app.inject({url:'/settings/tokens',headers:{cookie}})).body.match(/name="csrf" value="([a-f0-9]+)"/)[1];
  const url=await app.listen({host:'127.0.0.1',port:0});
@@ -1424,9 +1424,6 @@ test('default addresses: only explicit bilingual names shorten, ambiguous aliase
  const route=title=>entry({type:'skill',user_code:'CliTest',content:{title}});
  for (const title of ['全中文','English Only','省略 | 123','混合 | a | b','甲 | 乙a'])
   assert.equal(route(title),'/SKILL/CliTest/'+encodeURIComponent(title)+'/');
- const original='内置资料 | SocioSync';
- assert.equal(entry({type:'ai_app',user_code:'RexHua',visibility:'private',content:{title:original}}),
-  '/APP/RexHua/'+encodeURIComponent(original)+'/');
  assert.equal(route('MiX｜名称'),'/SKILL/CliTest/MiX/');
  assert.equal(route('名称 | MiX'),'/SKILL/CliTest/MiX/');
  const store=assetStore(db);
@@ -1461,4 +1458,21 @@ test('name guard: history restore reports name conflict before duplicate review,
  assert.equal((await db.query('SELECT version FROM assets WHERE id=$1',[id])).rows[0].version,2);
  await check(['asset','delete',other.asset_id,'--version','1','--confirm']);
  assert.equal((await check(restore)).restored_from,revision);
+});
+
+test('default addresses: released app name follows normal CLI, permissions and deletion rules',async t=>{
+ const {app,check,cookie}=await cliSetup(t,undefined,[],'RexHua');
+ const path='/APP/RexHua/SocioSync/';
+ const get=()=>app.inject({url:path,headers:{cookie}});
+ assert.equal((await get()).statusCode,404);
+ const asset=await check(['asset','create'],0,JSON.stringify({
+  type:'ai_app',title:'隔离示例 | SocioSync',status:'private',topic:'office',summary:'测试',audience:'本人',body:'隔离示例'
+ }));
+ assert.equal(asset.open_url,origin+path);
+ assert.equal((await get()).statusCode,200);
+ assert.equal((await app.inject(path)).statusCode,404);
+ const conflict=await check(['asset','create'],7,JSON.stringify({type:'skill',title:'其它 | sociosync'}));
+ assert.equal(conflict.error.code,'PATH_CONFLICT');
+ await check(['asset','delete',asset.asset_id,'--version','1','--confirm']);
+ assert.equal((await get()).statusCode,404);
 });
