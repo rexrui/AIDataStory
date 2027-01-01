@@ -902,7 +902,7 @@ test('single domain sandbox: CLI uploads, anonymous static, approved PG, private
  const publish=v=>check(['asset','publish',id,'--version',String(v),'--confirm']);
  const published=await publish(1);
  const alias='/APP/CliTest/'+encodeURIComponent(JSON.parse(asset).title)+'/';
- assert.equal(published.open_url,origin+alias);
+ assert.equal(published.open_url,site+alias);
  assert.equal((await enter(alias)).statusCode,200);
  assert.equal((await check(['show',id])).open_url,published.open_url);
  const original=(await check(['asset','history',id])).published_revision_id;
