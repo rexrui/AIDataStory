@@ -79,7 +79,7 @@ export function isHome(route: string) {
   return homes.includes(route);
 }
 export async function homeState(db: Query, owner: string, home: string) {
-  if (!mainPool() || owner !== process.env.ICE_DIRECT_OWNER_ID || !isHome(home)) return;
+  if (!mainPool() || !isHome(home)) return;
   const a = (
     await db.query<{ asset_id: string }>('SELECT asset_id FROM direct_apps WHERE route=$1 AND owner_id=$2', [
       home,
@@ -101,6 +101,16 @@ export async function workspacePath(db: Query, id: string, revision: string) {
   const alias = isHome(d.route) && (d.draft || !servesDirect((await transition(db, id))?.to));
   return (alias ? byId(d.route, id) : d.route) + (d.draft ? '?preview=1' : '');
 }
+// Only INSERT is granted on these ledgers. Capture both counts under the old writer lock.
+export async function legacyMark(c: Tx, owner: string) {
+  await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['sociosync:' + owner]);
+  const source = await c.query(
+    `SELECT (SELECT count(*) FROM sociosync.history WHERE owner_id=$1) AS history,
+    (SELECT count(*) FROM sociosync.images WHERE owner_id=$1) AS images`,
+    [owner],
+  );
+  return source.rows[0].history + '/' + source.rows[0].images;
+}
 export async function switchRoute(c: Tx, a: any, r: any) {
   check(
     mainPool() && isHome(a.route) && a.active && !a.published_revision_id && a.working_status === 'private',
@@ -109,7 +119,7 @@ export async function switchRoute(c: Tx, a: any, r: any) {
   );
   check(r.confirm === true && typeof r.to === 'string');
   // Drain legacy writes with their actual lock. Direct reads and writes already hold 932711.
-  await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['sociosync:' + a.owner_id]);
+  const watermark = await legacyMark(c, a.owner_id);
   const prev = await transition(c, a.asset_id);
   const from = prev?.to ?? 'builtin';
   const edges: Record<string, string[]> = {
@@ -119,6 +129,24 @@ export async function switchRoute(c: Tx, a: any, r: any) {
     'freeze-direct': ['builtin', 'direct'],
   };
   check(edges[from]?.includes(r.to), 'INVALID_TRANSITION', 409);
+  if (r.to === 'direct' && from === 'freeze-builtin') {
+    // Never replace the baseline on a repeated upgrade or after a clean reversal.
+    const prior = (
+      await c.query(
+        `SELECT result->>'source' AS source FROM direct_operations WHERE asset_id=$1
+      AND result->>'state'='private' AND result ? 'source' ORDER BY (result->>'version')::int ASC LIMIT 1`,
+        [a.asset_id],
+      )
+    ).rows[0];
+    check(prior, 'UPGRADE_REQUIRED', 409);
+    check(prior.source === watermark, 'RECONCILIATION_REQUIRED', 409);
+    const active = await c.query(
+      `SELECT FROM direct_revisions a JOIN direct_revisions first ON a.asset_id=first.asset_id
+     WHERE a.id=$1 AND first.spec->>'bind_builtin'='true' AND a.spec->>'bundle_sha256'<>first.spec->>'bundle_sha256'`,
+      [a.active],
+    );
+    check(active.rowCount, 'UPGRADE_REQUIRED', 409);
+  }
   check(!(r.to === 'builtin' && prev?.dirty), 'RECONCILIATION_REQUIRED', 409);
   const asset = await c.query(
     `UPDATE assets SET version=version+1,updated_at=clock_timestamp()

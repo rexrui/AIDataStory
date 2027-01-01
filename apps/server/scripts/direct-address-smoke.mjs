@@ -1,16 +1,19 @@
+import { liveSchema, testBridge } from './direct-live-smoke.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, writeFile, appendFile } from 'node:fs/promises';
 import { contentFrom } from '../dist/assets/model.js';
 
 export async function checkAddresses({ temp, run, open, q, owner, origin, app, session, second, token }) {
+  const withFiles = process.env.DIRECT_TEST_NO_FILES !== '1';
   async function fixture(name) {
     const dir = join(temp, name);
     await mkdir(dir);
     await run('init --template checklist --topic office', 0, dir);
     const path = join(dir, 'iceblue.app.json'),
       m = JSON.parse(await readFile(path));
+    if (withFiles && name === 'Binding') liveSchema(m);
     m.title = '清单 | ' + name;
     m.data.collections.tasks.uniqueIndexes = [['title']];
     await writeFile(path, JSON.stringify(m));
@@ -104,8 +107,16 @@ export async function checkAddresses({ temp, run, open, q, owner, origin, app, s
   console.log(
     'PASS private live, named path, legacy alias, workspace, preview and concurrent/batch unique constraints',
   );
+  const external = process.env.DIRECT_TEST_FIRST;
+  const dir = join(temp, 'Binding');
+  async function install(src) {
+    await cp(join(src, 'dist'), join(dir, 'dist'), { recursive: true });
+    await cp(join(src, 'iceblue.app.json'), join(dir, 'iceblue.app.json'));
+  }
+  if (external) assert(withFiles && process.env.DIRECT_TEST_OUT && process.env.DIRECT_TEST_ASSET_ID);
   const bind = await fixture('Binding');
-  const asset = randomUUID(),
+  if (external) await install(external);
+  const asset = external ? process.env.DIRECT_TEST_ASSET_ID : randomUUID(),
     rev = randomUUID(),
     home = '/APP/RexHua/SocioSync/';
   const content = contentFrom('ai_app', {
@@ -120,7 +131,8 @@ export async function checkAddresses({ temp, run, open, q, owner, origin, app, s
     [asset, owner, rev],
   );
   await q('INSERT INTO asset_revisions(id,asset_id,content) VALUES($1,$2,$3)', [rev, asset, content]);
-  const initialize = 'deploy ' + asset + ' --version 1 --private';
+  await q('UPDATE assets SET version=5 WHERE id=$1', [asset]);
+  const initialize = 'deploy ' + asset + ' --version 5 --private';
   await bind(initialize, 4);
   const extra = randomUUID(),
     extraRev = randomUUID();
@@ -134,34 +146,58 @@ export async function checkAddresses({ temp, run, open, q, owner, origin, app, s
   const first = await bind(initialize + ' --bind-builtin');
   assert.deepEqual(await bind('status --operation ' + first.operation_id), first);
   assert.equal(first.asset_id, asset);
-  assert.equal(first.version, 2);
+  assert.equal(first.version, 6);
   assert.equal(first.url, origin + '/APP/RexHua/app-' + asset + '/');
   const oldPage = async () => assert((await get(home)).body.includes('sociosync-owner'));
   await oldPage();
   const before = await open(first.url);
+  const bridge = withFiles ? await testBridge({ origin, q, temp, owner, token, before, asset }) : null;
   const route = (version, to, code) =>
     bind('route ' + asset + ' --version ' + version + ' --to ' + to + ' --confirm', code);
-  await route(2, 'direct', 7);
-  await route(2, 'freeze-builtin');
+  await route(6, 'direct', 7);
+  await route(6, 'freeze-builtin');
   await assert.rejects(list(before));
   await oldPage();
-  await (await open(first.url)).call(() => IceBlue.collection('tasks').create({ title: 'import' }));
-  await route(3, 'direct');
-  const direct = await open(origin + home + '?work=' + asset);
-  assert.equal(await direct.call(() => IceBlue.work), asset);
-  assert.equal((await list(direct)).length, 1);
-  await route(4, 'freeze-direct');
-  await route(5, 'builtin');
+  if (!external)
+    await (await open(first.url)).call(() => IceBlue.collection('tasks').create({ title: 'import' }));
+  if (bridge) await bridge.migrate(await open(first.url));
+  assert.equal((await route(7, 'direct', 7)).error.code, 'UPGRADE_REQUIRED');
+  if (external) await install(process.env.DIRECT_TEST_OUT);
+  else await appendFile(join(dir, 'dist', 'index.html'), '<!-- finished -->');
+  const updated = await bind('deploy ' + asset + ' --version 7 --private');
+  assert.equal(updated.version, 8);
+  assert.equal(updated.url, first.url);
   await oldPage();
-  await route(6, 'freeze-builtin');
-  await route(7, 'direct');
-  await (await open(origin + home)).call(() => IceBlue.collection('tasks').create({ title: 'new' }));
-  await route(8, 'freeze-direct');
+  const upgraded = await open(first.url);
+  assert.equal(await upgraded.call(() => typeof IceBlue.migration), 'undefined');
+  if (external) assert.equal(await upgraded.f.getByText('导入旧作品').count(), 0);
+  await route(8, 'direct');
+  const direct = await open(origin + home + '?work=' + (bridge?.id ?? asset));
+  assert.equal(await direct.call(() => IceBlue.work), bridge?.id ?? asset);
+  if (!external) assert.equal((await list(direct)).length, 1);
+  else await direct.f.locator('.ow-reading').getByText('Original', { exact: true }).first().waitFor();
+  await route(9, 'freeze-direct');
+  await route(10, 'builtin');
+  await oldPage();
+  if (bridge && process.env.DIRECT_TEST_REVERSE_DRIFT === '1') {
+    await bridge.drift();
+    await route(11, 'freeze-builtin');
+    assert.equal((await route(12, 'direct', 7)).error.code, 'RECONCILIATION_REQUIRED');
+    console.log('PASS refusal after new legacy history on clean reversal');
+    return;
+  }
+  await route(11, 'freeze-builtin');
+  await route(12, 'direct');
+  if (!bridge)
+    await (await open(origin + home)).call(() => IceBlue.collection('tasks').create({ title: 'new' }));
+  if (bridge) await bridge.verify(await open(origin + home));
+  await route(13, 'freeze-direct');
+  if (bridge) await bridge.frozen();
   await assert.rejects(
     (await open(first.url)).call(() => IceBlue.collection('tasks').create({ title: 'blocked' })),
   );
-  assert.equal((await route(9, 'builtin', 7)).error.code, 'RECONCILIATION_REQUIRED');
-  await route(9, 'direct');
+  assert.equal((await route(14, 'builtin', 7)).error.code, 'RECONCILIATION_REQUIRED');
+  await route(14, 'direct');
   assert.deepEqual(
     (await q('SELECT working_status,published_revision_id FROM assets WHERE id=$1', [asset]))[0],
     { working_status: 'private', published_revision_id: null },

@@ -81,7 +81,9 @@ export function syntheticStorage(root, owner) {
       await rm(path(input), { force: true });
     },
   };
-  return { direct: personalTos(client, 'synthetic', owner) };
+  const old=new Map();
+  return { direct: personalTos(client, 'synthetic', owner),
+    write:async(file,upload)=>old.set(file.id,upload.bytes),read:async file=>old.get(file.id),remove:async file=>old.delete(file.id) };
 }
 
 export async function dynamicIdentity(q, run, owner, withFiles) {

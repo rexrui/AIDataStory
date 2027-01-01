@@ -58,7 +58,7 @@ const hex = async (b) =>
     v.toString(16).padStart(2, '0'),
   ).join('');
 async function start() {
-  const { binding, plan } = await (
+  const { binding, plan, migration } = await (
     await post('open', {
       path: location.pathname,
       preview: new URLSearchParams(location.search).get('preview') === '1',
@@ -93,8 +93,17 @@ async function start() {
       if (!current()) throw Error();
       return post('call', { binding, request });
     };
+    let confirmed=false;
     close = bindFrame(port, current, async (r) => {
       if (r.op === 'direct' && plan.sdkVersion === 2) {
+        if(r.request?.op==='migration'){
+          if(!migration)throw Error('Unavailable');
+          if(!confirmed&&r.request.method==='snapshot'){
+            confirmed=window.confirm('允许当前私有应用读取你原作品库的全部历史和图片（含未引用图片）用于迁移吗？');
+          }
+          if(!confirmed)throw Object.assign(Error('Denied'),{code:'SCOPE_REQUIRED'});
+          return (await (await rpc({op:'direct',request:{...r.request,proof:migration}})).json()).result;
+        }
         if (r.request?.op !== 'fileDownload') return (await (await rpc(r)).json()).result;
         const chunks = [];
         for (let offset = 0; offset < 134217728; offset += block) {
@@ -174,6 +183,7 @@ async function start() {
     });
     const work=new URLSearchParams(location.search).get('work');
     if(plan.sdkVersion===2 && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(work))plan.work=work;
+    if(migration)plan.migration=true;
     port.postMessage(plan);
   };
   addEventListener('message', accept);

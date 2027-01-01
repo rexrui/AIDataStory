@@ -1,5 +1,7 @@
-import {homeState,servesDirect,socialHome} from '../assets/direct-address.js'
-import {sendShell} from '../assets/sandbox-routes.js'
+import { withLive } from './live.js'
+import { Denied } from '../assets/direct-core.js'
+import { homeState, servesDirect, socialHome } from '../assets/direct-address.js'
+import { sendShell } from '../assets/sandbox-routes.js'
 import { Displays } from './display.js'
 declare const SOCIO_FILES: { entry: string; css: string; files: string[]; preload: string[] }
 import { migrate } from './import.js'
@@ -21,9 +23,9 @@ type Context = (
 export function sociosync(app: FastifyInstance, db: Db, context: Context, files?: AttachmentStorage) {
   const displays = new Displays()
   const home = socialHome
-  async function writable(tx:Db,owner:string){
-    const to=await homeState(tx,owner,home)
-    ensure(!to||to==='builtin','原应用已冻结写入')
+  async function writable(tx: Db, owner: string) {
+    const to = await homeState(tx, owner, home)
+    ensure(!to || to === 'builtin', '原应用已冻结写入')
   }
   app.get(home, async (req, reply) => {
     const { actor, csrf } = await context(req)
@@ -34,7 +36,7 @@ export function sociosync(app: FastifyInstance, db: Db, context: Context, files?
         303,
       )
     }
-    if(servesDirect(await homeState(db,actor.id,home)))return sendShell(reply)
+    if (servesDirect(await homeState(db, actor.id, home))) return sendShell(reply)
     const preload = SOCIO_FILES.preload.map((file) => `<link rel="modulepreload" href="${file}">`).join('')
     reply.headers({
       'cache-control': 'private, no-store',
@@ -65,15 +67,17 @@ export function sociosync(app: FastifyInstance, db: Db, context: Context, files?
     )
     api.setErrorHandler((e, req, reply) => {
       const status =
-        e instanceof Problem
-          ? 409
-          : e instanceof NotFound
-            ? 404
-            : e instanceof Unavailable
-              ? 503
-              : e instanceof InputError || e instanceof TypeError || e instanceof RangeError
-                ? 400
-                : ((e as { statusCode?: number }).statusCode ?? 500)
+        e instanceof Denied
+          ? e.status
+          : e instanceof Problem
+            ? 409
+            : e instanceof NotFound
+              ? 404
+              : e instanceof Unavailable
+                ? 503
+                : e instanceof InputError || e instanceof TypeError || e instanceof RangeError
+                  ? 400
+                  : ((e as { statusCode?: number }).statusCode ?? 500)
       const message =
         e instanceof Problem
           ? e.message
@@ -132,6 +136,50 @@ export function sociosync(app: FastifyInstance, db: Db, context: Context, files?
     })
     const migrations = new WeakSet<FastifyRequest>()
     const actors = new WeakMap<FastifyRequest, string>()
+    // A cutover never changes the scope of an existing token. Stale cookie clients cannot
+    // silently keep using the old ledger or acquire authority over the new one.
+    api.addHook('preHandler', async (req, reply) => {
+      const owner = actors.get(req)!
+      const path = req.routeOptions.url!.slice(root.length)
+      if (path === 'token' || path === 'wechat' || !servesDirect(await homeState(db, owner, home))) return
+      if (!req.headers.authorization || migrations.has(req)) return reply.code(403).send()
+      const write = path === 'command' || path === 'upload'
+      const result = await withLive(
+        db,
+        files,
+        owner,
+        digest(req.headers.authorization.slice(7)),
+        write,
+        async (live) => {
+          if (path === 'upload') {
+            ensure(Buffer.isBuffer(req.body))
+            return live.upload(req.body)
+          }
+          if (path === 'item/:id') return live.get((req.params as { id: string }).id)
+          if (path === 'asset/:hash') return live.image((req.params as { hash: string }).hash)
+          if (path === 'display/:size/:hash') {
+            const { hash, size } = req.params as { hash: string; size: string }
+            ensure(size === '480' || size === '1200')
+            const bytes = await live.image(hash)
+            return (await displays.get(owner, hash, size === '480' ? 480 : 1200, async () => bytes)).bytes
+          }
+          if (path === 'session') return { ok: true }
+          if (path === 'cards') return live.cards((req.body as { first?: boolean })?.first === true)
+          const body = req.body as Parameters<Repository['run']>[1]
+          ensure(
+            req.headers['content-type']?.startsWith('application/json') &&
+              body &&
+              typeof body === 'object' &&
+              !Array.isArray(body),
+          )
+          return live.run(path, body)
+        },
+      )
+      if (path === 'package') reply.type('application/zip')
+      if (path === 'asset/:hash') reply.type('image/' + format(result as Buffer))
+      if (path === 'display/:size/:hash') reply.type('image/webp')
+      return reply.send(result)
+    })
     const repo = (req: FastifyRequest) => new Repository(db, actors.get(req)!, files)
     api.post(root + 'token', async (req, reply) => {
       const { token } = await context(req),
@@ -172,7 +220,7 @@ export function sociosync(app: FastifyInstance, db: Db, context: Context, files?
         ensure(Buffer.isBuffer(buffer) && req.headers['x-sociosync-owner'] === owner, '目标账号不匹配')
         if (!db.serialized) throw new Unavailable()
         return db.serialized('sociosync:' + owner, async (tx) => {
-          if(mode==='apply')await writable(tx,owner)
+          if (mode === 'apply') await writable(tx, owner)
           return migrate(tx, owner, files, buffer, mode, req.headers['x-sociosync-digest'])
         })
       })
@@ -203,7 +251,7 @@ export function sociosync(app: FastifyInstance, db: Db, context: Context, files?
         bytes = req.body
       if (!db.serialized) throw new Unavailable()
       const result = await db.serialized('sociosync:' + owner, async (tx) => {
-        await writable(tx,owner)
+        await writable(tx, owner)
         if (migrations.has(req))
           ensure(
             !(await tx.query('SELECT 1 FROM sociosync.history WHERE owner_id=$1 LIMIT 1', [owner])).rows
@@ -243,7 +291,7 @@ export function sociosync(app: FastifyInstance, db: Db, context: Context, files?
         if (['command', 'check', 'package', 'publication-preview', 'wechat-preview'].includes(path)) {
           if (!db.serialized) throw new Unavailable()
           const result = await db.serialized('sociosync:' + owner, async (tx) => {
-            if(path==='command')await writable(tx,owner)
+            if (path === 'command') await writable(tx, owner)
             return new Repository(tx, owner, files).run(path, data)
           })
           if (path === 'package') reply.type('application/zip')
