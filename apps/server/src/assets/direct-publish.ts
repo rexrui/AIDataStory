@@ -1,12 +1,4 @@
-import {
-  legacyMark,
-  available,
-  builtinTarget,
-  isHome,
-  byId,
-  switchRoute,
-  transition,
-} from './direct-address.js';
+import {AddressError,reserveName} from './default-address.js';
 import { probe, storage, type OpenStore } from './direct-objects.js';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -40,9 +32,7 @@ async function target(c: Tx, id: string, owner: string, version?: number) {
   const a = (
     await c.query(
       `SELECT d.*,EXISTS(SELECT FROM direct_revisions r WHERE r.asset_id=d.asset_id
- AND r.spec->'manifest' ? 'files') AS has_files,a.version,a.published_revision_id,a.working_status,
- (SELECT content FROM asset_revisions WHERE id=a.working_revision_id AND asset_id=a.id) AS content,
- EXISTS (SELECT FROM direct_revisions WHERE asset_id=d.asset_id AND spec->>'privateLive'='true') AS private_app FROM direct_apps d JOIN assets a ON a.id=d.asset_id
+ AND r.spec->'manifest' ? 'files') AS has_files,a.version,a.published_revision_id FROM direct_apps d JOIN assets a ON a.id=d.asset_id
  WHERE d.asset_id=$1 AND d.owner_id=$2 AND a.owner_id=$2 AND a.deleted_at IS NULL AND a.hidden_at IS NULL`,
       [id, owner],
     )
@@ -53,6 +43,22 @@ async function target(c: Tx, id: string, owner: string, version?: number) {
   check(version === undefined || version === a.version, 'VERSION_CONFLICT', 409);
   await lease(c, a.backup_until, schema(id), a.has_files);
   return a;
+}
+async function appAddress(c:Tx,g:any,id:string,title:string){
+  try{
+    if(g.author===g.owner_id){
+      const prior=(await c.query('SELECT route FROM direct_apps WHERE asset_id=$1 AND owner_id=$2',[id,g.owner_id])).rows[0];
+      check(prior,'INVALID_PATH');
+      return prior.route as string;
+    }
+    const path=await reserveName(c,g.owner_id,id,'ai_app',title,g.author);
+    check(path,'INVALID_PATH');
+    check(!(await c.query('SELECT 1 FROM direct_apps WHERE route=$1 AND asset_id<>$2',[path,id])).rowCount,'PATH_CONFLICT',409);
+    return path;
+  }catch(e){
+    if(e instanceof AddressError)throw new Denied(e.code,e.code==='PATH_CONFLICT'?409:400);
+    throw e;
+  }
 }
 async function preflight(
   c: Tx,
@@ -69,8 +75,9 @@ async function preflight(
     await storage(process.env, g.store);
   }
   const m = spec.manifest;
+  await appAddress(c,g,id,m.title);
   check((await c.query('SELECT 1 FROM topics WHERE id=$1', [m.topic])).rowCount, 'INVALID_MANIFEST');
-  if (first && !dry && !spec.bind_builtin) {
+  if (first && !dry) {
     const duplicates = (
       await c.query(
         `SELECT a.id FROM assets a JOIN asset_revisions r ON a.working_revision_id=r.id
@@ -91,33 +98,8 @@ async function preflight(
 async function publish(c: Tx, token: string, g: any, op: any) {
   const { asset_id: id, id: key, spec: req } = op,
     first = req.action === 'create',
-    privateLive = req.privateLive === true,
-    preview = req.mode === 'preview' && !privateLive,
-    fresh = first && !req.bind_builtin;
-  const a = fresh
-    ? null
-    : req.bind_builtin
-      ? await builtinTarget(c, id, g, req.version)
-      : await target(c, id, g.owner_id, req.version);
-  const route =
-    a?.route ?? (req.path ? await available(c, g.author, req.path) : '/APP/' + g.author + '/app-' + id + '/');
-  if (privateLive) check(!a?.published_revision_id, 'PRIVATE_REQUIRED', 409);
-  if (a?.private_app) check(preview || privateLive, 'PRIVATE_REQUIRED', 409);
-  let source: string | undefined;
-  if (a && isHome(route)) {
-    const state = (await transition(c, id))?.to;
-    if (a.active && privateLive && !state) check(false, 'FREEZE_REQUIRED', 409);
-    check(state !== 'freeze-direct', 'ROUTE_FROZEN', 409);
-    if (state === 'freeze-builtin') {
-      check(privateLive && req.action === 'deploy', 'ROUTE_FROZEN', 409);
-      const same = await c.query(
-        `SELECT FROM direct_revisions WHERE id=$1 AND asset_id=$2 AND spec->'manifest'=$3::jsonb`,
-        [a.active, id, req.manifest],
-      );
-      check(same.rowCount, 'MIGRATION_BLOCKED', 409);
-      source = await legacyMark(c, g.owner_id);
-    }
-  }
+    preview = req.mode === 'preview';
+  const a = first ? null : await target(c, id, g.owner_id, req.version);
   const rev = req.revision_id ?? randomUUID(),
     rollback = req.action === 'rollback';
   let spec = req;
@@ -132,6 +114,8 @@ async function publish(c: Tx, token: string, g: any, op: any) {
     spec = prior.spec;
   } else await preflight(c, g, spec, id, first, preview);
   const m = spec.manifest;
+  const path=await appAddress(c,g,id,m.title);
+  const route=a?.route??'/APP/'+g.author+'/app-'+id+'/';
   const initialDeadline = first ? await lease(c) : undefined;
   check(
     !(
@@ -150,11 +134,10 @@ async function publish(c: Tx, token: string, g: any, op: any) {
   const current = await authorize(c, token);
   check(current.owner_id === g.owner_id && (preview || current.can_publish), 'SCOPE_REQUIRED', 403);
   if (first) {
-    if (fresh)
-      await c.query(
-        "INSERT INTO assets(id,owner_id,type,working_revision_id,working_status) VALUES($1,$2,'ai_app',$3,$4)",
-        [id, g.owner_id, rev, privateLive ? 'private' : 'draft'],
-      );
+    await c.query(
+      "INSERT INTO assets(id,owner_id,type,working_revision_id,working_status) VALUES($1,$2,'ai_app',$3,'draft')",
+      [id, g.owner_id, rev],
+    );
     await c.query('INSERT INTO direct_apps(asset_id,owner_id,route,backup_until) VALUES($1,$2,$3,$4)', [
       id,
       g.owner_id,
@@ -163,7 +146,7 @@ async function publish(c: Tx, token: string, g: any, op: any) {
     ]);
   }
   if (!req.revision_id) {
-    const content = isHome(route) ? { ...a.content } : contentFrom('ai_app', m);
+    const content = contentFrom('ai_app', m);
     content.experience = {
       path: route,
       sha256: spec.bundle_sha256,
@@ -180,18 +163,6 @@ async function publish(c: Tx, token: string, g: any, op: any) {
     ]);
   }
   // Registration, provisioning, migration and publication are one transaction.
-  const unpublished = preview || privateLive;
-  // The installed provisioning view checks the working revision before creating the namespace.
-  if (mainPool()) await c.query("SELECT set_config('ice_direct.operation',$1,true)", [key]);
-  const updated = (
-    await c.query(
-      `UPDATE assets SET working_revision_id=$2,version=version+$3,updated_at=clock_timestamp()
- ${privateLive ? ",working_status='private'" : ''}
- ${unpublished ? '' : ',published_revision_id=$2,published_topic_id=$4'} WHERE id=$1 AND version=${fresh ? 1 : a.version} AND deleted_at IS NULL AND hidden_at IS NULL AND owner_id=$${unpublished ? 4 : 5} RETURNING version`,
-      [id, rev, fresh ? 0 : 1, ...(unpublished ? [] : [m.topic]), g.owner_id],
-    )
-  ).rows[0];
-  check(updated, 'VERSION_CONFLICT', 409);
   await migrate(c, id, m, preview, first, false, rollback);
   await lease(c, a?.backup_until ?? initialDeadline, schema(id), !!m.files);
   if (mainPool()) {
@@ -205,8 +176,17 @@ async function publish(c: Tx, token: string, g: any, op: any) {
       'SCOPE_REQUIRED',
       403,
     );
+    await c.query("SELECT set_config('ice_direct.operation',$1,true)", [key]);
   }
-  if (!unpublished) {
+  const updated = (
+    await c.query(
+      `UPDATE assets SET working_revision_id=$2,version=version+$3,updated_at=clock_timestamp()
+ ${preview ? '' : ',published_revision_id=$2,published_topic_id=$4'} WHERE id=$1 AND version=${first ? 1 : a.version} AND deleted_at IS NULL AND hidden_at IS NULL AND owner_id=$${preview ? 4 : 5} RETURNING version`,
+      [id, rev, first ? 0 : 1, ...(preview ? [] : [m.topic]), g.owner_id],
+    )
+  ).rows[0];
+  check(updated, 'VERSION_CONFLICT', 409);
+  if (!preview) {
     await c.query('UPDATE direct_revisions SET published=true WHERE id=$1', [rev]);
     await c.query("INSERT INTO asset_events(id,asset_id,revision_id,kind) VALUES($1,$2,$3,'publish')", [
       randomUUID(),
@@ -225,8 +205,7 @@ async function publish(c: Tx, token: string, g: any, op: any) {
     503,
   );
   return {
-    ...(source ? { source } : {}),
-    state: privateLive ? 'private' : preview ? 'preview' : 'published',
+    state: preview ? 'preview' : 'published',
     operation_id: key,
     asset_id: id,
     revision_id: rev,
@@ -234,10 +213,11 @@ async function publish(c: Tx, token: string, g: any, op: any) {
     schema_version: m.data.schemaVersion,
     data: 'ready',
     files: m.files ? 'ready' : 'disabled',
-    url: site() + (isHome(route) ? byId(route, id) : route),
+    url: site() + route,
+    open_url: site() + path + (preview&&path!==route?'?preview=1':''),
   };
 }
-async function handle(c: Tx, token: string, r: any, protocol2: boolean, store?: OpenStore) {
+async function handle(c: Tx, token: string, r: any, store?: OpenStore) {
   const g = { ...(await authorize(c, token)), store },
     owner = g.owner_id;
   check(r && typeof r === 'object');
@@ -257,10 +237,6 @@ async function handle(c: Tx, token: string, r: any, protocol2: boolean, store?: 
           'version',
           'revision_id',
           'confirm_duplicate',
-          'path',
-          'bind_builtin',
-          'to',
-          'confirm',
         ],
       ],
       ['part', [...operation, 'offset', 'data', 'sha256']],
@@ -270,7 +246,6 @@ async function handle(c: Tx, token: string, r: any, protocol2: boolean, store?: 
     check(fields && Object.keys(r).every((k) => k === 'op' || fields.includes(k)));
     if (r.action === 'create') check(!Object.hasOwn(r, 'asset_id') && !Object.hasOwn(r, 'version'));
   }
-  check(!Object.hasOwn(r, 'privateLive'));
   if (r.op === 'begin') {
     ownerWriteLease(c);
     const expired = await c.query(
@@ -278,7 +253,7 @@ async function handle(c: Tx, token: string, r: any, protocol2: boolean, store?: 
  WHERE result IS NULL AND created_at<now()-interval '24 hours'
  AND ($1::uuid IS NULL OR (owner_id=$1 AND NOT EXISTS (
    SELECT FROM assets a LEFT JOIN direct_apps d ON d.asset_id=a.id
-   WHERE a.id=direct_operations.asset_id AND (a.owner_id<>$1 OR (d.owner_id IS DISTINCT FROM $1 AND NOT (d.owner_id IS NULL AND direct_operations.spec ? 'bind_builtin'))))))
+   WHERE a.id=direct_operations.asset_id AND (a.owner_id<>$1 OR d.owner_id IS DISTINCT FROM $1))))
  RETURNING id,asset_id,spec`,
       [process.env.ICE_DIRECT_OWNER_ID ?? null],
     );
@@ -319,8 +294,7 @@ async function handle(c: Tx, token: string, r: any, protocol2: boolean, store?: 
     ).rows[0];
     check(
       existing
-        ? existing.owner_id === owner &&
-            (existing.direct_owner === owner || (op.spec.bind_builtin && !existing.direct_owner))
+        ? existing.owner_id === owner && existing.direct_owner === owner
         : op.spec.action === 'create' && (!op.result || op.result.state === 'rejected'),
       'NOT_FOUND',
       404,
@@ -337,30 +311,13 @@ async function handle(c: Tx, token: string, r: any, protocol2: boolean, store?: 
     if (op.result) return op.result;
   } else {
     check(action === 'begin', 'NOT_FOUND', 404);
-    if (spec.action === 'route' || spec.path !== undefined || spec.mode === 'private')
-      check(protocol2, 'UNSUPPORTED_CAPABILITY');
-    if (spec.action === 'route') {
-      check(
-        mainPool() &&
-          g.can_publish &&
-          uuid.test(spec.asset_id) &&
-          Number.isSafeInteger(spec.version) &&
-          Object.keys(spec).every((k) =>
-            ['action', 'asset_id', 'version', 'to', 'confirm', 'mode'].includes(k),
-          ) &&
-          spec.mode === 'private',
-      );
-      const a = await target(c, spec.asset_id, owner, spec.version);
-      return switchRoute(c, a, r);
-    }
-    check(spec.to === undefined && spec.confirm === undefined);
     const first = spec.action === 'create',
       reuse = ['publish', 'rollback'].includes(spec.action),
       preview = spec.mode === 'preview';
     check(
       ['create', 'deploy', 'publish', 'rollback'].includes(spec.action) &&
-        ['preview', 'publish', 'private'].includes(spec.mode) &&
-        (!reuse || spec.mode === 'publish') &&
+        ['preview', 'publish'].includes(spec.mode) &&
+        (!reuse || !preview) &&
         (first
           ? !spec.asset_id && !spec.version
           : uuid.test(spec.asset_id) && Number.isSafeInteger(spec.version)) &&
@@ -370,33 +327,12 @@ async function handle(c: Tx, token: string, r: any, protocol2: boolean, store?: 
     );
     check(preview || g.can_publish, 'SCOPE_REQUIRED', 403);
     const id = first ? randomUUID() : spec.asset_id;
-    if (spec.path !== undefined) {
-      check(first);
-      await available(c, g.author, spec.path);
-    }
-    if (spec.bind_builtin !== undefined) {
-      check(spec.bind_builtin === true && spec.action === 'deploy' && spec.mode === 'private');
-      await builtinTarget(c, id, g, spec.version);
-    }
-    if (first || spec.bind_builtin) await lease(c);
-    else {
-      const a = await target(c, id, owner, spec.version);
-      check(protocol2 || (!a.private_app && a.route === byId(a.route, id)), 'UNSUPPORTED_CAPABILITY');
-      if (spec.mode === 'private') check(!a.published_revision_id, 'PRIVATE_REQUIRED', 409);
-      if (a.private_app) check(spec.mode !== 'publish', 'PRIVATE_REQUIRED', 409);
-    }
-    // The DB guard uses mode to decide whether to update the public pointer.
-    // Keep the wire fingerprint. Only the server can set the independent live flag.
-    if (spec.mode === 'private') {
-      check(mainPool(), 'UNSUPPORTED_CAPABILITY');
-      spec.mode = 'preview';
-      spec.privateLive = true;
-      if (spec.bind_builtin) spec.action = 'create';
-    }
+    if (first) await lease(c);
+    else await target(c, id, owner, spec.version);
     if (reuse)
       check(spec.bytes === undefined && spec.files === undefined && spec.bundle_sha256 === undefined);
     if (!reuse) {
-      await preflight(c, g, spec, id, first || !!spec.bind_builtin, preview);
+      await preflight(c, g, spec, id, first, preview);
       check(spec.bytes <= (await capacity(c)), 'QUOTA_EXCEEDED');
     }
     op = (
@@ -406,7 +342,7 @@ async function handle(c: Tx, token: string, r: any, protocol2: boolean, store?: 
       )
     ).rows[0];
   }
-  check((op.spec.mode === 'preview' && !op.spec.privateLive) || g.can_publish, 'SCOPE_REQUIRED', 403);
+  check(op.spec.mode === 'preview' || g.can_publish, 'SCOPE_REQUIRED', 403);
   if (action === 'begin' && !op.spec.revision_id) return ack();
   if (action === 'part') {
     if (op.spec.action === 'create') await lease(c);
@@ -455,22 +391,19 @@ export function publisher(
     if (!(await auth(req, reply))) return;
     const r: any = req.method === 'GET' ? { op: 'status', operation_id: (req.params as any).id } : req.body;
     try {
-      const result = await pool.run((c) =>
-        handle(
-          c,
-          sha(req.headers.authorization!.slice(7)),
-          r,
-          req.headers['x-ads-app-protocol'] === '2',
-          store,
-        ),
-      );
+      const result = await pool.run((c) => handle(c, sha(req.headers.authorization!.slice(7)), r, store));
       if (
         (r.op !== 'status' || process.env.ICE_DIRECT_OWNER_ID === undefined) &&
-        ['published', 'private', 'preview', 'rejected'].includes(result.state)
+        ['published', 'preview', 'rejected'].includes(result.state)
       )
         await rm(stage(result.operation_id), { force: true }).catch(() => {});
       if (result.state === 'rejected')
         throw new Denied(result.code, result.status, { confirmation: result.confirmation });
+      // Keep the operation replayable for clients that validate the original UUID route.
+      if(result.open_url){
+        const {open_url,...legacy}=result;
+        return req.headers['x-ads-address']==='title-v1'?{...legacy,url:open_url}:legacy;
+      }
       return result;
     } catch (e) {
       const { status, code, extra } = e instanceof Denied ? e : new Denied('SERVICE_NOT_READY', 503);

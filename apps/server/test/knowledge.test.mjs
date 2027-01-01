@@ -120,16 +120,17 @@ test('hidden material recovery respects the selected version even after the targ
  const snapshot='/workspace/snapshot';
  for(const from of ['draft','history'])for(const keep of [false,true])for(const autosave of [false,true]){
   await t.test([from,keep?'private':'removed',autosave?'autosave':'direct'].join(' '),async()=>{
-   const {id}=await a.asset('资料来源'),edit='/workspace/'+id;
-   const target=(await b.asset('撤回资料')).id;
+   const suffix=[from,keep,autosave].join('-');
+   const {id}=await a.asset('资料来源'+suffix),edit='/workspace/'+id;
+   const target=(await b.asset('撤回资料'+suffix)).id;
    const shared={kind:'asset',id:target,access:'follow'};
    const expected=keep?[{...shared,access:'private'}]:[];
    const row=async()=>(await store.owned(a.id,id))[0];
    const original=await row();
    if(from==='history'&&keep)await store.update(a.id,id,1,{...original.content,materials:[shared]},'private',true);
    const previous=await row();
-   await store.update(a.id,id,previous.version,{...previous.content,title:'当前版',materials:[shared]},'private',true);
-   const base={docId:id,type:'skill',version:String((await row()).version),title:'资料来源 | Sample',topic:'office',summary:'说明',body:'测试'};
+   await store.update(a.id,id,previous.version,{...previous.content,title:'当前版'+suffix,materials:[shared]},'private',true);
+   const base={docId:id,type:'skill',version:String((await row()).version),title:'资料来源 | Sample '+suffix,topic:'office',summary:'说明',body:'测试'};
    if(from==='draft'){
     const saved=await a.send(snapshot,{...base,materials:JSON.stringify(expected)});
     assert.equal(saved.statusCode,200);
@@ -218,9 +219,10 @@ test('rejected mixed materials keep authorized edits, additions and removals in 
  assert.deepEqual((await store.owned(a.id,id))[0].content.materials,[...valid,withdrawn]);
 });
 test('ambiguous wiki titles keep the draft and request an explicit choice',async t=>{
- const {owner:a}=await fixture(t);
+ const {owner:a,db}=await fixture(t);
  const {id}=await a.asset('同名');
- await a.asset('同名');
+ // A title is still ambiguous across kinds.
+ await assetStore(db).create(a.id,'prompt',contentFrom('prompt',{title:'同名',topic:'office',summary:'用途',body:'正文'}),'private',true);
  const r=await a.send('/workspace/'+id,{version:'1',action:'save-draft',body:'请参考 [[同名]]'});
  assert.equal(r.statusCode,400);assert.match(r.body,/重名/);assert.match(r.body,/请参考/);
 });

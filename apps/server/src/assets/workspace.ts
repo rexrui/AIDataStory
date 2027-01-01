@@ -1,3 +1,4 @@
+import {entry} from './default-address.js';
 import {splitTags} from './assist.js';
 import type {Asset} from './store.js';
 import {esc} from '../identity/views.js';
@@ -23,7 +24,7 @@ export function workspace(list:Asset[],f:{q:string;status:string;type:string;sor
   const tags=splitTags(a.content.tags||'');
   const from=encodeURIComponent(active||current>1||f.page_size!=='20'||f.sort!=='recent'?'/workspace?'+new URLSearchParams(f):'/workspace');
   return `<div class="catalog-grid catalog-entry atlas-row" data-asset="${a.id}">
-   <div class="catalog-name"><div class="atlas-info">${icon(label(a.type))}</div><a class="atlas-title" title="${title}" href="/${a.deleted_at?'workspace':'assets'}/${a.id}?${a.deleted_at?'read=1&amp;':''}from=${from}">${title}</a></div>
+   <div class="catalog-name"><div class="atlas-info">${icon(label(a.type))}</div><a class="atlas-title" title="${title}" href="${esc(workspaceLink(a)+'from='+from)}">${title}</a></div>
    <div class="catalog-description" title="${summary}">${summary}</div>
    <div class="catalog-topic">${topicLabel(a.topic_name)}</div>
    <div class="catalog-tags" title="${esc(tags.join('、'))}"><div class="tag-lines">${tags.map(t=>`<span>${esc(t)}</span>`).join('')||'—'}</div></div>
@@ -38,4 +39,11 @@ export function workspace(list:Asset[],f:{q:string;status:string;type:string;sor
  }).join('')}
  ${list.length?'':`<div class="studio-empty"><h3>${active?'没有符合条件的资产':'还没有资产'}</h3><a href="${active?'/workspace':'/workspace/new'}">${active?'清除筛选':'创建第一条资产'}</a></div>`}${total?`<nav class="catalog-pages" data-pages data-total="${total}" aria-label="分页">共 ${total} 条　${current>1?`<a rel="prev" href="${pageLink(current-1)}">上一页</a>`:''} ${current} / ${pages} ${current<pages?`<a rel="next" href="${pageLink(current+1)}">下一页</a>`:''}</nav>`:''}
  </div></div></div></div>`;
+}
+
+function workspaceLink(a:Asset){
+ if(a.deleted_at)return '/workspace/'+a.id+'?read=1&';
+ const path=entry({...a,visibility:a.hidden_at?'hidden':a.published_revision_id?'public':a.working_status,
+   modified:!!a.published_revision_id&&a.published_revision_id!==a.working_revision_id})??'/assets/'+a.id;
+ return path+(path.includes('?')?'&':'?');
 }

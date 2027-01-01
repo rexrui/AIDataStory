@@ -1,3 +1,4 @@
+import {registerAddresses,type Detail} from './default-address.js';
 import {enabled,site} from './direct-core.js';
 import {sandboxRoutes} from './sandbox-routes.js';
 import { readFile } from 'node:fs/promises';
@@ -9,7 +10,7 @@ import { digest, randomToken, sessionToken } from '../identity/security.js';
 import { approved, configuration, hostFor, type Declaration, type Experience, readManifest } from './experience-package.js';
 import { data, sdk } from './experience-data.js';
 
-type Active = { id: string; owner_id: string; app: Experience };
+type Active = { id: string; revision:string; owner_id: string; app: Experience };
 export const selection = (preview: boolean) =>
   "SELECT a.id,a.owner_id,r.id AS revision,r.content->'experience' AS app FROM assets a " +
   'JOIN users u ON a.owner_id=u.id ' +
@@ -18,16 +19,16 @@ export const selection = (preview: boolean) =>
   '_revision_id ' +
   'WHERE a.hidden_at IS NULL AND a.deleted_at IS NULL AND u.disabled_at IS NULL AND a.id=$1';
 
-export function experienceRoutes(app: FastifyInstance, db: Db, origins: ReadonlySet<string>, direct?: import('./direct-objects.js').OpenStore,attachments?:import('./files.js').AttachmentStorage) {
+export function experienceRoutes(app: FastifyInstance, db: Db, origins: ReadonlySet<string>, detail: Detail, direct?: import('./direct-objects.js').OpenStore) {
   const config = configuration(origins);
   if (!config && (process.env.ICE_APP_STORAGE === 'private-pg-v1' || process.env.ICE_APP_DATA_URL !== undefined))
     console.error('Private application configuration unavailable; hosting disabled');
   if(enabled()){
     if(!origins.has(site())||config&&!config.sandbox)throw Error('Direct hosting requires same-origin sandbox');
-    return sandboxRoutes(app,db,origins,config?.root??'',direct,attachments);
+    return sandboxRoutes(app,db,origins,detail,config?.root??'',direct);
   }
-  if (!config) return;
-  if(config.sandbox)return sandboxRoutes(app,db,origins,config.root);
+  if (!config) return registerAddresses(app,db,detail);
+  if(config.sandbox)return sandboxRoutes(app,db,origins,detail,config.root);
   // Single-process, bounded and ephemeral. A restart requires re-entry through
   // the main site. Never put a main-site session token on an application origin.
   const grants = new Map<string, { host: string; session: string; expires: number; ticket: boolean }>();
@@ -42,13 +43,12 @@ export function experienceRoutes(app: FastifyInstance, db: Db, origins: Readonly
     if (!row?.app || (row.app.data === 'postgres' && !approved(enabled, row.id, row.app.sha256))) return;
     return row;
   }
-  app.get('/APP/:author/:slug/', async (req, reply) => {
+  registerAddresses(app,db,detail,async (req,reply,target)=>{
     const preview = (req.query as { preview?: string }).preview === '1';
-    const path = req.url.split('?')[0];
-    const id = path.slice(-37, -1);
+    const {id,path}=target;
     if (!uuid.test(id)) return reply.code(404).send();
     const active = await lookup(id, preview);
-    if (!active || active.app.path !== path) return reply.code(404).send();
+    if (!active || active.app.path !== path || target.revision && target.revision!==active.revision) return reply.code(404).send();
     const session = digest(sessionToken(req.headers.cookie));
     const actor = (
       await db.query<{ user_id: string }>(

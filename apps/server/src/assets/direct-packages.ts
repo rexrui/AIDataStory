@@ -30,7 +30,7 @@ export function metadata(spec: any) {
 export async function capacity(c: Tx) {
   const row = (
     await c.query(
-      `SELECT coalesce(sum((spec->>'bytes')::bigint),0) used FROM direct_operations WHERE result IS NULL OR result->>'state' IN ('published','preview','private')`,
+      `SELECT coalesce(sum((spec->>'bytes')::bigint),0) used FROM direct_operations WHERE result IS NULL OR result->>'state' IN ('published','preview')`,
     )
   ).rows[0];
   const disk = await statfs(root());

@@ -8,9 +8,9 @@ import { Readable } from 'node:stream';
 import { configuredTos } from '../dist/assets/tos.js';
 import { enabled, directOwnerAllowed, connections, sha } from '../dist/assets/direct-core.js';
 import { describe, objectKey, storage, verified } from '../dist/assets/direct-objects.js';
-import { validName, namedPath, byId } from '../dist/assets/direct-address.js';
+import { migrate } from '../dist/assets/direct-schema.js';
 
-test('single pool needs an owner and a real platform pool, rejects ambiguous modes', async () => {
+test('single pool needs an owner and a real platform pool, rejects ambiguous modes and arbitrary indexes', async () => {
   const saved = process.env;
   try {
     process.env = { ICE_DIRECT_MAIN_POOL: '1' };
@@ -22,6 +22,17 @@ test('single pool needs an owner and a real platform pool, rejects ambiguous mod
     process.env.ICE_DIRECT_ENABLED = '1';
     assert(!enabled());
     delete process.env.ICE_DIRECT_ENABLED;
+    await assert.rejects(
+      migrate(
+        {},
+        randomUUID(),
+        { data: { schemaVersion: 1, collections: { tasks: { uniqueIndexes: [['title']] } } } },
+        false,
+        true,
+        true,
+      ),
+      /UNSUPPORTED_CAPABILITY/,
+    );
     await assert.rejects(storage({ ...process.env, ICE_DIRECT_STORE: 'local' }), /SERVICE_NOT_READY/);
   } finally {
     process.env = saved;
@@ -99,26 +110,4 @@ test('configured platform TOS uses one client and owner-bound keys without alter
   assert.equal((await platform.read({ id, size: 5 })).toString(), 'hello');
   assert.equal(seen.size, 1);
   assert.deepEqual(calls, ['PUT', 'GET', 'DELETE', 'GET']);
-});
-
-test('named routes are bounded single ASCII segments with stable UUID fallback', () => {
-  for (const bad of [
-    '',
-    '123',
-    'a/b',
-    'aa%2fb',
-    'Aa?',
-    'a#',
-    'Admin',
-    'SOCIOSYNC',
-    'API',
-    'app',
-    'preview',
-    'z'.repeat(33),
-  ])
-    assert(!validName(bad));
-  assert(namedPath('/APP/Owner/Task-List_2/'));
-  assert(!namedPath('/APP/Owner/Task-List_2//'));
-  const id = randomUUID();
-  assert.equal(byId('/APP/Owner/Task-List_2/', id), '/APP/Owner/app-' + id + '/');
 });

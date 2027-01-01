@@ -1,3 +1,4 @@
+import {reserveName} from './default-address.js';
 import {protectedAsset,unshared} from './team-access.js';
 import {indexRevision} from './duplicates.js';
 import {publishedTagsSql,recent,sortKey,tagSql,stateSql} from './catalog.js';
@@ -30,12 +31,12 @@ const featuredExampleIds=[
   '5e96e7b0-6716-4280-bd08-5db7e9ac2ec6', // 视频精剪与拼接 | FFmpeg
 ];
 
-export type Asset={total?:number;id:string;type:AssetType;version:number;working_status:'draft'|'private';working_revision_id:string;published_revision_id:string|null;hidden_at:string|null;deleted_at?:string|null;content:Content;author?:string;owner?:string;updated?:string;topic_name?:string|null};
+export type Asset={user_code?:string;total?:number;id:string;type:AssetType;version:number;working_status:'draft'|'private';working_revision_id:string;published_revision_id:string|null;hidden_at:string|null;deleted_at?:string|null;content:Content;author?:string;owner?:string;updated?:string;topic_name?:string|null};
 const projection='a.id,a.type,a.version,a.working_status,a.working_revision_id,a.published_revision_id,a.hidden_at,r.content';
 export function assetStore(db:Db,origins?:ReadonlySet<string>){
   return {
     async deleted(id:string,actor:string){
-      return (await db.query<Asset>(`SELECT ${projection},a.owner_id AS owner,u.nickname AS author,t.name AS topic_name,to_char(a.deleted_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS deleted_at
+      return (await db.query<Asset>(`SELECT ${projection},a.owner_id AS owner,u.user_code,u.nickname AS author,t.name AS topic_name,to_char(a.deleted_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS deleted_at
         FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id AND r.asset_id=a.id JOIN users u ON u.id=a.owner_id
         LEFT JOIN topics t ON t.id=r.content->>'topic' WHERE a.id=$1 AND a.deleted_at IS NOT NULL AND NOT ${protectedAsset("a","$2")} AND u.disabled_at IS NULL`,[id,actor])).rows[0];
     },
@@ -58,7 +59,7 @@ export function assetStore(db:Db,origins?:ReadonlySet<string>){
       const {expanded}=conceptMatch('$9',titleBodyMatches('$9'));
       const match=groups.length?`(${literal} OR ${expanded})`:literal;
       const data=groups.length?JSON.stringify({...JSON.parse(hits),concepts:groups}):hits;
-      return (await db.query<Asset>(`SELECT ${projection},a.owner_id AS owner,count(*) OVER()::int AS total,t.name AS topic_name,a.deleted_at,to_char(a.updated_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS updated ${where}
+      return (await db.query<Asset>(`SELECT ${projection},(SELECT user_code FROM users WHERE id=a.owner_id) AS user_code,a.owner_id AS owner,count(*) OVER()::int AS total,t.name AS topic_name,a.deleted_at,to_char(a.updated_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS updated ${where}
         AND ${match}
         ORDER BY ${order} LIMIT $10 OFFSET $11`,[...args,words,data,filter.size??100,((filter.page??1)-1)*(filter.size??100)])).rows;
     },
@@ -73,11 +74,12 @@ export function assetStore(db:Db,origins?:ReadonlySet<string>){
         ORDER BY a.type,(a.id = ANY($1::uuid[])) DESC,r.created_at DESC,a.id`,[featuredExampleIds])).rows;
     },
     async visible(id?:string){
-      return (await db.query<Asset>(`SELECT ${projection},a.owner_id AS owner,u.nickname AS author,t.name AS topic_name,to_char(r.created_at,'YYYY-MM-DD') AS updated FROM assets a JOIN asset_revisions r ON r.id=a.published_revision_id AND r.asset_id=a.id JOIN users u ON u.id=a.owner_id LEFT JOIN topics t ON t.id=a.published_topic_id
+      return (await db.query<Asset>(`SELECT ${projection},a.owner_id AS owner,u.user_code,u.nickname AS author,t.name AS topic_name,to_char(r.created_at,'YYYY-MM-DD') AS updated FROM assets a JOIN asset_revisions r ON r.id=a.published_revision_id AND r.asset_id=a.id JOIN users u ON u.id=a.owner_id LEFT JOIN topics t ON t.id=a.published_topic_id
         WHERE a.deleted_at IS NULL AND a.hidden_at IS NULL AND u.disabled_at IS NULL ${id?'AND a.id=$1':''} ORDER BY r.created_at DESC,a.id LIMIT 50`,id?[id]:[])).rows;
     },
     async create(owner:string,type:AssetType,content:Content,status:string,publish:boolean,id:string=randomUUID(),bindings:PlannedTag[]=[],plain=false){
       const rev=randomUUID();
+      if(publish||status==='private'||content.experience)await reserveName(db,owner,id,type,content.title);
       content=plain?{...content,refs:[],materials:[],bodyHtml:undefined}:await normalizeRefs(db,owner,content,origins);
       await db.query(`WITH a AS (INSERT INTO assets(id,owner_id,type,working_revision_id,published_revision_id,working_status,published_topic_id)
         VALUES($1,$2,$3,$4,CASE WHEN $5::boolean THEN $4::uuid ELSE NULL END,$6,CASE WHEN $5 THEN $7::jsonb->>'topic' ELSE NULL END) RETURNING id),
@@ -93,6 +95,10 @@ export function assetStore(db:Db,origins?:ReadonlySet<string>){
       if(content.experience===undefined&&!preserveReferences){
         const previous=(await db.query<{experience:Content['experience']}>("SELECT r.content->'experience' AS experience FROM assets a JOIN asset_revisions r ON r.id=a.working_revision_id WHERE a.id=$1 AND a.version=$2",[id,expected])).rows[0];
         if(previous?.experience)content={...content,experience:previous.experience};
+      }
+      if(publish||status==='private'||content.experience){
+        const type=(await db.query<{type:string}>('SELECT type FROM assets WHERE owner_id=$1 AND id=$2',[actor,id])).rows[0]?.type;
+        if(type)await reserveName(db,actor,id,type,content.title);
       }
       if(!preserveReferences)content=await normalizeRefs(db,actor,content,origins);
       const result=await db.query(`WITH a AS (UPDATE assets SET working_revision_id=$4,

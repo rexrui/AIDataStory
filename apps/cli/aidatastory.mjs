@@ -44,9 +44,8 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
   app init --template checklist --topic TOPIC [--files images] (空目录生成最简 HTML，保留已有 dist)
   app check [--online] | app status --operation OP
   个人版直发用 whoami 核对 manage_assets、can_publish 和 can_provision_apps。
-  app create [--path Name] (--private | --preview | --publish --confirm) [--confirm-duplicate VALUE]
-  app deploy ID --version N (--private [--bind-builtin] | --preview | --publish --confirm)
-  app route ID --version N --to freeze-builtin|direct|freeze-direct|builtin --confirm
+  app create (--preview | --publish --confirm) [--confirm-duplicate VALUE]
+  app deploy ID --version N (--preview | --publish --confirm)
   app publish ID --revision REV --version N --confirm
   app rollback ID --to REV --version N --confirm
   app 在线操作需要支持直发的服务和授权，不降级为静态发布。
@@ -87,7 +86,7 @@ const commands=`aidatastory [--url ORIGIN] [--json] <command>
 const sourceOptions=['file','github','commit','directory','name','license','title','note'];
 const usage={
  'app init':['template','topic','files'],'app check':['online'],'app status':['operation'],
- 'app create':['private','path','preview','publish','confirm','confirm-duplicate'],'app route':['version','to','confirm'],'app deploy':['private','bind-builtin','version','preview','publish','confirm'],
+ 'app create':['preview','publish','confirm','confirm-duplicate'],'app deploy':['version','preview','publish','confirm'],
  'app publish':['revision','version','confirm'],'app rollback':['to','version','confirm'],
  'sociosync prepare':['owner','scope'],
  'sociosync migrate':['backup','owner','mode','digest','confirm'],
@@ -631,20 +630,29 @@ async function appSnapshot(){
   payload:Buffer.concat(staged.map(f=>f.text)),warnings:sandbox.warnings.map(w=>w.id)};
 }
 
-const routeModes=['freeze-builtin','direct','freeze-direct','builtin'];
-const appName=name=>/^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(name)&&!/^(?:sociosync|admin|administrator|api|app|assets|auth|cli|discover|help|iceblueai|aidatastory|login|logout|me|recover|register|root|settings|skills|static|support|system|workspace|www|sandbox|preview|index|public|private|new|edit|delete|files|host|frame)$/i.test(name);
 function appArguments(action,id,v){
- const target=['deploy','publish','rollback','route'].includes(action);
+ const target=['deploy','publish','rollback'].includes(action);
  if(target?(!uuid.test(id??'')||!/^[1-9]\d*$/.test(v.version)||!positive(Number(v.version))):id!==undefined)
   fail(2,'请核对资产 UUID 和 --version。');
  if(action==='status'&&(!/^[\w-]{1,96}$/.test(v.operation??'')||sensitive.test(v.operation)))fail(2,'请提供 --operation。');
- if(['create','deploy'].includes(action)&&[v.preview,v.publish,v.private].filter(Boolean).length!==1)fail(2,'请指定 --private、--preview 或 --publish 之一。');
- if(v.path!==undefined&&!appName(v.path))fail(2,'应用路径须为未保留的英文名。');
- if(v['bind-builtin']&&!v.private)fail(2,'绑定内置应用需要 --private。');
- if(action==='route'&&(!routeModes.includes(v.to)||!v.confirm))fail(2,'切换需要目标和 --confirm。');
+ if(['create','deploy'].includes(action)&&!!v.preview===!!v.publish)fail(2,'请指定 --preview 或 --publish 之一。');
  if(action==='publish'&&!uuid.test(v.revision??'')||action==='rollback'&&!uuid.test(v.to??''))fail(2,'需要目标修订 UUID。');
- if((v.publish||['publish','rollback'].includes(action))&&!v.confirm||(v.preview||v.private)&&v.confirm)fail(2,'仅公开发布和回退需要 --confirm。');
+ if((v.publish||['publish','rollback'].includes(action))&&!v.confirm||v.preview&&v.confirm)fail(2,'仅公开发布和回退需要 --confirm。');
  if(v['confirm-duplicate']!==undefined&&(!v['confirm-duplicate'].trim()||sensitive.test(v['confirm-duplicate'])))fail(2,'需要明确的重复确认值。');
+}
+
+function appReceipt(url,origin,asset,state,manifest){
+ if(typeof url!=='string'||!url.startsWith(origin+'/APP/')||sensitive.test(url))return false;
+ const path=url.slice(origin.length);
+ if(new RegExp('^/APP/[a-zA-Z0-9_-]+/app-'+asset+'/$').test(path))return true;
+ const m=/^\/APP\/[A-Za-z][A-Za-z0-9_-]{2,31}\/([^/]+)\/(\?preview=1)?$/.exec(path);
+ if(!m||!!m[2]!== (state==='preview'))return false;
+ try{
+  const title=decodeURIComponent(m[1]);
+  return title!=='.'&&title!=='..'&&title.length<=120&&!/[\x00-\x1f\x7f]/.test(title)&&
+   encodeURIComponent(title).replace(/[!'()*]/g,x=>'%'+x.charCodeAt(0).toString(16).toUpperCase())===m[1]&&
+   (!manifest||title===manifest.title);
+ }catch{return false;}
 }
 
 async function binding(){
@@ -675,7 +683,7 @@ async function writeBinding(value,existing){
 
 async function runApp(action,id,v,origin,request,snapshot){
  const status=action==='status',check=action==='check';
- const mode=v.private||action==='route'?'private':v.preview?'preview':'publish';
+ const mode=v.preview?'preview':'publish';
  let op=v.operation,phase='identity',current,resuming=false;
  const reject=(code,kind,message)=>{throw Object.assign(new Failure(code,message),{kind});};
  const expect=ok=>{if(!ok)reject(5,'SERVICE_NOT_READY','直发服务未返回有效回执。');};
@@ -709,13 +717,12 @@ async function runApp(action,id,v,origin,request,snapshot){
    if(id&&current?.asset_id&&current.asset_id!==id)reject(7,'ASSET_CONFLICT','目标与本地绑定不符。');
    if(action==='create'&&snapshot.metadata.manifest.data.schemaVersion!==1)reject(2,'INVALID_MANIFEST','首次声明版本必须为 1。');
    const spec={action,mode,...(id?{asset_id:id,version:Number(v.version)}:{}),
-    ...(action==='route'?{to:v.to,confirm:true}:v.revision||v.to?{revision_id:v.revision??v.to}:{}),
-    ...(v.path?{path:v.path}:{}),...(v['bind-builtin']?{bind_builtin:true}:{}),...snapshot?.metadata,
+    ...(v.revision||v.to?{revision_id:v.revision??v.to}:{}),...snapshot?.metadata,
     ...(v['confirm-duplicate']?{confirm_duplicate:v['confirm-duplicate']}:{})};
    const fingerprint=sha256(canonical(spec));
    if(current?.pending&&current.fingerprint!==fingerprint)reject(7,'OPERATION_CONFLICT','原操作未决，请先查询原操作号。');
    op??=randomUUID();
-   const next={origin,owner,operation_id:op,fingerprint,pending:true,asset_id:id,url:current?.url,mode,path:v.path,route:spec.to,
+   const next={origin,owner,operation_id:op,fingerprint,pending:true,asset_id:id,url:current?.url,mode,
     revision_id:spec.revision_id,version:spec.version,schema_version:spec.manifest?.data.schemaVersion};
    if(!current?.pending)await saveBinding(next,current);
    if(!current?.pending)current=next;
@@ -745,20 +752,12 @@ async function runApp(action,id,v,origin,request,snapshot){
   expect(r?.operation_id===op);
   if(['pending','uploading'].includes(r.state))reject(5,'OPERATION_PENDING','结果未定，请按原操作号查询或用相同命令续办。');
   const bound=!status||matches?current:undefined;
-  if(r.state==='routed'){
-   expect((!bound||bound.route===r.to)&&routeModes.includes(r.to)&&uuid.test(r.asset_id)&&(!target||target===r.asset_id)&&
-    positive(r.version)&&(!bound?.version||r.version===bound.version+1)&&typeof r.dirty==='boolean');
-   if(bound?.pending)await saveBinding({...bound,pending:false},bound);
-   return {state:r.state,operation_id:op,asset_id:r.asset_id,version:r.version,to:r.to,dirty:r.dirty};
-  }
-  const slug=typeof r.url==='string'&&r.url.slice(origin.length).split('/')[3];
-  expect(['preview','private','published'].includes(r.state)&&(!bound||!bound.route&&r.state===(bound.mode==='publish'?'published':bound.mode))&&
+  expect(['preview','published'].includes(r.state)&&(!bound||r.state===(bound.mode==='preview'?'preview':'published'))&&
    uuid.test(r.asset_id)&&(!target||target===r.asset_id)&&uuid.test(r.revision_id)&&(!bound?.revision_id||bound.revision_id===r.revision_id)&&
    positive(r.version)&&(!bound?.version||r.version>bound.version)&&positive(r.schema_version)&&(!bound?.schema_version||r.schema_version===bound.schema_version)&&
    r.data==='ready'&&['disabled','ready'].includes(r.files)&&(!snapshot||r.files===(snapshot.metadata.manifest.files?'ready':'disabled'))&&
-   typeof r.url==='string'&&r.url.startsWith(origin+'/APP/')&&/^\/APP\/[a-zA-Z0-9_-]+\/[A-Za-z0-9_-]+\/$/.test(r.url.slice(origin.length))&&
-   (bound?.path?slug===bound.path:slug==='app-'+r.asset_id||((status||id)&&appName(slug)))&&
-   !sensitive.test(r.url)&&(!bound?.url||bound.url===r.url));
+   appReceipt(r.url,origin,r.asset_id,r.state,snapshot?.metadata.manifest)&&
+   (!bound?.url||bound.url.split('/')[4]===r.url.split('/')[4]));
   const {state,asset_id,revision_id,version,schema_version,data,files,url}=r;
   if(bound?.pending)await saveBinding({...bound,pending:false,asset_id,url},bound);
   return {state,operation_id:op,asset_id,revision_id,version,schema_version,data,files,url};
@@ -767,11 +766,11 @@ async function runApp(action,id,v,origin,request,snapshot){
   if(e.http===404&&['begin','preflight'].includes(phase)&&!e.kind){
    e.code=2;e.kind='UNSUPPORTED_CAPABILITY';
   }
-  if(e.kind==='UNSUPPORTED_CAPABILITY')e.message='站点不支持该直发能力，请检查服务模式和使用的参数。';
+  if(e.kind==='UNSUPPORTED_CAPABILITY')e.message='站点不支持该直发能力，请检查服务模式和声明中的唯一索引。';
   if(['OPERATION_PENDING','SERVICE_NOT_READY','BACKUP_STALE'].includes(e.kind))e.code=5;
   if(['AUTH_REQUIRED','SCOPE_REQUIRED'].includes(e.kind))e.code=3;
-  if(['VERSION_CONFLICT','OPERATION_CONFLICT'].includes(e.kind))e.code=7;
-  if(['REVIEW_REQUIRED','MIGRATION_BLOCKED','UNSUPPORTED_CAPABILITY','QUOTA_EXCEEDED','INVALID_MANIFEST'].includes(e.kind))e.code=2;
+  if(['VERSION_CONFLICT','PATH_CONFLICT','OPERATION_CONFLICT'].includes(e.kind))e.code=7;
+  if(['INVALID_PATH','REVIEW_REQUIRED','MIGRATION_BLOCKED','UNSUPPORTED_CAPABILITY','QUOTA_EXCEEDED','INVALID_MANIFEST'].includes(e.kind))e.code=2;
   const rejected=e.terminal&&e.remoteOperation===op||!resuming&&phase==='begin'&&[400,401,403,404,409,413,422].includes(e.http)&&!['OPERATION_PENDING','OPERATION_CONFLICT'].includes(e.kind);
   if(rejected&&e.code!==5&&current?.pending&&op===current.operation_id){
    if(current.asset_id)await saveBinding({...current,pending:false},current);
@@ -784,8 +783,8 @@ async function runApp(action,id,v,origin,request,snapshot){
 
 async function main(){
  let args;
- const options=Object.fromEntries([...sourceOptions,'path','files','template','operation','to','app','scope','backup','owner','digest','review','pages','start-page','url','mode','type','subtype','topic','tag','days','sort','limit','cursor','revision','against','out','query','status','version','confirm-duplicate'].map(k=>[k,{type:'string'}]));
- for(const k of ['private','bind-builtin','preview','publish','performance','remove-app','mine','json','help','confirm','relations','online'])options[k]={type:'boolean'};
+ const options=Object.fromEntries([...sourceOptions,'files','template','operation','to','app','scope','backup','owner','digest','review','pages','start-page','url','mode','type','subtype','topic','tag','days','sort','limit','cursor','revision','against','out','query','status','version','confirm-duplicate'].map(k=>[k,{type:'string'}]));
+ for(const k of ['preview','publish','performance','remove-app','mine','json','help','confirm','relations','online'])options[k]={type:'boolean'};
  try{args=parseArgs({allowPositionals:true,options,tokens:true});}catch{fail(2,commands);}
  const v=args.values;
  const names=args.tokens.filter(t=>t.kind==='option').map(t=>t.name);
@@ -874,7 +873,7 @@ async function main(){
  const token=profile?.token??(command==='login'?(process.env.AIDATASTORY_TOKEN??await fromStdin()):(process.env.AIDATASTORY_TOKEN??(credential('read',base.origin)||undefined)));
  if(token!==undefined&&!key.test(token))fail(3,'凭证格式错误。');
  if(!token&&(command==='login'||manage||v.mine))fail(3,'缺少凭证，请先登录或设置 AIDATASTORY_TOKEN。');
- const opts={redirect:'error',headers:{'x-ads-files':'all',...(first==='app'?{'x-ads-app-protocol':'2'}:{}),...(token?{authorization:'Bearer '+token}:{})}};
+ const opts={redirect:'error',headers:{'x-ads-files':'all',...(first==='app'?{'x-ads-address':'title-v1'}:{}),...(token?{authorization:'Bearer '+token}:{})}};
  const request=async(path,params={},binary=false,body)=>{
   const social=first==='sociosync'&&path!=='/whoami';
   const url=new URL((social?'/APP/RexHua/SocioSync/api':'/api/v1/'+(manage?'manage':'assets'))+path,base);
@@ -1068,7 +1067,7 @@ main().catch(e=>{
   const retryable=code===5;
   error.code=e.kind??({3:'AUTH_REQUIRED',5:'SERVICE_NOT_READY'})[code]??errorNames[code];
   Object.assign(error,{state:retryable&&e.app?.operation_id?'pending':'rejected',phase:'local',operation_id:null,asset_id:null,...e.app,retryable,
-   next_action:retryable?(e.app?.operation_id?'check_status':'retry'):({2:'check_input',3:'check_permissions',4:'check_target',6:'check_files',7:'review_version',8:'review_duplicate'})[code],
+   next_action:e.kind==='PATH_CONFLICT'?'change_title':retryable?(e.app?.operation_id?'check_status':'retry'):({2:'check_input',3:'check_permissions',4:'check_target',6:'check_files',7:'review_version',8:'review_duplicate'})[code],
    confirmation:e.confirmation});
   if(error.operation_id&&!process.argv.includes('--json'))error.message+=' operation_id='+error.operation_id;
  }

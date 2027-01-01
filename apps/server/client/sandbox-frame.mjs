@@ -16,22 +16,7 @@ async function receive(e) {
     const { html, styles, scripts } = e.data;
     const call = (request) => send({ op: 'direct', request });
     const key = () => crypto.randomUUID();
-    const migration = {
-      snapshot:()=>call({op:'migration',method:'snapshot'}),
-      history:(digest,after='')=>call({op:'migration',method:'history',digest,after}),
-      images:(digest,after='')=>call({op:'migration',method:'images',digest,after}),
-      async image(digest,hash){
-        const chunks=[];
-        for(let offset=0;offset<16777216;offset+=3145728){
-          const part=await call({op:'migration',method:'image',digest,hash,offset});
-          chunks.push(Uint8Array.from(atob(part.data),x=>x.charCodeAt(0)));
-          if(!part.more)return new Blob(chunks,{type:part.mime});
-        }
-        throw Error('Invalid size');
-      },
-    };
     const v2 = {
-      ...(e.data.migration?{migration}:{}),
       files: directFiles(call),
       collection: (collection) => ({
         list: (limit = 20, after = '', where = {}) => call({ op: 'list', collection, limit, after, where }),
@@ -53,7 +38,7 @@ async function receive(e) {
           URL.createObjectURL(new Blob([(await files.thumbnail(id)).bytes], { type: 'image/webp' })),
       },
       resource,
-      ...(e.data.sdkVersion === 2 ? {...v2,work:e.data.work} : {}),
+      ...(e.data.sdkVersion === 2 ? v2 : {}),
     });
     document.body.innerHTML = html;
     for (const item of styles) {
