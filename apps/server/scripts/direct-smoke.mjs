@@ -116,6 +116,7 @@ try {
   db = await openDb({ databaseUrl });
   const q = async (sql, args) => (await db.query(sql, args)).rows;
   console.log('PostgreSQL', (await q('show server_version'))[0].server_version);
+  const author = container && personal && mode === 'test' ? 'RexHua' : 'LocalUser';
   const owner = '10101010-1111-4111-8111-111111111111',
     other = randomUUID(),
     token = 'ads_' + randomToken(),
@@ -169,8 +170,8 @@ try {
       await q(`GRANT SELECT ON public.direct_grants,public.direct_apps,public.direct_traffic,
         public.direct_operations,public.direct_revisions TO ads_gate_dump`);
       await q(
-        "INSERT INTO users(id,email,password_hash,nickname,user_code) VALUES($1,'one@example.invalid','disabled','one','LocalUser'),($2,'two@example.invalid','disabled','two','OtherUser')",
-        [owner, other],
+        "INSERT INTO users(id,email,password_hash,nickname,user_code) VALUES($1,'one@example.invalid','disabled','one',$3),($2,'two@example.invalid','disabled','two','OtherUser')",
+        [owner, other, author],
       );
       await q(
         `WITH t AS (INSERT INTO machine_tokens(id,user_id,token_hash,label,expires_at,manage_assets,can_publish) VALUES(gen_random_uuid(),$1,$2,'synthetic',now()+interval '1 hour',true,true) RETURNING id) INSERT INTO direct_grants(${personal ? 'owner_id' : 'token_id'},files) SELECT ${personal ? '$1' : 'id'},$3 FROM t`,
@@ -185,7 +186,7 @@ try {
     async function run(command, code = 0, cwd = temp) {
       const result = await promisify(execFile)(
         process.execPath,
-        [cli, ...(command === 'whoami' ? [] : ['app']), ...command.split(' '), '--json'],
+        [cli, ...(command === 'whoami' || command.startsWith('asset ') ? [] : ['app']), ...command.split(' '), '--json'],
         { cwd, env: { AIDATASTORY_TOKEN: token, AIDATASTORY_URL: origin, ADS_NO_KEYCHAIN: '1' } },
       ).catch((e) => e);
       assert.equal(result.code ?? 0, code, command + ' ' + result.stderr);
@@ -220,10 +221,13 @@ try {
       await run('check --online');
       pub = await run('create --publish --confirm');
       const manifest=JSON.parse(await readFile(join(temp,'iceblue.app.json'),'utf8'));
-      assert.equal(pub.url,origin+'/APP/LocalUser/'+encodeURIComponent(manifest.title)+'/');
+      assert.equal(pub.url,origin+'/APP/'+author+'/'+encodeURIComponent(manifest.title.split(' | ')[1])+'/');
+      const v1=await app.inject({url:'/api/v1/manage/apps/operations/'+pub.operation_id,
+        headers:{authorization:'Bearer '+token,'x-ads-address':'title-v1'}});
+      assert.equal(v1.json().url,origin+'/APP/'+author+'/'+encodeURIComponent(manifest.title)+'/');
       const legacy=await app.inject({url:'/api/v1/manage/apps/operations/'+pub.operation_id,
         headers:{authorization:'Bearer '+token}});
-      assert.equal(legacy.json().url,origin+'/APP/LocalUser/app-'+pub.asset_id+'/');
+      assert.equal(legacy.json().url,origin+'/APP/'+author+'/app-'+pub.asset_id+'/');
       const duplicate=join(temp,'duplicate');
       await mkdir(duplicate);
       await run('init --template checklist --topic office',0,duplicate);
@@ -409,7 +413,7 @@ try {
       );
       m.title='预览演示 | Case A/B';
       await writeFile(path,JSON.stringify(m));
-      const renamed=origin+'/APP/LocalUser/'+encodeURIComponent(m.title)+'/';
+      const renamed=origin+'/APP/'+author+'/'+encodeURIComponent(m.title.split(' | ')[1])+'/';
       const preview = await run('deploy ' + id + ' --version 4 --preview');
       assert.equal(preview.url,renamed+'?preview=1');
       assert.equal((await app.inject(new URL(renamed).pathname)).statusCode,404);
@@ -513,6 +517,51 @@ try {
     if (container) await checkReaders(q, noFiles ? 1 : 2);
     if (personal && (noFiles || process.env.DIRECT_TEST_PAIR === '1'))
       await restorePair({ docker, container, url: role('ads_gate_dump'), temp, root, id: pub.asset_id });
+    if (container && personal && mode === 'test') {
+      // Disposable container, generated IDs and synthetic checklist only.
+      const home='/APP/RexHua/SocioSync/', preview=home+'?preview=1';
+      const get=(url,cookie=session)=>app.inject({url,headers:{cookie:'ads_session='+cookie}});
+      const before=await get(home);
+      assert.equal(before.statusCode,200);
+      assert.ok(!before.body.includes('/_sandbox/host.js'));
+      const cwd=join(temp,'reserved-preview');
+      await mkdir(cwd);
+      await run('init --template checklist --topic office',0,cwd);
+      const file=join(cwd,'iceblue.app.json');
+      const m=JSON.parse(await readFile(file,'utf8'));
+      m.title='隔离清单 | SocioSync';
+      await writeFile(file,JSON.stringify(m));
+      await run('check --online',0,cwd);
+      const created=await run('create --preview',0,cwd);
+      assert.equal(created.url,origin+preview);
+      assert.equal((await get(preview,second)).statusCode,404);
+      assert.equal((await app.inject(preview)).headers.location,'/login?sandbox='+encodeURIComponent(preview));
+      assert.equal((await get(preview+'&preview=0')).statusCode,400);
+      const draft=await open(created.url);
+      await draft.call(()=>IceBlue.collection('tasks').create({title:'owner-marker'}));
+      const updated=await run('deploy '+created.asset_id+' --version 1 --preview',0,cwd);
+      assert.equal(updated.url,created.url);
+      assert.equal(updated.asset_id,created.asset_id);
+      await run('check --online',0,cwd);
+      const queried=await run('asset get '+updated.asset_id,0,cwd);
+      const listed=(await run('asset list --type ai_app',0,cwd)).items.find(x=>x.asset_id===created.asset_id);
+      for(const item of [queried,listed]){
+        assert.equal(item.title,m.title);
+        assert.equal(item.open_url,updated.url);
+      }
+      assert.ok((await get('/workspace')).body.includes(preview));
+      assert.deepEqual(await run('status --operation '+updated.operation_id,0,cwd),updated);
+      const oldTitle='/APP/RexHua/'+encodeURIComponent(m.title)+'/?preview=1';
+      for (const alias of [preview,oldTitle,'/APP/RexHua/app-'+created.asset_id+'/?preview=1']) {
+        const page=await open(origin+alias);
+        assert.equal((await page.call(()=>IceBlue.collection('tasks').list())).items[0].value.title,'owner-marker');
+      }
+      const blocked=await run('publish '+created.asset_id+' --revision '+updated.revision_id+' --version 2 --confirm',7,cwd);
+      assert.equal(blocked.error.code,'PATH_CONFLICT');
+      assert.equal((await get(home)).body,before.body);
+      assert.equal((await get(home+'?work=synthetic')).body,before.body);
+      console.log('PASS built-in unchanged, private English preview, title and UUID aliases, update, publish conflict');
+    }
     await q('DELETE FROM sessions WHERE token_hash=ANY($1)', [[digest(session), digest(second)]]);
   }
 } catch (error) {

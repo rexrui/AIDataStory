@@ -79,7 +79,7 @@ export function assetStore(db:Db,origins?:ReadonlySet<string>){
     },
     async create(owner:string,type:AssetType,content:Content,status:string,publish:boolean,id:string=randomUUID(),bindings:PlannedTag[]=[],plain=false){
       const rev=randomUUID();
-      if(publish||status==='private'||content.experience)await reserveName(db,owner,id,type,content.title);
+      if(publish||status==='private'||content.experience)await reserveName(db,owner,id,type,content.title,undefined,!publish&&!!content.experience);
       content=plain?{...content,refs:[],materials:[],bodyHtml:undefined}:await normalizeRefs(db,owner,content,origins);
       await db.query(`WITH a AS (INSERT INTO assets(id,owner_id,type,working_revision_id,published_revision_id,working_status,published_topic_id)
         VALUES($1,$2,$3,$4,CASE WHEN $5::boolean THEN $4::uuid ELSE NULL END,$6,CASE WHEN $5 THEN $7::jsonb->>'topic' ELSE NULL END) RETURNING id),
@@ -98,7 +98,7 @@ export function assetStore(db:Db,origins?:ReadonlySet<string>){
       }
       if(publish||status==='private'||content.experience){
         const type=(await db.query<{type:string}>('SELECT type FROM assets WHERE owner_id=$1 AND id=$2',[actor,id])).rows[0]?.type;
-        if(type)await reserveName(db,actor,id,type,content.title);
+        if(type)await reserveName(db,actor,id,type,content.title,undefined,!publish&&!!content.experience);
       }
       if(!preserveReferences)content=await normalizeRefs(db,actor,content,origins);
       const result=await db.query(`WITH a AS (UPDATE assets SET working_revision_id=$4,

@@ -651,7 +651,7 @@ function appReceipt(url,origin,asset,state,manifest){
   const title=decodeURIComponent(m[1]);
   return title!=='.'&&title!=='..'&&title.length<=120&&!/[\x00-\x1f\x7f]/.test(title)&&
    encodeURIComponent(title).replace(/[!'()*]/g,x=>'%'+x.charCodeAt(0).toString(16).toUpperCase())===m[1]&&
-   (!manifest||title===manifest.title);
+   (!manifest||title===manifest.title||title===manifest.title.split(' | ')[1]);
  }catch{return false;}
 }
 
@@ -873,7 +873,7 @@ async function main(){
  const token=profile?.token??(command==='login'?(process.env.AIDATASTORY_TOKEN??await fromStdin()):(process.env.AIDATASTORY_TOKEN??(credential('read',base.origin)||undefined)));
  if(token!==undefined&&!key.test(token))fail(3,'凭证格式错误。');
  if(!token&&(command==='login'||manage||v.mine))fail(3,'缺少凭证，请先登录或设置 AIDATASTORY_TOKEN。');
- const opts={redirect:'error',headers:{'x-ads-files':'all',...(first==='app'?{'x-ads-address':'title-v1'}:{}),...(token?{authorization:'Bearer '+token}:{})}};
+ const opts={redirect:'error',headers:{'x-ads-files':'all',...(first==='app'?{'x-ads-address':'english-v2'}:{}),...(token?{authorization:'Bearer '+token}:{})}};
  const request=async(path,params={},binary=false,body)=>{
   const social=first==='sociosync'&&path!=='/whoami';
   const url=new URL((social?'/APP/RexHua/SocioSync/api':'/api/v1/'+(manage?'manage':'assets'))+path,base);
