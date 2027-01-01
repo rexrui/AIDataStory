@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { digest, sessionToken } from '../identity/security.js';
 import type { Db } from '../db.js';
 import type { Tx } from './direct-core.js';
+import { bilingualTitle } from './model.js';
 import { builtinPaths } from './experience-package.js';
 
 const kinds: Record<string, string> = { ai_app: 'APP', skill: 'SKILL', agent: 'AGENT' };
@@ -18,7 +19,7 @@ export class AddressError extends Error {
     );
   }
 }
-function address(type: string, author: string | undefined, title: string) {
+export function address(type: string, author: string | undefined, title: string) {
   if (
     !Object.hasOwn(kinds, type) ||
     !author ||
@@ -32,7 +33,17 @@ function address(type: string, author: string | undefined, title: string) {
     return;
   return '/' + kinds[type] + '/' + segment(author) + '/' + segment(title) + '/';
 }
-function reserved(path: string) {
+// Only use the English component of a complete, validated bilingual title.
+function routeName(title: string) {
+  return (title && bilingualTitle(title).split(' | ')[1]) || title;
+}
+// A built-in keeps its ordinary URL. Only an owner opening a hosted draft can
+// use the disjoint preview URL. Never exempt UUID paths or reserved skills.
+function builtinApp(path: string) {
+  return path.startsWith('/APP/') && path.endsWith('/') && builtinPaths.has(path);
+}
+function reserved(path: string, preview = false) {
+  if (preview && builtinApp(path)) return false;
   return (
     builtinPaths.has(path) || builtinPaths.has(path.replace(/^\/SKILL\//, '/skills/')) || legacy.test(path)
   );
@@ -49,14 +60,16 @@ export function entry(a: {
     (a.visibility === 'draft' && !a.content.experience)
   )
     return;
-  const path = address(a.type, a.user_code, a.content.title);
-  if (path && !reserved(path))
-    return (
-      path +
-      (a.modified || (a.content.experience && ['draft', 'private'].includes(a.visibility ?? ''))
-        ? '?preview=1'
-        : '')
-    );
+  const path = address(a.type, a.user_code, routeName(a.content.title));
+  const hostedPreview =
+    !!a.content.experience && (a.modified || ['draft', 'private'].includes(a.visibility ?? ''));
+  const suffix = a.modified || hostedPreview ? '?preview=1' : '';
+  if (path && !reserved(path, hostedPreview)) return path + suffix;
+  // Existing catalog entries for built-ins must keep their full-title details link.
+  if (path && builtinApp(path) && !a.content.experience) {
+    const original = address(a.type, a.user_code, a.content.title);
+    if (original && !reserved(original)) return original + suffix;
+  }
 }
 export function receipt(origins: ReadonlySet<string>, path?: string) {
   const canonical = 'https://iceblueai.com';
@@ -71,6 +84,14 @@ function parsed(path: string) {
     const title = decodeURIComponent(m[3]);
     if (address(type, m[2], title) === path) return { author: m[2], type, title };
   } catch {}
+}
+// Stored operation receipts retain the old full-title path for older CLIs.
+export function englishReceipt(url: string) {
+  const u = new URL(url);
+  const p = parsed(u.pathname);
+  if (!p || legacy.test(u.pathname)) return url;
+  const path = address(p.type, p.author, routeName(p.title));
+  return path && !reserved(path, u.search === '?preview=1') ? u.origin + path + u.search : url;
 }
 export function returnable(value: string) {
   const path = value.replace(/\?preview=1$/, '');
@@ -88,23 +109,30 @@ export async function reserveName(
   type: string,
   title: string,
   code?: string,
+  hostedPreview = false,
 ) {
   if (!Object.hasOwn(kinds, type)) return;
   const db = conn as Pick<Db, 'query'>;
   const author = code ?? (await userCode(db, owner));
   if (!author) return;
-  const path = address(type, author, title);
+  const name = routeName(title);
+  const path = address(type, author, name);
   if (!path) throw new AddressError('INVALID_PATH');
-  if (reserved(path)) throw new AddressError('PATH_CONFLICT');
+  if (reserved(path, hostedPreview)) throw new AddressError('PATH_CONFLICT');
   await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['asset-url:' + owner + ':' + type]);
-  const found = await db.query(
-    'SELECT 1 FROM assets a JOIN asset_revisions r ON r.asset_id=a.id AND r.id IN(a.published_revision_id,a.working_revision_id) ' +
+  const found = await db.query<{ title: string; hosted: boolean }>(
+    "SELECT r.content->>'title' AS title,r.content->'experience'->>'path' IS NOT NULL AS hosted FROM assets a JOIN asset_revisions r ON r.asset_id=a.id AND r.id IN(a.published_revision_id,a.working_revision_id) " +
       'WHERE a.owner_id=$1 AND a.type=$2 AND a.id<>$3 AND a.deleted_at IS NULL AND ' +
       "(r.id=a.published_revision_id OR a.working_status='private' OR r.content->'experience'->>'path' IS NOT NULL) AND " +
-      "r.content->>'title'=$4 LIMIT 1",
-    [owner, type, id, title],
+      "strpos(r.content->>'title',$4)>0",
+    [owner, type, id, name],
   );
-  if (found.rows.length) throw new AddressError('PATH_CONFLICT');
+  if (
+    found.rows.some(
+      (r) => r.title === title || (routeName(r.title) === name && (!builtinApp(path) || r.hosted)),
+    )
+  )
+    throw new AddressError('PATH_CONFLICT');
   return path;
 }
 type Target = { id: string; path?: string; revision?: string };
@@ -116,22 +144,26 @@ export async function resolveAddress(
 ): Promise<Target | undefined> {
   if (legacy.test(path)) return { id: path.slice(-37, -1), path };
   const p = parsed(path);
-  if (!p || reserved(path)) return;
+  if (!p || reserved(path, preview)) return;
   // Unpublished drafts never compete with a public URL. Filter before counting
   // matches so an unauthorized revision cannot affect the caller's result.
-  const rows = await db.query<Target>(
-    "SELECT a.id,r.id AS revision,r.content->'experience'->>'path' AS path FROM assets a JOIN users u ON u.id=a.owner_id " +
+  const rows = await db.query<Target & { title: string }>(
+    "SELECT a.id,r.id AS revision,r.content->>'title' AS title,r.content->'experience'->>'path' AS path FROM assets a JOIN users u ON u.id=a.owner_id " +
       'JOIN asset_revisions r ON r.asset_id=a.id AND r.id=CASE WHEN $5::boolean THEN a.working_revision_id ' +
       'WHEN a.published_revision_id IS NOT NULL THEN a.published_revision_id ' +
       "WHEN a.working_status='private' AND r.content->'experience'->>'path' IS NULL THEN a.working_revision_id END " +
-      " WHERE u.user_code=$1 AND a.type=$2 AND r.content->>'title'=$3 AND u.disabled_at IS NULL " +
+      " WHERE u.user_code=$1 AND a.type=$2 AND strpos(r.content->>'title',$3)>0 AND u.disabled_at IS NULL " +
       'AND a.deleted_at IS NULL AND a.hidden_at IS NULL AND ' +
       '((NOT $5::boolean AND r.id=a.published_revision_id) OR EXISTS ' +
-      '(SELECT FROM sessions s WHERE s.user_id=u.id AND s.token_hash=$4 AND s.expires_at>now())) LIMIT 2',
+      '(SELECT FROM sessions s WHERE s.user_id=u.id AND s.token_hash=$4 AND s.expires_at>now()))',
     [p.author, p.type, p.title, session, preview],
   );
-  if (rows.rows.length > 1) return;
-  return rows.rows[0];
+  const matches = rows.rows.filter(
+    (r) => (r.title === p.title || routeName(r.title) === p.title) && (!builtinApp(path) || r.path),
+  );
+  if (matches.length !== 1) return;
+  const { id, revision, path: original } = matches[0];
+  return { id, revision, path: original };
 }
 export type Detail = (
   req: FastifyRequest,
@@ -145,16 +177,26 @@ export function registerAddresses(
   detail: Detail,
   open?: (req: FastifyRequest, reply: FastifyReply, target: Target) => Promise<unknown>,
 ) {
-  for (const path of paths)
-    app.get(path, async (req, reply) => {
-      reply.header('cache-control', 'private, no-store');
-      const path = req.url.split('?')[0];
-      const preview = (req.query as { preview?: string }).preview === '1';
-      if (preview && !legacy.test(path) && !sessionToken(req.headers.cookie) && parsed(path))
-        return reply.redirect('/login?sandbox=' + encodeURIComponent(path + '?preview=1'));
-      const target = await resolveAddress(db, path, preview, digest(sessionToken(req.headers.cookie)));
-      if (!target) return reply.code(404).send();
-      if (target.path) return open ? open(req, reply, target) : reply.code(404).send();
-      return detail(req, reply, target.id, target.revision);
-    });
+  const handle = async (req: FastifyRequest, reply: FastifyReply) => {
+    reply.header('cache-control', 'private, no-store');
+    const path = req.url.split('?')[0];
+    const preview = (req.query as { preview?: string }).preview === '1';
+    if (preview && !legacy.test(path) && !sessionToken(req.headers.cookie) && parsed(path))
+      return reply.redirect('/login?sandbox=' + encodeURIComponent(path + '?preview=1'));
+    const target = await resolveAddress(db, path, preview, digest(sessionToken(req.headers.cookie)));
+    if (!target) return reply.code(404).send();
+    if (target.path) return open ? open(req, reply, target) : reply.code(404).send();
+    return detail(req, reply, target.id, target.revision);
+  };
+  for (const path of paths) app.get(path, handle);
+  // Static routes win over :slug. Dispatch only the explicit preview variant.
+  app.addHook('preHandler', async (req, reply) => {
+    if (!['GET', 'HEAD'].includes(req.method) || !builtinApp(req.routeOptions.url ?? '')) return;
+    const { preview } = req.query as { preview?: string | string[] };
+    if (Array.isArray(preview)) return reply.code(400).send();
+    if (preview !== '1') return;
+    if (!open) return reply.code(404).send();
+    const response = await handle(req, reply);
+    if (!reply.sent) return reply.send(response);
+  });
 }

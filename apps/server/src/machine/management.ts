@@ -132,7 +132,7 @@ async function write(db:Db,origins:ReadonlySet<string>,owner:string,id:string,ac
  const validation=validate(type,content,publish||status==='private',choices(await readTopics(db)))
   ||await checkSubmission(db,content,publish,current?.content);
  if(validation)return {validation};
- const path=(publish||status==='private'||content.experience)?await reserveName(db,owner,id,type,content.title):undefined;
+ const path=(publish||status==='private'||content.experience)?await reserveName(db,owner,id,type,content.title,undefined,!publish&&!!content.experience):undefined;
  const normalized=await normalizeRefs(db,owner,content,origins);
  const review=await inspect(db,owner,current?.id??'',type,normalized,action+':'+status,current?.version??0,confirmation,!preview);
  if(preview)return {matches:review.matches};

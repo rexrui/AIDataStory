@@ -901,7 +901,8 @@ test('single domain sandbox: CLI uploads, anonymous static, approved PG, private
  assert.equal((await app.inject({url:'/login?sandbox=//invalid.example',headers:{cookie}})).headers.location,'/settings');
  const publish=v=>check(['asset','publish',id,'--version',String(v),'--confirm']);
  const published=await publish(1);
- const alias='/APP/CliTest/'+encodeURIComponent(JSON.parse(asset).title)+'/';
+ const alias='/APP/CliTest/Example/';
+ assert.equal((await enter('/APP/CliTest/'+encodeURIComponent(JSON.parse(asset).title)+'/')).statusCode,200);
  assert.equal(published.open_url,site+alias);
  assert.equal((await enter(alias)).statusCode,200);
  assert.equal((await check(['show',id])).open_url,published.open_url);
@@ -1347,19 +1348,21 @@ test('default addresses: real CLI, title segments, visibility, discovery, worksp
  const publish=(id,code=0)=>check(['asset','publish',id,'--version','1','--confirm'],code);
  for(const [type,prefix,extra] of [['skill','SKILL',{}],['agent','AGENT',{goal:'生成摘要',bounds:'只读'}],['ai_app','APP',{audience:'编辑'}]]){
   const input={type,title,topic:'office',summary:'测试 '+type,body:'内容 '+type,...extra};
-  const path='/'+prefix+'/CliTest/'+encodeURIComponent(title)+'/';
+  const path='/'+prefix+'/CliTest/Mix%2FCase%2050%25/';
+  const full='/'+prefix+'/CliTest/'+encodeURIComponent(title)+'/';
   const {asset_id:id}=await create(input);
   assert.equal((await app.inject(path)).statusCode,404);
   const published=await publish(id);
   assert.equal(published.open_url,origin+path);
   for(const args of [['show',id],['asset','get',id]])assert.equal((await check(args)).open_url,published.open_url);
   assert.equal((await app.inject(path)).statusCode,200);
+  assert.equal((await app.inject(full)).statusCode,200);
   assert.equal((await app.inject(path.replace('Mix','mix'))).statusCode,404);
   assert.equal((await app.inject('/assets/'+id)).statusCode,200);
   assert.ok((await request('/workspace')).body.includes(path));
   assert.ok((await app.inject('/discover')).body.includes(path));
   assert.equal((await app.inject('/discovery-data')).json().items.find(a=>a.id===id).open_path,path);
-  const other=await create(input);
+  const other=await create({...input,title:'不同展示标题 | Mix/Case 50%'});
   assert.equal((await app.inject(path)).statusCode,200);
   assert.equal((await publish(other.asset_id,7)).error.code,'PATH_CONFLICT');
   assert.equal((await request(path)).statusCode,200);
@@ -1394,7 +1397,7 @@ test('default addresses: real CLI prefers trusted canonical domain after IP orig
  const {check}=await cliSetup(t,undefined,['https://192.0.2.1',canonical]);
  for(const [type,extra] of [['skill',{}],['agent',{goal:'生成摘要',bounds:'只读'}]]){
   const title='地址测试 | '+type;
-  const expected=canonical+'/'+type.toUpperCase()+'/CliTest/'+encodeURIComponent(title)+'/';
+  const expected=canonical+'/'+type.toUpperCase()+'/CliTest/'+type+'/';
   const created=await check(['asset','create'],0,JSON.stringify({
    type,title,status:'private',topic:'office',summary:'示例 '+type,body:'合成内容 '+type,...extra
   }));
@@ -1405,4 +1408,31 @@ test('default addresses: real CLI prefers trusted canonical domain after IP orig
   assert.equal((await check(['asset','publish',id,'--version','2','--confirm'])).open_url,expected);
   assert.equal((await check(['show',id])).open_url,expected);
  }
+});
+
+test('default addresses: only explicit bilingual names shorten, ambiguous aliases fail closed',async t=>{
+ const {entry,resolveAddress,reserveName}=await import('../dist/assets/default-address.js');
+ const {db,app,cookie}=await cliSetup(t);
+ const {assetStore}=await import('../dist/assets/store.js');
+ const {contentFrom}=await import('../dist/assets/model.js');
+ const owner=(await db.query("SELECT id FROM users WHERE user_code='CliTest'")).rows[0].id;
+ const route=title=>entry({type:'skill',user_code:'CliTest',content:{title}});
+ for (const title of ['全中文','English Only','省略 | 123','混合 | a | b','甲 | 乙a'])
+  assert.equal(route(title),'/SKILL/CliTest/'+encodeURIComponent(title)+'/');
+ const original='内置资料 | SocioSync';
+ assert.equal(entry({type:'ai_app',user_code:'RexHua',visibility:'private',content:{title:original}}),
+  '/APP/RexHua/'+encodeURIComponent(original)+'/');
+ assert.equal(route('MiX｜名称'),'/SKILL/CliTest/MiX/');
+ assert.equal(route('名称 | MiX'),'/SKILL/CliTest/MiX/');
+ const store=assetStore(db);
+ const make=title=>store.create(owner,'skill',contentFrom('skill',{title,topic:'office',summary:'示例',body:'文本'}),'private',true);
+ const a=await make('甲 | MiX'), b=await make('乙 | Original');
+ const path=route('甲 | MiX');
+ assert.equal((await resolveAddress(db,path,false,'')).id,a);
+ await assert.rejects(reserveName(db,owner,b,'skill','另一个 | MiX'),{code:'PATH_CONFLICT'});
+ // Reproduce existing records created before English names were used.
+ await db.query("UPDATE asset_revisions SET content=content||$1::jsonb WHERE asset_id=$2",[JSON.stringify({title:'乙 | MiX'}),b]);
+ assert.equal((await app.inject({url:path,headers:{cookie}})).statusCode,404);
+ for (const [title,id] of [['甲 | MiX',a],['乙 | MiX',b]])
+  assert.equal((await resolveAddress(db,'/SKILL/CliTest/'+encodeURIComponent(title)+'/',false,'')).id,id);
 });
